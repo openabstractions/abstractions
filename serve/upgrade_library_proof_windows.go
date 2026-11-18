@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -172,6 +173,7 @@ func (l upgradeLibraryLedger) checkRollbackLibraries(record *upgradeExclusion, m
 		return nil, errors.New("the current staged library record could not be verified for rollback")
 	}
 	var restored string
+	digests := make(map[string][sha256.Size]byte)
 	for _, folder := range record.Folders {
 		path := filepath.Join(upgradeAsideRoot(folder), name)
 		aside, release, err := holdUpgradeDirectory(path)
@@ -186,7 +188,7 @@ func (l upgradeLibraryLedger) checkRollbackLibraries(record *upgradeExclusion, m
 			return nil, errors.New("a rollback library staging folder has no exact record")
 		}
 		toolsPath := filepath.Join(folder, "tools")
-		err = proof.checkRollbackLibraryFiles(toolsPath, aside)
+		err = proof.checkRollbackLibraryFiles(toolsPath, aside, digests)
 		release()
 		if err != nil {
 			return nil, err
@@ -207,11 +209,14 @@ func (l upgradeLibraryLedger) checkRollbackLibraries(record *upgradeExclusion, m
 		if _, err := os.Lstat(filepath.Join(restored, upgradeAsideFolder, name)); !errors.Is(err, fs.ErrNotExist) {
 			return errors.New("the rollback library staging folder is still unsettled")
 		}
-		return proof.checkRollbackLibraryFiles(restored, nil)
+		return proof.checkRollbackLibraryFiles(restored, nil, digests)
 	}, nil
 }
 
-func (p upgradeLibraryProof) checkRollbackLibraryFiles(toolsPath string, aside *os.File) error {
+// With the aside folder held, digests receives each staged library's bytes.
+// Without it, a restored library passes by its recorded file identity or, when
+// Windows Installer has put the same bytes back as a new file, by that digest.
+func (p upgradeLibraryProof) checkRollbackLibraryFiles(toolsPath string, aside *os.File, digests map[string][sha256.Size]byte) error {
 	tools, release, err := holdUpgradeDirectory(toolsPath)
 	if err != nil {
 		return errors.New("the rollback library tools folder could not be verified")
@@ -226,18 +231,24 @@ func (p upgradeLibraryProof) checkRollbackLibraryFiles(toolsPath string, aside *
 		if !exists {
 			continue
 		}
-		if err := checkRollbackLibraryOccurrence(name, expected, tools, aside); err != nil {
+		if err := checkRollbackLibraryOccurrence(name, expected, tools, aside, digests); err != nil {
 			return fmt.Errorf("%s could not be verified for rollback", name)
 		}
 	}
 	return nil
 }
 
-func checkRollbackLibraryOccurrence(name, expected string, tools, aside *os.File) error {
+func checkRollbackLibraryOccurrence(name, expected string, tools, aside *os.File, digests map[string][sha256.Size]byte) error {
 	var held *os.File
 	err := fs.ErrNotExist
 	if aside != nil {
-		held, err = openUpgradeLibrary(filepath.Join(aside.Name(), name), windows.FILE_READ_ATTRIBUTES)
+		held, err = openUpgradeFile(filepath.Join(aside.Name(), name), windows.FILE_READ_DATA|windows.FILE_READ_ATTRIBUTES,
+			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE)
+		if err == nil {
+			if raw, readErr := io.ReadAll(held); readErr == nil {
+				digests[name] = sha256.Sum256(raw)
+			}
+		}
 	}
 	if errors.Is(err, fs.ErrNotExist) {
 		held, err = openUpgradeLibrary(filepath.Join(tools.Name(), name), windows.FILE_READ_ATTRIBUTES)
@@ -246,6 +257,11 @@ func checkRollbackLibraryOccurrence(name, expected string, tools, aside *os.File
 		return err
 	}
 	actual, err := fileid.FileKeyOf(held)
+	if actual != expected && aside == nil && err == nil {
+		if want, ok := digests[name]; ok && sameRollbackLibraryDigest(held, want) {
+			return held.Close()
+		}
+	}
 	if actual != expected {
 		err = errors.Join(err, errors.New("rollback library occurrence changed"))
 	}
@@ -267,4 +283,20 @@ func upgradeInstallerEnded(holder processIdentity) bool {
 	}
 	state, err := windows.WaitForSingleObject(h, 0)
 	return err == nil && state == windows.WAIT_OBJECT_0
+}
+
+func sameRollbackLibraryDigest(path *os.File, want [sha256.Size]byte) bool {
+	file, err := openUpgradeFile(path.Name(), windows.FILE_READ_DATA|windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	if key, err := fileid.FileKeyOf(file); err != nil {
+		return false
+	} else if heldKey, err := fileid.FileKeyOf(path); err != nil || key != heldKey {
+		return false
+	}
+	raw, err := io.ReadAll(file)
+	return err == nil && sha256.Sum256(raw) == want
 }

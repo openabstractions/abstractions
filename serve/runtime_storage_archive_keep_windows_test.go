@@ -18,12 +18,12 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/listen"
-	"github.com/openabstractions/abstraction-provider-kit/go/modelpack"
 	rightspolicy "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	storage "github.com/openabstractions/abstraction-storage/go"
 	api "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
+	"github.com/openabstractions/abstraction-storage/go/modelpack"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
 )
 

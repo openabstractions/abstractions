@@ -9,7 +9,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 // runtimeApplicationsEndpoint is the one name of the applications listener.
@@ -75,17 +75,8 @@ func composeApplications(options runtimeFlags, policy *runtimeRights, report fun
 	if err := policy.configureMessagePermits(directory); err != nil {
 		return nil, "", err
 	}
-	// A program that registered itself is listed and started by the
-	// operator programs (APPLICATIONS.md): the runtime writes read and
-	// activate on its entry for each operator with no rule there, a Block
-	// included, and reports a failure without undoing the registration.
-	directory.registeredSelf = func(name string) {
-		resource := "app:" + name
-		rules := []installationRule{{ActionApplicationRead, resource}, {ActionApplicationActivate, resource}}
-		if err := policy.permitOperators(rules, registeredSelfWhy); err != nil && report != nil {
-			report(err)
-		}
-	}
+	directory.registeredSelf = policy.permitOperatorsOnRegistration(report)
+	directory.activity = policy.writeActivity
 	listener, err := openApplicationsListener(endpoint, directory, policy.owner, report)
 	if err == nil {
 		listener.registrationRights = policy
@@ -207,6 +198,21 @@ func startApplicationsLogon(ctx context.Context, options runtimeFlags, h *applic
 // registeredSelfWhy is the reason on the operator rules a self-registration
 // writes.
 const registeredSelfWhy = "registered by the app"
+
+// permitOperatorsOnRegistration has a self-registration listed and started
+// by the operator programs (APPLICATIONS.md): it writes read and activate on
+// the entry for each operator with no rule there, a Block included, and
+// reports a failure without undoing the registration. The registering
+// program receives no rule.
+func (r *runtimeRights) permitOperatorsOnRegistration(report func(error)) func(name string) {
+	return func(name string) {
+		resource := "app:" + name
+		rules := []installationRule{{ActionApplicationRead, resource}, {ActionApplicationActivate, resource}}
+		if err := r.permitOperators(rules, registeredSelfWhy); err != nil && report != nil {
+			report(err)
+		}
+	}
+}
 
 // installedAgentGatewayKey finds the installed shared gateway image; tests
 // replace it.

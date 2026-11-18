@@ -43,17 +43,16 @@ var setupGrantOperator = func(ctx context.Context) (setupGrantRules, rightsclien
 }
 
 // activityUndo names what a row's Undo reverses: the one rule a Setup
-// permission's Undo removes, or the apps a Setup Keep line's Undo asks about
-// again (setup_step_keep.go), with that line's time.
+// permission's Undo removes.
 type activityUndo struct {
-	Program  string   `json:"program,omitempty"`
-	Action   string   `json:"action,omitempty"`
-	Resource string   `json:"resource,omitempty"`
-	At       int64    `json:"at,omitempty"`
-	Apps     []string `json:"apps,omitempty"`
+	Program  string `json:"program,omitempty"`
+	Action   string `json:"action,omitempty"`
+	Resource string `json:"resource,omitempty"`
+	At       int64  `json:"at,omitempty"`
 	// Line names a rights change line, with At its record time; its Undo is
 	// read again from the runtime's own log (activity_rights_changes.go).
-	Line string `json:"line,omitempty"`
+	Line    string `json:"line,omitempty"`
+	Connect bool   `json:"connect,omitempty"`
 }
 
 // setupGrantsLimit bounds the rules one read lists and reads back.

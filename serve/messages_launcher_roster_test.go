@@ -12,7 +12,7 @@ import (
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 const (
@@ -409,12 +409,12 @@ func TestBoxedLauncherRetirementKeepsUnopenedLocatorIsolatedAfterRestart(t *test
 	if fresh := s.accept(ctx, origin, program, request, false, ""); fresh.Outcome != msg.OutcomeUnavailable || fresh.Reason != "receiver_gone" {
 		t.Fatalf("archived chat still accepted a send: %+v", fresh)
 	}
-	if held := s.accept(ctx, origin, program, request, true, ""); held.Outcome != msg.OutcomeUnavailable || held.Reason != "" {
+	if held := s.accept(ctx, origin, program, request, true, ""); held.Outcome != msg.OutcomeUnavailable || held.Reason != "session_unknown" {
 		t.Fatalf("held send revealed the archived row: %+v", held)
 	}
 	reply := request
 	reply.Kind, reply.ReplyTo, reply.IdempotencyKey = msg.KindReply, sent.MessageID, "held-reply"
-	if held := s.acceptReply(ctx, origin, program, reply, true, "", &messageReplyTarget{key: key, token: r.Token}); held.Outcome != msg.OutcomeUnavailable || held.Reason != "" {
+	if held := s.acceptReply(ctx, origin, program, reply, true, "", &messageReplyTarget{key: key, token: r.Token}); held.Outcome != msg.OutcomeUnavailable || held.Reason != "session_unknown" {
 		t.Fatalf("held reply revealed the archived row: %+v", held)
 	}
 	if kept, retired, err := s.reconcileLauncherRoster(ctx, account, program, box, chats, true); err != nil || kept != 2 || retired != 0 {
@@ -431,7 +431,7 @@ func TestBoxedLauncherArchiveFencesAnUnpublishedAcceptance(t *testing.T) {
 		testBoxedLauncherArchiveFencesUnpublishedAcceptance(t, false, "receiver_gone")
 	})
 	t.Run("held", func(t *testing.T) {
-		testBoxedLauncherArchiveFencesUnpublishedAcceptance(t, true, "")
+		testBoxedLauncherArchiveFencesUnpublishedAcceptance(t, true, "session_unknown")
 	})
 }
 

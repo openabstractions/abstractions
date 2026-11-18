@@ -62,8 +62,8 @@ func TestStepRequestForAUseWithNoOffer(t *testing.T) {
 	if _, err := request().Run(context.Background()); err != nil || w.asked != 1 {
 		t.Fatalf("image request asked %d, %v", w.asked, err)
 	}
-	if q := w.questions[0]; q.Title != "Set up the account's default picture model?" || q.Instruction != "About 15 GB to download." ||
-		!strings.HasPrefix(q.Details, "Easel Studio asked for this setup. FLUX.2 Klein 4B becomes the default picture model on this account. ") {
+	if q := w.questions[0]; q.Title != "Easel Studio wants to set up a picture model for this account. Set it up?" || q.Instruction != "About 15 GB to download." ||
+		!strings.HasPrefix(q.Details, "FLUX.2 Klein 4B becomes the default picture model on this account. ") {
 		t.Fatalf("question = %+v", q)
 	}
 }

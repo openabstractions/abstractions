@@ -107,48 +107,19 @@ func (s *messageStore) threads(ctx context.Context, account string, chat message
 	return readMessageThreads(raw).Peers, nil
 }
 
-// disclosedInboxes is the local listing an agent reads: its own rows and the
-// chats it has a thread with keep their rows and titles. Every other chat on
-// the page is counted per program in other_chats, with no title or context.
-// Prepare and Send read the whole listing directly; this projection only
-// limits what the listing discloses.
+// disclosedInboxes is the local listing an agent reads: every chat of the
+// programs its message right permits, which the listing already filtered,
+// each with when it last exchanged a message with one of the caller's own
+// rows.
 func (r *messagesReceiver) disclosedInboxes(page msg.InboxPage) msg.InboxPage {
-	if page.Outcome != msg.OutcomePage {
+	if page.Outcome != msg.OutcomePage || r.host == nil || r.host.directory == nil {
 		return page
 	}
-	threads := map[messageChat]bool{}
-	if r.host != nil && r.host.messages != nil && r.host.directory != nil {
-		for _, row := range page.Inboxes {
-			if row.Mine == nil || !*row.Mine {
-				continue
-			}
-			peers, err := r.host.messages.threads(r.ctx, r.host.directory.owner, messageChat{Program: row.Program, Context: row.Context})
-			if err != nil {
-				r.reportMessageError("thread index read", err)
-			}
-			for _, peer := range peers {
-				threads[messageChat{Program: peer.Program, Context: peer.Context}] = true
-			}
-		}
+	at := r.messageExchanged(r.host.directory.owner, messageMineChats(page))
+	for i := range page.Inboxes {
+		page.Inboxes[i].LastExchangedUnixMs = at[messageChat{Program: page.Inboxes[i].Program, Context: page.Inboxes[i].Context}]
 	}
-	kept := []msg.Inbox{}
-	counts := map[string]int32{}
-	var programs []string
-	for _, row := range page.Inboxes {
-		if row.Mine != nil && *row.Mine || threads[messageChat{Program: row.Program, Context: row.Context}] {
-			kept = append(kept, row)
-			continue
-		}
-		if counts[row.Program] == 0 {
-			programs = append(programs, row.Program)
-		}
-		counts[row.Program]++
-	}
-	page.Inboxes = kept
 	page.OtherChats = nil
-	for _, program := range programs {
-		page.OtherChats = append(page.OtherChats, msg.ProgramChats{Program: program, Chats: counts[program]})
-	}
 	return page
 }
 

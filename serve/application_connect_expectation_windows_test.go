@@ -21,8 +21,8 @@ import (
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
-// Architect ruling 2026-11-11 (APPLICATIONS.md "Connect is the Keep"): the
-// Panel's Connect click, recorded through ExpectConnect, keeps the app's own
+// The
+// Panel's Connect click, recorded through ExpectConnect, records the app's own
 // registration of exactly the pinned image at the pinned path, once, within
 // ten minutes. These tests register real unsigned PE files through the
 // production applications@3 register path.
@@ -80,18 +80,21 @@ func (run *connectRun) pendingKeeps(t *testing.T) []asks.Record {
 	return out
 }
 
-// askedOnce is the Panel's fallback after a Connect that matched nothing:
-// AskConfirmation raises exactly one Keep question and the entry waits.
-func (run *connectRun) askedOnce(t *testing.T, why string) {
+// unconnected is the state after a Connect that matched nothing: the entry
+// is registered, OA recorded no integration image for it, and nobody is
+// asked.
+func (run *connectRun) unconnected(t *testing.T, why string) {
 	t.Helper()
-	if e, _, _ := run.entry(); e.State != "pending" {
-		t.Fatalf("%s: the entry is %q, want it waiting", why, e.State)
+	if e, _, _ := run.entry(); e.State != "enabled" {
+		t.Fatalf("%s: the entry is %q, want it registered", why, e.State)
 	}
-	if r := run.d.askConfirmation(run.ctx, run.f.panel, "comfyui"); r.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatalf("%s: AskConfirmation %+v", why, r)
+	if _, err := os.Stat(filepath.Join(run.d.dir, connectKeptFile)); err == nil {
+		if _, ok := connectKeptRecord(t, run)["comfyui"]; ok {
+			t.Fatalf("%s: a Connect was recorded", why)
+		}
 	}
-	if pending := run.pendingKeeps(t); len(pending) != 1 {
-		t.Fatalf("%s: want one Keep question, got %+v", why, pending)
+	if pending := run.pendingKeeps(t); len(pending) != 0 {
+		t.Fatalf("%s: a question was asked: %+v", why, pending)
 	}
 }
 
@@ -125,39 +128,6 @@ func TestConnectExpectationKeepsTheMatchingRegistration(t *testing.T) {
 	kept := connectKeptRecord(t, run)["comfyui"]
 	if kept.Decision != "panel_connect" || kept.SHA256 != run.pin(t) || !identity.SameSubjectProgram(kept.Program, run.program) {
 		t.Fatalf("Keep record %+v", kept)
-	}
-}
-
-// The owner's machine on R30: the entry has waited since an earlier Connect
-// and was never asked about, or its question is open. Connect records the
-// expectation and the connector registers again, unchanged; that
-// re-registration goes through the same match and keeps the entry. An open
-// Keep question is retired.
-func TestConnectExpectationKeepsAnEntryAlreadyWaiting(t *testing.T) {
-	for _, asked := range []bool{false, true} {
-		name := "never asked"
-		if asked {
-			name = "question open"
-		}
-		t.Run(name, func(t *testing.T) {
-			run := newConnectRun(t)
-			first := run.registerSelf(t)
-			if first.State != "pending" {
-				t.Fatalf("register-self without a Connect click: %+v", first)
-			}
-			if asked {
-				run.askedOnce(t, "before the second Connect")
-			}
-			if r := run.expect(run.f.panel, "comfyui", run.program, run.pin(t)); r.Outcome != wire.ApplicationOutcomeApplied {
-				t.Fatalf("ExpectConnect: %+v", r)
-			}
-			if e := run.registerSelf(t); e.State != "enabled" {
-				t.Fatalf("re-registration of the waiting entry was not kept: %+v", e)
-			}
-			if pending := run.pendingKeeps(t); len(pending) != 0 {
-				t.Fatalf("the open Keep question stayed: %+v", pending)
-			}
-		})
 	}
 }
 
@@ -206,7 +176,7 @@ func TestConnectExpectationOnlyFromThePanel(t *testing.T) {
 		}
 	}
 	run.registerSelf(t)
-	run.askedOnce(t, "after refused expectations")
+	run.unconnected(t, "after refused expectations")
 }
 
 // The runtime's Panel predicate admits the Panel among the operator
@@ -222,7 +192,7 @@ func TestConnectExpectationPanelIsTheOnlyOperatorAdmitted(t *testing.T) {
 		}
 	}
 	twin := filepath.Join(t.TempDir(), "development-panel.exe")
-	if err := os.Link(at("openabstractionsw.exe"), twin); err != nil {
+	if err := os.Link(at("openabstractions.exe"), twin); err != nil {
 		t.Fatal(err)
 	}
 	panelAlias := filepath.Join(t.TempDir(), "panel-alias.exe")
@@ -524,7 +494,7 @@ func TestConnectExpectationMismatchFallsBackToTheQuestion(t *testing.T) {
 				c.before(run)
 			}
 			run.registerSelf(t)
-			run.askedOnce(t, c.name+" mismatch")
+			run.unconnected(t, c.name+" mismatch")
 		})
 	}
 }
@@ -544,8 +514,11 @@ func TestConnectExpectationIsSingleUse(t *testing.T) {
 	if r := run.d.changeApplicationV3(run.ctx, run.f.panel, "comfyui", kept.Revision, "remove"); r.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatalf("remove: %+v", r)
 	}
+	before := connectKeptRecord(t, run)["comfyui"]
 	run.registerSelf(t)
-	run.askedOnce(t, "an expectation already used")
+	if after := connectKeptRecord(t, run)["comfyui"]; after != before {
+		t.Fatalf("an expectation already used recorded again: %+v", after)
+	}
 }
 
 // removeWaiting removes the waiting comfyui entry at revision.
@@ -559,7 +532,7 @@ func (run *connectRun) removeWaiting(t *testing.T, revision string) {
 // Review R31 F1: the Keep binds to the registration whose image matched.
 // The connector's image is replaced and the replacement registers under the
 // same name before the matched registration's deferred Connect runs; that
-// Connect keeps nothing, records nothing, and the Panel's fallback asks.
+// Connect records nothing.
 func TestConnectExpectationKeepsOnlyTheCheckedRegistration(t *testing.T) {
 	run := newConnectRun(t)
 	if r := run.expect(run.f.panel, "comfyui", run.program, run.pin(t)); r.Outcome != wire.ApplicationOutcomeApplied {
@@ -578,18 +551,18 @@ func TestConnectExpectationKeepsOnlyTheCheckedRegistration(t *testing.T) {
 		t.Fatalf("register-self of the replaced image: %+v (checked %s)", replaced, checked.Revision)
 	}
 	connect()
-	if e, _, _ := run.entry(); e.State != "pending" || e.Revision != replaced.Revision {
+	if e, _, _ := run.entry(); e.Revision != replaced.Revision {
 		t.Fatalf("the Connect of the checked image kept the replacement: %+v", e)
 	}
 	if _, err := os.Stat(filepath.Join(run.d.dir, connectKeptFile)); !os.IsNotExist(err) {
 		t.Fatalf("a Keep was recorded for the replacement: %v", err)
 	}
-	run.askedOnce(t, "a replaced image")
+	run.unconnected(t, "a replaced image")
 }
 
 // Review R31 N1: the first own registration for the name uses the click up
-// whether or not it matches. A later registration of the pinned image waits
-// for the person's Keep question.
+// whether or not it matches. A later registration of the pinned image
+// records nothing.
 func TestConnectExpectationMismatchUsesItUp(t *testing.T) {
 	run := newConnectRun(t)
 	pin := run.pin(t)
@@ -598,18 +571,14 @@ func TestConnectExpectationMismatchUsesItUp(t *testing.T) {
 	}
 	writeUnsignedImage(t, run.program, "ComfyUI", true)
 	mismatched := run.registerSelf(t)
-	if mismatched.State != "pending" {
-		t.Fatalf("a mismatching image was kept: %+v", mismatched)
-	}
+	run.unconnected(t, "a mismatching image")
 	run.removeWaiting(t, mismatched.Revision)
 	writeUnsignedImage(t, run.program, "ComfyUI", false)
 	if run.pin(t) != pin {
 		t.Fatal("the pinned image was not restored")
 	}
-	if e := run.registerSelf(t); e.State != "pending" {
-		t.Fatalf("the pinned image was kept after a mismatch used the click: %+v", e)
-	}
-	run.askedOnce(t, "a click already used by a mismatch")
+	run.registerSelf(t)
+	run.unconnected(t, "a click already used by a mismatch")
 }
 
 func TestConnectExpectationReplayPreservesLiveRecord(t *testing.T) {

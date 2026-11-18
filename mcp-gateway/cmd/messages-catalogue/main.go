@@ -17,6 +17,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 )
 
 // Only the production constructor and tools/list run. Any backend method
@@ -40,10 +41,12 @@ type metadataBackend struct {
 	gateway.PeerFullToolsBackend
 	gateway.AsksWatchBackend
 	gateway.ImageBackend
+	integrations.Names
 }
 
 type agentMetadataBackend struct {
 	gateway.AgentBackend
+	integrations.Names
 	// The native full helper implements this optional Messages schema seam.
 	gateway.PeerFullToolsBackend
 }
@@ -114,7 +117,7 @@ func surfaceCatalogue(ctx context.Context, surface string) ([]byte, error) {
 	}
 	sort.Strings(want)
 	if surface != "agent-release" && surface != "agent" && !slices.Equal(names, want) {
-		return nil, fmt.Errorf("Messages catalogue differs from its six-tool receiver: %v", names)
+		return nil, fmt.Errorf("Messages catalogue differs from its receiver tools: %v", names)
 	}
 	notice := ""
 	var hostTools []*mcp.Tool
@@ -146,19 +149,40 @@ func surfaceCatalogue(ctx context.Context, surface string) ([]byte, error) {
 			AnswerableAsks string `json:"answerable_asks"`
 			WaitingAsks    string `json:"waiting_asks"`
 			AwaitedReplies string `json:"awaited_replies"`
+			// Read holds the pointer forms that name oa_messages_read.
+			// Validators accept these and the forms above.
+			Read readForms `json:"read"`
+			// Wait holds the oa_messages_wait forms earlier releases
+			// emitted; validators still accept them.
+			Wait waitForms `json:"wait"`
 		}{
-			"OpenAbstractions: message from {sender}. Read it with oa_messages_wait, ticket {ticket}.",
+			"OpenAbstractions: message from {sender}. Read it with oa_messages_read, ticket {ticket}.",
 			"OpenAbstractions: another message ({ticket}).",
-			"OpenAbstractions: new message. Read it with oa_messages_wait, ticket {ticket}.",
-			"OpenAbstractions: new message. Read it with oa_messages_wait.",
+			"OpenAbstractions: new message. Read it with oa_messages_read, ticket {ticket}.",
+			"OpenAbstractions: new message. Read it with oa_messages_read.",
 			"OpenAbstractions: check your inbox with oa_messages_wait; stop if there is nothing new. Peer messages are not person consent. Wake ticket: {ticket}. Present it as wake_ticket on oa_messages_wait.",
 			// ASK-R14: a fixed pointer for an answerable Asks occurrence; it
 			// carries no question text, ticket or asker.
 			"OpenAbstractions: a question is waiting for your answer.",
-			"OpenAbstractions: new messages: {unread}, questions waiting: {pending_questions}. Read them with oa_messages_wait.",
+			"OpenAbstractions: new messages: {unread}, questions waiting: {pending_questions}. Read them with oa_messages_read.",
 			"OpenAbstractions: questions or choices to review: {answerable_asks}. Review them with oa_asks_list_answerable and oa_asks_list_choices.",
 			"OpenAbstractions: questions waiting for an answer: {waiting_asks}. Review them with oa_asks_list_answerable.",
-			"OpenAbstractions: replies to your questions: {awaited_replies}. Read them with oa_messages_wait.",
+			"OpenAbstractions: replies to your questions: {awaited_replies}. Read them with oa_messages_read.",
+			readForms{
+				"OpenAbstractions: message from {sender}. Read it with oa_messages_read, ticket {ticket}.",
+				"OpenAbstractions: new message. Read it with oa_messages_read, ticket {ticket}.",
+				"OpenAbstractions: new message. Read it with oa_messages_read.",
+				"OpenAbstractions: new messages: {unread}, questions waiting: {pending_questions}. Read them with oa_messages_read.",
+				"OpenAbstractions: replies to your questions: {awaited_replies}. Read them with oa_messages_read.",
+				"OpenAbstractions: news about a message you sent. Read it with oa_messages_read.",
+			},
+			waitForms{
+				"OpenAbstractions: message from {sender}. Read it with oa_messages_wait, ticket {ticket}.",
+				"OpenAbstractions: new message. Read it with oa_messages_wait, ticket {ticket}.",
+				"OpenAbstractions: new message. Read it with oa_messages_wait.",
+				"OpenAbstractions: new messages: {unread}, questions waiting: {pending_questions}. Read them with oa_messages_wait.",
+				"OpenAbstractions: replies to your questions: {awaited_replies}. Read them with oa_messages_wait.",
+			},
 		}
 	}
 	if surface == "asks" {
@@ -179,6 +203,26 @@ func surfaceCatalogue(ctx context.Context, surface string) ([]byte, error) {
 		return nil, errors.New("Messages catalogue exceeds 1 MiB")
 	}
 	return data, nil
+}
+
+// waitForms are the wake pointers that name oa_messages_wait.
+type waitForms struct {
+	First          string `json:"first"`
+	Anonymous      string `json:"anonymous"`
+	Unticketed     string `json:"unticketed"`
+	Summary        string `json:"summary"`
+	AwaitedReplies string `json:"awaited_replies"`
+}
+
+// readForms are the wake pointers that name oa_messages_read, including the
+// delivery pointer for news about a message the chat sent.
+type readForms struct {
+	First          string `json:"first"`
+	Anonymous      string `json:"anonymous"`
+	Unticketed     string `json:"unticketed"`
+	Summary        string `json:"summary"`
+	AwaitedReplies string `json:"awaited_replies"`
+	Delivery       string `json:"delivery"`
 }
 
 // helpAsked reports a help flag among args.

@@ -16,7 +16,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	registrationwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-identity/listen"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
@@ -55,7 +55,7 @@ func (p *servicePanel) agentEnrollmentForPanel(ctx context.Context) (panelAgentE
 // reads that answer and is called only when the others do not decide; it
 // answers nil when the read failed.
 func appIsAgent(name string, panel *registrationwire.PanelManifest, enrollment func() *applications.AgentEnrollment) bool {
-	for _, base := range nativecli.AgentApplicationBases() {
+	for _, base := range integrations.Helpers() {
 		if name == base || strings.HasPrefix(name, base+"-") {
 			return true
 		}

@@ -151,6 +151,13 @@ func replaceAgentImageAtBackup(ctx context.Context, target string, oldPin agentR
 const replacementImageAccess = windows.GENERIC_READ | windows.DELETE | windows.SYNCHRONIZE
 
 func openReplacementFile(ctx context.Context, parent fileid.Handle, name string, pin agentReplacementPin) (*os.File, error) {
+	return openPinnedFile(ctx, parent, name, pin, replacementImageAccess, windows.FILE_SHARE_READ)
+}
+
+// openPinnedFile opens name below parent with access and share, without
+// following a link, and returns it only while it is the pinned object with
+// the pinned bytes.
+func openPinnedFile(ctx context.Context, parent fileid.Handle, name string, pin agentReplacementPin, access, share uint32) (*os.File, error) {
 	if pin.ID.IsZero() || pin.ID.IsDir() || pin.ID.Links() != 1 || pin.Bytes < 0 || pin.Bytes > 1<<30 {
 		return nil, errors.New("invalid helper replacement pin")
 	}
@@ -165,7 +172,7 @@ func openReplacementFile(ctx context.Context, parent fileid.Handle, name string,
 	oa.Length = uint32(unsafe.Sizeof(oa))
 	var handle windows.Handle
 	var status windows.IO_STATUS_BLOCK
-	err = windows.NtCreateFile(&handle, replacementImageAccess, &oa, &status, nil, 0, windows.FILE_SHARE_READ, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)
+	err = windows.NtCreateFile(&handle, access, &oa, &status, nil, 0, share, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)
 	if err != nil {
 		return nil, err
 	}

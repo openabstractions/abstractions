@@ -77,10 +77,10 @@ func TestTheYieldSwitchKeepsADeniedAppsMemory(t *testing.T) {
 		}
 		in.Set(instrument.Card0, instrument.FixedResource{Capacity: 48 * gib})
 		composed := &runtimeResources{table: resourceservice.NewTable(in, nil, time.Nanosecond), path: filepath.Join(state, "resources")}
-		options := leaseBookOptions(composed, nil, rights, job.PlatformGPU)
+		options := leaseBookOptions(composed, nil, rights, job.Platform)
 		// Holding is not under test; the yield switch is the production one.
 		options.Hold = func(context.Context, *identity.Peer, string, string) error { return nil }
-		options.KeepAwake, options.KeepSystemAwake = nil, nil
+		options.KeepSystemAwake = nil
 		book, err := resourceservice.OpenBook(options)
 		if err != nil {
 			t.Fatal(err)

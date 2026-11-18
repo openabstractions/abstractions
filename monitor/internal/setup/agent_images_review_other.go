@@ -10,3 +10,7 @@ import (
 func HoldAgentImageForReview(context.Context, AgentParty) (*AgentImage, error) {
 	return nil, errors.New("native integration review is unavailable on this platform")
 }
+
+func HoldCurrentAgentImageForReview(context.Context, AgentParty) (*AgentImage, error) {
+	return nil, errors.New("native integration review is unavailable on this platform")
+}

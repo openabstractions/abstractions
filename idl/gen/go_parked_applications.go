@@ -76,7 +76,7 @@ func goParkedApplicationsObserve(svc Service, m Method) string {
 	case parkedApplicationsV3 + " Observe":
 		// Query's published bounds predate a codec range on WaitMs.
 		return goParkedWaitMaximum("0..30000")
-	case parkedApplicationsV2 + " Observe", parkedApplicationsV3 + " ObserveOwn":
+	case parkedApplicationsV2 + " Observe", parkedApplicationsV3 + " ObserveOwn", parkedApplicationsV3 + " ObserveLocalHost":
 		return goParkedApplicationWaitMaximum(svc, m)
 	default:
 		return ""
@@ -93,6 +93,17 @@ func goApplicationsObserveClient(b *strings.Builder, s *Definition, svc Service,
 func(c *ApplicationsClient)%[1]sWithPrevious(query Query,previous %[2]s)(%[2]s,error){
  if query.WaitMs!=%[4]s||query.Limit<1||query.Limit>64||previous.Outcome!=OutcomePage||previous.Cursor==""||len(previous.Cursor)>256||query.Cursor!=previous.Cursor||len(previous.Registrations)!=0||previous.Reason!=""{return %[2]s{},DispatchError("bad_value")}
  return c.send%[1]s(%[3]s{Query:query},&previous)
+}
+`, method, result, args, limit)
+		return
+	}
+	if svc.WireName == parkedApplicationsV3 && m.Name == "ObserveLocalHost" {
+		fmt.Fprintf(b, `
+// %[1]sWithPrevious waits from the exact previous page for the same
+// application. A parked local deadline preserves that page without a new read.
+func(c *ApplicationsClient)%[1]sWithPrevious(application string,previous %[2]s)(%[2]s,error){
+ if previous.Outcome!=OutcomePage||previous.Cursor==""||len(previous.Cursor)>256||previous.Reason!=""{return %[2]s{},DispatchError("bad_value")}
+ return c.send%[1]s(%[3]s{Application:application,Cursor:previous.Cursor,WaitMs:%[4]s},&previous)
 }
 `, method, result, args, limit)
 		return
@@ -253,7 +264,7 @@ func goParkedApplicationInvalid(svc Service, m Method) string {
 	case parkedApplicationsV3 + " Observe":
 		// Published Query describes these bounds without codec range checks.
 		return "args.Query.WaitMs!=" + goParkedWaitMaximum("0..30000") + "||args.Query.Limit<1||args.Query.Limit>64"
-	case parkedApplicationsV3 + " ObserveOwn", parkedApplicationsV3 + " Hold", parkedResponderWait + " Observe":
+	case parkedApplicationsV3 + " ObserveOwn", parkedApplicationsV3 + " ObserveLocalHost", parkedApplicationsV3 + " Hold", parkedResponderWait + " Observe":
 	case parkedMessages + " Wait":
 		invalid = append(invalid,
 			`args.View==ViewHeaders&&(args.Instance!=""||args.After!="")`,
@@ -347,11 +358,11 @@ func (t presenceSessionTransport) ExchangeFrameParked(frame []byte, timed func(i
 // the terminal answer or transport error, and the local receipt time of the
 // last confirmed renewal if there was one. The caller owns Announce, readmission
 // and any legacy renewal for its original instance.
-func (b Binding) HoldPresence(ctx context.Context, presence FACADE_WIRE.ApplicationPresence) (time.Time, FACADE_WIRE.ApplicationChange, error) {
+func HoldPresence(ctx context.Context, b Binding, presence FACADE_WIRE.ApplicationPresence) (time.Time, FACADE_WIRE.ApplicationChange, error) {
 	if err := ctx.Err(); err != nil {
 		return time.Time{}, FACADE_WIRE.ApplicationChange{}, err
 	}
-	if b.reference.Contract != ApplicationsV3Contract || b.reference.Scope != ScopeLocal {
+	if reference := b.Reference(); reference.Contract != ApplicationsV3Contract || reference.Scope != ScopeLocal {
 		return time.Time{}, FACADE_WIRE.ApplicationChange{}, errors.New("Hold requires a local applications@3 binding")
 	}
 	if presence.Application == "" || presence.Instance == "" {

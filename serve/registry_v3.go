@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"runtime"
 	"strconv"
 	"strings"
@@ -265,6 +266,13 @@ func (r *runtimeRegistry) changeProgramAdmitted(ctx context.Context, caller infe
 	}
 	out := d.changeProgramFacetWithRetirement(ctx, r.providers, release, expected, facet, enabled, retirement, registryRevision, turnOn)
 	retirement.confirm()
+	if out.Outcome == registration.OutcomeApplied && enabled == nil && facet.Kind == registration.FacetKindProvider && facet.Name == modelHostName && r.providers != nil {
+		// Removing the model host keeps the runtime's standing model host
+		// out, as the declaration registry's Withdraw does.
+		if err := r.providers.recordModelHostWithdrawn(ctx, true); err != nil {
+			r.providers.report(fmt.Errorf("model host withdrawal: %w", err))
+		}
+	}
 	if out.Outcome == registration.OutcomeApplied && r.providers != nil {
 		r.providers.refreshProgramRegistrations(ctx)
 		if enabled != nil && *enabled {

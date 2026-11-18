@@ -218,11 +218,16 @@ func (p providerInstallPredecessor) checkOldDeclarationRoster() error {
 		return errProviderInstallPredecessor
 	}
 	for _, entry := range entries {
-		name := strings.ToLower(entry.Name())
-		if !want[name] || !entry.Type().IsRegular() {
+		found := ""
+		for name, installed := range want {
+			if installed && identity.SamePathName(entry.Name(), name) {
+				found = name
+			}
+		}
+		if found == "" || !entry.Type().IsRegular() {
 			return errProviderInstallPredecessor
 		}
-		delete(want, name)
+		delete(want, found)
 	}
 	for _, installed := range want {
 		if installed {

@@ -12,7 +12,8 @@ import (
 
 func messagesOutputObservation(name string) bool {
 	switch name {
-	case "Page", "InboxPage", "Inbox", "Header", "Message", "RemoteOrigin", "InboxChange", "ChatInboxChange", "SendResult", "StopResult", "ObserveDeliveryResult", "TurnWakeResult", "AgentApplication", "ProgramChats", "FullToolsResult", "LoopStop", "LoopPair", "LoopPage", "LoopEditResult", "RefusalDetail":
+	case "Page", "InboxPage", "Inbox", "Header", "Message", "RemoteOrigin", "InboxChange", "ChatInboxChange", "SendResult", "StopResult", "ObserveDeliveryResult", "TurnWakeResult", "AgentApplication", "ProgramChats", "FullToolsResult", "LoopStop", "LoopPair", "LoopPage", "LoopEditResult", "RefusalDetail",
+		"BoxChatReply", "BoxChatsResult", "WakeResult":
 		return true
 	}
 	return false

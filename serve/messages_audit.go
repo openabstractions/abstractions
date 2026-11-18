@@ -40,6 +40,8 @@ type messageAuditEntry struct {
 	Delivery                         string `json:",omitempty"`
 	DeliveryState, UndeliveredReason string `json:",omitempty"`
 	DeliveryAt                       int64  `json:",omitempty"`
+	// RefusalDecision and RefusalCause say why OA refused the message.
+	RefusalDecision, RefusalCause string `json:",omitempty"`
 }
 
 type messageAudit struct {
@@ -158,6 +160,10 @@ func messageAuditRecord(entry *messageAuditEntry) logstore.Record {
 	}
 	if entry.UndeliveredReason != "" {
 		attrs["undelivered_reason"] = entry.UndeliveredReason
+	}
+	if entry.RefusalCause != "" {
+		attrs["refusal_decision"] = entry.RefusalDecision
+		attrs["refusal_cause"] = entry.RefusalCause
 	}
 	if entry.DeliveryAt > 0 {
 		attrs["delivery_at"] = strconv.FormatInt(entry.DeliveryAt, 10)

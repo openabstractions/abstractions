@@ -199,7 +199,7 @@ func (p *servicePanel) registryProviders(w http.ResponseWriter, r *http.Request)
 	var edit registryProviderEdit
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16))
 	if err := decoder.Decode(&edit); err != nil || decoder.Decode(new(any)) != io.EOF || !edit.valid() {
-		http.Error(w, "invalid provider edit", 400)
+		http.Error(w, "invalid registration edit", 400)
 		return
 	}
 	ctx, cancel := panelCall(r)
@@ -219,13 +219,13 @@ func (p *servicePanel) registryProviders(w http.ResponseWriter, r *http.Request)
 		declaration := fwire.Declaration{Name: edit.Name, Program: edit.Program, Arguments: edit.Arguments, Endpoint: edit.Endpoint,
 			Transport: fwire.DeclarationTransportNative, Contracts: edit.Contracts, Guarantees: edit.Guarantees,
 			Resources: edit.Resources, Models: edit.Models, Activation: activation, Role: fwire.DeclarationRoleProvider}
-		p.logAction(ctx, "registry.provider.declare", map[string]string{"provider.name": edit.Name, "provider.program": edit.Program, "provider.endpoint": edit.Endpoint, "provider.activation": edit.Activation, "registry.revision": edit.Revision})
+		p.logAction(ctx, "registry.registration.declare", map[string]string{"registration.name": edit.Name, "registration.program": edit.Program, "registration.endpoint": edit.Endpoint, "registration.activation": edit.Activation, "registry.revision": edit.Revision})
 		result, err = registry.WithContext(ctx).Declare(edit.Revision, declaration)
 	case "withdraw":
-		p.logAction(ctx, "registry.provider.withdraw", map[string]string{"provider.name": edit.Name, "registry.revision": edit.Revision})
+		p.logAction(ctx, "registry.registration.withdraw", map[string]string{"registration.name": edit.Name, "registry.revision": edit.Revision})
 		result, err = registry.WithContext(ctx).Withdraw(edit.Revision, edit.Name)
 	case "turn_on":
-		p.logAction(ctx, "registry.provider.turn_on", map[string]string{"provider.name": edit.Name, "registry.revision": edit.Revision})
+		p.logAction(ctx, "registry.registration.turn_on", map[string]string{"registration.name": edit.Name, "registry.revision": edit.Revision})
 		result, err = turnOnRegistryProvider(ctx, registry, edit.Name, edit.Revision)
 	}
 	if err != nil {

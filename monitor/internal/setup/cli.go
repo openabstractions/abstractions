@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 type ClaudeCLI struct{ *nativecli.ClaudeCLI }

@@ -54,8 +54,62 @@ func TestInstallerIdentityRecordsAnUnreadableParent(t *testing.T) {
 	}
 	reused := fakeIdentityOps(nil)
 	reused.created = func() (int64, error) { return 3000, nil }
-	if _, err := installerIdentityWith(reused); err == nil || !strings.Contains(err.Error(), "reused") {
-		t.Fatalf("a parent younger than this process was accepted: %v", err)
+	var notes []string
+	reused.note = func(line string) { notes = append(notes, line) }
+	reused.installerService = func(pid uint32, created int64) bool {
+		return pid == 30 && created == 4000
+	}
+	if got, err := installerIdentityWith(reused); err != nil || got.Created != 4000 || len(notes) != 1 {
+		t.Fatalf("the installer service stamped after a clock step back was refused: %+v %v %q", got, err, notes)
+	}
+	far := reused
+	far.created = func() (int64, error) { return 4000 - int64(installerClockStep) - 1, nil }
+	other := reused
+	other.installerService = func(uint32, int64) bool { return false }
+	for name, ops := range map[string]identityOps{"beyond the clock step": far, "not the Windows Installer service": other} {
+		if _, err := installerIdentityWith(ops); err == nil || !strings.Contains(err.Error(), "reused") {
+			t.Fatalf("a younger parent %s was accepted: %v", name, err)
+		}
+	}
+	if !windowsInstallerServiceRefuses() {
+		t.Fatal("this test process was taken for the Windows Installer service")
+	}
+}
+
+func windowsInstallerServiceRefuses() bool {
+	created, err := handleCreated(windows.CurrentProcess())
+	return err == nil && !windowsInstallerService(uint32(os.Getpid()), created)
+}
+
+// The running msiserver's PID alone does not pass: the check opens that PID and
+// compares its creation time with the one the identity read.
+func TestWindowsInstallerServiceNeedsTheParentsCreationTime(t *testing.T) {
+	manager, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseServiceHandle(manager)
+	name, _ := windows.UTF16PtrFromString("msiserver")
+	service, err := windows.OpenService(manager, name, windows.SERVICE_QUERY_STATUS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseServiceHandle(service)
+	status, err := upgradeServiceProcess(service)
+	if err != nil || status.CurrentState != windows.SERVICE_RUNNING {
+		t.Skip("the Windows Installer service is not running")
+	}
+	if windowsInstallerService(status.ProcessId, 1) {
+		t.Fatal("the msiserver PID passed with another process's creation time")
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, status.ProcessId)
+	if err != nil {
+		return
+	}
+	defer windows.CloseHandle(h)
+	created, err := handleCreated(h)
+	if err != nil || !windowsInstallerService(status.ProcessId, created) {
+		t.Fatalf("the running msiserver was refused: %v", err)
 	}
 }
 

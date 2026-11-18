@@ -43,6 +43,8 @@ dataclass DownloadRow
   label: str
   failure: _dependency_acceptance.WorkFailure | None
   refusal: str
+  updated_at: str
+  digest: str
 const RAISE_EXTENSIONS
 const REFUSAL_RULES
 const RESOURCE_ACTIONS

@@ -316,8 +316,8 @@ func TestRuntimeImageHoldsOnlyOperatorAdministration(t *testing.T) {
 	if !statusTransportProvesProgram(t) {
 		t.Skip("Program proof unavailable on this transport")
 	}
-	// The windowless twin beside the runtime's image, as installed.
-	twin := copyTestBinaryTo(t, filepath.Dir(mustExecutable(t)), "openabstractionsw")
+	// The console runtime image beside this one, as installed.
+	twin := copyTestBinaryTo(t, filepath.Dir(mustExecutable(t)), "openabstractions")
 	t.Cleanup(func() { os.Remove(twin) })
 	r := testRights(t, t.TempDir())
 	r.operators = append(r.operators, twin)
@@ -474,8 +474,8 @@ func TestUnboundRuntimeImageDecisionFailsClosed(t *testing.T) {
 	if !statusTransportProvesProgram(t) {
 		t.Skip("Program proof unavailable on this transport")
 	}
-	// The windowless twin beside the runtime's image, as installed.
-	twin := copyTestBinaryTo(t, filepath.Dir(mustExecutable(t)), "openabstractionsw")
+	// The console runtime image beside this one, as installed.
+	twin := copyTestBinaryTo(t, filepath.Dir(mustExecutable(t)), "openabstractions")
 	t.Cleanup(func() { os.Remove(twin) })
 	r := testRights(t, t.TempDir())
 	r.operators = append(r.operators, twin)

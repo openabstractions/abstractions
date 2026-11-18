@@ -101,7 +101,7 @@ func docsOpen(b *strings.Builder, s *Definition) {
 
 <main>
 <nav class="site" aria-label="Primary navigation"><a class="name" href="index.html">OpenAbstractions</a>
-<a href="adopt.html">Adopt</a><a href="cases.html">Cases</a><span class="nav-devs-label">for developers</span><a href="reference.html">Reference</a><a href="coverage.html">Coverage</a><a href="catalogue.html">Catalogue</a><a href="https://github.com/openabstractions">GitHub</a></nav>
+<a href="adopt.html">Adopt</a><a href="cases.html">Cases</a><a href="whats-new.html">What's new</a><span class="nav-devs-label">for developers</span><a href="reference.html">Reference</a><a href="coverage.html">Coverage</a><a href="catalogue.html">Catalogue</a><a href="https://github.com/openabstractions">GitHub</a></nav>
 
 
 <h1>Schema</h1>
@@ -152,6 +152,14 @@ func docsClose(b *strings.Builder) {
 func docsEncoding(b *strings.Builder, s *Definition) {
 	heading(b, 2, "encoding", "Encoding", "DEF-E1")
 	e := s.Encoding
+	if e.Compact() {
+		table(b, []string{"setting", "value", "rule"}, [][]string{
+			{mono("encoding"), mono("thrift_compact"), rule("DEF-E10")},
+			{mono("frame"), mono("IPC-F1"), rule("DEF-E10")},
+			{mono("depth_limit"), mono(strconv.Itoa(e.DepthLimit)), rule("DEF-E10")},
+		})
+		return
+	}
 	settings := [][3]string{
 		{"escape", e.Escape, "DEF-E2"},
 		{"indent", strconv.Itoa(e.Indent), "DEF-E3"},

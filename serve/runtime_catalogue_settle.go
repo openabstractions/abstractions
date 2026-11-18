@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/openabstractions/abstraction-provider-kit/go/modelpack"
+	"github.com/openabstractions/abstraction-storage/go/modelpack"
 	watch "github.com/openabstractions/abstraction-watch/go"
 )
 

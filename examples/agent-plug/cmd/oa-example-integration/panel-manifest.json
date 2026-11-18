@@ -1,0 +1,40 @@
+{
+  "name": "oa-example-integration",
+  "panel": {
+    "sections": [
+      {
+        "id": "connection",
+        "title": "Connection",
+        "kind": "status",
+        "context": "connection",
+        "setup": true
+      },
+      {
+        "id": "actions",
+        "title": "Connection",
+        "kind": "commands",
+        "context": "connection",
+        "commands": [
+          "connection.update",
+          "connection.remove"
+        ]
+      },
+      {
+        "id": "assistant",
+        "title": "Assistant",
+        "kind": "agent"
+      }
+    ]
+  },
+  "agent_host": {
+    "program": "Programs/example/bin/example-agent.exe",
+    "signer": "authenticode-dn-sha256:abababababababababababababababababababababababababababababababab",
+    "tested": {
+      "lowest": "1.0",
+      "highest": "1.4"
+    }
+  },
+  "wake": {
+    "limits_host_tools": true
+  }
+}

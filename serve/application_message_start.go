@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"path/filepath"
 	"time"
 
@@ -11,7 +12,7 @@ import (
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstractions/mcp-gateway/startprofile"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/startprofile"
 )
 
 const applicationMessageStartsFile = "message-start-reservations.json"
@@ -56,7 +57,7 @@ type applicationMessageStartRequest struct {
 	// Target is the queued question's attach context, empty for the recipe's
 	// own Context. It routes the start; consent and reservation ignore it.
 	Target string
-	Cold   *startprofile.ColdResume
+	Cold   *startprofile.Resume
 	// Wake is the message's wake key in a retained Codex chat's inbox. The
 	// launcher reserves the chat's pointer under it in the wake ledger.
 	Wake string
@@ -73,10 +74,14 @@ type applicationMessageStartRequest struct {
 	// Delivered receives how an addressed session received the turn, as
 	// the launcher reports it on the private owned-start channel.
 	Delivered func(string)
+	// Integration is the receiver's kept wake declaration when its chats
+	// are woken through its own wake verb; nil for a recipe start.
+	Integration *integrationWakeDeclaration
 }
 
 func (d *applicationDirectory) prepareMessageStart(ctx context.Context, application string) (applicationMessageStartRequest, error) {
-	if d.messageStartProfile == nil {
+	wake, integration := d.keptIntegrationWake(ctx, application)
+	if d.messageStartProfile == nil && !integration {
 		return applicationMessageStartRequest{}, errMessageStartIneligible
 	}
 	var image applicationAgentImage
@@ -104,7 +109,12 @@ func (d *applicationDirectory) prepareMessageStart(ctx context.Context, applicat
 	if err != nil {
 		return applicationMessageStartRequest{}, err
 	}
-	r, err := d.messageStartProfile(ctx, descriptor)
+	var r applicationMessageStartRequest
+	if integration {
+		r, err = d.integrationWakeStart(application, wake)
+	} else {
+		r, err = d.messageStartProfile(ctx, descriptor)
+	}
 	if err != nil {
 		return applicationMessageStartRequest{}, err
 	}
@@ -117,7 +127,20 @@ func (d *applicationDirectory) prepareMessageStart(ctx context.Context, applicat
 	return r, nil
 }
 
-type applicationMessageStartResult struct{ State, Reason, Instance string }
+type applicationMessageStartResult struct {
+	State, Reason, Instance string
+	// Unsupported is set when the chat's agent program has no way to start
+	// a turn.
+	Unsupported bool
+	// ChatGone is set when the integration answered that the agent program
+	// no longer has the chat.
+	ChatGone bool
+	// GoneChat is the chat id the wake named when ChatGone is set.
+	GoneChat string
+	// Blocked says why OA could not start or reach the chat's helper, or
+	// why its wake call failed; empty when neither happened.
+	Blocked msg.WakeBlocked
+}
 
 func (d *applicationDirectory) messageStartBindingLocked(ctx context.Context, r applicationMessageStartRequest, legacy map[string]wire.ApplicationDescriptor) error {
 	v, binding, ok := d.agentEntryLocked(legacy, r.Application)

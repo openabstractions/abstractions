@@ -1,0 +1,428 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+
+	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
+	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	"github.com/openabstractions/abstraction-facade/go/grants"
+	identity "github.com/openabstractions/abstraction-identity"
+	rights "github.com/openabstractions/abstraction-rights/go"
+	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+)
+
+// A manifest's complete on host:modelhost becomes a rule pinned to the model
+// host's published binding. A host edit in flight, such as the model host
+// gaining its first model, withdraws that binding until its refresh
+// publishes. Connect decides again after the publication, through the
+// runtime's rights recovery wait, within the caller's budget.
+func TestConnectWritesAHostRuleAfterAHostEditPublishes(t *testing.T) {
+	self := newSelfRegisteredRun(t)
+	program := identity.NormalizeSubjectProgram(filepath.Join(t.TempDir(), "chat-check.exe"))
+	run := &connectRun{unsignedRun: &unsignedRun{selfRegisteredRun: self, program: program,
+		subject: rwire.Subject{Account: self.f.answerer.Account, Program: program}, name: "chat-check"}}
+	run.d.connectPanel = func(program string) bool { return identity.SameSubjectProgram(program, self.f.panel.Program) }
+	r := run.f.a.rights
+	defaults := grants.RuntimeAccountDefaults()
+	for i := range defaults {
+		if defaults[i].Name == rights.DefaultRegister {
+			defaults[i].AllPrograms = true
+		}
+	}
+	if err := r.policy.ConfigureDefaults(r.owner, defaults, func(s rwire.Subject) bool { return s == run.subject }); err != nil {
+		t.Fatal(err)
+	}
+	const binding = "provider:modelhost-fixture"
+	served := hostBindingView{"modelhost": {binding: binding, serving: true}}
+	bindings := &runtimeHostBindings{recovery: make(chan struct{}, 1)}
+	bindings.current.Store(&hostBindingPublication{view: served})
+	r.policy.CurrentHostBinding = bindings.currentHostBinding
+	if err := r.policy.AdoptHostBindings(run.ctx, map[string]string{"modelhost": binding}); err != nil {
+		t.Fatal(err)
+	}
+	manifest := starterManifest(starterRequest(grants.CompleteAction, `"host:modelhost"`))
+	manifest.Name = run.application()
+	manifest.Title = "Chat check"
+	if err := os.WriteFile(run.program, manifestPE(registration.EncodeManifest(manifest), false), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := grants.SelectorPermissionDefinitions(grants.SelectorServices{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.policy.Definitions = catalog
+	questions := &runtimeAsks{}
+	questions.tierFacts = grants.TierFacts{LocalServer: func(name string) bool { return name == "modelhost" }}
+	gateway := &applicationV3Gateway{directory: run.d, policy: r, asks: questions}
+	if err := run.d.attachApplicationV3(run.ctx, gateway.decoder); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.policy.RegisterAction(grants.CompleteAction); err != nil {
+		t.Fatal(err)
+	}
+	if result := run.expect(run.f.panel, run.application(), run.program, run.pin(t)); result.Outcome != fwire.ApplicationOutcomeApplied {
+		t.Fatalf("Setup pin: %+v", result)
+	}
+	entry := run.registerSelf(t)
+	recovery, stopRecovery := startInferenceRightsRecovery(r, bindings)
+	defer stopRecovery()
+	r.rightsRecovery = recovery
+	admit := func() error { return nil }
+	request := applications.ChangeRequest{Application: run.application(), ExpectedRevision: entry.Revision}
+	ctx, cancel := testWaitContext(t, run.ctx)
+	defer cancel()
+	// The host edit begins before Connect and publishes once Connect's
+	// refused decision asks the bindings to recover.
+	if bindings.fence(1) == nil {
+		t.Fatal("the host edit could not begin")
+	}
+	refreshed := make(chan struct{})
+	go func() {
+		defer close(refreshed)
+		select {
+		case <-bindings.recovery:
+		case <-ctx.Done():
+			return
+		}
+		bindings.fence(-1)
+		bindings.current.Store(&hostBindingPublication{view: served})
+		bindings.hostBindingPublished()
+	}()
+	result := gateway.connectManifest(ctx, run.f.panel, request, admit)
+	cancel()
+	<-refreshed
+	if result.Outcome != applications.ConnectOutcomeApplied {
+		t.Fatalf("Connect: %+v", result)
+	}
+	if read := r.policy.ReadRule(run.subject, grants.CompleteAction, "host:modelhost"); read.Outcome != rwire.RuleReadOutcomeFound {
+		t.Fatalf("complete on host:modelhost: %+v", read)
+	}
+}
+
+// An app registration write withdraws the host binding view, since a
+// registration can carry a host. Once the write ends the view is read and
+// published again through the runtime's recovery. Connect's revision hold
+// reads the registration and writes none, so the view stays in force for the
+// host rule Connect pins to it. The directory and Rights share one owner of
+// the view, as the runtime composes them; the recovery's refresh reads the
+// unchanged model host.
+func TestConnectKeepsTheHostBindingViewItPinsTo(t *testing.T) {
+	self := newSelfRegisteredRun(t)
+	program := identity.NormalizeSubjectProgram(filepath.Join(t.TempDir(), "chat-check.exe"))
+	run := &connectRun{unsignedRun: &unsignedRun{selfRegisteredRun: self, program: program,
+		subject: rwire.Subject{Account: self.f.answerer.Account, Program: program}, name: "chat-check"}}
+	run.d.connectPanel = func(program string) bool { return identity.SameSubjectProgram(program, self.f.panel.Program) }
+	r := run.f.a.rights
+	defaults := grants.RuntimeAccountDefaults()
+	for i := range defaults {
+		if defaults[i].Name == rights.DefaultRegister {
+			defaults[i].AllPrograms = true
+		}
+	}
+	if err := r.policy.ConfigureDefaults(r.owner, defaults, func(s rwire.Subject) bool { return s == run.subject }); err != nil {
+		t.Fatal(err)
+	}
+	const binding = "provider:modelhost-fixture"
+	served := func() *hostBindingPublication {
+		return &hostBindingPublication{view: hostBindingView{"modelhost": {binding: binding, serving: true}}, adopted: true}
+	}
+	bindings := &runtimeHostBindings{recovery: make(chan struct{}, 1), adopted: true}
+	bindings.current.Store(served())
+	run.d.hostBindingOwner.Store(&runtimeProviders{hostBindings: bindings})
+	r.policy.CurrentHostBinding = bindings.currentHostBinding
+	if err := r.policy.AdoptHostBindings(run.ctx, map[string]string{"modelhost": binding}); err != nil {
+		t.Fatal(err)
+	}
+	recovering, stopRecovering := context.WithCancel(run.ctx)
+	recovered := make(chan struct{})
+	go func() {
+		defer close(recovered)
+		bindings.recover(recovering, func(context.Context) {
+			bindings.current.Store(served())
+			bindings.hostBindingPublished()
+		})
+	}()
+	defer func() { stopRecovering(); <-recovered }()
+	manifest := starterManifest(starterRequest(grants.CompleteAction, `"host:modelhost"`))
+	manifest.Name = run.application()
+	manifest.Title = "Chat check"
+	if err := os.WriteFile(run.program, manifestPE(registration.EncodeManifest(manifest), false), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := grants.SelectorPermissionDefinitions(grants.SelectorServices{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.policy.Definitions = catalog
+	questions := &runtimeAsks{}
+	questions.tierFacts = grants.TierFacts{LocalServer: func(name string) bool { return name == "modelhost" }}
+	gateway := &applicationV3Gateway{directory: run.d, policy: r, asks: questions}
+	if err := run.d.attachApplicationV3(run.ctx, gateway.decoder); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.policy.RegisterAction(grants.CompleteAction); err != nil {
+		t.Fatal(err)
+	}
+	if result := run.expect(run.f.panel, run.application(), run.program, run.pin(t)); result.Outcome != fwire.ApplicationOutcomeApplied {
+		t.Fatalf("Setup pin: %+v", result)
+	}
+	entry := run.registerSelf(t)
+	// The Panel's budget bounds each wait: a view no one republishes, or
+	// a Connect that withdraws the view it reads, ends there.
+	ctx, cancel := testWaitContext(t, run.ctx)
+	defer cancel()
+	for {
+		changed := bindings.hostBindingChanged()
+		if bindings.current.Load().hostRightsReady() {
+			break
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatal("the registration writes left the host binding view unpublished")
+		}
+	}
+	recovery, stopRecovery := startInferenceRightsRecovery(r, bindings)
+	defer stopRecovery()
+	r.rightsRecovery = recovery
+	request := applications.ChangeRequest{Application: run.application(), ExpectedRevision: entry.Revision}
+	if result := gateway.connectManifest(ctx, run.f.panel, request, func() error { return nil }); result.Outcome != applications.ConnectOutcomeApplied {
+		t.Fatalf("Connect: %+v", result)
+	}
+	if read := r.policy.ReadRule(run.subject, grants.CompleteAction, "host:modelhost"); read.Outcome != rwire.RuleReadOutcomeFound {
+		t.Fatalf("complete on host:modelhost: %+v", read)
+	}
+}
+
+// deferredConnect is a registered app whose manifest asks for chat on a
+// model host the runtime has not declared yet.
+type deferredConnect struct {
+	run      *connectRun
+	r        *runtimeRights
+	gateway  *applicationV3Gateway
+	entry    applicationV3Registration
+	bindings *runtimeHostBindings
+	declared atomic.Bool
+}
+
+func newDeferredConnect(t *testing.T, requests ...registration.RequestedPermission) *deferredConnect {
+	t.Helper()
+	self := newSelfRegisteredRun(t)
+	program := identity.NormalizeSubjectProgram(filepath.Join(t.TempDir(), "chat-check.exe"))
+	run := &connectRun{unsignedRun: &unsignedRun{selfRegisteredRun: self, program: program,
+		subject: rwire.Subject{Account: self.f.answerer.Account, Program: program}, name: "chat-check"}}
+	run.d.connectPanel = func(program string) bool { return identity.SameSubjectProgram(program, self.f.panel.Program) }
+	r := run.f.a.rights
+	defaults := grants.RuntimeAccountDefaults()
+	for i := range defaults {
+		if defaults[i].Name == rights.DefaultRegister {
+			defaults[i].AllPrograms = true
+		}
+	}
+	if err := r.policy.ConfigureDefaults(r.owner, defaults, func(s rwire.Subject) bool { return s == run.subject }); err != nil {
+		t.Fatal(err)
+	}
+	fx := &deferredConnect{run: run, r: r}
+	fx.bindings = &runtimeHostBindings{recovery: make(chan struct{}, 1), adopted: true}
+	fx.bindings.current.Store(&hostBindingPublication{view: hostBindingView{}, adopted: true})
+	r.policy.CurrentHostBinding = fx.bindings.currentHostBinding
+	if err := r.policy.AdoptHostBindings(run.ctx, map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+	manifest := starterManifest(requests...)
+	manifest.Name = run.application()
+	manifest.Title = "Chat check"
+	if err := os.WriteFile(run.program, manifestPE(registration.EncodeManifest(manifest), false), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := grants.SelectorPermissionDefinitions(grants.SelectorServices{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.policy.Definitions = catalog
+	questions := &runtimeAsks{}
+	questions.tierFacts = grants.TierFacts{LocalServer: func(name string) bool { return name == "modelhost" && fx.declared.Load() }}
+	fx.gateway = &applicationV3Gateway{directory: run.d, policy: r, asks: questions}
+	if err := run.d.attachApplicationV3(run.ctx, fx.gateway.decoder); err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range requests {
+		if err := r.policy.RegisterAction(request.Action); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if result := run.expect(run.f.panel, run.application(), run.program, run.pin(t)); result.Outcome != fwire.ApplicationOutcomeApplied {
+		t.Fatalf("Setup pin: %+v", result)
+	}
+	fx.entry = run.registerSelf(t)
+	return fx
+}
+
+// start begins the runtime's pending Connects as a runtime start does, with
+// the watcher that applies them.
+func (fx *deferredConnect) start(t *testing.T) {
+	t.Helper()
+	fx.gateway.pending = startPendingConnects(fx.run.d.dir, func(err error) { t.Error(err) })
+	recovery, stopRecovery := startInferenceRightsRecovery(fx.r, fx.bindings)
+	fx.r.rightsRecovery = recovery
+	watched := make(chan struct{})
+	go func() { defer close(watched); fx.gateway.watchPendingConnects(t.Context(), recovery) }()
+	t.Cleanup(func() { stopRecovery(); <-watched })
+}
+
+// declare has the runtime declare the model host and publish its binding.
+func (fx *deferredConnect) declare() {
+	fx.declared.Store(true)
+	fx.bindings.current.Store(&hostBindingPublication{view: hostBindingView{"modelhost": {binding: "provider:modelhost-fixture", serving: true}}, adopted: true})
+	fx.bindings.hostBindingPublished()
+}
+
+// awaitChat waits until the app's chat on the model host is permitted.
+func (fx *deferredConnect) awaitChat(t *testing.T, ctx context.Context) {
+	t.Helper()
+	changed := make(chan struct{}, 1)
+	remove := fx.r.policy.OnChange(func() {
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+	})
+	defer remove()
+	for fx.r.policy.Decide(fx.run.subject, grants.CompleteAction, "host:modelhost").Outcome != rwire.DecisionOutcomePermitted {
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatalf("the deferred chat rule was not written once the model host was declared: %+v",
+				fx.r.policy.ReadRule(fx.run.subject, grants.CompleteAction, "host:modelhost"))
+		}
+	}
+}
+
+func (fx *deferredConnect) pendingCount() int {
+	fx.gateway.pending.mu.Lock()
+	defer fx.gateway.pending.mu.Unlock()
+	return len(fx.gateway.pending.entries)
+}
+
+// The person presses Connect right after install, before the runtime has
+// declared the model host its manifest's chat request names. Connect
+// answers unchanged and the runtime holds the app's chat connection. Once a
+// host binding publication brings the model host as a local server, the
+// runtime applies that Connect for the same registration, and the app's chat
+// on the model host is permitted.
+func TestConnectBeforeTheModelHostIsDeclaredAppliesOnceItIs(t *testing.T) {
+	fx := newDeferredConnect(t, starterRequest(grants.CompleteAction, `"host:modelhost"`))
+	fx.start(t)
+	ctx, cancel := testWaitContext(t, fx.run.ctx)
+	defer cancel()
+	request := applications.ChangeRequest{Application: fx.run.application(), ExpectedRevision: fx.entry.Revision}
+	if result := fx.gateway.connectManifest(ctx, fx.run.f.panel, request, func() error { return nil }); result.Outcome != applications.ConnectOutcomeUnchanged {
+		t.Fatalf("Connect before the model host is declared: %+v", result)
+	}
+	if fx.pendingCount() != 1 {
+		t.Fatal("Connect held no pending chat connection")
+	}
+	if _, err := os.Stat(filepath.Join(fx.run.d.dir, connectPendingFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the pending Connect was saved to a file: %v", err)
+	}
+	if got := fx.r.policy.Decide(fx.run.subject, grants.CompleteAction, "host:modelhost"); got.Outcome == rwire.DecisionOutcomePermitted {
+		t.Fatal("chat on an undeclared model host was permitted")
+	}
+	fx.declare()
+	fx.awaitChat(t, ctx)
+	eventuallyInTest(t, "the applied Connect leaving the pending Connects", func() bool { return fx.pendingCount() == 0 })
+}
+
+// An app asks for notifications and for chat on the model host. The person
+// presses Connect before the host is declared: the notification rule is
+// written and the chat rule is deferred. Once the host is declared, the chat
+// rule alone joins the same Connect's receipt. Taking the Connect back
+// removes both.
+func TestADeferredChatRuleJoinsItsConnectReceipt(t *testing.T) {
+	fx := newDeferredConnect(t,
+		starterRequest(grants.NotificationPostAction, `"account"`),
+		starterRequest(grants.CompleteAction, `"host:modelhost"`),
+	)
+	fx.start(t)
+	app := fx.run.application()
+	ctx, cancel := testWaitContext(t, fx.run.ctx)
+	defer cancel()
+	held := func() int {
+		t.Helper()
+		n, err := fx.r.policy.ConnectReceiptHeld(ctx, app, fx.entry.Revision)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	request := applications.ChangeRequest{Application: app, ExpectedRevision: fx.entry.Revision}
+	if result := fx.gateway.connectManifest(ctx, fx.run.f.panel, request, func() error { return nil }); result.Outcome != applications.ConnectOutcomeApplied {
+		t.Fatalf("Connect before the model host is declared: %+v", result)
+	}
+	if read := fx.r.policy.ReadRule(fx.run.subject, grants.NotificationPostAction, "account"); read.Outcome != rwire.RuleReadOutcomeFound {
+		t.Fatalf("notifications after Connect: %+v", read)
+	}
+	if got := fx.r.policy.Decide(fx.run.subject, grants.CompleteAction, "host:modelhost"); got.Outcome == rwire.DecisionOutcomePermitted {
+		t.Fatal("chat on an undeclared model host was permitted")
+	}
+	if n := held(); n != 1 {
+		t.Fatalf("the receipt holds %d rules before the host is declared, want 1", n)
+	}
+
+	fx.declare()
+	fx.awaitChat(t, ctx)
+	if n := held(); n != 2 {
+		t.Fatalf("the receipt holds %d rules after the host is declared, want 2", n)
+	}
+	eventuallyInTest(t, "the written chat rule leaving the pending Connects", func() bool { return fx.pendingCount() == 0 })
+
+	removed, err := fx.r.policy.RemoveConnectRules(ctx, app, fx.entry.Revision, fx.r.self(), func() error { return nil })
+	if err != nil || len(removed) != 2 {
+		t.Fatalf("taking the Connect back removed %+v, %v; want both rules", removed, err)
+	}
+	for _, rule := range [][2]string{{grants.NotificationPostAction, "account"}, {grants.CompleteAction, "host:modelhost"}} {
+		if read := fx.r.policy.ReadRule(fx.run.subject, rule[0], rule[1]); read.Outcome != rwire.RuleReadOutcomeUnknown {
+			t.Fatalf("%s after taking the Connect back: %+v", rule[0], read)
+		}
+	}
+}
+
+// Another program writes connect-pending.json naming a registered app, its
+// current revision and its chat request, and the person never pressed
+// Connect. The runtime deletes the file at start, and declaring the model
+// host grants the app nothing.
+func TestAPlantedPendingConnectFileGrantsNothing(t *testing.T) {
+	fx := newDeferredConnect(t, starterRequest(grants.CompleteAction, `"host:modelhost"`))
+	planted := filepath.Join(fx.run.d.dir, connectPendingFile)
+	body, err := json.Marshal(map[string]any{fx.run.application(): map[string]any{
+		"revision": fx.entry.Revision, "held": 0,
+		"rules": []map[string]string{{"action": grants.CompleteAction, "resource": "host:modelhost"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(planted, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fx.gateway.pending = startPendingConnects(fx.run.d.dir, func(err error) { t.Error(err) })
+	if _, err := os.Stat(planted); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the start kept the planted pending Connect file: %v", err)
+	}
+	fx.declare()
+	fx.gateway.applyPendingConnects(fx.run.ctx)
+	if fx.pendingCount() != 0 {
+		t.Fatal("the planted file became a pending Connect")
+	}
+	if read := fx.r.policy.ReadRule(fx.run.subject, grants.CompleteAction, "host:modelhost"); read.Outcome != rwire.RuleReadOutcomeUnknown {
+		t.Fatalf("the planted file granted chat: %+v", read)
+	}
+}

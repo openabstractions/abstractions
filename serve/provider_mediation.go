@@ -152,7 +152,7 @@ func (m *providerMediation) desiredContext(ctx context.Context) map[string]infer
 			return nil
 		}
 		declaration := supervisor.file.Declaration
-		if declaration.remote() || len(declaration.mediatedInferenceProfiles()) == 0 || len(declaration.Models) == 0 {
+		if declaration.remote() || len(declaration.mediatedInferenceProfiles()) == 0 || len(declaration.Models) == 0 && !declaration.liveModels() {
 			continue
 		}
 		bindingID := supervisor.file.bindingID()

@@ -3,7 +3,9 @@ package downloadspace
 
 import (
 	"fmt"
+	"path/filepath"
 	"strconv"
+	"strings"
 
 	download "github.com/openabstractions/abstraction-download/go"
 )
@@ -45,8 +47,12 @@ func (p Policy) Check(folder string, additional int64) error {
 	}
 	floor := Floor(total)
 	if free < floor || uint64(additional) > free-floor {
-		return download.Terminal(fmt.Errorf("%w: this download needs %s and the disk has %s free; OpenAbstractions keeps %s free",
-			download.ErrDiskFloor, format(additional), format(int64(free)), format(int64(floor))))
+		disk := "the disk"
+		if volume := filepath.VolumeName(folder); volume != "" && !strings.HasPrefix(volume, `\\`) {
+			disk += " " + volume
+		}
+		return download.Terminal(fmt.Errorf("%w: this download needs %s and %s has %s free; OpenAbstractions keeps %s free",
+			download.ErrDiskFloor, format(additional), disk, format(int64(free)), format(int64(floor))))
 	}
 	remaining := free - uint64(additional)
 	if p.Warn != nil && additional >= small && remaining < min(total/10, comfortCap) {

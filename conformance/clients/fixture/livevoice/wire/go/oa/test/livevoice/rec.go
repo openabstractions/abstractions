@@ -822,9 +822,10 @@ type Sample struct {
 // <owner>/<name>; question the pending question's id; credential the
 // credential's name; retry_after_ms the earliest useful retry in milliseconds,
 // omitted when zero. Stop asking is denied with ask none. Current carriers
-// include config@2, messages@1, registry@3, endpoint@2 and chat@3, declared in
-// config.thrift, messages.thrift, registration.thrift and inference.thrift.
-// Other services adopt it in their scheduled versions.
+// include config@2, messages@1, registry@3, endpoint@2, chat@3 and models@1,
+// declared in config.thrift, messages.thrift, registration.thrift,
+// inference.thrift and models.thrift. Other services adopt it in their
+// scheduled versions.
 type EndpointRefusalDetail struct {
 	Source       EndpointRefusalSource
 	Decision     EndpointRefusalDecision

@@ -16,7 +16,6 @@ import (
 	cas "github.com/openabstractions/abstraction-cas/go"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstraction-identity/fileid"
 	rightspolicy "github.com/openabstractions/abstraction-rights/go"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
@@ -332,56 +331,6 @@ func TestApplicationV3RegistrationTwoOwnersSharedCapacity(t *testing.T) {
 	}
 }
 
-func TestApplicationV3RegistrationPendingAndQuestionRevisions(t *testing.T) {
-	ctx := context.Background()
-	state := t.TempDir()
-	d := registration1459Directory(t, state)
-	r1 := registration1459Publish(t, d, "native", registration1459Program("native.exe"), "First", "self", "")
-	if !d.setQuestionForRevision(ctx, "native", registration1459Program("native.exe"), "old-question", r1) {
-		t.Fatal("question refused")
-	}
-	r2 := registration1459Publish(t, d, "native", registration1459Program("native.exe"), "Second", "self", r1)
-	if d.setQuestionForRevision(ctx, "native", registration1459Program("native.exe"), "late-old-question", r1) || d.keepOwned(ctx, "native", registration1459Program("native.exe"), "old-question") {
-		t.Fatal("stale question attached/enabled new manifest")
-	}
-	if d.v3.entries["native"].State != "pending" {
-		t.Fatal("update promoted authority")
-	}
-	if d.setQuestion(ctx, "native", registration1459Program("native.exe"), "unfenced") {
-		t.Fatal("legacy wrapper attaches @3 question")
-	}
-	if !d.setQuestionForRevision(ctx, "native", registration1459Program("native.exe"), "new-question", r2) {
-		t.Fatal("new question refused")
-	}
-	reopened := registration1459Directory(t, state)
-	if !reopened.keepOwned(ctx, "native", registration1459Program("native.exe"), "new-question") || reopened.v3.entries["native"].State != "enabled" {
-		t.Fatal("actual current answer lost across restart")
-	}
-	if reopened.keepOwned(ctx, "native", registration1459Program("native.exe"), "new-question") {
-		t.Fatal("answer applied twice")
-	}
-}
-
-func TestApplicationV3RegistrationSharedPendingAcrossOwners(t *testing.T) {
-	ctx := context.Background()
-	state := t.TempDir()
-	a := registration1459Directory(t, state)
-	b := registration1459Directory(t, state)
-	registration1459Publish(t, a, "native", registration1459Program("same.exe"), "Native", "self", "")
-	mark := newSelfMark(registration1459Program("same.exe"), asks.Publisher{})
-	if out := b.addDescriptor(ctx, wire.ApplicationDescriptor{Name: "legacy", Program: registration1459Program("same.exe"), Title: "Legacy"}, &mark); out.Outcome == wire.ApplicationOutcomeApplied {
-		t.Fatal("legacy second pending admitted")
-	}
-	reopened := registration1459Directory(t, state)
-	if len(reopened.descriptors) != 1 {
-		t.Fatal("partial legacy mark became entry")
-	}
-	other, f := registration1459File(t, "other", registration1459Program("same.exe"), "Other")
-	if out := reopened.publishApplicationV3(ctx, other, f, "self", ""); out.Outcome != wire.ApplicationOutcomeConflict {
-		t.Fatal(out)
-	}
-}
-
 func TestApplicationV3RegistrationRetainedCorruptionAndOrphan(t *testing.T) {
 	ctx := context.Background()
 	state := t.TempDir()
@@ -415,37 +364,6 @@ func TestApplicationV3RegistrationRetainedCorruptionAndOrphan(t *testing.T) {
 	}
 	if got := d.changeApplicationV3(ctx, rights.Subject{Account: "account", Program: "operator"}, "native", r, "enabled"); got.Outcome == wire.ApplicationOutcomeApplied {
 		t.Fatal("corruption promoted")
-	}
-}
-
-func TestApplicationV3RegistrationRemovalFencesAndNoImplicitAuthority(t *testing.T) {
-	ctx := context.Background()
-	d := registration1459Directory(t, t.TempDir())
-	events := []string{}
-	d.v3Changed = func(name, revision string) {
-		if !d.mu.TryLock() {
-			t.Fatal("mediation callback under directory lock")
-		}
-		d.mu.Unlock()
-		events = append(events, name+":"+revision)
-	}
-	r := registration1459Publish(t, d, "native", registration1459Program("native.exe"), "Native", "self", "")
-	if !d.setQuestionForRevision(ctx, "native", registration1459Program("native.exe"), "question", r) {
-		t.Fatal("current Remove failed")
-	}
-	blocks := 0
-	if err := d.removeSelfRegistered(ctx, "native", registration1459Program("native.exe"), "question", func() error { blocks++; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if blocks != 1 || len(events) != 2 || len(d.v3.entries) != 0 || len(d.descriptors) != 0 {
-		t.Fatal("removal projection/ownership fence failed")
-	}
-	registration1459Publish(t, d, "native", registration1459Program("native.exe"), "Replacement", "self", "")
-	if d.keepOwned(ctx, "native", registration1459Program("native.exe"), "question") {
-		t.Fatal("old question enabled replacement")
-	}
-	if out := d.registerApplicationV3(ctx, rights.Subject{Account: "account", Program: registration1459Program("native.exe")}, fileid.Self, registration1459Program("missing-native.exe"), ""); out.Outcome == wire.ApplicationOutcomeApplied {
-		t.Fatal("fake manifest seam became native signed positive")
 	}
 }
 
@@ -635,86 +553,6 @@ func TestApplicationV3RegistrationStateCASAdvancesRevision(t *testing.T) {
 	}
 }
 
-func TestApplicationV3RegistrationPendingProjectionCannotEstablishLoginChoice(t *testing.T) {
-	ctx := context.Background()
-	d := registration1459Directory(t, t.TempDir())
-	r := registration1459Publish(t, d, "native", registration1459Program("native.exe"), "Native", "self", "")
-	state, err := d.loginState(ctx)
-	if err != nil || state.enabled {
-		t.Fatal("pending registration established person choice", err)
-	}
-	page, _, _ := d.snapshot(ctx, rights.Subject{Account: "account", Program: "operator"})
-	if len(page.Applications) != 1 || !page.Applications[0].SelfRegistered || page.Applications[0].Descriptor.Activation != nil {
-		t.Fatal("pending safe projection missing")
-	}
-	if !d.setQuestionForRevision(ctx, "native", registration1459Program("native.exe"), "question", r) || !d.keepOwned(ctx, "native", registration1459Program("native.exe"), "question") {
-		t.Fatal("Keep failed")
-	}
-	state, err = d.loginState(ctx)
-	if err != nil || !state.enabled {
-		t.Fatal("actual Keep lost person choice", err)
-	}
-	current := d.v3.entries["native"].Revision
-	if current == r {
-		t.Fatal("Keep did not fence pending revision")
-	}
-	if out := d.changeApplicationV3(ctx, rights.Subject{Account: "account", Program: "operator"}, "native", current, "disabled"); out.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(out)
-	}
-	state, err = d.loginState(ctx)
-	if err != nil || !state.enabled {
-		t.Fatal("disabling mediation erased retained Keep choice", err)
-	}
-}
-
-func TestApplicationV3RegistrationExistingQuestionOwnerAcrossUpdateAndRestart(t *testing.T) {
-	run := newSelfRegisteredRun(t)
-	if err := run.d.attachApplicationV3(run.ctx, registration1459Decoder); err != nil {
-		t.Fatal(err)
-	}
-	v, f := registration1459File(t, "native", run.f.comfy.Program, "Same title")
-	v.StartGuidance = "first declaration"
-	registration1459SetRaw(t, &f, v)
-	first := run.d.publishApplicationV3(run.ctx, v, f, "self", "")
-	if first.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(first)
-	}
-	r1 := first.Revision
-	old := selfRegisteredQuestion(t, run.f, run.d, "native")
-	v.StartGuidance = "changed declaration"
-	registration1459SetRaw(t, &f, v)
-	second := run.d.publishApplicationV3(run.ctx, v, f, "self", r1)
-	if second.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(second)
-	}
-	r2 := second.Revision
-	current := selfRegisteredQuestion(t, run.f, run.d, "native")
-	if current.ID == old.ID || r1 == r2 {
-		t.Fatal("updated declaration reused prior question/revision")
-	}
-	run.cancel()
-	waitUnfollowed(t, run.k, old.ID)
-	waitUnfollowed(t, run.k, current.ID)
-	run.start(t)
-	if err := run.d.attachApplicationV3(run.ctx, registration1459Decoder); err != nil {
-		t.Fatal(err)
-	}
-	run.k.resume()
-	answer(t, run.f, old.ID, "keep")
-	if run.d.v3.entries["native"].State != "pending" {
-		t.Fatal("old answer enabled restarted new declaration")
-	}
-	answer(t, run.f, current.ID, "keep")
-	waitDirectory(t, run.d, func() bool {
-		run.d.mu.Lock()
-		defer run.d.mu.Unlock()
-		return run.d.v3.entries["native"].State == "enabled"
-	})
-	if run.d.v3.entries["native"].Revision == r2 {
-		t.Fatal("Keep retained pending effect binding")
-	}
-}
-
 func TestApplicationV3RegistrationEqualKeptInputPreservesRevision(t *testing.T) {
 	ctx := context.Background()
 	d := registration1459Directory(t, t.TempDir())
@@ -726,17 +564,11 @@ func TestApplicationV3RegistrationEqualKeptInputPreservesRevision(t *testing.T) 
 	if first.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatal(first)
 	}
-	if !d.setQuestionForRevision(ctx, "native", v.Program, "question", first.Revision) || !d.keepOwned(ctx, "native", v.Program, "question") {
-		t.Fatal("Keep failed")
-	}
 	current := d.v3.entries["native"].Revision
 	changed := d.changed
 	replay := d.publishApplicationV3(ctx, v, f, "self", current)
 	if replay.Outcome != wire.ApplicationOutcomeApplied || replay.Revision != current || d.v3.entries["native"].State != "enabled" || d.changed != changed || notifications != 1 { // notified once, asked nothing
 		t.Fatal("equal input changed approval/generation", replay, notifications)
-	}
-	if stale := d.publishApplicationV3(ctx, v, f, "self", first.Revision); stale.Outcome != wire.ApplicationOutcomeConflict {
-		t.Fatal("equal body bypassed stale revision", stale)
 	}
 }
 
@@ -768,245 +600,5 @@ func TestApplicationV3RegistrationCommandAndObserveReadOwners(t *testing.T) {
 	}
 	if _, _, _, out := d.applicationV3SnapshotForAction(ctx, subject, "", "abstraction.facade/command.write"); out != wire.ApplicationOutcomeForbidden {
 		t.Fatal("arbitrary action admitted")
-	}
-}
-
-func TestApplicationV3RegistrationLegacyStaleRemoveAndQuestionABA(t *testing.T) {
-	run := newSelfRegisteredRun(t)
-	f := run.f
-	v := wire.ApplicationDescriptor{Name: "editor", Program: f.comfy.Program, Title: "Same title"}
-	if out := run.d.register(run.ctx, f.comfy, v); out.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(out)
-	}
-	old := selfRegisteredQuestion(t, f, run.d, "editor")
-	_, oldMark, _ := run.d.selfEntry("editor")
-	b, err := openApplications(run.state, f.answerer.Account, func(ctx context.Context, s rights.Subject, a, r string) (bool, error) {
-		return f.a.rights.decide(ctx, s, a, r).Outcome == rights.DecisionOutcomePermitted, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	keeper := f.a.keepSelfRegistered(ctx, b)
-	if out := b.remove(ctx, f.panel, "editor"); out.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(out)
-	}
-	if out := b.register(ctx, f.comfy, v); out.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(out)
-	}
-	current := selfRegisteredQuestion(t, f, b, "editor")
-	if old.ID == current.ID {
-		t.Fatal("same-title replacement coalesced old occurrence")
-	}
-	if run.d.setQuestionForRevision(ctx, "editor", v.Program, "late-old-question", oldMark.registrationRevision()) {
-		t.Fatal("stale admission attached to replacement")
-	}
-	answer(t, f, old.ID, "remove")
-	waitUnfollowed(t, run.k, old.ID)
-	waitUnfollowed(t, keeper, old.ID)
-	if got := f.a.rights.decide(ctx, f.comfy, ActionApplicationRegisterSelf, "account").Outcome; got != rights.DecisionOutcomePermitted {
-		t.Fatal("stale Remove re-blocked replacement", got)
-	}
-	fresh, err := openApplications(run.state, f.answerer.Account, func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, exists := fresh.descriptors["editor"]; !exists {
-		t.Fatal("stale Remove deleted replacement")
-	}
-	answer(t, f, current.ID, "remove")
-	waitDirectory(t, b, func() bool { registered, _ := unconfirmedNow(b, "editor"); return !registered })
-	if got := f.a.rights.decide(ctx, f.comfy, ActionApplicationRegisterSelf, "account").Outcome; got != rights.DecisionOutcomeDenied {
-		t.Fatal("valid Remove lost program-wide Block", got)
-	}
-}
-
-func TestApplicationV3RegistrationRemoveIntentUnknownPolicyAndRestart(t *testing.T) {
-	for _, native := range []bool{false, true} {
-		for _, wrote := range []bool{false, true} {
-			t.Run(fmt.Sprintf("native_%v_wrote_%v", native, wrote), func(t *testing.T) {
-				run := newSelfRegisteredRun(t)
-				f := run.f
-				if native {
-					if err := run.d.attachApplicationV3(run.ctx, registration1459Decoder); err != nil {
-						t.Fatal(err)
-					}
-					registration1459Publish(t, run.d, "editor", f.comfy.Program, "Editor", "self", "")
-				} else {
-					if out := run.d.register(run.ctx, f.comfy, wire.ApplicationDescriptor{Name: "editor", Program: f.comfy.Program, Title: "Editor"}); out.Outcome != wire.ApplicationOutcomeApplied {
-						t.Fatal(out)
-					}
-				}
-				q := selfRegisteredQuestion(t, f, run.d, "editor")
-				run.cancel()
-				waitUnfollowed(t, run.k, q.ID)
-				answer(t, f, q.ID, "remove")
-				ctx := context.Background()
-				calls := 0
-				uncertain := errors.New("injected uncertain Rights outcome")
-				err := run.d.removeSelfRegistered(ctx, "editor", f.comfy.Program, q.ID, func() error {
-					calls++
-					if wrote {
-						if err := f.a.rights.blockRegisterSelf(f.comfy.Program); err != nil {
-							return err
-						}
-					}
-					return uncertain
-				})
-				if !errors.Is(err, uncertain) || calls != 1 {
-					t.Fatal("unknown policy outcome finalized/retried", err, calls)
-				}
-				_, mark, exists := run.d.selfEntry("editor")
-				if !exists || !mark.Removing {
-					t.Fatal("intent was not retained")
-				}
-				if run.d.keepOwned(ctx, "editor", f.comfy.Program, q.ID) {
-					t.Fatal("Keep bypassed Remove reservation")
-				}
-				if native {
-					v, file := registration1459File(t, "editor", f.comfy.Program, "Changed")
-					if out := run.d.publishApplicationV3(ctx, v, file, "self", run.d.v3.entries["editor"].Revision); out.Outcome != wire.ApplicationOutcomeConflict {
-						t.Fatal("update bypassed intent", out)
-					}
-				} else {
-					if out := run.d.remove(ctx, f.panel, "editor"); out.Outcome == wire.ApplicationOutcomeApplied {
-						t.Fatal("legacy writer bypassed intent")
-					}
-				}
-				// Missing authenticated evidence cannot reconcile or invent a Block.
-				book := filepath.Join(filepath.Dir(f.comfy.Program), "application.json")
-				saved := book + ".retained"
-				if err := os.Rename(book, saved); err != nil {
-					t.Fatal(err)
-				}
-				run.start(t)
-				if native {
-					if err := run.d.attachApplicationV3(run.ctx, registration1459Decoder); err != nil {
-						t.Fatal(err)
-					}
-					run.k.resume()
-				}
-				_, mark, exists = run.d.selfEntry("editor")
-				if !exists || !mark.Removing {
-					t.Fatal("missing answer finalized intent")
-				}
-				if !wrote && f.a.rights.decide(ctx, f.comfy, ActionApplicationRegisterSelf, "account").Outcome != rights.DecisionOutcomePermitted {
-					t.Fatal("missing answer invented policy Block")
-				}
-				if err := os.Rename(saved, book); err != nil {
-					t.Fatal(err)
-				}
-				run.k.resume()
-				if _, _, exists := run.d.selfEntry("editor"); exists {
-					t.Fatal("actual retained Remove did not finish")
-				}
-				if f.a.rights.decide(ctx, f.comfy, ActionApplicationRegisterSelf, "account").Outcome != rights.DecisionOutcomeDenied {
-					t.Fatal("restart did not reconcile existing Rights owner")
-				}
-			})
-		}
-	}
-}
-
-func TestApplicationV3RegistrationUnboundLegacyOccurrenceCannotPromote(t *testing.T) {
-	run := newSelfRegisteredRun(t)
-	f := run.f
-	v := wire.ApplicationDescriptor{Name: "editor", Program: f.comfy.Program, Title: "Editor"}
-	if out := run.d.register(run.ctx, f.comfy, v); out.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(out)
-	}
-	old := selfRegisteredQuestion(t, f, run.d, "editor")
-	run.cancel()
-	waitUnfollowed(t, run.k, old.ID)
-	run.d.mu.Lock()
-	marks := map[string]selfMark{}
-	for name, mark := range run.d.unconfirmed {
-		mark.RegistrationRevision = ""
-		marks[name] = mark
-	}
-	run.d.mu.Unlock()
-	raw, err := json.Marshal(marks)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(run.d.dir, selfRegisteredFile), raw, 0600); err != nil {
-		t.Fatal(err)
-	}
-	book := filepath.Join(filepath.Dir(f.comfy.Program), "application.json")
-	before, err := os.ReadFile(book)
-	if err != nil {
-		t.Fatal(err)
-	}
-	run.start(t)
-	after, err := os.ReadFile(book)
-	if err != nil || !bytes.Equal(before, after) {
-		t.Fatal("migration rewrote retained occurrence IDs/scopes", err)
-	}
-	_, mark, ok := run.d.selfEntry("editor")
-	if !ok || mark.RegistrationRevision == "" || mark.Question != "" || mark.UnboundQuestion != old.ID {
-		t.Fatal("legacy generation uncertainty was promoted")
-	}
-	answer(t, f, old.ID, "keep")
-	record, found, err := f.a.book.ApplicationRecord(old.ID)
-	if err != nil || !found {
-		t.Fatal(err)
-	}
-	run.k.apply(record, "editor", f.comfy.Program)
-	if _, pending := unconfirmedNow(run.d, "editor"); !pending {
-		t.Fatal("unbound old answer confirmed current registration")
-	}
-	if err := run.k.ask("editor"); err != nil {
-		t.Fatal(err)
-	}
-	current := selfRegisteredQuestion(t, f, run.d, "editor")
-	if current.ID == old.ID {
-		t.Fatal("new generation reused unbound occurrence")
-	}
-	answer(t, f, current.ID, "keep")
-	waitDirectory(t, run.d, func() bool { _, pending := unconfirmedNow(run.d, "editor"); return !pending })
-}
-
-func TestApplicationV3RegistrationFinalizedLegacyOrphanDoesNotReblock(t *testing.T) {
-	run := newSelfRegisteredRun(t)
-	f := run.f
-	v := wire.ApplicationDescriptor{Name: "editor", Program: f.comfy.Program, Title: "Editor"}
-	if out := run.d.register(run.ctx, f.comfy, v); out.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(out)
-	}
-	q := selfRegisteredQuestion(t, f, run.d, "editor")
-	run.cancel()
-	waitUnfollowed(t, run.k, q.ID)
-	answer(t, f, q.ID, "remove")
-	var residue []byte
-	if err := run.d.removeSelfRegistered(context.Background(), "editor", f.comfy.Program, q.ID, func() error {
-		var err error
-		residue, err = os.ReadFile(filepath.Join(run.d.dir, selfRegisteredFile))
-		if err != nil {
-			return err
-		}
-		return f.a.rights.blockRegisterSelf(f.comfy.Program)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	// Reconstruct the allowed crash boundary after descriptor fsync and before
-	// cleanup using the exact bytes captured from the real durable intent.
-	if err := os.WriteFile(filepath.Join(run.d.dir, selfRegisteredFile), residue, 0600); err != nil {
-		t.Fatal(err)
-	}
-	policy := f.a.rights.policy
-	read := policy.ReadRule(f.comfy, ActionApplicationRegisterSelf, "account")
-	if edit, err := policy.ChangeRule(read.Revision, f.comfy, ActionApplicationRegisterSelf, "account", rightspolicy.RuleEdit{By: f.panel}, func() error { return nil }); err != nil || edit.Outcome != rights.PolicyEditOutcomeApplied {
-		t.Fatal("lifting Block", edit, err)
-	}
-	run.start(t)
-	if f.a.rights.decide(run.ctx, f.comfy, ActionApplicationRegisterSelf, "account").Outcome != rights.DecisionOutcomePermitted {
-		t.Fatal("completed orphan reapplied a lifted Block")
-	}
-	run.d.mu.Lock()
-	remaining := len(run.d.unconfirmed)
-	run.d.mu.Unlock()
-	if remaining != 0 {
-		t.Fatal("completed orphan not cleaned")
 	}
 }

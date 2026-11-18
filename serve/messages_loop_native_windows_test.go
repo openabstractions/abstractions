@@ -139,6 +139,9 @@ func TestMessageLoopNativeRuntimeRestartsWithFutureLegacyPairPause(t *testing.T)
 
 func TestMessageLoopNativeWorkSendsOneHundredMessages(t *testing.T) {
 	f := messagesObserveFixture(t)
+	// The directory reads the fixture's clock, so the one-minute presence
+	// leases outlast the hundred sends however slowly they run.
+	f.run.d.now = func() time.Time { return *f.now }
 	const left, right = "left-work-chat", "right-work-chat"
 	a, first := messagesStateOpen(t, f, f.reader, "native-agent", left)
 	b, second := messagesStateOpen(t, f, f.other, "other-agent", right)
@@ -247,6 +250,11 @@ func TestMessageLoopNativeOwnerExchangeAtDefault(t *testing.T) {
 	}
 	f := messagesObserveFixture(t)
 	f.store.loopLimit = f.store.configuredMessageLoopLimit
+	// The directory reads the two inboxes' 60 s leases on a held clock: the
+	// 73 records took 64 s on a busy machine, and the lease's lapse refused
+	// record 72 as forbidden.
+	held := f.run.d.now()
+	f.run.d.now = func() time.Time { return held }
 	const left, right = "owner-replay-left", "owner-replay-right"
 	a, first := messagesStateOpen(t, f, f.reader, "native-agent", left)
 	b, second := messagesStateOpen(t, f, f.other, "other-agent", right)

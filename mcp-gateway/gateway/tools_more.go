@@ -30,6 +30,7 @@ var coreTools = map[string]bool{
 	ToolMessagesSend:             true,
 	ToolMessagesReply:            true,
 	ToolMessagesWait:             true,
+	ToolMessagesRead:             true,
 	"oa_messages_request_access": true,
 	ToolMessagesRequestFullTools: true,
 	ToolModels:                   true,
@@ -39,8 +40,8 @@ var coreTools = map[string]bool{
 }
 
 // CoreCatalogueCeiling is the most bytes the core's catalogue JSON may hold:
-// the owner's measure of OpenCode's default helper tools (30.5 KB) before
-// disclosure.
+// the owner's measure of one agent host's default helper tools (30.5 KB)
+// before disclosure.
 const CoreCatalogueCeiling = 30500
 
 // disclosedGroup names the group a tool joins: the area word of its name,
@@ -113,9 +114,9 @@ var disclosures sync.Map
 
 // ListHostTool keeps a tool listed in every session of s: a host adapter
 // that reaches OA only through the host's own tool list names the tools it
-// calls (the host's own session tools, ruling 27). The Claude Mod calls
-// oa_messages_watch through $.mcp.call, which Claude resolves through
-// tools/list. The tool stays a member of its group.
+// calls (the host's own session tools, ruling 27), as a host extension that
+// calls an MCP tool its host resolves through tools/list. The tool stays a
+// member of its group.
 func ListHostTool(s *mcp.Server, names ...string) {
 	value, ok := disclosures.Load(s)
 	if !ok {

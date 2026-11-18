@@ -13,7 +13,7 @@ import (
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 func TestMessagesChatEnrollmentSurvivesReopenAndKeepsEarlierChatTerminal(t *testing.T) {

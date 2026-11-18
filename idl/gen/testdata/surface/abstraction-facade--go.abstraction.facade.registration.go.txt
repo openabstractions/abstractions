@@ -428,22 +428,31 @@ type PanelSection struct
   Commands []string
 type PanelDeclaration struct
   Sections []PanelSection
+type TestedVersions struct
+  Lowest string
+  Highest string
 type AgentHost struct
   Program string
   Signer string
   UninstallKey string
+  Tested *TestedVersions
+  PackageFamily string
+  BundleID string
 type BoxWidening struct
   Kind string
   Reason string
 type BoxDeclaration struct
   Widenings []BoxWidening
   Host *AgentHost
+type AgentWake struct
+  LimitsHostTools bool
 type PanelManifest struct
   Name string
   Settings []SettingDeclaration
   Panel *PanelDeclaration
   AgentHost *AgentHost
   Box *BoxDeclaration
+  Wake *AgentWake
 type Manifest struct
   Version string
   Name string
@@ -759,6 +768,10 @@ func DecodePanelDeclarationAt(in []byte, depth, limit int) (*PanelDeclaration, i
 func EncodePanelDeclarationAt(v *PanelDeclaration, depth int) []byte
 func EncodePanelDeclaration(v *PanelDeclaration) []byte
 func DecodePanelDeclaration(in []byte) (*PanelDeclaration, error)
+func DecodeTestedVersionsAt(in []byte, depth, limit int) (*TestedVersions, int, error)
+func EncodeTestedVersionsAt(v *TestedVersions, depth int) []byte
+func EncodeTestedVersions(v *TestedVersions) []byte
+func DecodeTestedVersions(in []byte) (*TestedVersions, error)
 func DecodeAgentHostAt(in []byte, depth, limit int) (*AgentHost, int, error)
 func EncodeAgentHostAt(v *AgentHost, depth int) []byte
 func EncodeAgentHost(v *AgentHost) []byte
@@ -771,6 +784,10 @@ func DecodeBoxDeclarationAt(in []byte, depth, limit int) (*BoxDeclaration, int, 
 func EncodeBoxDeclarationAt(v *BoxDeclaration, depth int) []byte
 func EncodeBoxDeclaration(v *BoxDeclaration) []byte
 func DecodeBoxDeclaration(in []byte) (*BoxDeclaration, error)
+func DecodeAgentWakeAt(in []byte, depth, limit int) (*AgentWake, int, error)
+func EncodeAgentWakeAt(v *AgentWake, depth int) []byte
+func EncodeAgentWake(v *AgentWake) []byte
+func DecodeAgentWake(in []byte) (*AgentWake, error)
 func DecodePanelManifestAt(in []byte, depth, limit int) (*PanelManifest, int, error)
 func EncodePanelManifestAt(v *PanelManifest, depth int) []byte
 func EncodePanelManifest(v *PanelManifest) []byte

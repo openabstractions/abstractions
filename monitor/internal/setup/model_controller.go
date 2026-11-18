@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	"github.com/openabstractions/abstraction-identity/fileid"
@@ -173,7 +174,7 @@ func (c ModelController) transfer() Transfer {
 // the check immediately before approval because available space can change.
 func (c ModelController) DiskPreflight() (ModelDiskStatus, error) {
 	if c.StageDir == "" || c.ProviderRoot == "" {
-		return ModelDiskStatus{}, errors.New("model stage or provider directory is empty")
+		return ModelDiskStatus{}, errors.New("model stage or engine directory is empty")
 	}
 	free := c.FreeBytes
 	if free == nil {
@@ -186,7 +187,7 @@ func (c ModelController) DiskPreflight() (ModelDiskStatus, error) {
 	}
 	provider, err := free(c.ProviderRoot)
 	if err != nil {
-		return ModelDiskStatus{}, fmt.Errorf("cannot verify provider model disk space: %w", err)
+		return ModelDiskStatus{}, fmt.Errorf("cannot verify engine model disk space: %w", err)
 	}
 	required := plan.DownloadBytes
 	if c.Plan == nil {
@@ -239,8 +240,12 @@ func (c ModelController) Start(ctx context.Context, approval ModelApproval) (Mod
 		if state.PlanID == plan.ID && state.Approved {
 			return raw, nil
 		}
-		if state.PlanID != "" {
-			return nil, errors.New("an existing model plan needs explicit recovery before replacement")
+		// An earlier release's plan is replaced: its record stays beside
+		// the journal, and its files where they are.
+		if earlier := journalPlanID(raw); earlier != "" && earlier != plan.ID {
+			if err := keepEarlierJournal(c.JournalPath, earlier, raw); err != nil {
+				return nil, err
+			}
 		}
 		state = ModelState{PlanID: plan.ID, Approved: true, Effects: map[string]ModelEffect{}}
 		for _, a := range plan.Assets {
@@ -733,7 +738,7 @@ func (c ModelController) Retry(ctx context.Context, assetID string) (ModelStatus
 		return c.statusWithError(ctx, err)
 	}
 	if prior.State != "failed" && prior.State != "cancelled" {
-		return ModelStatus{}, errors.New("public service has not confirmed terminal failure")
+		return ModelStatus{}, errors.New("the public download has not confirmed terminal failure")
 	}
 	next := *effect.Work
 	next.Attempt++
@@ -832,10 +837,37 @@ func (c ModelController) decode(raw []byte) (ModelState, error) {
 		return ModelState{}, err
 	}
 	plan := c.plan()
-	if state.PlanID != plan.ID || !state.Approved || len(state.Effects) != len(plan.Assets) {
+	// A journal of another plan is an earlier release's: this plan has no
+	// record yet, and Start keeps that one beside it.
+	if state.PlanID != plan.ID {
+		return ModelState{}, nil
+	}
+	if !state.Approved || len(state.Effects) != len(plan.Assets) {
 		return ModelState{}, errors.New("model journal differs from reviewed plan")
 	}
 	return state, nil
+}
+
+// journalPlanID is the plan a model journal records, empty when it records
+// none.
+func journalPlanID(raw []byte) string {
+	var state struct {
+		PlanID string `json:"plan_id"`
+	}
+	if raw == nil || json.Unmarshal(raw, &state) != nil {
+		return ""
+	}
+	return state.PlanID
+}
+
+// keepEarlierJournal writes an earlier plan's journal beside path, named by
+// that plan, before the journal records the current plan.
+func keepEarlierJournal(path, planID string, raw []byte) error {
+	if len(planID) > 16 {
+		planID = planID[:16]
+	}
+	kept := strings.TrimSuffix(path, filepath.Ext(path)) + ".plan-" + planID + filepath.Ext(path)
+	return cas.ReplaceLimit(kept, maxJournalBytes, raw)
 }
 
 func (c ModelController) load(ctx context.Context) (ModelState, error) {

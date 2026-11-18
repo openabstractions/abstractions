@@ -80,9 +80,8 @@ func ProviderComponents() []ProviderComponent {
 // folded to lower case on Windows, where file names ignore case.
 func programStem(program string) string {
 	base := filepath.Base(filepath.Clean(program))
-	if runtime.GOOS == "windows" {
-		base = strings.ToLower(base)
-		base = strings.TrimSuffix(base, ".exe")
+	if ext := filepath.Ext(base); identity.SamePathName(ext, ".exe") {
+		base = strings.TrimSuffix(base, ext)
 	}
 	return base
 }
@@ -99,9 +98,8 @@ func ShipsProvider(program, name string) bool {
 	if program == "" || name == "" || !filepath.IsAbs(program) {
 		return false
 	}
-	stem := programStem(program)
 	for _, c := range providerComponents {
-		if stem != c.Program {
+		if !stemIs(program, c.Program) {
 			continue
 		}
 		if slices.Contains(c.Names, name) || slices.ContainsFunc(c.InstanceNames, func(prefix string) bool { return instanceOf(name, prefix) }) {
@@ -126,16 +124,13 @@ func ShippedProgram(program, name string, protected, signed []string, sameSigner
 // endpoint, configuration file and home folder. Product standing for such a
 // declaration therefore needs no installation declaration to repeat.
 func SetupInventoryProvider(program, name string) bool {
-	return programStem(program) == "inventoryd" && (name == "oa-setup-picture" || instanceOf(name, "oa-setup-chat"))
+	return stemIs(program, "inventoryd") && (name == "oa-setup-picture" || instanceOf(name, "oa-setup-chat"))
 }
 
 // stemIs reports whether a program's file name, without ".exe", is name,
 // ignoring case on Windows.
 func stemIs(program, name string) bool {
-	if runtime.GOOS == "windows" {
-		return programStem(program) == strings.ToLower(name)
-	}
-	return programStem(program) == name
+	return identity.SamePathName(programStem(program), name)
 }
 
 // DeclarerComponent resolves the program the runtime recorded as a

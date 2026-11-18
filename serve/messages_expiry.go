@@ -154,23 +154,28 @@ func (s *messageStore) appendExpiry(ctx context.Context, ref messagePointer) err
 
 // Expiry is checked separately before every disclosure. A due item keeps its
 // page unsettled until the exact record and its effects have settled.
-func (s *messageStore) expireScheduledRecord(ctx context.Context, ref messagePointer) (bool, error) {
+// reportOnly says the record waits for nothing but the publication of its
+// terminal delivery report.
+func (s *messageStore) expireScheduledRecord(ctx context.Context, ref messagePointer) (settled, reportOnly bool, err error) {
 	if err := s.expireRecord(ctx, ref); err != nil {
-		return false, err
+		return false, false, err
 	}
 	// A finishing Post releases its owner after retaining any failure.
 	if s.waitingNoticePosting(ref.Key, ref.Token) {
-		return false, nil
+		return false, false, nil
 	}
 	record, err := s.readRecord(ctx, ref.Key)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	return record == nil || record.Token != ref.Token ||
-		(record.Forward == nil || record.Alias || record.Delivery != nil) &&
-			(record.Audit == nil || record.AuditDone) &&
-			!messageStartAuditPending(record.Audit, record.Start) &&
-			(record.Delivery == nil || record.Delivery.Reported) && !waitingNoticeFailurePending(record), nil
+	if record == nil || record.Token != ref.Token {
+		return true, false, nil
+	}
+	rest := (record.Forward == nil || record.Alias || record.Delivery != nil) &&
+		(record.Audit == nil || record.AuditDone) &&
+		!messageStartAuditPending(record.Audit, record.Start) && !waitingNoticeFailurePending(record)
+	reported := record.Delivery == nil || record.Delivery.Reported
+	return rest && reported, rest && !reported, nil
 }
 
 func (s *messageStore) markExpiryEntry(ctx context.Context, item messageExpiryItem) (bool, error) {

@@ -3,19 +3,23 @@
 package setup
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 
+	cas "github.com/openabstractions/abstraction-cas/go"
 	"github.com/openabstractions/abstraction-facade/go/bootstrap"
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 // AgentParty selects an integration image. It conveys no enrollment or rights.
@@ -152,20 +156,28 @@ func copyAgentImageNamed(ctx context.Context, source, root string, party AgentPa
 	if err != nil {
 		return fail(fmt.Errorf("agent integration target exists or cannot be created; update/restart review required: %w", err))
 	}
-	path, key := output.FileID().Path(), output.FileID().Key()
+	outputID := output.FileID()
+	path, key := outputID.Path(), outputID.Key()
+	// An unfinished copy is removed while its name still names it.
+	discard := func(err error) (*AgentImage, error) {
+		if removeErr := deleteAgentImagePinned(context.WithoutCancel(ctx), path, outputID); removeErr != nil {
+			log.Printf("setup: unfinished %s integration copy kept: %v", party, removeErr)
+		}
+		return fail(err)
+	}
 	hash := sha256.New()
 	_, copyErr := io.Copy(io.MultiWriter(output.File(), hash), &agentImageReader{ctx: ctx, reader: input})
 	modeErr := agentImageMode(output.File())
 	syncErr := output.File().Sync()
 	closeErr := output.Close()
 	if err := errors.Join(copyErr, modeErr, syncErr, closeErr); err != nil {
-		return fail(err)
+		return discard(err)
 	}
 	held, actualKey, err := openAgentImage(ctx, path)
 	if err != nil {
-		return fail(err)
+		return discard(err)
 	}
-	bad := func(err error) (*AgentImage, error) { return fail(errors.Join(err, held.Close())) }
+	bad := func(err error) (*AgentImage, error) { return discard(errors.Join(err, held.Close())) }
 	if actualKey != key || key == sourceID.Key() {
 		return bad(AgentStop(ErrAgentStopChanged, errors.New("agent integration image identity changed")))
 	}
@@ -180,8 +192,33 @@ func copyAgentImageNamed(ctx context.Context, source, root string, party AgentPa
 	if err := result.Check(ctx); err != nil {
 		return bad(err)
 	}
+	writeAgentManifest(root, party)
 	return result, nil
 }
+
+// writeAgentManifest puts the integration's shipped manifest beside its
+// helper images. The helper reads its
+// label from it; the label grants nothing. A failed write leaves the prior
+// manifest, or none, with one log line.
+func writeAgentManifest(root string, party AgentParty) {
+	raw, ok := integrations.Manifest(string(party))
+	base := integrations.HelperOf(string(party))
+	if !ok || base == "" {
+		log.Printf("setup: %s has no shipped manifest", party)
+		return
+	}
+	target := filepath.Join(root, integrations.ManifestFile(base))
+	if current, err := cas.ReadLimit(target, agentManifestLimit); err == nil && bytes.Equal(current, raw) {
+		return
+	}
+	// cas stages a fresh file and renames it over the name, following no link.
+	if err := cas.ReplaceLimit(target, agentManifestLimit, raw); err != nil {
+		log.Printf("setup: %s manifest not written: %v", party, err)
+	}
+}
+
+// agentManifestLimit bounds a helper manifest, as the helper's read does.
+const agentManifestLimit = 64 << 10
 
 type agentImageReader struct {
 	ctx    context.Context

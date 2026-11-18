@@ -33,7 +33,9 @@ func resolvePanelOwnedPresence(ctx context.Context) (panelOwnedPresenceCalls, er
 		announce: func(ctx context.Context, key string, presence wire.ApplicationPresence) (wire.ApplicationChange, error) {
 			return applications.NewApplicationsClient(binding.Transport().WithContext(ctx)).Announce(key, presence)
 		},
-		hold: binding.HoldPresence,
+		hold: func(ctx context.Context, presence wire.ApplicationPresence) (time.Time, wire.ApplicationChange, error) {
+			return facade.HoldPresence(ctx, binding, presence)
+		},
 		withdraw: func(ctx context.Context, application, instance string) error {
 			change, err := applications.NewApplicationsClient(binding.Transport().WithContext(ctx)).Withdraw(application, instance)
 			if err != nil {

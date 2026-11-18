@@ -253,8 +253,6 @@ func TestBareCommandGroupsAreMistakesNotHelp(t *testing.T) {
 			"inference server: a command is required", "openabstractions inference --help"},
 		{"models", func(o, d *bytes.Buffer) error { return modelsCommand(nil, o, d) },
 			"models: a command is required", "openabstractions models --help"},
-		{"opencode", func(o, d *bytes.Buffer) error { return opencodeCommand(nil, o, d) },
-			"opencode: a command is required", "openabstractions opencode --help"},
 		{"provider", func(o, d *bytes.Buffer) error { return providerCommand(nil, o, d) },
 			"provider: a command is required", "openabstractions provider --help"},
 		{"host", func(o, d *bytes.Buffer) error { return hostCommand(nil, o, d) },
@@ -434,6 +432,9 @@ func TestBadFlagShapeAcrossCommands(t *testing.T) {
 // any zero-argument command ends the same way: the problem, the command's
 // usage line, and how to see its flags, on stderr only, exit 2.
 func TestTakesNoArgumentsIsAThreeLineMistake(t *testing.T) {
+	// A usage mistake is refused before any runtime lookup; with no endpoint
+	// named the probe prints no endpoint warning above the three lines.
+	t.Setenv("ABSTRACTION_RUNTIME_ENDPOINT", "")
 	cases := []struct {
 		name string
 		run  func(output, diagnostics *bytes.Buffer) error

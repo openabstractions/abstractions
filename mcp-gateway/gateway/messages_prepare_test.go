@@ -188,11 +188,3 @@ func TestMessagesPreparePublicInputProjectsToNativeBackend(t *testing.T) {
 		t.Fatal(b.calls)
 	}
 }
-
-func TestMessagesReceiverAliasesAreDisplayProjection(t *testing.T) {
-	for label, want := range map[string]string{"Claude": "app:oa-claude-integration", "Claude Code": "app:oa-claude-integration", "Codex": "app:oa-codex-integration", " OpenCode ": "app:oa-opencode-integration", "app:custom": "app:custom", "custom": "app:custom"} {
-		if got := MessageReceiverResource(label); got != want {
-			t.Fatal(label, got, want)
-		}
-	}
-}

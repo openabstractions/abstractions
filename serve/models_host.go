@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 
@@ -34,6 +35,7 @@ import (
 	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
+	routerclient "github.com/openabstractions/abstraction-router/go/client"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
@@ -608,7 +610,7 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 			// The name callers ask for is the store's own name for the content, so
 			// the router's family and the inventory's held_in are the same model
 			// (abstraction-model CONTRACT.md MODEL-C2).
-			found, object, size, err := lookupHostedObject(w, options, diagnostics, command, store, id)
+			found, object, digest, err := lookupHostedObject(w, options, diagnostics, command, store, id)
 			if err != nil {
 				var exit *exitError
 				if errors.As(err, &exit) {
@@ -634,7 +636,7 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 			if contentGiven {
 				var err error
 				call, done := w.call()
-				pin, err = catalogueContent(call, *contentPin, size)
+				pin, err = catalogueContent(call, *contentPin, digest)
 				done()
 				if err != nil {
 					return flagMistake(diagnostics, command, modelsUsage, err.Error())
@@ -654,7 +656,7 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 			})
 			models = append(models, hostedModel{Name: name, Store: store, Object: id, Content: pin})
 			sort.Slice(models, func(i, j int) bool { return models[i].Name < models[j].Name })
-			said = append([]string{fmt.Sprintf("hosting %s/%s as %s (%d bytes) with %s", store, given, name, size, settings.engine)}, said...)
+			said = append([]string{fmt.Sprintf("hosting %s/%s as %s with %s", store, given, name, settings.engine)}, said...)
 		}
 		if len(models) > 0 {
 			if settings.engine == "" {
@@ -777,7 +779,7 @@ func (m hostMedia) waitingSaid() string {
 	var names []string
 	if m.videoModel != "" {
 		title := m.videoModel
-		if set, ok := modelhost.VideoModelSetNamed(m.videoModel); ok {
+		if set, ok := modelhost.ModelSetNamed(m.videoModel); ok {
 			title, _, _ = strings.Cut(set.DisplayTitle(), " (")
 		}
 		names = append(names, title)
@@ -2028,57 +2030,79 @@ func modelHostRuntimePrograms() ([]string, error) {
 	return programs, nil
 }
 
-// lookupHostedObject reads the runtime's own storage inventory for the store's
-// name for this object, its manifest id and the size of its weights. The
-// object may be named by its id, one of its names or an entry's locator; the
-// declaration binds the id, the key the runtime's reconciler, catalogue
-// projection and verification share. The path stays with the provider that
-// holds the store; this command never learns one.
-func lookupHostedObject(w *waiting, options serviceOptions, diagnostics io.Writer, command, store, id string) (string, string, int64, error) {
+// lookupHostedObject finds the object in the machine's model catalogue, the
+// router's model families and the held objects the serving runtime projects
+// into them, and returns its name, its manifest id and the
+// digest the catalogue states for its content, empty when unhashed. The object may be named by its
+// id or the store's name for it; the declaration binds the id, the key the
+// runtime's reconciler, catalogue projection and verification share. The
+// catalogue read is operator administration: this command reads no storage
+// itself, and the path stays with the provider that holds the store.
+func lookupHostedObject(w *waiting, options serviceOptions, diagnostics io.Writer, command, store, id string) (string, string, string, error) {
 	machine, source, err := options.machine(diagnostics, command, modelsUsage)
 	if err != nil {
-		return "", "", 0, err
+		return "", "", "", err
 	}
 	call, done := w.call()
-	inventory, err := machine.ResolveStorageInventory(call, client.Requirements{})
+	routes, err := machine.ResolveRouter(call, client.Requirements{Scope: client.ScopeLocal})
 	done()
 	if err != nil {
-		return "", "", 0, notResolved(command, source, err)
+		return "", "", "", notResolved(command, source, err)
 	}
-	continuation := ""
-	for pages := 0; pages < 512; pages++ {
+	// A catalogue survey that has not yet seen the store's newest object is
+	// read once more, fresh.
+	for _, fresh := range []bool{false, true} {
 		call, done := w.call()
-		page, err := inventory.List(call, continuation, 256)
+		snapshot, err := routes.ModelsContext(call, fresh)
 		done()
 		if err != nil {
-			return "", "", 0, err
+			return "", "", "", err
 		}
-		if page.Outcome != content.InventoryOutcomePage {
-			return "", "", 0, fmt.Errorf("inventory %s", page.Outcome)
+		if name, object, digest, ok := catalogueObjectNamed(snapshot.Models, store, id); ok {
+			return name, object, digest, nil
 		}
-		for _, m := range page.Manifests {
-			if m.Manifest.Store != store || !hostedManifestNamed(m.Manifest, id) {
+	}
+	return "", "", "", nil
+}
+
+// catalogueObjectNamed is the one-object entry of store that id names by its
+// object id or its store name, among the catalogue's families.
+func catalogueObjectNamed(families []routerclient.Family, store, id string) (string, string, string, bool) {
+	for _, f := range families {
+		for _, o := range f.Objects {
+			if o.Domain != "" || o.Store != store || o.Object == "" || (o.Object != id && o.Name != id) {
 				continue
 			}
-			name := id
-			if len(m.Manifest.Names) > 0 {
-				name = m.Manifest.Names[0].Name
+			name := o.Name
+			if name == "" {
+				name = id
 			}
-			name = plainHostedName(name, m.Manifest.Descriptor)
-			size := int64(0)
-			for _, e := range m.Manifest.Entries {
-				if e.Size > size {
-					size = e.Size
-				}
-			}
-			return name, m.Manifest.ID, size, nil
+			return catalogueHostedName(name, f, o), o.Object, o.Digest, true
 		}
-		if page.Complete {
-			break
-		}
-		continuation = page.Continuation
 	}
-	return "", "", 0, nil
+	return "", "", "", false
+}
+
+// catalogueHostedName is plainHostedName over what the catalogue states. The
+// catalogue carries no size label, so a digest-named object takes the
+// family's display title, else its architecture and a short prefix of the
+// digest name, and a log line says the size label was missing. A name is
+// display data, so any of these serves.
+func catalogueHostedName(name string, f routerclient.Family, o routerclient.ModelObject) string {
+	plain := plainHostedName(name, map[string]string{"family": f.Family, "architecture": o.Architecture})
+	if !digestModelName.MatchString(plain) {
+		return plain
+	}
+	slog.Info("models host: the catalogue states no size label; the hosted name comes from its title or architecture", "store", o.Store, "object", o.Object)
+	if f.Title != "" && !digestModelName.MatchString(f.Title) {
+		return f.Title
+	}
+	if o.Architecture != "" {
+		if hex := digestModelName.FindString(plain); hex != "" {
+			return o.Architecture + "-" + strings.ToLower(hex[:8])
+		}
+	}
+	return plain
 }
 
 // digestModelName matches a SHA-256 written out, the shape a content-addressed
@@ -2196,7 +2220,7 @@ func (p *runtimeProviders) declaredLenders() map[string][]string {
 // person who answers the declaration sees the rule.
 func (d providerDeclaration) lenderHolds() []string {
 	if d.remote() || d.host() || d.Program == "" || !slices.Contains(d.Contracts, storageLoan) ||
-		d.Name != residencyName || !strings.EqualFold(strings.TrimSuffix(filepath.Base(d.Program), ".exe"), residencyProgram) {
+		d.Name != residencyName || !identity.SamePathName(strings.TrimSuffix(filepath.Base(d.Program), ".exe"), residencyProgram) {
 		return nil
 	}
 	return []string{resourceMemory}

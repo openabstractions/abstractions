@@ -5,12 +5,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 )
 
@@ -173,8 +173,5 @@ func pathWithin(path, root string) bool {
 		return false
 	}
 	path, root = filepath.Clean(path), filepath.Clean(root)
-	if runtime.GOOS == "windows" {
-		path, root = strings.ToLower(path), strings.ToLower(root)
-	}
-	return path == root || strings.HasPrefix(path, strings.TrimSuffix(root, string(filepath.Separator))+string(filepath.Separator))
+	return identity.SamePathName(path, root) || identity.PathNameWithin(path, root)
 }

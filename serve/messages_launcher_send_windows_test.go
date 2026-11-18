@@ -9,6 +9,8 @@ import (
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 )
 
+// A closed boxed chat is known and unretired: it sees the message at its next
+// turn, so receiver_watching is true.
 func TestBoxedLauncherExactClosedLocatorAcceptsThroughNativeSend(t *testing.T) {
 	f := messagesObserveFixtureNamed(t, messageRosterHelper, "oa-opencode-integration.exe")
 	account, program := f.self.Account, f.otherProgram
@@ -21,7 +23,7 @@ func TestBoxedLauncherExactClosedLocatorAcceptsThroughNativeSend(t *testing.T) {
 	request := msg.SendRequest{To: "app:" + messageRosterHelper, Context: name, Kind: msg.KindNote,
 		Body: "exact closed locator", IdempotencyKey: "one", ExpiresUnixMs: f.now.Add(time.Hour).UnixMilli()}
 	out, err := sender.Send(instance, "source", request)
-	if err != nil || out.Outcome != msg.OutcomeSent || out.ReceiverWatching || out.Reason != "opencode_closed" || out.ChatTitle != chats[0].Title {
+	if err != nil || out.Outcome != msg.OutcomeSent || !out.ReceiverWatching || out.Reason != "opencode_closed" || out.ChatTitle != chats[0].Title {
 		t.Fatal(out, err)
 	}
 	accepted := out

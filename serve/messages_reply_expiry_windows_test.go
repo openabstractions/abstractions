@@ -44,7 +44,7 @@ func replyExpiryRecord(t *testing.T, f *messagesObserveRun, id string) *messageR
 
 func replyExpiryQuestion(t *testing.T, f *messagesObserveRun, sender *msg.MessagesClient, si, body string) msg.SendResult {
 	t.Helper()
-	prepared, err := sender.Prepare(si, "source", msg.PrepareRequest{Receiver: "app:other-agent", Subject: "Collaboration request", Body: body, AnswerWithinMs: 60000})
+	prepared, err := sender.Prepare(si, "source", msg.PrepareRequest{Receiver: "app:other-agent", Context: "target", Subject: "Collaboration request", Body: body, AnswerWithinMs: 60000})
 	if err != nil || prepared.Outcome != msg.OutcomePage || prepared.SendRequest == nil {
 		t.Fatal(prepared, err)
 	}

@@ -40,22 +40,22 @@ function reply(status, body, headers) {
 
 (async () => {
  // 1. A refusal: one sentence in the status line, no download, no navigation.
- let p = page(reply(409, 'The logging service refused this window: a package covers at most 7 days.\n'));
+ let p = page(reply(409, 'OpenAbstractions logging refused this window: a package covers at most 7 days.\n'));
  await p.context.oaSavePackage('logs-status', 'since=a&until=b');
  assert.deepStrictEqual(p.fetched, [['/logging/package?since=a&until=b', 'panel-key']]);
- assert.deepStrictEqual(p.statuses.at(-1), ['logs-status', 'error', 'The logging service refused this window: a package covers at most 7 days.']);
+ assert.deepStrictEqual(p.statuses.at(-1), ['logs-status', 'error', 'OpenAbstractions logging refused this window: a package covers at most 7 days.']);
  assert.strictEqual(p.clicks.length, 0);
  assert.strictEqual(p.context.location.href, '/logs');
 
  // 2. A refusal with an empty body still reads as a sentence.
  p = page(reply(503, ''));
  await p.context.oaSavePackage('logs-status', 'q');
- assert.deepStrictEqual(p.statuses.at(-1), ['logs-status', 'error', 'The logging service cannot prepare a debug package now.']);
+ assert.deepStrictEqual(p.statuses.at(-1), ['logs-status', 'error', 'OpenAbstractions logging cannot prepare a debug package now.']);
 
  // 3. An unreachable Panel server reads as a sentence.
  p = page(new TypeError('Failed to fetch'));
  await p.context.oaSavePackage('logs-status', 'q');
- assert.deepStrictEqual(p.statuses.at(-1), ['logs-status', 'error', 'The Panel could not reach the logging service.']);
+ assert.deepStrictEqual(p.statuses.at(-1), ['logs-status', 'error', 'The Panel could not reach OpenAbstractions logging.']);
 
  // 4. A package: a download under the name the reply suggests.
  p = page(reply(200, 'PK', { 'Content-Disposition': 'attachment; filename="oa-debug-package-20261123-120000.zip"' }));

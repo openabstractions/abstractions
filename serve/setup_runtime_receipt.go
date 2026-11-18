@@ -365,10 +365,6 @@ func (q *setupRequests) report(ctx context.Context, d *applicationDirectory, s r
 		q.lastRequest, q.subject, q.lastSubject = nil, rights.Subject{}, rights.Subject{}
 		q.signalLocked()
 	}
-	if started && occurrence != "" && receipt.Request == "" {
-		// The person's Set up answer keeps the apps this occurrence names.
-		q.followSetupKeep(d, a.book, occurrence)
-	}
 	if started {
 		raw, err := cas.ReadLimitContext(ctx, q.receiptPath, setupReceiptLimit)
 		if err != nil {

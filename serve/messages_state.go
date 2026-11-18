@@ -352,6 +352,12 @@ func (s *messageStore) checkScopedEvent(ctx context.Context, ref messageEventRef
 		if err != nil {
 			return messageEventPending, err
 		}
+		if ref.Change == messageReleaseChange(ref.Token) {
+			if record != nil && record.Token == ref.Token {
+				return messageEventReady, nil
+			}
+			return messageEventExpired, nil
+		}
 		if record != nil && record.Token == ref.Token && record.Delivery != nil && record.Delivery.Report == ref.DeliveryReport {
 			return messageEventReady, nil
 		}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"html"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,7 +15,6 @@ import (
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
-	identity "github.com/openabstractions/abstraction-identity"
 )
 
 // The app page (research/panel-redesign/SPEC.md §4, S2): one registered
@@ -30,11 +30,20 @@ const appPagePrefix = "/app/"
 // appPageEntry finds the registered entry named name. readable is false when
 // the Panel cannot list the registry.
 func appPageEntry(ctx context.Context, apps setupApplications, name string) (entry *fwire.ApplicationEntry, readable bool) {
+	entry, err := appPageObserve(ctx, apps, name)
+	return entry, err == nil
+}
+
+// appPageObserve is appPageEntry with the reason a read failed.
+func appPageObserve(ctx context.Context, apps setupApplications, name string) (*fwire.ApplicationEntry, error) {
 	page, err := apps.Observe(ctx, "", 0)
-	if err != nil || page.Outcome != fwire.ApplicationOutcomePage {
-		return nil, false
+	if err != nil {
+		return nil, err
 	}
-	return appPageListed(page, name), true
+	if page.Outcome != fwire.ApplicationOutcomePage {
+		return nil, errors.New("outcome " + page.Outcome.String())
+	}
+	return appPageListed(page, name), nil
 }
 
 // appPageListed finds the local entry named name on page.
@@ -62,22 +71,28 @@ var appPageNative = func(p *servicePanel, ctx context.Context, name string) (set
 // a current page; a stale or unavailable owner cannot prove removal. err is
 // set when the applications@2 directory cannot be resolved.
 func (p *servicePanel) appPageApplications(ctx context.Context, name string) (apps setupApplications, entry *fwire.ApplicationEntry, readable bool, err error) {
-	nativeReadable := false
-	if native, nativeErr := appPageNative(p, ctx, name); nativeErr == nil {
-		found, observed := appPageEntry(ctx, native, name)
-		nativeReadable = observed
+	started := time.Now()
+	native, nativeErr := appPageNative(p, ctx, name)
+	if nativeErr == nil {
+		var found *fwire.ApplicationEntry
+		found, nativeErr = appPageObserve(ctx, native, name)
 		if found != nil {
 			return native, found, true, nil
 		}
 	}
+	if nativeErr != nil {
+		log.Printf("app page: %s: the applications@3 read failed after %s: %v", name, time.Since(started).Round(time.Millisecond), nativeErr)
+	}
 	directory, err := p.setupApplicationsForPanel(ctx)
 	if err != nil {
+		log.Printf("app page: %s: the applications@2 directory is unavailable after %s: %v", name, time.Since(started).Round(time.Millisecond), err)
 		return nil, nil, false, err
 	}
-	entry, readable = appPageEntry(ctx, directory, name)
-	if entry == nil && !nativeReadable {
-		readable = false
+	entry, directoryErr := appPageObserve(ctx, directory, name)
+	if directoryErr != nil {
+		log.Printf("app page: %s: the applications@2 read failed after %s: %v", name, time.Since(started).Round(time.Millisecond), directoryErr)
 	}
+	readable = directoryErr == nil && (entry != nil || nativeErr == nil)
 	return directory, entry, readable, nil
 }
 
@@ -96,15 +111,9 @@ func appPageTitle(d fwire.ApplicationDescriptor) string {
 }
 
 // appEntryTitle is the one name of a registered entry wherever a person reads
-// it (Apps, the app page, prompts, card holders, choosers): appPageTitle, and
-// "(added itself)" while its own program registered it and the person has not
-// answered Keep to the runtime's question (facade AskConfirmation).
+// it (Apps, the app page, prompts, card holders, choosers): appPageTitle.
 func appEntryTitle(entry fwire.ApplicationEntry) string {
-	title := appPageTitle(entry.Descriptor)
-	if entry.SelfRegistered {
-		title += " (added itself)"
-	}
-	return title
+	return appPageTitle(entry.Descriptor)
 }
 
 // appPageRoutes serves /app/<name> (the page), /app/<name>/start,
@@ -126,8 +135,10 @@ func (p *servicePanel) appPageRoutes(mux *http.ServeMux, key string) {
 			guard(key, func(w http.ResponseWriter, r *http.Request) { p.appStart(w, r, name) })(w, r)
 		case "remove":
 			guard(key, func(w http.ResponseWriter, r *http.Request) { p.appRemove(w, r, name) })(w, r)
-		case "confirm":
-			guard(key, func(w http.ResponseWriter, r *http.Request) { p.appConfirm(w, r, name) })(w, r)
+		case "connect":
+			guard(key, func(w http.ResponseWriter, r *http.Request) { p.appConnect(w, r, name) })(w, r)
+		case "command-rights":
+			guard(key, func(w http.ResponseWriter, r *http.Request) { p.appCommandRights(w, r, name, key) })(w, r)
 		case "stop":
 			guard(key, func(w http.ResponseWriter, r *http.Request) { p.appStop(w, r, name) })(w, r)
 		case "agent":
@@ -159,7 +170,7 @@ func (p *servicePanel) appPage(key, name string) http.HandlerFunc {
 	return panelDocumentGuard(key, func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := panelCall(r)
 		defer cancel()
-		_, entry, readable, _ := p.appPageApplications(ctx, name)
+		apps, entry, readable, _ := p.appPageApplications(ctx, name)
 		account := ""
 		var box *applications.ApplicationBox
 		sections, assistant := "", ""
@@ -167,6 +178,12 @@ func (p *servicePanel) appPage(key, name string) http.HandlerFunc {
 			account = panelAccount(ctx)
 			box = appBoxRead(ctx, appBoxName(name))
 			sections, assistant = p.appSectionsAndAssistant(r, key, name)
+			if line := p.appIntegrationLine(ctx, name, appEntryTitle(*entry)); line != "" {
+				sections = oaGroup("app-integration", "Integration", "", oaRow(line, "", "", "")) + sections
+			}
+			if native, ok := apps.(*nativeApplications); ok {
+				sections = appConnectGroup(native) + p.appCommandRightsGroup(ctx, native) + sections
+			}
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
@@ -275,18 +292,10 @@ func appPageFragment(key, skin, name string, entry *fwire.ApplicationEntry, read
 		`class="oa-group"`, `class="oa-group" hidden`, 1)
 	remove := oaRow("Remove from OpenAbstractions", "Its files stay until its uninstaller removes them.",
 		`<button id="app-remove">Remove…</button>`, "app-remove-status")
-	// An entry its own program registered reads "(added itself)" until the
-	// person keeps it in the runtime's own prompt; Confirm… shows that prompt
-	// again.
-	confirm := ""
-	if entry.SelfRegistered {
-		confirm = oaGroup("app-confirm-section", "Added itself", "This app added itself to OpenAbstractions.",
-			oaRow("Keep "+appPageTitle(d)+"?", "", `<button id="app-confirm">Confirm…</button>`, "app-confirm-status"))
-	}
-	return setTitle + head + opened + data + confirm + running + sections + models + permissions + appBoxGroup(appBoxName(name), title, box) + answering + assistant + activity +
+	return setTitle + head + opened + data + running + sections + models + permissions + appBoxGroup(appBoxName(name), title, box) + answering + assistant + activity +
 		start +
 		oaGroup("app-remove-section", "Remove", "", remove) +
-		`<script>` + serviceCommonScript + appPageScript + appBoxScript + appSectionsScript + `</script>`
+		`<script>` + serviceCommonScript + appPageScript + appCommandRightsScript + appBoxScript + appSectionsScript + `</script>`
 }
 
 // jsString is s as a JavaScript string literal safe inside a script element:
@@ -433,6 +442,20 @@ function appPause(signal,ms){return new Promise(resolve=>{if(signal.aborted){res
 async function appFollowRights(run){let after='';while(!run.signal.aborted){try{if(!appRulesAvailable){await appPause(run.signal,5000);if(run.signal.aborted)return;await appFacts();continue}const o=await call('/rights/observe?'+new URLSearchParams({after}),undefined,run.signal);if(run.signal.aborted)return;if(o.Outcome==='changed'||o.Outcome==='unchanged'){after=o.Cursor;if(o.Outcome==='changed')await appFacts()}else{invalidateAppPermissions();appPartFailed('permissions','app-permissions-status',o.Outcome==='forbidden'?'This Panel may not read permissions.':'Permissions are unavailable right now.')}}catch(e){if(run.signal.aborted)return;invalidateAppPermissions();appPartFailed('permissions','app-permissions-status','Permissions are unavailable right now.')}}}
 // Start and Remove act on the registry entry this page showed.
 async function appAction(action,fields={}){return call(appPath+'/'+action,{confirm:true,shown:appSubject.shown,...fields})}
+const appConnectButton=el('app-connect');
+if(appConnectButton)appConnectButton.onclick=async()=>{
+ appConnectButton.disabled=true;
+ oaSetStatus('app-connect-status','loading','Connecting '+appSubject.title+'…');
+ try{
+  const r=await appAction('connect',{revision:appConnectButton.dataset.revision});
+  const saved=r.outcome==='applied'||r.outcome==='unchanged';
+  oaSetStatus('app-connect-status',saved?'ok':'error',r.message);
+  if(r.outcome==='unsupported')appConnectButton.hidden=true;
+  else if(r.outcome==='conflict')location.reload();
+  else if(saved)await appFacts();
+ }catch(e){oaShowError('app-connect-status',e)}
+ appConnectButton.disabled=false;
+};
 // Open starts the app through the runtime's owned launch; once it runs the
 // button reads Running.
 const appOpen=el('app-open');
@@ -472,8 +495,6 @@ var appOpenedOnArrival=Promise.resolve();
 if(appOpen&&new URLSearchParams(location.search).get('open')==='1'){try{const q=new URLSearchParams(location.search);q.delete('open');if(typeof history!=='undefined'&&history.replaceState)history.replaceState(null,'',location.pathname+'?'+q)}catch(e){}if(!appOpen.disabled)appOpenedOnArrival=appOpen.onclick()}
 // A step that changed nothing reads as an error with its own sentence.
 const appDone=r=>r&&(r.outcome==='applied'||r.outcome==='unknown');
-const appConfirm=el('app-confirm');
-if(appConfirm)appConfirm.onclick=async()=>{appConfirm.disabled=true;try{const r=await appAction('confirm');oaSetStatus('app-confirm-status',appDone(r)?'ok':'error',r.message)}catch(e){oaShowError('app-confirm-status',e)}appConfirm.disabled=false};
 let appRemoveArmed=false;
 el('app-remove').onclick=async()=>{const button=el('app-remove');
  if(!appRemoveArmed){appRemoveArmed=true;button.textContent='Remove '+appSubject.title;oaSetStatus('app-remove-status','idle','Select Remove '+appSubject.title+' again to remove it.');return}
@@ -492,6 +513,7 @@ if(typeof document.addEventListener==='function'){const tick=()=>setTimeout(asyn
 type appActionBody struct {
 	Confirm         bool   `json:"confirm"`
 	Shown           string `json:"shown"`
+	Revision        string `json:"revision,omitempty"`
 	StartOccurrence string `json:"start_occurrence,omitempty"`
 	// Boxed is the person's choice on the "Run in its box" switch (app_box.go).
 	Boxed *bool `json:"boxed,omitempty"`
@@ -523,9 +545,7 @@ func decodeAppAction(w http.ResponseWriter, r *http.Request) (appActionBody, boo
 
 // appStart starts a registered app through the registry's own activation
 // recipe after the person's click. The runtime owns the launch and its
-// permission; the Panel adds nothing to the recipe. An entry its own program
-// registered is kept first: the click raises its Keep question
-// (keepBeforeOpen), and the app opens after the person keeps it.
+// permission; the Panel adds nothing to the recipe.
 func (p *servicePanel) appStart(w http.ResponseWriter, r *http.Request, name string) {
 	body, ok := decodeAppAction(w, r)
 	if !ok {
@@ -543,14 +563,6 @@ func (p *servicePanel) appStart(w http.ResponseWriter, r *http.Request, name str
 		return
 	}
 	title := appEntryTitle(*entry)
-	if directory, pending := p.appKeepPending(read, name, *entry); pending {
-		kept, reply := p.keepBeforeOpen(r.Context(), directory, name, *entry)
-		if !kept {
-			panelJSON(w, reply)
-			return
-		}
-		title = appPageTitle(entry.Descriptor)
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), appOpenBudget)
 	defer cancel()
 	p.logAction(ctx, "application.activate", map[string]string{"application.name": name})
@@ -612,69 +624,6 @@ func appStartFailure(title, name, program string, setup bool) (string, string) {
 	return title + "'s program did not start. Reinstall " + title + ", then select Open again.", next
 }
 
-// appKeepWait is how long Open waits for the person's answer to the Keep
-// question it raised: the wait policy's 40 s for an answer
-// (backlog/RIGHTS-FLOW.md "Wait policy"). Tests shorten it.
-var appKeepWait = 40 * time.Second
-
-// appKeepPending reports whether the entry waits for the person's Keep, and
-// the directory that asks about it. The directory Apps lists
-// (applications@2) carries the kept state of both registration owners; an
-// applications@3 page does not.
-func (p *servicePanel) appKeepPending(ctx context.Context, name string, entry fwire.ApplicationEntry) (setupApplications, bool) {
-	directory, err := p.setupApplicationsForPanel(ctx)
-	if err != nil {
-		return nil, entry.SelfRegistered
-	}
-	listed, readable := appPageEntry(ctx, directory, name)
-	if !readable || listed == nil || !identity.SameSubjectProgram(listed.Descriptor.Program, entry.Descriptor.Program) {
-		return directory, entry.SelfRegistered
-	}
-	return directory, listed.SelfRegistered
-}
-
-// keepBeforeOpen raises the Keep question of an entry its own program
-// registered when the person presses Open on it, and waits for the answer.
-// Registration asks nothing; the Keep question is raised when the person acts
-// on the app in Apps (VISION 2026-10-06, amended 2026-11-10), and Open is that
-// action. apps is the directory that asks and lists the kept state. It
-// reports whether the entry now reads kept, and otherwise the one reply Open
-// answers.
-func (p *servicePanel) keepBeforeOpen(parent context.Context, apps setupApplications, name string, entry fwire.ApplicationEntry) (bool, appActionReply) {
-	title := appPageTitle(entry.Descriptor)
-	asking, ok := apps.(confirmingApplications)
-	if !ok {
-		return false, appActionReply{Outcome: fwire.ApplicationActivationOutcomeForbidden.String(), Message: "OpenAbstractions cannot ask whether to keep " + title + "."}
-	}
-	ctx, cancel := context.WithTimeout(parent, appKeepWait)
-	defer cancel()
-	p.logAction(ctx, "application.ask_confirmation", map[string]string{"application.name": name})
-	change, err := asking.AskConfirmation(ctx, name)
-	if err != nil || change.Outcome != fwire.ApplicationOutcomeApplied {
-		outcome := fwire.ApplicationActivationOutcomeUnavailable.String()
-		if err == nil && change.Outcome == fwire.ApplicationOutcomeUnknown {
-			return false, appActionReply{Outcome: "unknown", Message: title + " was already removed."}
-		}
-		return false, appActionReply{Outcome: outcome, Message: "OpenAbstractions could not ask whether to keep " + title + ". Try again."}
-	}
-	kept, removed := false, false
-	err = followApplications(ctx, apps, func(page fwire.ApplicationPage) bool {
-		current := appPageListed(page, name)
-		removed = current == nil || !identity.SameSubjectProgram(current.Descriptor.Program, entry.Descriptor.Program)
-		kept = !removed && !current.SelfRegistered
-		return removed || kept
-	})
-	switch {
-	case err == nil && removed:
-		return false, appActionReply{Outcome: "unknown", Message: title + " was removed."}
-	case err == nil:
-		return kept, appActionReply{}
-	case ctx.Err() != nil:
-		return false, appActionReply{Outcome: fwire.ApplicationActivationOutcomeNotReady.String(), Message: "OpenAbstractions is waiting for your answer to keep " + title + ". Answer its question, then select Open again."}
-	}
-	return false, appActionReply{Outcome: fwire.ApplicationActivationOutcomeUnavailable.String(), Message: "OpenAbstractions could not read whether you kept " + title + ". Select Open again."}
-}
-
 // appOpenBudget is how long the app page's Open waits. The Panel holds
 // application.activate, so its Open is decided by that rule alone
 // (done/APP-LAUNCH-JOB.md ruling 2) and waits for an Allow only for a verb
@@ -704,60 +653,6 @@ func appOpenSentence(title string, result fwire.ApplicationActivationResult) str
 		return "OpenAbstractions could not start " + title + "'s program."
 	}
 	return title + " did not open."
-}
-
-// confirmingApplications is the Applications client's AskConfirmation, which
-// a test directory may not have.
-type confirmingApplications interface {
-	AskConfirmation(context.Context, string) (fwire.ApplicationChange, error)
-}
-
-// appConfirm has the runtime ask the person again, in its own native prompt,
-// whether to keep an entry its program registered itself (facade
-// AskConfirmation). The Panel answers nothing itself: the prompt's Keep
-// confirms the entry and its Remove removes and blocks it.
-func (p *servicePanel) appConfirm(w http.ResponseWriter, r *http.Request, name string) {
-	body, ok := decodeAppAction(w, r)
-	if !ok {
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
-	defer cancel()
-	apps, entry, _, err := p.appPageApplications(ctx, name)
-	if err != nil {
-		panelError(w, err)
-		return
-	}
-	if entry == nil || applicationDigest(&entry.Descriptor) != body.Shown {
-		http.Error(w, "the registered entry changed since this page was shown; reload and review it again", http.StatusConflict)
-		return
-	}
-	asking, ok := apps.(confirmingApplications)
-	if !ok {
-		http.Error(w, "this OpenAbstractions cannot ask about an app that added itself", http.StatusConflict)
-		return
-	}
-	p.logAction(ctx, "application.ask_confirmation", map[string]string{"application.name": name})
-	change, err := asking.AskConfirmation(ctx, name)
-	if err != nil {
-		panelError(w, err)
-		return
-	}
-	title := appPageTitle(entry.Descriptor)
-	switch change.Outcome {
-	case fwire.ApplicationOutcomeApplied:
-		message := "OpenAbstractions asks you in its own window whether to keep " + title + "."
-		if !entry.SelfRegistered {
-			message = title + " is already confirmed."
-		}
-		panelJSON(w, appActionReply{Outcome: "applied", Message: message})
-	case fwire.ApplicationOutcomeUnknown:
-		panelJSON(w, appActionReply{Outcome: "unknown", Message: title + " was already removed."})
-	default:
-		// The outcome word stays in the reply's outcome; the sentence is the
-		// person's.
-		panelJSON(w, appActionReply{Outcome: change.Outcome.String(), Message: "OpenAbstractions could not ask about " + title + ". Try again."})
-	}
 }
 
 // appRemoveFailure is the log record of a Remove the service refused: its
@@ -795,7 +690,7 @@ func (p *servicePanel) appRemove(w http.ResponseWriter, r *http.Request, name st
 		return
 	}
 	p.logAction(ctx, "application.remove", map[string]string{"application.name": name})
-	change, err := apps.Remove(ctx, name)
+	change, err := appRemoveForPerson(ctx, apps, name)
 	if err != nil {
 		p.logAction(ctx, "application.remove.failed", map[string]string{"application.name": name, "application.error": err.Error()})
 		panelError(w, err)
@@ -807,10 +702,26 @@ func (p *servicePanel) appRemove(w http.ResponseWriter, r *http.Request, name st
 	title := appEntryTitle(*entry)
 	switch change.Outcome {
 	case fwire.ApplicationOutcomeApplied:
-		panelJSON(w, appActionReply{Outcome: "applied", Message: "Removed " + title + " from OpenAbstractions."})
+		message := "Removed " + title + " from OpenAbstractions."
+		panelJSON(w, appActionReply{Outcome: "applied", Message: message})
 	case fwire.ApplicationOutcomeUnknown:
 		panelJSON(w, appActionReply{Outcome: "unknown", Message: title + " was already removed."})
 	default:
 		panelJSON(w, appActionReply{Outcome: change.Outcome.String(), Message: title + " was not removed. Try again."})
 	}
+}
+
+// personRemover is an applications client that records the person's Remove,
+// which keeps the app out until the person connects it again.
+type personRemover interface {
+	RemoveForPerson(ctx context.Context, name string) (fwire.ApplicationChange, error)
+}
+
+// appRemoveForPerson removes name as the person. A directory entry without
+// a native registration is removed with Remove.
+func appRemoveForPerson(ctx context.Context, apps setupApplications, name string) (fwire.ApplicationChange, error) {
+	if person, ok := apps.(personRemover); ok {
+		return person.RemoveForPerson(ctx, name)
+	}
+	return apps.Remove(ctx, name)
 }

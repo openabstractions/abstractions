@@ -8,7 +8,7 @@ import (
 	"time"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 const messageChatEnrollmentProfile = "messages-chat-enrollment@1"

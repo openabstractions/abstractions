@@ -108,12 +108,9 @@ func (g *applicationV3Gateway) describedFor(ctx context.Context, c applicationV3
 	return &shown
 }
 
-// starterDeclarationsDropped reports whether a newer manifest still offers
-// a command the older one restricts to the starter but no longer restricts
-// it in the same class. Such an update widens who may call the command, so
-// it never updates the kept entry silently: the person keeps the new
-// revision (ruling 2026-11-26, point 2).
-func starterDeclarationsDropped(older, newer []byte) bool {
+// commandRestrictionsDropped reports a restriction removed from a command
+// the app still offers. The person reviews the new access before it applies.
+func commandRestrictionsDropped(older, newer []byte) bool {
 	decode := func(raw []byte) *registrationwire.Manifest {
 		current, _ := applicationV3RetainedManifest(raw)
 		m, err := registrationwire.DecodeManifest(current)
@@ -128,7 +125,8 @@ func starterDeclarationsDropped(older, newer []byte) bool {
 	}
 	for _, offered := range before.Offers.Commands {
 		class, restricted := starterCommand(before, offered.Name)
-		if !restricted {
+		personOnly := keptClassCommand(before, offered.Name, offered.Class)
+		if !restricted && !personOnly {
 			continue
 		}
 		if after == nil {
@@ -136,7 +134,7 @@ func starterDeclarationsDropped(older, newer []byte) bool {
 		}
 		still, ok := starterCommand(after, offered.Name)
 		offeredAfter := slices.ContainsFunc(after.Offers.Commands, func(c appmodel.DeclaredCommand) bool { return c.Name == offered.Name })
-		if offeredAfter && (!ok || still != class) {
+		if offeredAfter && (restricted && (!ok || still != class) || personOnly && !keptClassCommand(after, offered.Name, offered.Class)) {
 			return true
 		}
 	}
@@ -170,7 +168,7 @@ func (g *applicationV3Gateway) authorizeStarterCommand(ctx context.Context, c ap
 			if !g.starterOperator(ctx, c) {
 				return errors.New("operator changed")
 			}
-			if !openClassMayProceed(g.policy.decide(ctx, c.subject, "abstraction.facade/command."+class.String(), "app:"+k.manifest.Name).Outcome) {
+			if !openClassMayProceed(g.commandRule(ctx, c, k, class, call.Tool)) {
 				return errors.New("rights")
 			}
 			return k.recheck(ctx)

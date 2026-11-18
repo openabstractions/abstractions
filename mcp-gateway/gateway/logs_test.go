@@ -67,7 +67,7 @@ type logsBackendFixture struct {
 
 func (f *logsBackendFixture) LogsFollow(_ context.Context, in LogsFollowInput) (LogsFollowOutput, error) {
 	f.input = in
-	return logsFollowProjection(wire.ApplicationLogPage{Outcome: wire.HistoryPageOutcomePage, Next: "kept", AtEnd: true, Records: []wire.Record{{Schema: 1, Time: "2026-11-03T12:00:00Z", Level: 4, Msg: "fixture", Identity: []wire.Attestation{}, Attrs: map[string]string{"stage": "ready"}}}}, logview.RecordFilter{}), nil
+	return logsFollowProjection(wire.ApplicationLogPage{Outcome: wire.HistoryPageOutcomePage, Next: "kept", AtEnd: true, Records: []wire.Record{{Schema: 1, Time: "2026-11-03T12:00:00Z", Level: 4, Msg: "fixture", Identity: []wire.Attestation{}, Attrs: map[string]string{"stage": "ready"}}}}, logview.RecordFilter{}, ""), nil
 }
 func TestLogsFollowNativeCatalogueAndSchema(t *testing.T) {
 	b := new(logsBackendFixture)
@@ -122,7 +122,7 @@ func TestLogsFollowFiltersAndInvalidTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	page := wire.ApplicationLogPage{Outcome: wire.HistoryPageOutcomePage, Next: "next", Records: []wire.Record{{Schema: 1, Time: now.Format(time.RFC3339Nano), Level: 4, Attrs: map[string]string{"stage": "ready"}}, {Schema: 1, Time: now.Format(time.RFC3339Nano), Level: 4, Attrs: map[string]string{"stage": "ready-later"}}}}
-	out := logsFollowProjection(page, f)
+	out := logsFollowProjection(page, f, "")
 	if len(out.Records) != 1 || out.Hidden != 1 || out.Cursor != "next" {
 		t.Fatal(out)
 	}
@@ -180,11 +180,11 @@ func TestLogsFollowContractNarrowsAuthorizedRecordsAndKeepsGap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := logsFollowProjection(wire.ApplicationLogPage{Outcome: wire.HistoryPageOutcomePage, Next: "continued", AtEnd: true, Records: []wire.Record{{Schema: 1, Time: "2026-11-03T12:00:00Z", Msg: "abstraction.inference/chat@3", Attrs: map[string]string{"oa.load_ms": "12"}}, {Schema: 1, Time: "2026-11-03T12:00:00Z", Msg: "abstraction.facade/appmodel@1"}}}, filter)
+	out := logsFollowProjection(wire.ApplicationLogPage{Outcome: wire.HistoryPageOutcomePage, Next: "continued", AtEnd: true, Records: []wire.Record{{Schema: 1, Time: "2026-11-03T12:00:00Z", Msg: "abstraction.inference/chat@3", Attrs: map[string]string{"oa.load_ms": "12"}}, {Schema: 1, Time: "2026-11-03T12:00:00Z", Msg: "abstraction.facade/appmodel@1"}}}, filter, "")
 	if len(out.Records) != 1 || out.Hidden != 1 || out.Cursor != "continued" {
 		t.Fatal(out)
 	}
-	gap := logsFollowProjection(wire.ApplicationLogPage{Outcome: wire.HistoryPageOutcomeGap, Next: "continued"}, filter)
+	gap := logsFollowProjection(wire.ApplicationLogPage{Outcome: wire.HistoryPageOutcomeGap, Next: "continued"}, filter, "")
 	if gap.Outcome != "gap" || !strings.Contains(gap.Message, "History gap") {
 		t.Fatal(gap)
 	}
@@ -209,5 +209,24 @@ func TestLogsFollowMyRequestsReadsOnceFromAnOlderReader(t *testing.T) {
 	page, err := pages.Observe(wire.ApplicationLogTarget{}, "own-end", 64, 65536, 25000)
 	if err != nil || page.Outcome != wire.HistoryPageOutcomePage || page.Next != "own-end" || f.observes != 1 || f.reads != 1 {
 		t.Fatal(page, err, f)
+	}
+}
+
+// A gap that ends the newest-first read of this caller's requests is
+// reported with the records kept before it, and the read is not at its end.
+func TestLogsRecentReportsAGapThatEndsTheRead(t *testing.T) {
+	pages := map[string]wire.ApplicationLogPage{
+		"":   {Outcome: wire.HistoryPageOutcomePage, Next: "p2", Records: []wire.Record{{Schema: 1, Time: "2026-12-15T12:10:00Z", Msg: "inference.request", Identity: []wire.Attestation{}}}},
+		"p2": {Outcome: wire.HistoryPageOutcomeGap, Next: "p3"},
+	}
+	in := LogsFollowInput{About: "my_requests", Event: "inference", Limit: 10}
+	filter, err := parseLogsFollow(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(cursor string) (wire.ApplicationLogPage, error) { return pages[cursor], nil }
+	out, err := recentLogRecords(read, in, filter)
+	if err != nil || len(out.Records) != 1 || out.AtEnd || !strings.Contains(out.Message, "History gap") {
+		t.Fatal(out, err)
 	}
 }

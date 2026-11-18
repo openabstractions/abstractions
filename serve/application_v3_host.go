@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 
 	legacy "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
@@ -10,6 +11,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	rights "github.com/openabstractions/abstraction-rights/go"
+	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"time"
 )
 
@@ -249,4 +251,81 @@ func (r *applicationsOperatorReceiver) ExpectConnect(expectation applications.Co
 		return refused, nil
 	}
 	return directory.expectConnect(r.ctx, subject, expectation), nil
+}
+
+// RemoveForPerson is the person's Remove from Apps. It admits the bound Panel
+// alone, as Connect does.
+func (r *applicationsOperatorReceiver) RemoveForPerson(request applications.ChangeRequest) (applications.Change, error) {
+	forbidden := applications.Change{Outcome: applications.OutcomeForbidden, Reason: "caller"}
+	if r.call == nil {
+		return forbidden, nil
+	}
+	d := r.host.directory
+	c := (&applicationsReceiver{host: r.host, call: r.call, ctx: r.ctx}).caller()
+	peer, err := r.call.Peer()
+	if c.Program == "" || identity.ValidBoxSubject(c.Program) || err != nil || d.connectPeer == nil {
+		return forbidden, nil
+	}
+	return d.removeForPerson(r.ctx, c, request, func() error {
+		if !d.connectPeer(r.ctx, peer) {
+			return errors.New("applications: RemoveForPerson requires the Panel")
+		}
+		return r.call.Recheck()
+	}), nil
+}
+
+// RemovalsForPerson lists the person's removals. It admits the bound Panel
+// alone, as Connect does.
+func (r *applicationsOperatorReceiver) RemovalsForPerson(cursor string) (applications.RemovalPage, error) {
+	forbidden := applications.RemovalPage{Outcome: applications.OutcomeForbidden, Removals: []applications.Removal{}, Reason: "caller"}
+	if r.call == nil {
+		return forbidden, nil
+	}
+	d := r.host.directory
+	c := (&applicationsReceiver{host: r.host, call: r.call, ctx: r.ctx}).caller()
+	peer, err := r.call.Peer()
+	if c.Program == "" || identity.ValidBoxSubject(c.Program) || err != nil || d.connectPeer == nil {
+		return forbidden, nil
+	}
+	return d.removalsForPerson(r.ctx, c, cursor, func() error {
+		if !d.connectPeer(r.ctx, peer) {
+			return errors.New("applications: RemovalsForPerson requires the Panel")
+		}
+		return r.call.Recheck()
+	}), nil
+}
+
+// removeForPerson is RemoveForPerson after the caller's Program proof;
+// authorize proves the bound Panel.
+func (d *applicationDirectory) removeForPerson(ctx context.Context, who rwire.Subject, request applications.ChangeRequest, authorize func() error) applications.Change {
+	if who.Account != d.owner || authorize == nil || authorize() != nil {
+		return applications.Change{Outcome: applications.OutcomeForbidden, Reason: "caller"}
+	}
+	return applicationV3NativeChange(d.changeApplicationV3(ctx, who, request.Application, request.ExpectedRevision, "remove_person"))
+}
+
+func (r *applicationsOperatorReceiver) Connect(request applications.ChangeRequest) (applications.ConnectResult, error) {
+	forbidden := applications.ConnectResult{Outcome: applications.ConnectOutcomeForbidden, Reason: "caller"}
+	if r.call == nil {
+		return forbidden, nil
+	}
+	d := r.host.directory
+	subject := (&applicationsReceiver{host: r.host, call: r.call, ctx: r.ctx}).caller()
+	peer, err := r.call.Peer()
+	if subject.Program == "" || identity.ValidBoxSubject(subject.Program) || err != nil || d.connectPeer == nil {
+		return forbidden, nil
+	}
+	authorize := func() error {
+		if !d.connectPeer(r.ctx, peer) {
+			return errors.New("applications: Connect requires the Panel")
+		}
+		return r.call.Recheck()
+	}
+	if authorize() != nil {
+		return forbidden, nil
+	}
+	if r.host.v3 == nil {
+		return applications.ConnectResult{Outcome: applications.ConnectOutcomeUnavailable, Reason: "registration"}, nil
+	}
+	return r.host.v3.connectManifest(r.ctx, subject, request, authorize), nil
 }

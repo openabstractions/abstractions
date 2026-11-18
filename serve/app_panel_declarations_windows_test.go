@@ -75,22 +75,14 @@ func newPanelRun(t *testing.T) (*selfRegisteredRun, rwire.Subject, string) {
 
 // TestFixturePanelSectionsRegisterThroughTheRegistry: the fixture registers
 // through the real applications@3 registration and schema with its Panel
-// manifest; the person's Keep makes the kept document readable through
-// ReadPanel, and its own setting a config key.
+// manifest; the registration makes the document readable through ReadPanel,
+// and its own setting a config key.
 func TestFixturePanelSectionsRegisterThroughTheRegistry(t *testing.T) {
 	run, subject, program := newPanelRun(t)
 	writePanelImage(t, program, registrationwire.EncodePanelManifest(fixturePanelManifest()))
 	if out := run.d.registerApplicationV3(run.ctx, subject, fileid.Self, program, ""); out.Outcome != legacy.ApplicationOutcomeApplied {
 		t.Fatalf("registration: %+v", out)
 	}
-	if got := run.d.readPanel(run.ctx, fixturePanelApp); got.Outcome != applications.OutcomePage || got.Manifest != nil {
-		t.Fatalf("a pending app's Panel manifest read %+v", got)
-	}
-	if _, ok := run.d.appSettingDescriptor(run.ctx, fixturePanelApp+".mode"); ok {
-		t.Fatal("a pending app's setting is a config key")
-	}
-	q := selfRegisteredQuestion(t, run.f, run.d, fixturePanelApp)
-	answer(t, run.f, q.ID, "keep")
 	waitDirectory(t, run.d, func() bool {
 		run.d.mu.Lock()
 		defer run.d.mu.Unlock()
@@ -139,8 +131,6 @@ func TestKeptPanelAdopterReadLeavesRepairToTheRegistry(t *testing.T) {
 	if out := run.d.registerApplicationV3(run.ctx, subject, fileid.Self, program, ""); out.Outcome != legacy.ApplicationOutcomeApplied {
 		t.Fatalf("registration: %+v", out)
 	}
-	q := selfRegisteredQuestion(t, run.f, run.d, fixturePanelApp)
-	answer(t, run.f, q.ID, "keep")
 	waitDirectory(t, run.d, func() bool {
 		run.d.mu.RLock()
 		defer run.d.mu.RUnlock()

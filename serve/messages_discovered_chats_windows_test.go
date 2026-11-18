@@ -106,23 +106,19 @@ func TestDiscoveredChatsListScopedOnceUnderPermit(t *testing.T) {
 	instance, sender := messagesStateOpen(t, f, f.reader, "native-agent", source)
 	sameApp.Context = name(f.selfProgram, sameApp.Chat)
 	// The scope under test is the whole authority-filtered listing Prepare
-	// and Send read. The public listing discloses another chat only as a
-	// count until the two chats share a thread (architect ruling 2026-11-12).
+	// and Send read. The public listing shows the same permitted chats.
 	list := func() []msg.Inbox {
 		t.Helper()
 		public, err := sender.InboxesList(msg.InboxQuery{})
 		if err != nil || public.Outcome != msg.OutcomePage {
 			t.Fatal(public, err)
 		}
-		// The test's only thread is the one its sends open with linked.
-		for _, row := range public.Inboxes {
-			if (row.Mine == nil || !*row.Mine) && row.Context != linked.Context {
-				t.Fatal("the public listing disclosed a chat with no thread", row)
-			}
-		}
 		page := f.reader.inboxesList("")
 		if page.Outcome != msg.OutcomePage {
 			t.Fatal(page)
+		}
+		if len(public.Inboxes) != len(page.Inboxes) {
+			t.Fatal("the public listing differs from the permitted chats", public.Inboxes, page.Inboxes)
 		}
 		for _, row := range page.Inboxes {
 			if strings.HasPrefix(row.Context, "attach-") {
@@ -359,12 +355,12 @@ func TestDiscoveredChatOnUnreachableShareListsQuickly(t *testing.T) {
 	if err != nil || time.Since(started) > 2*time.Second {
 		t.Fatal("listing", err, time.Since(started))
 	}
-	counted := false
-	for _, other := range public.OtherChats {
-		counted = counted || other.Program == "app:other-agent" && other.Chats > 0
+	shown := false
+	for _, row := range public.Inboxes {
+		shown = shown || row.Program == "app:other-agent"
 	}
-	if !counted {
-		t.Fatal("the public listing did not count the share session", public)
+	if !shown {
+		t.Fatal("the public listing did not list the share session", public)
 	}
 	page2 := f.reader.inboxesList("")
 	share := f.store.chatContextName(owner, f.otherProgram, "thread-share")

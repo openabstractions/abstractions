@@ -1,0 +1,26 @@
+using Raw = std::string
+class Refusal : public std::runtime_error
+  const char* word
+  std::size_t offset
+inline constexpr std::int64_t kSessionFlag
+inline constexpr std::int64_t kOneWayFlag
+inline constexpr std::int64_t kLengthMask
+inline constexpr std::int64_t kSessionAccept
+inline constexpr std::int64_t kSessionDecline
+inline constexpr std::int64_t kSessionUnsupported
+inline constexpr std::int64_t kSessionHello
+inline constexpr std::int64_t kHelloTags
+inline constexpr std::int64_t kHelloAnswered
+inline constexpr std::int64_t kHelloAccept
+inline constexpr std::int64_t kHelloDecline
+inline constexpr std::int64_t kHelloSingle
+inline constexpr std::int64_t kHelloCapabilities
+inline constexpr std::int64_t kCapabilityTimeout
+inline constexpr std::int64_t kCapabilityParkedWait
+inline constexpr std::int64_t kChannelOpen
+inline constexpr std::int64_t kControlFloor
+inline constexpr std::int64_t kControlClosing
+inline constexpr std::int64_t kControlProofRefusal
+inline constexpr std::int64_t kControlCallCancel
+inline constexpr std::int64_t kControlCallEnded
+inline constexpr std::int64_t kChannelCallsInFlight

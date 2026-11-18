@@ -178,7 +178,7 @@ function agentExitStatus(filter,pages,hasRuns,hasMore){
  return hasRuns?'':'No runs yet.';
 }
 async function readAgentExits(more=false){
- const filter=agentExitFilter(),generation=++agentExitGeneration,body=el('agent-exit-table').querySelector('tbody'),results=el('agent-exit-results'),next=el('agent-exit-more');
+ const filter=agentExitFilter(),turn=++agentExitGeneration,body=el('agent-exit-table').querySelector('tbody'),results=el('agent-exit-results'),next=el('agent-exit-more');
  if(!more){
   agentExitExpanded=false;
   agentExitPages=new Map((filter==='all'?Object.keys(agentExitNames):[filter]).map(agent=>[agent,{events:[],next:''}]));
@@ -191,7 +191,7 @@ async function readAgentExits(more=false){
  next.hidden=true;
  oaSetStatus('agent-exit-status','loading','Reading agent runs…');
  const pages=await Promise.all(sources.map(([agent,prior])=>agentExitPage(agent,prior.next)));
- if(generation!==agentExitGeneration||filter!==agentExitFilter())return;
+ if(turn!==agentExitGeneration||filter!==agentExitFilter())return;
  sources.forEach(([agent,prior],i)=>{
   const page=pages[i],read=page.outcome==='page';
   agentExitPages.set(agent,{outcome:page.outcome,events:read?prior.events.concat(page.events||[]):[],next:read&&!page.complete?page.next||'':''});
@@ -201,7 +201,7 @@ async function readAgentExits(more=false){
  runs.sort((a,b)=>b.event.at-a.event.at);
  body.replaceChildren(...runs.map(({agent,event})=>{
   const row=document.createElement('tr');
-  for(const text of [oaLocalTime(new Date(event.at).toISOString()),agentExitNames[agent],event.result]){
+  for(const text of [oaLocalTime(new Date(event.at).toISOString()),agentExitNames[agent],event.outcome]){
    const cell=document.createElement('td');
    cell.textContent=text;
    row.append(cell);

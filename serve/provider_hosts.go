@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -81,7 +82,7 @@ func (f providerFile) hostEntry() iwire.HostEntry {
 }
 
 // routerHost is the router host of a host declaration.
-func (f providerFile) routerHost(aliases ...func(context.Context, string, string, string) ([]string, error)) (*router.Host, error) {
+func (f providerFile) routerHost() (*router.Host, error) {
 	d := f.Declaration
 	h := d.Host
 	if h == nil {
@@ -91,13 +92,8 @@ func (f providerFile) routerHost(aliases ...func(context.Context, string, string
 	if h.Hosted {
 		out = router.NewHosted(d.Name, h.Base, h.Kind, h.Credential)
 	} else {
-		var lookup func(context.Context) ([]string, error)
-		if len(aliases) > 0 && aliases[0] != nil {
-			bindingID, kind, base, eligible := f.bindingID(), h.Kind, h.Base, aliases[0]
-			lookup = func(ctx context.Context) ([]string, error) { return eligible(ctx, bindingID, kind, base) }
-		}
 		var err error
-		out, err = router.NewLocal(h.Kind, h.Base, lookup)
+		out, err = router.NewLocal(h.Kind, h.Base)
 		if err != nil {
 			return nil, err
 		}
@@ -199,20 +195,19 @@ func (p *runtimeProviders) hostRouterHosts() []*router.Host {
 
 func (p *runtimeProviders) hostRouterHostsObserved(ctx context.Context, evidence *providerReadEvidence) []*router.Host {
 	var out []*router.Host
-	aliases := p.hostAliases
-	if survey := startupHostSurveyFrom(ctx); survey != nil && aliases != nil {
-		readAliases := aliases
-		aliases = func(call context.Context, bindingID, kind, base string) ([]string, error) {
-			call, release := survey.bind(call)
-			defer release()
-			return readAliases(call, bindingID, kind, base)
-		}
-	}
 	for _, f := range p.hostFilesObserved(ctx, evidence) {
 		if f.Disabled {
 			continue
 		}
-		h, err := f.routerHost(aliases)
+		h, err := f.routerHost()
+		if errors.Is(err, router.ErrUnknownLocalKind) {
+			// A kind an earlier release routed stays declared and builds no
+			// route; the rest of the read stays complete.
+			if _, logged := p.unbuilt.LoadOrStore(f.Declaration.Name, true); !logged {
+				p.report(fmt.Errorf("host %s builds no route: %w", f.Declaration.Name, err))
+			}
+			continue
+		}
 		if err != nil {
 			evidence.markIncomplete()
 			p.report(err)
@@ -221,24 +216,6 @@ func (p *runtimeProviders) hostRouterHostsObserved(ctx context.Context, evidence
 		out = append(out, h)
 	}
 	return out
-}
-
-// currentHostBinding reads operator generations and explicit disabled state at
-// every adapter boundary. Product declarations retain the shared discovery
-// snapshot, bounded by productDeclarationAge or invalidated by forgetProducts.
-// A refreshed Host pointer alone cannot preserve a withdrawn operator generation.
-func (p *runtimeProviders) currentHostBinding(ctx context.Context, bindingID, kind, base string) bool {
-	if p == nil || ctx.Err() != nil || bindingID == "" || kind == "" || base == "" {
-		return false
-	}
-	matches := 0
-	for _, file := range p.hostFilesObserved(hostSurveyRegistryContext(ctx), nil) {
-		host := file.Declaration.Host
-		if !file.Disabled && host != nil && !host.Hosted && host.Kind == kind && host.Base == base && file.bindingID() == bindingID {
-			matches++
-		}
-	}
-	return matches == 1
 }
 
 // hostStates is the registry reading of every host declaration: the router's

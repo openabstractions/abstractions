@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
-	"github.com/openabstractions/abstractions/mcp-gateway/cacheproducer"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/cacheproducer"
 )
 
 // Native producer facts are injected here. The producer corpus independently

@@ -96,7 +96,7 @@ func TestMessagesSendByReceiverReconcilesUncertainSend(t *testing.T) {
 	if err != nil || r.IsError || b.prepares != 1 || len(b.sends) != 2 || !reflect.DeepEqual(b.sends[1], prepared) {
 		t.Fatal(r, err, b.prepares, b.sends)
 	}
-	if out, next := sendResultText(t, r); out.Outcome != wire.OutcomeSent || next != "" {
+	if out, next := sendResultText(t, r); out.Outcome != wire.OutcomeSent || next != "Sent to Claude. Continue; its reply comes to this chat by itself." {
 		t.Fatal(out, next)
 	}
 	// Settled: a later identical message is a new request.
@@ -203,7 +203,7 @@ func TestMessagesPrepareToolNamesSendAsNextStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tool := range listed.Tools {
-		if tool.Name == ToolMessagesPrepare && !strings.Contains(tool.Description, "Prepare alone sends nothing") {
+		if tool.Name == ToolMessagesPrepare && !strings.Contains(tool.Description, "oa_messages_send answers every case itself") {
 			t.Fatal(tool.Description)
 		}
 		if tool.Name == ToolMessagesSend {
@@ -215,27 +215,6 @@ func TestMessagesPrepareToolNamesSendAsNextStep(t *testing.T) {
 			if err := json.Unmarshal(schema, &parsed); err != nil || !reflect.DeepEqual(parsed.Required, []string{"body"}) || parsed.Properties["receiver"] == nil {
 				t.Fatal(string(schema), err)
 			}
-		}
-	}
-}
-
-// A one-call Send tells the person the sentence Prepare set for its reach.
-func TestMessagesSendByReceiverTellsReachSentence(t *testing.T) {
-	for _, c := range []struct{ tell, want, refuse string }{
-		{"Codex did not confirm the last wake of that chat. Tell the person: queued; Codex did not confirm the wake.", "did not confirm the wake", "closed"},
-		{"That conversation is closed. Tell the person plainly that the chat is closed and the message is waiting there.", "the chat is closed", "did not confirm"},
-	} {
-		args := MessagesSendInput{To: "app:oa-codex-integration", Context: "chat-ab33", Kind: "note", Body: "hi", IdempotencyKey: "k", ExpiresUnixMs: 4102444800000}
-		b := &receiverSendFixture{messageCorpusFixture: messageCorpusFixture{messageFixture: messageFixture{Backend: &fixtureBackend{}}, result: wire.SendResult{Outcome: wire.OutcomeSent, MessageID: "m"}}}
-		b.refusal = &MessagesPrepareOutput{Outcome: "prepared", Reach: "queued", SendArguments: &args, Tell: c.tell}
-		_, session := connected(t, b, "native-caller", "2025-11-25")
-		r, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: ToolMessagesSend, Arguments: map[string]any{"receiver": "Codex", "body": "hi"}})
-		if err != nil || r.IsError {
-			t.Fatal(r, err)
-		}
-		out, next := sendResultText(t, r)
-		if out.Outcome != wire.OutcomeSent || !strings.Contains(next, c.want) || strings.Contains(next, c.refuse) {
-			t.Fatal(out, next)
 		}
 	}
 }
@@ -328,5 +307,25 @@ func TestMessagesSendByReceiverAdoptsCallerLifetime(t *testing.T) {
 		if sent := b.sends[0]; sent.ExpiresUnixMs != c.want || sent.AnswerByUnixMs != c.answerBy || sent.IdempotencyKey != "model-key" {
 			t.Fatal("adopted lifetime", c, sent)
 		}
+	}
+}
+
+// A send to a named chat of a program the person has not allowed goes to the
+// program Prepare resolved and is held; the result tells the sender to carry
+// on. A to naming another program is refused unsent.
+func TestMessagesSendByReceiverHoldsForPermissionAtResolvedProgram(t *testing.T) {
+	refusal := MessagesPrepareOutput{Outcome: "forbidden", Reason: "access:oa-late-agent"}
+	b := &receiverSendFixture{messageCorpusFixture: messageCorpusFixture{messageFixture: messageFixture{Backend: &fixtureBackend{}}, result: wire.SendResult{Outcome: wire.OutcomeSent, MessageID: "m", AwaitingPermission: true}}, refusal: &refusal}
+	_, session := connected(t, b, "native-caller", "2025-11-25")
+	r, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: ToolMessagesSend, Arguments: map[string]any{"receiver": "Late Agent", "context": "chat-late", "body": "hi"}})
+	if err != nil || r.IsError || len(b.sends) != 1 || b.sends[0].To != "app:oa-late-agent" || b.sends[0].Context != "chat-late" {
+		t.Fatal(r, err, b.sends)
+	}
+	if _, next := sendResultText(t, r); !strings.HasPrefix(next, "Held until the person allows messaging") {
+		t.Fatal(next)
+	}
+	r, err = session.CallTool(t.Context(), &mcp.CallToolParams{Name: ToolMessagesSend, Arguments: map[string]any{"receiver": "Late Agent", "to": "app:oa-other-agent", "context": "chat-late", "body": "hi"}})
+	if err != nil || len(b.sends) != 1 {
+		t.Fatal(r, err, b.sends)
 	}
 }

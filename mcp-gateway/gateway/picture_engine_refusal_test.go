@@ -3,8 +3,6 @@ package gateway
 import (
 	"context"
 	"testing"
-
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 func TestPictureEngineRefusalUsesOnlyReviewedLocalRequests(t *testing.T) {
@@ -30,7 +28,7 @@ func TestPictureEngineRefusalUsesOnlyReviewedLocalRequests(t *testing.T) {
 				ctx = context.WithValue(ctx, pictureDefaultModelKey{}, true)
 			}
 			o := &OA{pictureEngineMissingAt: func(engine string) bool {
-				if engine != "" && engine != product.DiffusersModelsHost {
+				if engine != "" && engine != testPictureEngine {
 					t.Fatalf("checked unexpected engine %q", engine)
 				}
 				return test.missing
@@ -50,7 +48,7 @@ func TestPictureDefaultDoesNotDiagnoseTheIndividualEngine(t *testing.T) {
 		return "z-image-turbo", nil, nil
 	}
 	o := &OA{pictureEngineMissingAt: func(engine string) bool {
-		return engine == product.DiffusersModelsHost
+		return engine == testPictureEngine
 	}}
 	steps.submit = func(ctx context.Context, request JobSubmitInput) (JobSubmitOutput, error) {
 		const reason = "host:router:no-host"

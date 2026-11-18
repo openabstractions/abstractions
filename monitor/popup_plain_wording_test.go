@@ -74,7 +74,7 @@ func TestPopupQuestionLineKeepsRequestFactsInDetails(t *testing.T) {
 		appQuestion("content-replace", "content.replace", map[string]string{"target": "notes.md", "replacement": "notes (edited).md", "code": code, "until": until}, code, until),
 		appQuestion("rights-register", "rights.register", map[string]string{"rights": "abstraction.inference/complete, abstraction.jobs/submit"}, "abstraction.inference/complete"),
 	}
-	set, ok := modelhost.VideoModelSetNamed(modelhost.LTX25.Name)
+	set, ok := modelhost.ModelSetNamed(modelhost.LTX25.Name)
 	engine, engineOK := modelhost.PinnedVideoEngine("windows", "amd64")
 	if !ok || !engineOK {
 		t.Fatal("the LTX video set or its engine is not pinned for windows/amd64")

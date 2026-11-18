@@ -1,7 +1,7 @@
 package main
 
 import (
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 
 	"context"
 	"encoding/json"

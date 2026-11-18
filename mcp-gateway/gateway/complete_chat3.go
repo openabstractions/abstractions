@@ -20,7 +20,7 @@ import (
 	wire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	acceptance "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/internal/chatlifetime"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/chatlifetime"
 )
 
 type chat3CompletionPort interface {
@@ -253,7 +253,7 @@ func (o *OA) completeWithChat3(ctx context.Context, c chat3CompletionPort, in Co
 			Message: message}, nil
 	}
 	out, err := waitCompletionChat3(follow, c, a.Request, 0)
-	out.Model = a.Model
+	out.Model, out.asked = a.Model, a.PreferredModel
 	return out, err
 }
 
@@ -292,7 +292,7 @@ func (o *OA) followEphemeralChat3(ctx context.Context, c chat3CompletionPort, re
 			Message: o.completeChat3Refusal(ctx, a.Reason, request.Target.Model)}, nil
 	}
 	out, err := waitCompletionChat3(follow, c, a.Request, 0)
-	out.OperationID, out.Model = chat3Handle+out.OperationID, a.Model
+	out.OperationID, out.Model, out.asked = chat3Handle+out.OperationID, a.Model, a.PreferredModel
 	return out, err
 }
 
@@ -473,7 +473,27 @@ func completeChat3Content(out CompleteOutput) *mcp.CallToolResult {
 	if text == "" {
 		text = out.Message
 	}
+	text += out.substitution()
 	return &mcp.CallToolResult{IsError: out.refused, Content: []mcp.Content{&mcp.TextContent{Text: text}}}
+}
+
+// substitution is a printed line naming the asked and the served model when
+// they differ, and empty otherwise.
+func (out CompleteOutput) substitution() string {
+	if out.asked == "" || out.Model == "" || strings.EqualFold(out.asked, out.Model) {
+		return ""
+	}
+	return "\n\n(Asked for " + out.asked + "; " + out.Model + " answered.)"
+}
+
+// completeJSONContent is the default JSON projection of out with the
+// substitution line after it.
+func completeJSONContent(out CompleteOutput) (*mcp.CallToolResult, error) {
+	b, err := json.Marshal(out)
+	if err != nil {
+		return nil, err
+	}
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(b) + out.substitution()}}}, nil
 }
 
 // resumeChat3 recognizes earlier unmarked Chat@3 handles before using the

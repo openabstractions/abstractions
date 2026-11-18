@@ -199,30 +199,30 @@ func (p *questionPresenter) resultHoldFor() time.Duration {
 }
 
 // answerResultSentence is the one line the Ask window shows after the
-// person's answer, naming the app. message is the ruled Messages permission
-// sentence for the option ("Messages permission follow-up wording"), or
-// empty for any other permission. An empty result closes the window without
-// a line: a deferred or closed prompt, or an option that is no permission
-// answer.
-func answerResultSentence(app, option string, result presentResult, message string) string {
+// person's answer, naming the app. It is empty, and the window closes at
+// once, for every answer that took effect and for a question already
+// answered elsewhere. It keeps a line only when the click changed nothing.
+func answerResultSentence(app, option string, result presentResult) string {
 	if app == "" {
 		app = "The app"
 	}
 	couldNotConfirm := "Couldn't confirm your answer for " + app + "."
+	noLongerWaiting := app + "'s request is no longer waiting; nothing was changed."
+	changed := app + "'s request changed while it was open; nothing was changed."
 	switch result.Outcome {
 	case presentStale:
 		switch {
 		case result.Recorded != "":
-			return answeredElsewhereSentence(app, result.Recorded)
+			return ""
 		case result.Stale == askclient.OperatorDecisionOutcomeUnknown:
-			return app + "'s request is no longer waiting; nothing was changed."
+			return noLongerWaiting
 		case result.Stale == askclient.OperatorDecisionOutcomeConflict:
-			return app + "'s request changed while it was open; nothing was changed."
+			return changed
 		}
 		return couldNotConfirm
 	case presentUnavailable:
 		if result.Recorded != "" {
-			return answeredElsewhereSentence(app, result.Recorded)
+			return ""
 		}
 		return couldNotConfirm
 	case presentAnswered:
@@ -233,54 +233,22 @@ func answerResultSentence(app, option string, result presentResult, message stri
 	switch decision.Outcome {
 	case askclient.OperatorDecisionOutcomeAnswered:
 	case askclient.OperatorDecisionOutcomeConflict:
-		recorded := result.Recorded
-		if decision.Record != nil {
-			recorded = decision.Record.Option
+		if decision.Record != nil || result.Recorded != "" {
+			return ""
 		}
-		return answeredElsewhereSentence(app, recorded)
+		return changed
 	case askclient.OperatorDecisionOutcomeUnknown:
-		return app + "'s request is no longer waiting; nothing was changed."
+		return noLongerWaiting
 	default:
 		return couldNotConfirm
 	}
 	if decision.Record == nil {
 		return couldNotConfirm
 	}
-	switch option {
-	case "refuse":
-		if message != "" {
-			return message
-		}
-		return app + " isn't allowed."
-	case "once":
-		return app + " is allowed this once."
-	case "allow":
-	default:
-		return ""
-	}
-	switch effect {
-	case answerReleased:
+	if option == "allow" && effect == answerReleased {
 		return app + " will ask again because the permission couldn't be saved."
-	case answerUnconfirmed:
-		return "Your answer for " + app + " is recorded, but the permission isn't confirmed yet."
-	case answerNotWritten:
-		return app + " is allowed; the permission is saved on its next try."
 	}
-	if message != "" {
-		return message
-	}
-	return app + " is allowed and can try again."
-}
-
-// answeredElsewhereSentence reports the option another answerer recorded.
-func answeredElsewhereSentence(app, recorded string) string {
-	switch recorded {
-	case "allow", "once":
-		return app + "'s request was already allowed elsewhere."
-	case "refuse":
-		return app + "'s request was already declined elsewhere."
-	}
-	return app + "'s request was already answered elsewhere."
+	return ""
 }
 
 type answerEffect int
@@ -535,7 +503,7 @@ func (p *questionPresenter) presentProviderMode(ctx context.Context, record askc
 			stale := staleWhileShown
 			staleMu.Unlock()
 			result := p.commitQuestion(ctx, record, details.Permission, prompt, option, revision, stale)
-			return result, answerResultSentence(requester, option, result, "")
+			return result, answerResultSentence(requester, option, result)
 		})
 		occurrence = occurrence.withCommit(commit)
 	}
@@ -992,7 +960,9 @@ func presenterResultReport(result presentResult) presenterReport {
 	case presentFailed:
 		return presenterReport{OpenQuestions: true}
 	case presentStale:
-		if result.ClosedElsewhere {
+		if result.ClosedElsewhere || result.Recorded != "" {
+			// Already answered elsewhere: the window closed with nothing
+			// left to report.
 			return presenterReport{}
 		}
 		// No answer was sent; the Questions page shows the question as it

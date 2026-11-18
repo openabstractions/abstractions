@@ -143,6 +143,9 @@ func (p *parser) encoding() error {
 	if err != nil {
 		return err
 	}
+	if name == "thrift_compact" {
+		return p.compactEncoding()
+	}
 	if name != "json" {
 		return fmt.Errorf("line %d: %q is not an encoding this profile defines", p.peek().line, name)
 	}
@@ -748,7 +751,10 @@ func (p *parser) field() (Field, error) {
 		p.i++
 	}
 	for k := range ann {
-		if !fieldAnnotation(k) {
+		// An engine handler's parameter says how its bytes reach the handler
+		// ([DEF-E11]); validateCompact holds each to its place.
+		engineParam := p.def.Encoding.Compact() && (k == "stream" || k == "view")
+		if !fieldAnnotation(k) && !engineParam {
 			return Field{}, fmt.Errorf("line %d: %s carries %q, and a field takes omit, equals, equals_refusal, length, range, pattern, service_raw, <language>.name, catalogue and closed_by; a flag this profile does not read is a rule nobody enforces", line, name, k)
 		}
 	}
@@ -791,15 +797,7 @@ func (p *parser) enumDef() error {
 	en := Enum{Name: name}
 	for !p.at("}") {
 		line := p.peek().line
-		idTok := p.next()
-		if idTok.kind != "int" {
-			return fmt.Errorf("line %d: every member carries an id, and %q is not one", line, idTok.text)
-		}
-		id, _ := strconv.Atoi(idTok.text)
-		if err := p.want(":"); err != nil {
-			return err
-		}
-		member, err := p.ident()
+		id, member, err := p.enumMember(line)
 		if err != nil {
 			return err
 		}
@@ -841,6 +839,30 @@ func (p *parser) enumDef() error {
 	}
 	p.def.Enums = append(p.def.Enums, en)
 	return nil
+}
+
+// enumMember reads one member in either spelling: the profile's "<id>: name"
+// or Apache Thrift's own "name = <id>" (DEF-T5). Both mean one member.
+func (p *parser) enumMember(line int) (int, string, error) {
+	first := p.next()
+	if first.kind == "ident" && p.at("=") {
+		p.i++
+		idTok := p.next()
+		if idTok.kind != "int" {
+			return 0, "", fmt.Errorf("line %d: every member carries an id, and %q is not one", line, idTok.text)
+		}
+		id, _ := strconv.Atoi(idTok.text)
+		return id, first.text, nil
+	}
+	if first.kind != "int" {
+		return 0, "", fmt.Errorf("line %d: every member carries an id, and %q is not one", line, first.text)
+	}
+	id, _ := strconv.Atoi(first.text)
+	if err := p.want(":"); err != nil {
+		return 0, "", err
+	}
+	member, err := p.ident()
+	return id, member, err
 }
 
 func (p *parser) constDef() error {
@@ -925,6 +947,9 @@ func isCollection(t string) bool {
 }
 
 func (p *parser) validate() error {
+	if p.def.Encoding.Compact() {
+		return p.validateCompact()
+	}
 	docs := 0
 	for _, st := range p.def.Structs {
 		if st.Document {

@@ -130,6 +130,9 @@ func TestNativeAnsweringPermissionRefusesConnector(t *testing.T) {
 	if err := options.QuestionResponderAdmission(ctx, peer); !errors.Is(err, asks.ErrAnswererForbidden) {
 		t.Fatal("runtime responder admission did not refuse the bound connector", err)
 	}
+	if options.QuestionResponderRefusal == nil || !options.QuestionResponderRefusal(peer, false) {
+		t.Fatal("runtime did not refuse the connector by identity before the roles refresh")
+	}
 	intent := askswire.PermissionIntent{RequestKey: "answering-permission", Selection: &rwire.PermissionSelection{
 		Permission: rwire.PermissionKey{Action: asks.AnswerAction, ResourceProfile: rights.LegacyExactResourceProfile},
 		Selector:   rwire.ResourceSelector{Kind: rwire.ResourceSelectorKindOne, Target: []byte(rights.MetaScopeApps)},

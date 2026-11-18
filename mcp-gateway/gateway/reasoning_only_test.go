@@ -13,8 +13,8 @@ import (
 	"testing"
 
 	facade "github.com/openabstractions/abstraction-facade/go/client"
+	"github.com/openabstractions/abstraction-facade/go/oatest"
 	router "github.com/openabstractions/abstraction-router/go"
-	"github.com/openabstractions/abstractions/mcp-gateway/fixture"
 )
 
 // thinkingServer is a local OpenAI-compatible model server whose one model
@@ -88,7 +88,7 @@ func TestReasoningOnlyReplyIsAskedAgainWithoutReasoning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := fixture.NewConfig("reasoning-only")
+	cfg := oatest.NewConfig("reasoning-only")
 	cfg.JobRoot = filepath.Join(t.TempDir(), "jobs")
 	cfg.Allowed = []string{exe}
 	host := router.Ollama(upstream.server.URL)
@@ -99,7 +99,7 @@ func TestReasoningOnlyReplyIsAskedAgainWithoutReasoning(t *testing.T) {
 		}
 		return upstream.server.Client(), nil
 	}
-	run := fixture.Start(t, cfg)
+	run := oatest.Start(t, cfg)
 	t.Cleanup(func() { run.Stop(t) })
 	oa, err := NewOA(facade.New(cfg.RuntimeEndpoint), t.TempDir())
 	if err != nil {

@@ -7,44 +7,9 @@ import (
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
-	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/probe"
 	"github.com/openabstractions/abstraction-identity/listen"
 )
-
-// An entry its own program registered reads "<title> (added itself)" in Apps,
-// on its page, in card holders and in prompts until the person keeps it; a
-// title that reads as OpenAbstractions reads as the program's stem.
-func TestSelfRegisteredEntriesSayTheyAddedThemselves(t *testing.T) {
-	program := filepath.Join(t.TempDir(), "editor.exe")
-	self := fwire.ApplicationEntry{Scope: fwire.ScopeLocal, SelfRegistered: true,
-		Descriptor: fwire.ApplicationDescriptor{Name: "editor", Program: program, Title: "Editor"}}
-	if got := appEntryTitle(self); got != "Editor (added itself)" {
-		t.Fatalf("Apps title %q", got)
-	}
-	kept := self
-	kept.SelfRegistered = false
-	if got := appEntryTitle(kept); got != "Editor" {
-		t.Fatalf("kept title %q", got)
-	}
-	reserved := self
-	reserved.Descriptor.Title = "OpenAbstractions Helper"
-	if got := appEntryTitle(reserved); got != "editor (registered app) (added itself)" {
-		t.Fatalf("reserved title %q", got)
-	}
-
-	// A prompt naming the app (the native first-use sentence) uses the same name.
-	titler := newProgramTitler([]fwire.ApplicationEntry{self})
-	if got := firstUseSentence(trayPublisher{Names: titler}, program, "abstraction.model/lookup", "hf"); !strings.HasPrefix(got, "Editor (added itself) wants to ") {
-		t.Fatalf("prompt %q", got)
-	}
-	// A card holder row too.
-	resources := []cardResourceState{{Holders: []cardHolder{{Program: program}}}}
-	titles := titleHolders(resources, newProgramTitler([]fwire.ApplicationEntry{self}))
-	if got := titles[program]; got != "Editor (added itself)" {
-		t.Fatalf("card holder %q", got)
-	}
-}
 
 // selfRegisteredRecord is the runtime's question about program, rendered from
 // the catalogue as the runtime admits it.

@@ -48,7 +48,7 @@ func turnOnRegistryProvider(ctx context.Context, registry *fwire.RegistryClient,
 	for _, record := range rows {
 		if slices.ContainsFunc(record.Spec.Providers, func(facet registration.ProviderFacet) bool { return facet.Name == name }) {
 			if record.Revision == "" || selected != "" {
-				return fwire.DeclarationChange{}, errors.New("ambiguous provider registration")
+				return fwire.DeclarationChange{}, errors.New("ambiguous registration")
 			}
 			selected = record.Revision
 		}

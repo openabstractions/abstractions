@@ -239,10 +239,10 @@ async function registryFollows() {
  }
  const off = {...firstProvider, Readiness:'disabled', Why:'registration:disabled'};
  const noRevision = context.providersTable([off], '').children[0];
- assert.match(rowText(noRevision)[1], /Turned off\. The current provider registration could not be confirmed/);
+ assert.match(rowText(noRevision)[1], /Turned off\. The current registration could not be confirmed/);
  assert.strictEqual(noRevision.children.length, 1, 'a stale page cannot turn anything on or remove it');
  const nonlocal = context.providersTable([{...off, Role:'remote'}], 'observed').children[0];
- assert.match(rowText(nonlocal)[1], /Turned off\. This page can turn on local providers only/);
+ assert.match(rowText(nonlocal)[1], /Turned off\. This page can turn on local engines only/);
  assert.strictEqual(nonlocal.children.length, 1, 'a remote row does not get a local authority action');
  const preparing = context.providersTable([{...firstProvider, Readiness:'not_ready', Why:'registration:preparing',
    Declaration:{...firstProvider.Declaration, Program:'', Contracts:[]}}], 'observed').children[0];
@@ -268,7 +268,7 @@ async function registryFollows() {
  }
  providerRows[0].children[1].children[0].onclick(); await settle(); await settle();
  assert.deepStrictEqual(registrationPayload,{edit:'withdraw',revision:'providers-v2:r',name:'local-stores'});
- assert.strictEqual(element('provider-edit-status').textContent,'Service removed.');
+ assert.strictEqual(element('provider-edit-status').textContent,'Removed.');
  // A refused withdrawal shows a plain sentence and its reason behind
  // Technical details (owner report R20c, 2026-11-10: "This didn't work."
  // over "unknown: name").
@@ -277,14 +277,14 @@ async function registryFollows() {
   providerReply = {Outcome:'unknown',Revision:'providers-v2:r',Reason:'name'};
   views.unshift(JSON.parse(JSON.stringify(views[0])));
   providerRows[0].children[1].children[0].onclick(); providerRows[0].children[1].children[0].onclick(); await settle(); await settle();
-  assert.strictEqual(element('provider-edit-status').textContent.split('Technical details')[0], "The service wasn't changed. This provider is no longer registered.");
+  assert.strictEqual(element('provider-edit-status').textContent.split('Technical details')[0], "The registration wasn't changed. This engine is no longer registered.");
   assert(!element('provider-edit-status').textContent.includes("didn't work"), 'a known refusal reads as its own sentence');
   assert(details().includes('outcome: unknown') && details().includes('reason: name') && details().includes('provider: local-stores'), 'the refusal keeps its outcome, reason and provider: ' + details());
   // A failed HTTP reply with no body still names its status and provider.
   providerReply = {status:503, body:''};
   views.unshift(JSON.parse(JSON.stringify(views[0])));
   providerRows[0].children[1].children[0].onclick(); providerRows[0].children[1].children[0].onclick(); await settle(); await settle();
-  assert(element('provider-edit-status').textContent.startsWith("The service wasn't changed."), element('provider-edit-status').textContent);
+  assert(element('provider-edit-status').textContent.startsWith("The registration wasn't changed."), element('provider-edit-status').textContent);
   assert(details().includes('HTTP 503') && details().includes('withdraw local-stores'), 'empty reply details: ' + details());
   // A failed reply with a body keeps that body.
   providerReply = {status:503, body:'registry not resolved: unavailable\n'};

@@ -17,13 +17,13 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/openabstractions/abstraction-facade/go/oatest"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-inference/go"
 	router "github.com/openabstractions/abstraction-router/go"
 	routerservice "github.com/openabstractions/abstraction-router/go/service"
 	storage "github.com/openabstractions/abstraction-storage/go"
-	"github.com/openabstractions/abstractions/mcp-gateway/fixture"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
 )
 
@@ -36,7 +36,7 @@ func TestNativeCompletionImageStagingRefusal(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	binary := fixture.BuildGateway(t, dir, "image-staging-gateway")
+	binary := buildGateway(t, dir, "image-staging-gateway")
 	path := filepath.Join(dir, "image.png")
 	file, err := os.Create(path)
 	if err != nil {
@@ -57,12 +57,12 @@ func TestNativeCompletionImageStagingRefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	var records atomic.Int64
-	cfg := fixture.NewConfig("image-staging")
+	cfg := oatest.NewConfig("image-staging")
 	cfg.Allowed = []string{binary}
 	cfg.ChatV3 = true
 	cfg.JobRoot = filepath.Join(dir, "jobs")
 	cfg.Record = func(inference.Record) { records.Add(1) }
-	runtime := fixture.Start(t, cfg)
+	runtime := oatest.Start(t, cfg)
 	defer runtime.Stop(t)
 	result, out := callFixture[gateway.CompleteOutput](t, binary, cfg.RuntimeEndpoint, filepath.Join(dir, "state"), "oa-opencode-native-plugin", gateway.ToolComplete, gateway.CompleteInput{Model: "text-only", Prompt: "Describe this image", Hosting: "local", ImagePath: path})
 	if result.IsError || len(result.Content) != 1 || out.State != "ended" || out.Outcome != "unavailable" || out.Reason != "image:staging:resolve" {
@@ -82,7 +82,7 @@ func TestNativeCompletionRefusesImageForSelectedTextOnlyModel(t *testing.T) {
 		t.Skipf("native Program proof unavailable: %v", err)
 	}
 	dir := t.TempDir()
-	binary := fixture.BuildGateway(t, dir, "image-capability-gateway")
+	binary := buildGateway(t, dir, "image-capability-gateway")
 	path := filepath.Join(dir, "image.png")
 	file, err := os.Create(path)
 	if err != nil {
@@ -116,7 +116,7 @@ func TestNativeCompletionRefusesImageForSelectedTextOnlyModel(t *testing.T) {
 	host.ReportCapabilities(func(context.Context, []string) map[string]*router.ModelCapabilities {
 		return map[string]*router.ModelCapabilities{"text-fixture:1b": {Input: []string{"text"}}, "vision-fixture:2b": {Input: []string{"text", "image"}}}
 	})
-	cfg := fixture.NewConfig("capability")
+	cfg := oatest.NewConfig("capability")
 	cfg.JobRoot, cfg.ChatV3, cfg.Allowed = filepath.Join(dir, "jobs"), true, []string{binary}
 	cfg.Hosts = []*router.Host{host}
 	cfg.LocalHTTP = func(_ context.Context, selected *router.Host) (*http.Client, error) {
@@ -150,7 +150,7 @@ func TestNativeCompletionRefusesImageForSelectedTextOnlyModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt := fixture.Start(t, cfg)
+	rt := oatest.Start(t, cfg)
 	defer rt.Stop(t)
 	for _, tc := range []struct {
 		name, target, outcome, reason string

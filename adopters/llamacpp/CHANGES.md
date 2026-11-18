@@ -1,5 +1,23 @@
 # Changes
 
+## 0.9.1
+
+### llama.cpp: OA build
+
+- OA builds llama-server b13171 with the same loan, device-import and
+  idle-accept patch. b13122 is the first release that runs Qwen4.
+- `--prefill-share N` lets a second chat reply while another chat's long
+  prompt is read: that prompt reads at most N tokens per step, and the
+  replies get as much engine time as the prompt step took.
+- A saved slot keeps the draft head's state inside the slot file, as
+  upstream now does.
+- `--version` names the llama.cpp release and OA's build, `b13171-oa.1`.
+- The installer bundle is `llama-b13171-oa.1-win-vulkan-x64.zip`, built
+  from the patch that reads the model as a lend@2 loan.
+- llama-oa-engine reads chat-template tokens only in the template's own
+  text. A user message or tool result that contains `<|im_start|>` stays
+  plain text.
+
 ## 0.9.0
 
 ### llama.cpp: OA build

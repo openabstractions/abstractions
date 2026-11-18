@@ -120,6 +120,7 @@ inline constexpr bool operator==(std::string_view name, EndpointDescriptionOutco
 inline constexpr bool operator!=(std::string_view name, EndpointDescriptionOutcome value)
 inline const std::vector<std::string> kEndpointDescriptionOutcomeNames
 inline const std::vector<std::string> kProfiles
+inline const std::vector<std::string> kModelsWires
 inline const std::vector<std::string> kVerdicts
 inline const std::vector<std::string> kWireKinds
 inline const std::vector<std::string> kCredentialConsumers
@@ -236,6 +237,27 @@ struct HostState
   std::optional<std::string> availability_cause
   std::vector<Engine> engines
   std::vector<ResidentModel> residents
+struct HostProbe
+  std::string os
+  std::string path
+  std::string json_pointer
+  std::string env
+  std::string port_pointer
+  std::string host_pointer
+  std::string when_pointer
+  std::string when_equals
+  std::string requires_
+struct HostKind
+  std::string kind
+  std::string title
+  std::string wire
+  std::string default_base
+  std::map<std::string, std::string> paths
+  std::vector<std::string> speech_formats
+  std::vector<HostProbe> probes
+  std::string models_wire
+struct HostKinds
+  std::vector<HostKind> kinds
 struct Ask
   std::string at
   std::string caller
@@ -362,6 +384,12 @@ inline std::string to_json(const ResidentModel& v)
 inline ResidentModel from_json<ResidentModel>(std::string_view data)
 inline std::string to_json(const HostState& v)
 inline HostState from_json<HostState>(std::string_view data)
+inline std::string to_json(const HostProbe& v)
+inline HostProbe from_json<HostProbe>(std::string_view data)
+inline std::string to_json(const HostKind& v)
+inline HostKind from_json<HostKind>(std::string_view data)
+inline std::string to_json(const HostKinds& v)
+inline HostKinds from_json<HostKinds>(std::string_view data)
 inline std::string to_json(const Ask& v)
 inline Ask from_json<Ask>(std::string_view data)
 inline std::string to_json(const HostsSnapshot& v)

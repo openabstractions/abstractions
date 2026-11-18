@@ -52,7 +52,13 @@ func TestMessagesToolsPresentConfiguredLoopRefusal(t *testing.T) {
 					t.Fatal(call.Name, receipt, err)
 				}
 				if test.count == "" {
-					if len(result.Content) != 1 {
+					// A sent message also says when its chat reads it, and a
+					// refused send names its cause.
+					want := 1
+					if call.Name == ToolMessagesSend && (test.out.Outcome == wire.OutcomeSent || test.out.Outcome == wire.OutcomeForbidden) {
+						want = 2
+					}
+					if len(result.Content) != want {
 						t.Fatal(call.Name, result.Content)
 					}
 					continue

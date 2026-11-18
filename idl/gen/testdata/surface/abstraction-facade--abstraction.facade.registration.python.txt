@@ -9,6 +9,11 @@ dataclass AgentHost
   program: str
   signer: str
   uninstall_key: str
+  tested: TestedVersions | None
+  package_family: str
+  bundle_id: str
+dataclass AgentWake
+  limits_host_tools: bool
 dataclass ApplicationFacet
   name: str
   manifest: Manifest
@@ -176,6 +181,7 @@ dataclass PanelManifest
   panel: PanelDeclaration | None
   agent_host: AgentHost | None
   box: BoxDeclaration | None
+  wake: AgentWake | None
 dataclass PanelPane
   bundle: str
   sha256: str
@@ -368,6 +374,9 @@ enum State
   PENDING_APPROVAL = 'pending_approval'
   ENABLED = 'enabled'
   DISABLED = 'disabled'
+dataclass TestedVersions
+  lowest: str
+  highest: str
 enum Verification
   VERIFIED = 'verified'
   MISSING = 'missing'
@@ -377,6 +386,7 @@ def call_context()
 def decode(data)
 def decode_activation_verb(data)
 def decode_agent_host(data)
+def decode_agent_wake(data)
 def decode_application_facet(data)
 def decode_application_reading(data)
 def decode_box_declaration(data)
@@ -419,9 +429,11 @@ def decode_scoped_model(data)
 def decode_server_facet(data)
 def decode_service_state(data)
 def decode_setting_declaration(data)
+def decode_tested_versions(data)
 def encode(v)
 def encode_activation_verb(v)
 def encode_agent_host(v)
+def encode_agent_wake(v)
 def encode_application_facet(v)
 def encode_application_reading(v)
 def encode_box_declaration(v)
@@ -464,6 +476,7 @@ def encode_scoped_model(v)
 def encode_server_facet(v)
 def encode_service_state(v)
 def encode_setting_declaration(v)
+def encode_tested_versions(v)
 def from_json(kind, data)
 def serve_endpoint(frame, program, version, *services, closed)
 def service_name(frame)

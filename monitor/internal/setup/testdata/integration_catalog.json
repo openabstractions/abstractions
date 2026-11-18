@@ -1,0 +1,125 @@
+{
+  "schema": 1,
+  "release_tag": "v0.9.0",
+  "apps": [],
+  "integrations": [
+    {
+      "upgrade_code": "{8E0B8005-0E00-5720-9556-E5B984F15A96}",
+      "app": "opencode",
+      "version": "0.9.0",
+      "min_core": "0.9.0",
+      "core_below": "0.9.1"
+    },
+    {
+      "upgrade_code": "{8E0B8005-0E00-5720-9556-E5B984F15A96}",
+      "version": "0.9.1",
+      "min_core": "0.9.1",
+      "file": "integration-8E0B8005-0E00-5720-9556-E5B984F15A96-0.9.1.msi",
+      "sha256": "8e72065af83130e824af4b55bd75489fe707ad35209a500336bb978cafaa0e42",
+      "bytes": 36,
+      "product_code": "{11111111-2222-3333-4444-555555555555}"
+    },
+    {
+      "upgrade_code": "{E850FD30-7D24-59C1-8625-AD2F515808B9}",
+      "app": "comfyui",
+      "version": "0.8.0",
+      "min_core": "0.8.0",
+      "core_below": "0.9.1"
+    },
+    {
+      "upgrade_code": "{E850FD30-7D24-59C1-8625-AD2F515808B9}",
+      "app": "comfyui",
+      "version": "0.8.1",
+      "min_core": "0.8.1",
+      "core_below": "0.9.1"
+    }
+  ],
+  "release_admission": {
+    "schema": 1,
+    "version": "0.9.0",
+    "scope_sha256": "e44fbaf696fac2f52a09b7efb9a167eea80ae1a4599b798fe7e0c0dc12325304",
+    "delivery_accepted": false,
+    "outcomes": {
+      "adopters": [],
+      "journeys": [
+        {
+          "id": "U-1",
+          "target": "windows-x64",
+          "state": "pending"
+        },
+        {
+          "id": "U-1",
+          "target": "macos-arm64",
+          "state": "pending"
+        },
+        {
+          "id": "U-2",
+          "target": "windows-x64",
+          "state": "pending"
+        },
+        {
+          "id": "U-2",
+          "target": "macos-arm64",
+          "state": "pending"
+        },
+        {
+          "id": "W-090",
+          "target": "web",
+          "state": "pending"
+        },
+        {
+          "id": "B-1",
+          "target": "windows-x64",
+          "state": "pending"
+        },
+        {
+          "id": "F-1",
+          "target": "windows-x64",
+          "state": "pending"
+        },
+        {
+          "id": "F-1",
+          "target": "macos-arm64",
+          "state": "pending"
+        },
+        {
+          "id": "F-1",
+          "target": "linux-x64",
+          "state": "pending"
+        },
+        {
+          "id": "A-1",
+          "target": "windows-x64",
+          "state": "pending"
+        },
+        {
+          "id": "A-1",
+          "target": "macos-arm64",
+          "state": "pending"
+        },
+        {
+          "id": "A-1",
+          "target": "linux-x64",
+          "state": "pending"
+        },
+        {
+          "id": "D-1",
+          "target": "windows-x64",
+          "state": "pending"
+        },
+        {
+          "id": "D-1",
+          "target": "macos-arm64",
+          "state": "pending"
+        },
+        {
+          "id": "D-1",
+          "target": "linux-x64",
+          "state": "pending"
+        }
+      ]
+    },
+    "selections": [],
+    "capsule_sha256": "95612b0003080c3ebfe6279ab81e58158e39585b937176cbd313a98cd1102ba7"
+  }
+}

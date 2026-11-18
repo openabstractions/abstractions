@@ -6,11 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	identity "github.com/openabstractions/abstraction-identity"
 )
 
 // engineTree names the running processes of an installed engine's tree by
@@ -43,7 +44,7 @@ func engineTree(program string) (map[int]time.Time, error) {
 			continue
 		}
 		started[r.pid] = created
-		if strings.EqualFold(filepath.Clean(image), want) {
+		if identity.SamePathName(filepath.Clean(image), want) {
 			tree[r.pid] = created
 		}
 	}

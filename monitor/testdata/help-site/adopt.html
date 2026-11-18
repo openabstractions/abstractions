@@ -12,7 +12,7 @@
 <body>
   <header class="site-header">
     <a class="brand" href="index.html"><img src="brand/mark-64.png" alt="" width="34" height="34"><span>OpenAbstractions</span></a>
-    <nav aria-label="Primary navigation"><a href="adopt.html" aria-current="page">Adopt</a><a href="cases.html">Cases</a><span class="nav-devs-label">for developers</span><a href="reference.html">Reference</a><a href="coverage.html">Language support</a><a href="catalogue.html">Catalogue</a><a href="https://github.com/openabstractions">GitHub</a></nav>
+    <nav aria-label="Primary navigation"><a href="adopt.html" aria-current="page">Adopt</a><a href="cases.html">Cases</a><a href="whats-new.html">What's new</a><span class="nav-devs-label">for developers</span><a href="reference.html">Reference</a><a href="coverage.html">Language support</a><a href="catalogue.html">Catalogue</a><a href="https://github.com/openabstractions">GitHub</a></nav>
   </header>
   <main class="current-page">
     <section class="intro">
@@ -20,27 +20,27 @@
       <h1>Add one capability across operating systems, libraries, and services</h1>
       <p>Applications already use abstractions for files, windows, networks, and libraries. OA extends that idea to running capabilities such as downloads, model calls, logging, storage, configuration, and application tools. Choose the capability, add its client, run the OA service, and connect an available implementation.</p>
     </section>
-    <p class="status-note"><a href="https://github.com/openabstractions/redist/releases/tag/v0.8.1">OpenAbstractions 0.8.1 release notes</a> list available packages, included features and installation verification. For source integrations, <a href="coverage.html">Language support</a> shows which modules each language can call and the platform each call was checked on.</p>
+    <p class="status-note"><a href="https://github.com/openabstractions/redist/releases/tag/v0.9.0">OpenAbstractions 0.9.0 release notes</a> list available packages, included features and installation verification. For source integrations, <a href="coverage.html">Language support</a> shows which modules each language can call and the platform each call was checked on.</p>
     <nav class="reference-nav" aria-label="On this page"><a href="#install">Install OA</a><a href="#quickstart-title">Try a capability</a><a href="#ship">Ship OA with your app</a><a href="#comfyui-node">ComfyUI node</a><a href="#opencode-node">OpenCode</a><a href="#mcp">Connect an assistant</a><a href="reference.html#providers">Connect a provider</a><a href="threat-model.html">Security</a></nav>
 
     <h2 id="for-people">For people who use applications</h2>
     <h3 id="install">Install the shared runtime</h3>
-    <p><a href="https://github.com/openabstractions/redist/releases/tag/v0.8.1">Install OpenAbstractions 0.8.1</a>. The release notes list each asset's contents and package verification, including Panel availability.</p>
-    <p class="status-note">Install app integrations from the Panel's Catalog. Smart App Control can block the bundled llama.cpp engine and the official OpenCode installer. Read the <a href="https://github.com/openabstractions/redist/releases/tag/v0.8.1">known issues and upgrade checks</a> before upgrading.</p>
+    <p><a href="https://github.com/openabstractions/redist/releases/tag/v0.9.0">Install OpenAbstractions 0.9.0</a>. The release notes list each asset's contents and package verification, including Panel availability.</p>
+    <p class="status-note">Install app integrations from the Panel's Catalog. Smart App Control can block the bundled llama.cpp engine and the official OpenCode installer. Read the <a href="https://github.com/openabstractions/redist/releases/tag/v0.9.0">known issues and upgrade checks</a> before upgrading.</p>
     <p class="status-note">The <a href="https://github.com/openabstractions/redist/releases/tag/v0.8.0">0.8.0 upgrade notes</a> recorded agent MCP connection problems after upgrading from 0.4. The 0.8.1 release notes describe its upgrade checks and remaining limits.</p>
     <div class="page-grid">
-      <article class="page-card" id="install-windows"><h3>Windows</h3><p>For OpenAbstractions 0.8.1, download <a href="https://github.com/openabstractions/redist/releases/download/v0.8.1/OpenAbstractions-Setup-0.8.1.exe"><code>OpenAbstractions-Setup-0.8.1.exe</code></a> from the <a href="https://github.com/openabstractions/redist/releases/tag/v0.8.1">release assets</a>, compare it with <a href="https://github.com/openabstractions/redist/releases/download/v0.8.1/SHA256SUMS"><code>SHA256SUMS</code></a> and run it. Setup installs the runtime and the Panel. The Panel's Apps Catalog installs OpenCode through its official installer and adds the OpenAbstractions integration to an existing ComfyUI. The x64 and ARM64 MSIs install the core runtime directly. They default to <em>Just me</em>. <em>Everyone</em> requires administrator access. Adding commands to PATH is optional.</p></article>
-      <article class="page-card" id="install-linux"><h3>Linux</h3><p>Download the amd64 or ARM64 archive from the <a href="https://github.com/openabstractions/redist/releases/tag/v0.8.1">0.8.1 release assets</a>, extract it and follow its <code>install.sh</code> instructions for the current user. See the release notes for installation verification and platform limits.</p></article>
-      <article class="page-card" id="install-macos"><h3>macOS</h3><p>Download the universal package from the <a href="https://github.com/openabstractions/redist/releases/tag/v0.8.1">0.8.1 release assets</a>. Its notes identify the signing outcome and installation checks.</p></article>
+      <article class="page-card" id="install-windows"><h3>Windows</h3><p>For OpenAbstractions 0.9.0, download <a href="https://github.com/openabstractions/redist/releases/download/v0.9.0/OpenAbstractions-Setup-0.9.0.exe"><code>OpenAbstractions-Setup-0.9.0.exe</code></a> from the <a href="https://github.com/openabstractions/redist/releases/tag/v0.9.0">release assets</a>, compare it with <a href="https://github.com/openabstractions/redist/releases/download/v0.9.0/SHA256SUMS"><code>SHA256SUMS</code></a> and run it. Setup installs the runtime and the Panel. The Panel's Catalog installs OpenCode through its official installer and adds the OpenAbstractions integration to an existing ComfyUI. The x64 and ARM64 MSIs install the core runtime directly. They default to <em>Just me</em>. <em>Everyone</em> requires administrator access. Adding commands to PATH is optional.</p></article>
+      <article class="page-card" id="install-linux"><h3>Linux</h3><p>Linux packages come with 0.9.1. Until then, download the amd64 or ARM64 archive from the <a href="https://github.com/openabstractions/redist/releases/tag/v0.8.1">0.8.1 release assets</a>, extract it and follow its <code>install.sh</code> instructions for the current user. See the release notes for installation verification and platform limits.</p></article>
+      <article class="page-card" id="install-macos"><h3>macOS</h3><p>Download <code>abstraction-0.9.0-macos-universal.pkg</code> from the <a href="https://github.com/openabstractions/redist/releases/tag/v0.9.0">0.9.0 release assets</a>. Its notes identify the signing outcome and installation checks.</p></article>
     </div>
-    <p>The release notes state each asset's signing outcome and the architectures its installation was tested on. Check the downloads against the release <a href="https://github.com/openabstractions/redist/releases/download/v0.8.1/SHA256SUMS"><code>SHA256SUMS</code></a> before installing:</p>
-    <pre><code>sha256sum -c --ignore-missing SHA256SUMS</code></pre>
-    <p>In PowerShell, hash Setup and find its line in <a href="https://github.com/openabstractions/redist/releases/download/v0.8.1/SHA256SUMS"><code>SHA256SUMS</code></a>:</p>
-    <pre><code>(Get-FileHash OpenAbstractions-Setup-0.8.1.exe -Algorithm SHA256).Hash.ToLower()
-Select-String -SimpleMatch OpenAbstractions-Setup-0.8.1.exe -Path SHA256SUMS</code></pre>
+    <p>The release notes state each asset's signing outcome and the architectures its installation was tested on. Check the downloads against the release <a href="https://github.com/openabstractions/redist/releases/download/v0.9.0/SHA256SUMS"><code>SHA256SUMS</code></a> before installing:</p>
+    <pre><code class="language-shell">sha256sum -c --ignore-missing SHA256SUMS</code></pre>
+    <p>In PowerShell, hash Setup and find its line in <a href="https://github.com/openabstractions/redist/releases/download/v0.9.0/SHA256SUMS"><code>SHA256SUMS</code></a>:</p>
+    <pre><code class="language-powershell">(Get-FileHash OpenAbstractions-Setup-0.9.0.exe -Algorithm SHA256).Hash.ToLower()
+Select-String -SimpleMatch OpenAbstractions-Setup-0.9.0.exe -Path SHA256SUMS</code></pre>
     <p>After installation, check the runtime from a terminal. If you left PATH unchanged, use the installed executable’s full path.</p>
-    <pre><code>openabstractions status --json
-openabstractions probe --json</code></pre>
+    <pre><code class="language-shell">openabstractions status --json
+openabstractions probe all --json</code></pre>
     <p><code>status</code> reports readiness; <code>probe</code> checks bounded service reads. <code>status --json</code> prints each capability's readiness as one JSON document. <code>probe --json</code> prints one JSON document per probe result. An application still needs permission for its requested actions and a compatible provider. The <a href="https://github.com/openabstractions/redist#installing">installation guide</a> describes setup.</p>
     <h4 id="install-features">Installed runtime features</h4>
     <p>The Windows installer offers feature choices. Check the release notes to see which optional tools are included in each asset before configuring an assistant.</p>
@@ -49,11 +49,12 @@ openabstractions probe --json</code></pre>
       <tbody>
         <tr><td>Runtime</td><td>The service, Panel and command line</td><td>On</td><td>&#8212;</td></tr>
         <tr><td>Local model stores</td><td><code>inventoryd.exe</code> and the declaration file that registers it as an <code>abstraction.storage/inventory-source@1</code> provider</td><td>On</td><td>Finds the model files your other apps already downloaded.</td></tr>
-        <tr><td>MCP gateway</td><td><code>openabstractions-mcp</code>, with no runtime declaration (unlike the other features, it installs no declaration file in <code>tools\declarations\</code>, so the runtime does not know it exists or start it; an assistant launches it directly by its path, and it holds no rights until granted)</td><td>Off</td><td>Lets an AI assistant use OA's tools.</td></tr>
-        <tr><td>Model host</td><td><code>modelhostd.exe</code> only; <code>openabstractions models host</code> writes its provider declaration later</td><td>Off</td><td>Serves chat and embeddings from a model file on this machine with the pinned llama.cpp build, which <code>modelhostd engine install</code> stages from the publisher's archive you download.</td></tr>
+        <tr><td>MCP gateway</td><td><code>openabstractions-mcp</code>, with no runtime declaration (unlike the other features, it installs no declaration file in <code>tools\declarations\</code>, so the runtime does not know it exists or start it; an assistant launches it directly by its path, and it holds no permissions until granted)</td><td>Off</td><td>Lets an AI assistant use OA's tools.</td></tr>
+        <tr><td>Model host</td><td><code>modelhostd.exe</code> only</td><td>Off</td><td>Serves chat and embeddings from a model file on this machine with the pinned llama.cpp build, which <code>modelhostd engine install</code> stages from the publisher's archive you download.</td></tr>
       </tbody>
     </table>
-    <p>Local model stores are on by default because they only read directory listings and write nothing. The MCP gateway and model host default to off. Selecting either installs its program but grants it no rights; the gateway has no runtime declaration, and a model-host declaration is written when an operator configures a model.</p>
+    <p>Local model stores are on by default because they only read directory listings and write nothing. The MCP gateway and model host default to off. Selecting either installs its program but grants it no permissions; the gateway has no runtime declaration, and the runtime declares the model host itself.</p>
+    <p id="standing-model-host">The runtime declares the standing model host. OA's signed llama.cpp engine serves the catalogue models in your model stores and loads each one on its first use. Each app's chat call is still decided for that app, and no popup appears. Use <code>openabstractions models host</code> for an explicit host, such as a pin, an alias or engine settings. An engine outside OA's signed install needs a host you declare.</p>
     <h4 id="previous-releases">Previous releases</h4>
     <ul class="compact-list">
       <li>0.4.0: the <a href="evidence.html#release-0-4-0">0.4.0 record</a> covers signed Setup, Windows x64 MSI acceptance and macOS arm64 installed XPC acceptance.</li>
@@ -61,7 +62,7 @@ openabstractions probe --json</code></pre>
     </ul>
 
     <h3 id="after-installing">What changes after installing</h3>
-    <p>The runtime starts as a background service. On Windows, a Panel icon sits in the notification area at sign-in, and the Panel also opens from the Start menu. The first time an application asks for a new permission, the Panel shows the question. On Windows, the Panel's Apps Catalog installs or repairs OpenCode and installs the OpenAbstractions integration for ComfyUI. The Device page shows storage by type, free space, the largest reported items and verified duplicates. <a href="adopters.html">See the application guide</a>.</p>
+    <p>The runtime starts as a background service. On Windows, a Panel icon sits in the notification area at sign-in, and the Panel also opens from the Start menu. The first time an application asks for a new permission, the Panel shows the question. On Windows, the Panel's Catalog installs or repairs OpenCode and installs the OpenAbstractions integration for ComfyUI. The Device page shows storage by type, free space, the largest reported items and verified duplicates. <a href="adopters.html">See the application guide</a>.</p>
     <div class="adopt-panel-figures">
       <figure>
         <a href="images/panel/status-windows-light.png" target="_blank" rel="noopener">
@@ -90,7 +91,7 @@ openabstractions probe --json</code></pre>
       <article class="page-card"><span id="panel-credentials-new"></span><h3 id="panel-credentials-add">Add credential</h3><p>Registers a new secret under a name that is not already in use, scoped to the hosts it may be sent to and the services allowed to apply it. The credential manager binds the caller the same way for every write (<code>CRED-H1</code>).</p><p><code>openabstractions credentials add &lt;name&gt; --target HOST --for CONSUMER</code></p></article>
       <article class="page-card"><h3 id="panel-credentials-rotate">Rotate</h3><p>Replaces the secret and expiry of a credential you have already listed, at the revision the list showed.</p><p><code>openabstractions credentials rotate &lt;name&gt;</code></p></article>
       <article class="page-card"><h3 id="panel-credentials-revoke">Revoke</h3><p>Deletes a credential's secret immediately and keeps a tombstone recording that it existed, at the revision you already listed.</p><p><code>openabstractions credentials revoke &lt;name&gt;</code></p></article>
-      <article class="page-card"><h3 id="panel-credentials-access">App access</h3><p>Sets whether one application on one account may apply a named credential, using the same rights rule editor as the Panel's Questions and permissions page. <code>Check</code> and <code>Apply</code> evaluate the rights rule before the request is ever sent (<code>CRED-A2</code>).</p><p><code>openabstractions credentials allow &lt;name&gt; --program PATH</code>, or add <code>--deny</code></p></article>
+      <article class="page-card"><h3 id="panel-credentials-access">App access</h3><p>Sets whether one application on one account may apply a named credential, using the same permission editor as the Panel's Questions and permissions page. <code>Check</code> and <code>Apply</code> evaluate that permission before the request is ever sent (<code>CRED-A2</code>).</p><p><code>openabstractions credentials allow &lt;name&gt; --program PATH</code>, or add <code>--deny</code></p></article>
     </div>
 
     <h2 id="for-developers">For developers</h2>
@@ -100,12 +101,12 @@ openabstractions probe --json</code></pre>
       <ol class="compact-list">
         <li>Install the runtime with <a href="#install-windows">OpenAbstractions Setup</a>.</li>
         <li>Create a module and add the logging client:
-          <pre><code>mkdir my-app
+          <pre><code class="language-shell">mkdir my-app
 cd my-app
 go mod init example.com/my-app
-go get github.com/openabstractions/abstraction-logging/go@v0.8.1</code></pre></li>
+go get github.com/openabstractions/abstraction-logging/go@v0.9.0</code></pre></li>
         <li>Save this as <code>main.go</code>:
-          <pre><code>package main
+          <pre><code class="language-go">package main
 
 import (
     "context"
@@ -133,10 +134,10 @@ func main() {
     fmt.Printf("sent %d record to OA\n", counts.Written)
 }</code></pre></li>
         <li>Build and run it:
-          <pre><code>go build -o app.exe .
+          <pre><code class="language-powershell">go build -o app.exe .
 .\app.exe</code></pre></li>
         <li>It prints:
-          <pre><code>sent 1 record to OA</code></pre></li>
+          <pre><code class="language-text">sent 1 record to OA</code></pre></li>
         <li>Open the Panel, go to <strong>Activity</strong> and expand <strong>Detailed log</strong>. The record reads <code>my-app: worker started</code>. Once your app is a registered application, <code>openabstractions logs --app NAME</code> prints its records in a terminal, and <code>--follow</code> keeps printing new ones.</li>
       </ol>
       <p>Next: <a href="https://github.com/openabstractions/abstraction-inference#get-a-model-then-chat">get a model, then chat</a>.</p>
@@ -166,16 +167,23 @@ func main() {
     <div class="page-grid">
       <article class="page-card"><h3>Work and data</h3><p><strong>Jobs</strong> retain accepted work. <strong>Downloads</strong> dedupe by digest in one job table and delegate the transfer. <strong>Storage</strong> finds content-addressed bytes.</p><p>Example: a program recovers the same download after it restarts.</p></article>
       <article class="page-card"><h3>Application services</h3><p><strong>Logging</strong> carries structured events. <strong>Configuration</strong> exposes effective OA settings and the source of each value. <strong>Credentials</strong> keep secrets inside approved services.</p><p>Example: the OA Panel follows logs and configuration changes while an application runs.</p></article>
-      <article class="page-card"><h3>Models and inference</h3><p><strong>Model</strong> describes model lookup. <strong>Router</strong> selects eligible hosts. <strong>Inference</strong> carries chat, embeddings, speech, transcription, live sessions, and image generation.</p><p>A chat completion needs inference alone.</p><p>Example: a coding assistant keeps its chat API while OA changes the selected provider.</p></article>
+      <article class="page-card"><h3>Models and inference</h3><p><strong>Model</strong> describes model lookup. <strong>Router</strong> selects eligible model servers. <strong>Inference</strong> carries chat, embeddings, speech, transcription, live sessions, and image generation.</p><p>A chat completion needs inference alone.</p><p>Example: a coding assistant keeps its chat API while OA changes the selected provider.</p></article>
       <article class="page-card"><h3>People, programs, and apps</h3><p><strong>Identity</strong> identifies the connected program and account. <strong>Rights</strong> chooses what that program may do. <strong>Asks</strong> carries specific human decisions. The facade can list visible apps and open a registered app with permission.</p><p>Example: the first time a program uses a saved credential, OA asks the person in the Panel, and the program's retry succeeds once they allow it.</p></article>
-      <article class="page-card"><h3>For provider authors</h3><p><strong>Compare-and-set (CAS)</strong> replaces shared bytes only when they still match the version a provider read. <strong>Watch</strong> turns polled or pushed values into current snapshots, reports quiet after a chosen budget, and can collapse a burst into one settled callback.</p><p>Providers use these development utilities directly through their language packages. CAS has no behavioral contract page or capability claim.</p></article>
+      <article class="page-card"><h3>For provider authors</h3><p><strong>Compare-and-set (CAS)</strong> replaces shared bytes only when they still match the version a provider read. <strong>Watch</strong> turns polled or pushed values into current snapshots, reports quiet after a chosen quiet period, and can collapse a burst into one settled callback.</p><p>Providers use these development utilities directly through their language packages. CAS has no behavioral contract page or capability claim.</p></article>
       <article class="page-card"><h3>Explore the full catalogue</h3><p>The generated catalogue connects each responsibility to its contracts, language clients, source route, and recorded platform declaration.</p><p><a href="catalogue.html">Open the capability catalogue</a></p></article>
     </div>
     <h3>Resolve a service</h3>
-    <pre><code>ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+    <pre><code class="language-go">import (
+    &quot;context&quot;
+    &quot;time&quot;
+
+    facade &quot;github.com/openabstractions/abstraction-facade/go&quot;
+)
+
+ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 defer cancel()
 
-sink, err := facade.Discover().ResolveLog(
+sink, err := facade.Discover().ResolveLoggingSink(
     ctx,
     facade.Requirements{Scope: facade.ScopeLocal},
 )</code></pre>
@@ -191,30 +199,40 @@ sink, err := facade.Discover().ResolveLog(
     <p class="status-note">Python wheels, Rust crates and npm packages have their own source versions and publication status, separate from the runtime release. The capability source remains available in its repository.</p>
     <h3 id="ship">Ship OA with your app</h3>
     <p>Your Windows installer checks for the runtime and runs OpenAbstractions Setup when it is missing or older than the version your app needs.</p>
-    <p><strong>Detect the runtime.</strong> The installer records <code>version</code> and <code>ipc_library</code> under <code>Software\OpenAbstractions\Abstraction</code>, in <code>HKLM</code> for a machine install and in <code>HKCU</code> for a <em>Just me</em> install:</p>
-    <pre><code>Get-ItemProperty "HKLM:\Software\OpenAbstractions\Abstraction" | Select-Object version, ipc_library</code></pre>
-    <pre><code>version ipc_library
+    <p><strong>Detect the runtime.</strong> The installer records <code>version</code> and <code>ipc_library</code> under <code>Software\OpenAbstractions\Abstraction</code>, in <code>HKLM</code> for a machine-wide install and in <code>HKCU</code> for a per-user (<em>Just me</em>) install:</p>
+    <pre><code class="language-powershell">Get-ItemProperty "HKLM:\Software\OpenAbstractions\Abstraction" | Select-Object version, ipc_library</code></pre>
+    <pre><code class="language-text">version ipc_library
 ------- -----------
-0.8.1   C:\Program Files\OpenAbstractions\tools\abstraction_ipc.dll</code></pre>
-    <p><strong>Check the version.</strong> Compare <code>version</code> with the lowest release your client modules need. Bundle runtime <code>0.8.1</code> with this release's client modules. <code>openabstractions status --json</code> reports whether each capability resolves, and exits with 0 when all of them do.</p>
-    <p><strong>Run Setup.</strong> Bundle <code>OpenAbstractions-Setup-0.8.1.exe</code> or download it from the release, check its SHA-256, and run it from your installer. Setup accepts the standard WiX Burn switches: <code>/passive</code> shows progress only, <code>/quiet</code> shows no window, <code>/norestart</code> defers a restart, and <code>/log &lt;file&gt;</code> writes a log. Setup installs the runtime for the whole machine and asks for administrator approval once.</p>
-    <pre><code>OpenAbstractions-Setup-0.8.1.exe /passive /norestart /log oa-setup.log</code></pre>
+0.9.0   C:\Program Files\OpenAbstractions\tools\abstraction_ipc.dll</code></pre>
+    <p><strong>Check the version.</strong> Compare <code>version</code> with the lowest release your client modules need. Bundle runtime <code>0.9.0</code> with this release's client modules. <code>openabstractions status --json</code> reports whether each capability resolves, and exits with 0 when all of them do.</p>
+    <p><strong>Run Setup.</strong> Bundle <code>OpenAbstractions-Setup-0.9.0.exe</code> or download it from the release, check its SHA-256, and run it from your installer. Setup accepts the standard WiX Burn switches: <code>/passive</code> shows progress only, <code>/quiet</code> shows no window, <code>/norestart</code> defers a restart, and <code>/log &lt;file&gt;</code> writes a log. Setup installs the runtime for the whole machine and asks for administrator approval once.</p>
+    <pre><code class="language-powershell">OpenAbstractions-Setup-0.9.0.exe /passive /norestart /log oa-setup.log</code></pre>
     <p><strong>When the person declines.</strong> Setup exits with a nonzero code and installs nothing. Let your app install and start anyway. Each <code>Resolve*</code> call then returns a resolution error, and your app shows its OA features as unavailable until the person runs Setup.</p>
     <h3 id="comfyui-node">ComfyUI: install the node</h3>
-    <p>On Windows, the Panel's Apps Catalog installs the OpenAbstractions integration into a ComfyUI installation from ComfyUI's official source.</p>
+    <p>On Windows, the Panel's Catalog installs the OpenAbstractions integration into a ComfyUI installation from ComfyUI's official source.</p>
     <p>The node is an ordinary ComfyUI custom node, described by its own <code>pyproject.toml</code>. Its <code>[tool.comfy]</code> table holds the Comfy Registry fields: <code>PublisherId</code>, <code>DisplayName</code> and <code>requires-comfyui</code>, the lowest ComfyUI version the node has run against. A Comfy Registry listing waits for a publisher account.</p>
-    <pre><code>[tool.comfy]
+    <pre><code class="language-toml">[tool.comfy]
 PublisherId = "openabstractions"
 DisplayName = "OpenAbstractions Downloads"
 requires-comfyui = ">=0.35.0"</code></pre>
     <p>If OA is not running, Manager keeps working as before and the node explains what is missing rather than failing silently.</p>
     <h3 id="opencode-node">OpenCode: one command</h3>
-    <p>On Windows, the Panel's Apps Catalog installs or repairs OpenCode.</p>
+    <p>On Windows, the Panel's Catalog installs or repairs OpenCode.</p>
     <p>The integration ships <code>configure.js</code>, and the Catalog runs it for you. It reads the router's servable chat families through the runtime and writes or updates the <code>provider.&lt;id&gt;</code> block. If no default model is set, it also selects one of those families. Other configuration keys stay untouched, and running it again with nothing changed leaves the file unchanged. The installed copy is in <code>%LOCALAPPDATA%\Programs\OpenAbstractions\apps\opencode\plugin\0.8.1\</code>. The <a href="https://github.com/openabstractions/abstractions/tree/main/adopters/opencode">OpenCode adapter guide</a> lists its flags.</p>
     <h3 id="mcp">Connect an assistant through the MCP gateway</h3>
-    <p><a href="applications.html">How application MCP works</a>: the developing application profile, shared state and action semantics, and current availability.</p>
+    <p><a href="applications.html">How application MCP works</a>: the application model, shared state and action semantics, and current availability.</p>
     <p>The MCP gateway is a separate optional stdio program. When the selected asset includes it, an assistant launches it directly. The gateway source and guide describe its tools and permission model.</p>
     <p>The <a href="https://github.com/openabstractions/abstractions/tree/main/mcp-gateway">gateway guide</a> includes source-build commands, permission setup and an OpenCode configuration example. Check the release notes to confirm whether the selected asset contains the optional program.</p>
+    <h3 id="agent-plug">Connect your agent program: write an agent plug</h3>
+    <p>An agent plug gives each chat of your AI agent program a mailbox in OpenAbstractions. The chat sends and answers messages to chats of other agents. A message to a closed chat starts a reply-only turn there.</p>
+    <ol class="compact-list">
+      <li>Copy the <a href="https://github.com/openabstractions/abstractions/tree/main/examples/agent-plug">reference plug</a>.</li>
+      <li>Implement <code>plug.Host</code>, seven methods: <code>Program</code>, <code>Running</code>, <code>TurnCommand</code>, <code>ChatOf</code>, <code>Connection</code>, <code>UpdateConnection</code> and <code>RemoveConnection</code>.</li>
+      <li>Call the plug's tools <code>oa_chat_start</code>, <code>oa_chat_end</code> and <code>oa_messages_person_turn</code> from your program's hooks.</li>
+      <li>Run <code>plugtest.Check</code> from your tests with <code>GOWORK=off go test ./...</code>.</li>
+      <li>Start the built plug once. It registers itself, and you connect your program on its Panel page.</li>
+    </ol>
+    <p>The <a href="https://github.com/openabstractions/abstractions/tree/main/conformance/agent">agent conformance guide</a> lists the three levels of checks.</p>
     <p>Application editing requires an application-specific adapter. For example, the ComfyUI experiment supplies preview, apply and readback tools tied to a document revision. The gateway’s application-listing tool exposes discovery metadata. <a href="cases.html#interaction">See how application interaction fits together</a>.</p>
   </main>
   <footer><span>OpenAbstractions</span><a href="index.html">Home</a><a href="catalogue.html">Catalogue</a><a href="coverage.html">Language support</a><a href="threat-model.html">Security</a></footer>

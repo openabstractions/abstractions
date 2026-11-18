@@ -28,11 +28,11 @@ type ownedApplicationProcess struct {
 const ownedApplicationTokenIsAppContainer = 29
 
 // The launch starts through supervision in a job of its own (StartRetained,
-// FAC-P5): it breaks away from the runtime's job, so it outlives a runtime
-// restart, and the job holds no kill-on-close and allows no breakaway, so
-// every process the launch starts stays in it. Access denied has no retry
-// fallback. The session keeps the job (ownedLaunch), through which a woken
-// turn's revoke waits for the launch and stops it.
+// FAC-P5): it breaks away from the runtime's job when that job allows it, so
+// it outlives a runtime restart, and otherwise nests under the runtime's job.
+// The job holds no kill-on-close and allows no breakaway, so every process
+// the launch starts stays in it. The session keeps the job (ownedLaunch),
+// through which a woken turn's revoke waits for the launch and stops it.
 func startOwnedApplication(ctx context.Context, image ownedApplicationImage, binding ownedApplicationBinding, args []string, authority func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error) {
 	transferred := false
 	defer func() {
@@ -75,7 +75,7 @@ func startOwnedApplication(ctx context.Context, image ownedApplicationImage, bin
 	var process *supervision.RetainedProcess
 	if err == nil {
 		process, err = supervision.StartRetained(ctx, supervision.Options{Executable: image.program, Args: args, Dir: filepath.Dir(image.program),
-			Env: childEnvironment(os.Environ(), nil), Stdin: childIn, Stdout: childOut})
+			Env: image.env, Stdin: childIn, Stdout: childOut})
 	}
 	childIn.Close()
 	childOut.Close()

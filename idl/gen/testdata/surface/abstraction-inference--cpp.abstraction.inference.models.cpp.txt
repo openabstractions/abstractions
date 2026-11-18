@@ -1,0 +1,186 @@
+using Raw = std::string
+class Refusal : public std::runtime_error
+  const char* word
+  std::size_t offset
+enum class ModelListOutcome {Listed, Forbidden, Unavailable, Invalid, Gap}
+inline constexpr std::string_view wire_name(ModelListOutcome value)
+inline std::optional<ModelListOutcome> parse_model_list_outcome(std::string_view name)
+inline constexpr bool operator==(ModelListOutcome value, std::string_view name)
+inline constexpr bool operator!=(ModelListOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, ModelListOutcome value)
+inline constexpr bool operator!=(std::string_view name, ModelListOutcome value)
+inline const std::vector<std::string> kModelListOutcomeNames
+enum class ModelListObservationOutcome {Changed, Unchanged, Forbidden, Unavailable, Invalid}
+inline constexpr std::string_view wire_name(ModelListObservationOutcome value)
+inline std::optional<ModelListObservationOutcome> parse_model_list_observation_outcome(std::string_view name)
+inline constexpr bool operator==(ModelListObservationOutcome value, std::string_view name)
+inline constexpr bool operator!=(ModelListObservationOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, ModelListObservationOutcome value)
+inline constexpr bool operator!=(std::string_view name, ModelListObservationOutcome value)
+inline const std::vector<std::string> kModelListObservationOutcomeNames
+inline const std::vector<std::string> kServiceErrorCodeNames
+inline constexpr std::string_view kServiceErrorCodeHandlerError
+inline constexpr std::string_view kServiceErrorCodeInvalidResult
+inline constexpr std::string_view kServiceErrorCodeUnknownVersion
+inline constexpr std::string_view kServiceErrorCodeUnknownService
+inline constexpr std::string_view kServiceErrorCodeUnknownMethod
+inline constexpr std::string_view kServiceErrorCodeWrongMode
+inline constexpr std::string_view kServiceErrorCodeInternal
+enum class EndpointServiceReadiness {Ready, NotReady, Unknown}
+inline constexpr std::string_view wire_name(EndpointServiceReadiness value)
+inline std::optional<EndpointServiceReadiness> parse_endpoint_service_readiness(std::string_view name)
+inline constexpr bool operator==(EndpointServiceReadiness value, std::string_view name)
+inline constexpr bool operator!=(EndpointServiceReadiness value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, EndpointServiceReadiness value)
+inline constexpr bool operator!=(std::string_view name, EndpointServiceReadiness value)
+inline const std::vector<std::string> kEndpointServiceReadinessNames
+inline const std::vector<std::string> kEndpointRefusalSourceNames
+inline constexpr std::string_view kEndpointRefusalSourceRights
+inline constexpr std::string_view kEndpointRefusalSourceCredentials
+inline constexpr std::string_view kEndpointRefusalSourceLicense
+inline constexpr std::string_view kEndpointRefusalSourceTerms
+inline constexpr std::string_view kEndpointRefusalSourceIdentity
+inline constexpr std::string_view kEndpointRefusalSourceOs
+enum class EndpointRefusalDecision {Denied, NotGranted, PersonOnly}
+inline constexpr std::string_view wire_name(EndpointRefusalDecision value)
+inline std::optional<EndpointRefusalDecision> parse_endpoint_refusal_decision(std::string_view name)
+inline constexpr bool operator==(EndpointRefusalDecision value, std::string_view name)
+inline constexpr bool operator!=(EndpointRefusalDecision value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, EndpointRefusalDecision value)
+inline constexpr bool operator!=(std::string_view name, EndpointRefusalDecision value)
+inline const std::vector<std::string> kEndpointRefusalDecisionNames
+enum class EndpointRefusalAsk {Available, None}
+inline constexpr std::string_view wire_name(EndpointRefusalAsk value)
+inline std::optional<EndpointRefusalAsk> parse_endpoint_refusal_ask(std::string_view name)
+inline constexpr bool operator==(EndpointRefusalAsk value, std::string_view name)
+inline constexpr bool operator!=(EndpointRefusalAsk value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, EndpointRefusalAsk value)
+inline constexpr bool operator!=(std::string_view name, EndpointRefusalAsk value)
+inline const std::vector<std::string> kEndpointRefusalAskNames
+enum class EndpointProducerCheckState {Current, Repaired, Stale, Refused, Unverified}
+inline constexpr std::string_view wire_name(EndpointProducerCheckState value)
+inline std::optional<EndpointProducerCheckState> parse_endpoint_producer_check_state(std::string_view name)
+inline constexpr bool operator==(EndpointProducerCheckState value, std::string_view name)
+inline constexpr bool operator!=(EndpointProducerCheckState value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, EndpointProducerCheckState value)
+inline constexpr bool operator!=(std::string_view name, EndpointProducerCheckState value)
+inline const std::vector<std::string> kEndpointProducerCheckStateNames
+enum class EndpointDescriptionOutcome {Described, Forbidden, Unavailable, Invalid, Unsupported}
+inline constexpr std::string_view wire_name(EndpointDescriptionOutcome value)
+inline std::optional<EndpointDescriptionOutcome> parse_endpoint_description_outcome(std::string_view name)
+inline constexpr bool operator==(EndpointDescriptionOutcome value, std::string_view name)
+inline constexpr bool operator!=(EndpointDescriptionOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, EndpointDescriptionOutcome value)
+inline constexpr bool operator!=(std::string_view name, EndpointDescriptionOutcome value)
+inline const std::vector<std::string> kEndpointDescriptionOutcomeNames
+struct ServedModel
+  std::string modality
+  std::string model
+struct ModelList
+  ModelListOutcome outcome
+  std::vector<ServedModel> models
+  std::string next
+  std::string version
+  std::optional<::abstraction::rights::api::RefusalDetail> refusal
+  std::string reason
+struct ModelListObservation
+  ModelListObservationOutcome outcome
+  std::string version
+  std::optional<::abstraction::rights::api::RefusalDetail> refusal
+  std::string reason
+struct EndpointRefusalDetail
+  std::string source
+  EndpointRefusalDecision decision
+  EndpointRefusalAsk ask
+  std::string action
+  std::string question
+  std::string credential
+  std::int64_t retry_after_ms
+struct EndpointProducerCheck
+  std::string kind
+  std::string copy
+  EndpointProducerCheckState state
+  std::string reason
+  std::string checked
+struct EndpointServiceState
+  std::string service
+  EndpointServiceReadiness readiness
+  std::string reason
+  std::vector<std::string> guarantees
+  std::map<std::string, std::string> capabilities
+  std::string definition_hash
+struct EndpointDescription
+  EndpointDescriptionOutcome outcome
+  std::string program
+  std::string version
+  std::vector<EndpointServiceState> services
+  std::optional<EndpointRefusalDetail> refusal
+  std::string reason
+  std::vector<EndpointProducerCheck> checks
+struct EndpointDescriptionResult
+  EndpointDescription value
+inline ModelList decode(std::string_view data)
+T from_json(std::string_view data)
+inline std::string to_json(const ServedModel& v)
+inline ServedModel from_json<ServedModel>(std::string_view data)
+inline std::string to_json(const ModelList& v)
+inline ModelList from_json<ModelList>(std::string_view data)
+inline std::string to_json(const ModelListObservation& v)
+inline ModelListObservation from_json<ModelListObservation>(std::string_view data)
+inline std::string to_json(const EndpointRefusalDetail& v)
+inline EndpointRefusalDetail from_json<EndpointRefusalDetail>(std::string_view data)
+inline std::string to_json(const EndpointProducerCheck& v)
+inline EndpointProducerCheck from_json<EndpointProducerCheck>(std::string_view data)
+inline std::string to_json(const EndpointServiceState& v)
+inline EndpointServiceState from_json<EndpointServiceState>(std::string_view data)
+inline std::string to_json(const EndpointDescription& v)
+inline EndpointDescription from_json<EndpointDescription>(std::string_view data)
+inline std::string to_json(const EndpointDescriptionResult& v)
+inline EndpointDescriptionResult from_json<EndpointDescriptionResult>(std::string_view data)
+struct FrameWriter
+  virtual void write_frame(std::string_view frame)
+struct DispatchError : std::runtime_error
+struct FrameExchanger
+  virtual std::string exchange_frame(std::string_view frame)
+struct ServiceError : std::runtime_error
+  std::string code, message
+struct CallContext
+  std::optional<std::chrono::steady_clock::time_point> deadline
+  const std::atomic<bool>* closed
+  std::optional<std::chrono::milliseconds> remaining() const
+  bool done() const
+inline CallContext call_context()
+inline constexpr std::string_view kEndpointContract
+inline constexpr std::string_view kEndpointV2Contract
+struct DescribedService
+  std::string contract
+  bool ready
+  std::string why
+std::string describe_endpoint_with_checks(std::string_view frame, const std::string& program, const std::string& version, const std::vector<EndpointProducerCheck>& checks, const Services& . . . services)
+std::string describe_endpoint(std::string_view frame, const std::string& program, const std::string& version, const Services& . . . services)
+struct Models
+  virtual ModelList list(const std::string& cursor, const std::int64_t& limit)
+  virtual ModelListObservation observe(const std::string& version, const std::int64_t& wait_ms)
+template<class Transport>struct ModelsClient : Models
+  Transport& transport_
+  ModelList list(const std::string& cursor, const std::int64_t& limit) override
+  ModelListObservation observe(const std::string& version, const std::int64_t& wait_ms) override
+  auto observe_pages(const std::string& version, const std::int64_t& wait_ms)
+struct ModelsService
+  inline static constexpr std::string_view kWireName
+  inline static constexpr std::string_view kCapability
+struct ModelsDispatcher : FrameWriter, FrameExchanger
+  Models& handler
+  DescribedService describe_service() const
+  std::string describe_service_definition_hash() const
+  std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
+  void write_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
+inline std::string encode_served_model(const ServedModel& v)
+inline ServedModel decode_served_model(std::string_view in)
+inline std::string encode_model_list(const ModelList& v)
+inline ModelList decode_model_list(std::string_view in)
+inline std::string encode_model_list_observation(const ModelListObservation& v)
+inline ModelListObservation decode_model_list_observation(std::string_view in)
+inline std::string encode(const ModelList& v)

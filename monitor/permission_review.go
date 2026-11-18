@@ -146,9 +146,6 @@ func (p *servicePanel) permissionReviewSource() permissionReviewSources {
 			if !readable || entry == nil {
 				return "", "", "", errors.New("the selected app is no longer registered")
 			}
-			if entry.SelfRegistered {
-				return "", "", "", errors.New("confirm this app's registration before reviewing its permissions")
-			}
 			return entry.Descriptor.Program, appEntryTitle(*entry), applicationDigest(&entry.Descriptor), nil
 		},
 		Hosts: func(ctx context.Context) (iclient.HostList, error) {

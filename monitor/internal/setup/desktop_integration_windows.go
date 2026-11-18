@@ -426,3 +426,64 @@ func (d installerDiagnostics) failure(failure error, text, status string) error 
 		diagnostic: fmt.Errorf("%w\n%s MSI: %s", failure, d.title, strings.Join(details, "; ")),
 	}
 }
+
+// ApplyIntegrationUpdate installs the pinned package of an integration with
+// no official host program over its installed release.
+func (p DesktopIntegration) ApplyIntegrationUpdate(ctx context.Context, transfer Transfer) error {
+	return p.applySource(ctx, "update", transfer, func(ctx context.Context, path, action string) error {
+		return p.runPackageWithHost(ctx, path, action, nil, func() (bool, error) {
+			if p.Host == nil {
+				return false, nil
+			}
+			return p.Running()
+		})
+	})
+}
+
+// waitClosed waits for every running process of the app's official program
+// to exit, or for ctx to end.
+func (p DesktopIntegration) waitClosed(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var sources []*watch.ExitSource
+	defer func() {
+		for _, source := range sources {
+			source.Close()
+		}
+	}()
+	busy, covered, err := p.ObserveRunning(ctx, func(source *watch.ExitSource) { sources = append(sources, source) })
+	if err != nil || !busy {
+		return err
+	}
+	if !covered {
+		return errors.New("OpenAbstractions can't watch " + p.Title + " close.")
+	}
+	for _, source := range sources {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-source.Exited():
+		}
+	}
+	return nil
+}
+
+// installedIntegrationPackage is the version and product name of the one installed
+// product of upgradeCode for this account; ok is false when none is
+// installed.
+func installedIntegrationPackage(upgradeCode string) (version, name string, ok bool, err error) {
+	products, err := relatedProducts(upgradeCode)
+	if err != nil || len(products) == 0 {
+		return "", "", false, err
+	}
+	if len(products) > 1 {
+		return "", "", false, errors.New("Windows Installer found multiple packages for this integration.")
+	}
+	if version, err = getProductInfo(products[0], "VersionString"); err != nil {
+		return "", "", false, err
+	}
+	if name, err = getProductInfo(products[0], "ProductName"); err != nil || name == "" {
+		name = upgradeCode
+	}
+	return version, name, true, nil
+}

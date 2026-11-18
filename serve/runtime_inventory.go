@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstraction-storage/go/layout"
+	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +17,7 @@ import (
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-identity/listen"
 	router "github.com/openabstractions/abstraction-router/go"
+	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
 	storage "github.com/openabstractions/abstraction-storage/go"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
@@ -182,6 +186,12 @@ type inventoryProvenance struct {
 	router    *router.Router
 	report    func(error)
 	wake      chan struct{}
+	// reads counts refreshes: started and finished, and done is closed and
+	// replaced each time one finishes (readNow).
+	readsMu       sync.Mutex
+	readsStarted  uint64
+	readsFinished uint64
+	readsDone     chan struct{}
 	// pending asks the next demand survey for a refresh: a source or
 	// package folder had no watch coverage at the last read.
 	pending atomic.Bool
@@ -225,12 +235,13 @@ func newInventoryProvenance(providers *runtimeProviders, r *router.Router, repor
 	if providers == nil || r == nil {
 		return nil
 	}
-	p := &inventoryProvenance{providers: providers, router: r, report: report, wake: make(chan struct{}, 1)}
+	p := &inventoryProvenance{providers: providers, router: r, report: report, wake: make(chan struct{}, 1), readsDone: make(chan struct{})}
 	r.SetHeldDemand(func() {
 		if p.pending.Swap(false) {
 			p.changed()
 		}
 	})
+	r.SetHeldRead(p.readNow)
 	if providers.disabledPath != "" {
 		p.installed.cache = filepath.Join(filepath.Dir(providers.disabledPath), installedHashesFile)
 	}
@@ -246,6 +257,46 @@ func (p *inventoryProvenance) changed() {
 	case p.wake <- struct{}{}:
 	default:
 	}
+}
+
+// readNow asks for a refresh and waits until one that started after the
+// ask has told the router what the stores hold, or ctx ends. A model a
+// person just put in a store's folder is then in a fresh catalogue read,
+// whether or not a watch saw the folder appear.
+func (p *inventoryProvenance) readNow(ctx context.Context) {
+	p.readsMu.Lock()
+	target := p.readsStarted + 1
+	p.readsMu.Unlock()
+	p.changed()
+	for {
+		p.readsMu.Lock()
+		finished, done := p.readsFinished, p.readsDone
+		p.readsMu.Unlock()
+		if finished >= target {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-done:
+		}
+	}
+}
+
+// readStarted and readFinished bracket one refresh for readNow.
+func (p *inventoryProvenance) readStarted() uint64 {
+	p.readsMu.Lock()
+	defer p.readsMu.Unlock()
+	p.readsStarted++
+	return p.readsStarted
+}
+
+func (p *inventoryProvenance) readFinished(n uint64) {
+	p.readsMu.Lock()
+	defer p.readsMu.Unlock()
+	p.readsFinished = max(p.readsFinished, n)
+	close(p.readsDone)
+	p.readsDone = make(chan struct{})
 }
 
 // start runs the single producer until stop or ctx ends.
@@ -291,12 +342,14 @@ func (p *inventoryProvenance) run(ctx context.Context) {
 	lostFollows := make(map[*providerSupervisor]inventoryGeneration)
 	var packageWatches [2]*watch.DirSource
 	packageDirs := p.packing.packageRecordDirs()
+	var digests digestRecordWatch
 	defer func() {
 		for _, source := range packageWatches {
 			if source != nil {
 				_ = source.Close()
 			}
 		}
+		digests.close()
 		// A file-backed store reading may be saving its digest cache.
 		p.installed.wait()
 	}()
@@ -310,12 +363,15 @@ func (p *inventoryProvenance) run(ctx context.Context) {
 		rightsEpoch, rightsChanged, rightsRetry := p.rights.policyWatch()
 		readiness := p.providers.inventoryGeneration()
 		packageChanges, packageRetry := armInventoryPackageWatches(packageDirs, &packageWatches)
+		digestChanges := digests.arm(p.borrow != nil)
 		follows := newAttachedInventoryFollow(ctx)
 		observation := p.providers.observeInventory(follows.ctx, rightsRetry)
 		observation.generation.readiness, observation.generation.rights = readiness, rightsEpoch
 		binding := observation.generation
 		follows.start(&observation, lostFollows)
+		read := p.readStarted()
 		p.refresh(follows.ctx, observation)
+		p.readFinished(read)
 		if len(observation.native) != 0 && len(p.unansweredSources) != 0 {
 			// A live invalidation channel cannot repair a failed listing
 			// by itself. Retain the existing checked recovery path.
@@ -343,6 +399,10 @@ func (p *inventoryProvenance) run(ctx context.Context) {
 			if !open {
 				_ = packageWatches[1].Close()
 				packageWatches[1] = nil
+			}
+		case _, open := <-digestChanges:
+			if !open {
+				digests.close()
 			}
 		}
 		follows.close()
@@ -374,6 +434,45 @@ func armInventoryPackageWatches(dirs [2]string, sources *[2]*watch.DirSource) ([
 		changes[i] = sources[i].Changes()
 	}
 	return changes, retry
+}
+
+// digestRecordWatch follows the inventory's digest record
+// (source.Env.DigestRecordPath), whose folder inventoryd makes at start: a
+// digest it records wakes a refresh, whose borrow observation writes that
+// model's borrow rule.
+type digestRecordWatch struct {
+	source *watch.DirSource
+}
+
+// digestRecordSettle is how long the record stays still before a refresh.
+const digestRecordSettle = 100 * time.Millisecond
+
+func (w *digestRecordWatch) arm(wanted bool) <-chan struct{} {
+	if !wanted {
+		return nil
+	}
+	if w.source != nil {
+		return w.source.Changes()
+	}
+	home, _ := layout.ProcessHome()
+	record := localsource.Env{GOOS: runtime.GOOS, Getenv: os.Getenv, Home: home}.DigestRecordPath()
+	source, err := watch.NewDirSource([]string{filepath.Dir(record)}, []string{record}, digestRecordSettle)
+	if err != nil {
+		return nil
+	}
+	if source.Mechanism() == watch.Polled {
+		_ = source.Close()
+		return nil
+	}
+	w.source = source
+	return source.Changes()
+}
+
+func (w *digestRecordWatch) close() {
+	if w.source != nil {
+		_ = w.source.Close()
+	}
+	w.source = nil
 }
 
 type inventoryObservation struct {

@@ -46,7 +46,6 @@ struct OA_ACTIONS_CONTEXT {
     BOOL checkingCore;
     WCHAR packageName[256];
     HANDLE maintenanceProcess, personShell;
-    BOOL maintenanceActive, maintenanceDeferred, maintenanceUnobserved;
     WCHAR finishChain[33];
 };
 static PVOID volatile context;
@@ -101,40 +100,6 @@ static BOOL setupElevated()
     return readSetupElevation(&elevated) && elevated;
 }
 
-enum MaintenanceExit : DWORD { MaintenanceSettled = 0, MaintenanceRunning = 20, MaintenanceLater = 21 };
-enum MaintenanceChoice { RetryMaintenance = 100, DeferMaintenance };
-constexpr DWORD maintenanceWaitMs = 12 * 60 * 1000 + 15 * 1000;
-
-struct MaintenanceWait {
-    HANDLE process;
-    BOOL done, exited, resultKnown;
-    DWORD exit;
-};
-
-static HRESULT CALLBACK maintenanceTimer(HWND dialog, UINT event, WPARAM elapsed, LPARAM, LONG_PTR data)
-{
-    auto wait = reinterpret_cast<MaintenanceWait*>(data);
-    if (event == TDN_CREATED) {
-        SendMessageW(dialog, TDM_ENABLE_BUTTON, IDOK, FALSE);
-        SendMessageW(dialog, TDM_SET_PROGRESS_BAR_MARQUEE, TRUE, 0);
-    }
-    if (event == TDN_TIMER) {
-        DWORD observed = WaitForSingleObject(wait->process, 0);
-        if (observed == WAIT_TIMEOUT && elapsed < maintenanceWaitMs) return S_OK;
-        wait->exited = observed == WAIT_OBJECT_0;
-        if (wait->exited) wait->resultKnown = GetExitCodeProcess(wait->process, &wait->exit);
-        wait->done = TRUE;
-        SendMessageW(dialog, TDM_ENABLE_BUTTON, IDOK, TRUE);
-        SendMessageW(dialog, TDM_CLICK_BUTTON, IDOK, 0);
-        return S_OK;
-    }
-    if (event == TDN_BUTTON_CLICKED && !wait->done) {
-        // Only the progress timer can dismiss a live operation at its deadline.
-        return S_FALSE;
-    }
-    return S_OK;
-}
-
 // The account, session and elevation of a process's token.
 static BOOL tokenIdentity(HANDLE process, PSID sid, DWORD sidSize, DWORD* session, BOOL* elevated)
 {
@@ -174,30 +139,13 @@ static HANDLE installingPersonShell()
     return NULL;
 }
 
-static BOOL recordPendingKept(OA_ACTIONS_CONTEXT* current)
-{
-    if (wcslen(current->finishChain) != 32) return FALSE;
-    WCHAR value[64] = {}, line[160] = {};
-    if (swprintf_s(value, L"pending-kept:%ls", current->finishChain) <= 0 ||
-        swprintf_s(line, L"OpenAbstractions: Finish integration pending-kept, chain %ls.", current->finishChain) <= 0) return FALSE;
-    // This is a read-only observation request in Setup's own account. Use
-    // the hive root directly so an elevated path never follows a user key.
-    if (RegSetValueExW(HKEY_CURRENT_USER, L"OpenAbstractionsFinishIntegration", 0, REG_SZ,
-        reinterpret_cast<const BYTE*>(value), static_cast<DWORD>((wcslen(value) + 1) * sizeof(WCHAR))) != ERROR_SUCCESS) {
-        current->engine->Log(BOOTSTRAPPER_LOG_LEVEL_ERROR, L"OpenAbstractions: unable to retain Finish integration pending-kept.");
-        return FALSE;
-    }
-    current->engine->Log(BOOTSTRAPPER_LOG_LEVEL_STANDARD, line);
-    return TRUE;
-}
-
-static BOOL startMaintenance(OA_ACTIONS_CONTEXT* current, BOOL defer)
+static BOOL startMaintenance(OA_ACTIONS_CONTEXT* current)
 {
     // The calling BA has proved its ordinary interactive primary token, or it
     // holds the installing person's unelevated shell as the helper's parent.
     // The explicit application name bypasses shell activation and identifies
-    // our direct child, including when the helper exits before the dialog opens.
-    LPCWSTR argument = defer ? L"--maintain-desktop-integration=defer" : L"--maintain-desktop-integration=apply";
+    // our direct child.
+    LPCWSTR argument = L"--maintain-desktop-integration=defer";
     WCHAR target[1024], command[1280];
     if (wcslen(current->finishChain) != 32 ||
         !formattedVariable(current->engine, L"LaunchTarget", target, ARRAYSIZE(target)) || !target[0] ||
@@ -235,119 +183,55 @@ static BOOL startMaintenance(OA_ACTIONS_CONTEXT* current, BOOL defer)
     }
     if (!created) return FALSE;
     if (child.hThread) CloseHandle(child.hThread);
-    if (!child.hProcess || child.hProcess == INVALID_HANDLE_VALUE) {
-        current->maintenanceUnobserved = TRUE;
-        return FALSE;
-    }
+    if (!child.hProcess || child.hProcess == INVALID_HANDLE_VALUE) return FALSE;
     current->maintenanceProcess = child.hProcess;
-    current->maintenanceDeferred = defer;
     WCHAR evidence[128] = {};
     if (swprintf_s(evidence, L"OpenAbstractions: Finish maintenance process %lu, chain %ls.",
         child.dwProcessId, current->finishChain) > 0) {
         current->engine->Log(BOOTSTRAPPER_LOG_LEVEL_STANDARD, evidence);
     }
+    current->engine->Log(BOOTSTRAPPER_LOG_LEVEL_STANDARD, L"OpenAbstractions: Setup does not wait for the integration update; OpenAbstractions retries it at its next start if it does not finish.");
     return TRUE;
 }
 
-static BOOL awaitMaintenance(OA_ACTIONS_CONTEXT* current, HWND window, BOOL defer, DWORD* exit)
-{
-    if (current->maintenanceUnobserved || (!current->maintenanceProcess && !startMaintenance(current, defer))) return FALSE;
-    MaintenanceWait wait = {current->maintenanceProcess, FALSE, FALSE, FALSE, MAXDWORD};
-    TASKDIALOGCONFIG dialog = {};
-    dialog.cbSize = sizeof(dialog);
-    dialog.hwndParent = window;
-    dialog.dwFlags = TDF_CALLBACK_TIMER | TDF_SHOW_MARQUEE_PROGRESS_BAR | TDF_POSITION_RELATIVE_TO_WINDOW;
-    dialog.dwCommonButtons = TDCBF_OK_BUTTON;
-    dialog.pszWindowTitle = L"OpenAbstractions Setup";
-    dialog.pszMainInstruction = L"Updating the OpenCode connection";
-    dialog.pszContent = L"This takes a moment.";
-    dialog.pfCallback = maintenanceTimer;
-    dialog.lpCallbackData = reinterpret_cast<LONG_PTR>(&wait);
-    if (FAILED(TaskDialogIndirect(&dialog, NULL, NULL, NULL)) || !wait.exited) return FALSE;
-    CloseHandle(current->maintenanceProcess);
-    current->maintenanceProcess = NULL;
-    if (!wait.resultKnown) {
-        current->maintenanceUnobserved = TRUE;
-        return FALSE;
-    }
-    *exit = wait.exit;
-    return TRUE;
-}
-
-static int maintenanceChoice(HWND window)
-{
-    const TASKDIALOG_BUTTON choices[] = {{RetryMaintenance, L"Retry"}, {DeferMaintenance, L"Later"}};
-    TASKDIALOGCONFIG dialog = {};
-    dialog.cbSize = sizeof(dialog);
-    dialog.hwndParent = window;
-    dialog.dwFlags = TDF_POSITION_RELATIVE_TO_WINDOW;
-    dialog.pszWindowTitle = L"OpenAbstractions Setup";
-    dialog.pszMainInstruction = L"OpenCode is running";
-    dialog.pszContent = L"Close OpenCode, then select Retry. Later updates it when OpenCode closes.";
-    dialog.cButtons = ARRAYSIZE(choices);
-    dialog.pButtons = choices;
-    dialog.nDefaultButton = RetryMaintenance;
-    int choice = 0;
-    return SUCCEEDED(TaskDialogIndirect(&dialog, &choice, NULL, NULL)) ? choice : 0;
-}
-
-static BOOL finishMaintenance(OA_ACTIONS_CONTEXT* current, HWND window)
+// After a successful core upgrade, starts the desktop integration helper in
+// its non-blocking mode: it updates the OpenCode connection now, or stages the
+// update for OpenCode's next close when OpenCode is running. Setup does not
+// wait for it. When Setup cannot start it, OpenAbstractions runs the same pass
+// at its next start while the catalog still lists the update.
+static void startIntegrationUpdate(OA_ACTIONS_CONTEXT* current)
 {
     if (!current->coreUpgrade || !current->corePlanned ||
-        current->coreState != BOOTSTRAPPER_PACKAGE_STATE_ABSENT || !OA_BUNDLE_CATALOG_MAINTENANCE) return TRUE;
+        current->coreState != BOOTSTRAPPER_PACKAGE_STATE_ABSENT || !OA_BUNDLE_CATALOG_MAINTENANCE) return;
     BOOL elevated = FALSE;
     DWORD tokenSession = 0, processSession = 0, size = 0;
     USEROBJECTFLAGS station = {};
-    if (readSetupElevation(&elevated, &tokenSession) && tokenSession &&
-        ProcessIdToSessionId(GetCurrentProcessId(), &processSession) && tokenSession == processSession &&
-        GetUserObjectInformationW(GetProcessWindowStation(), UOI_FLAGS, &station, sizeof(station), &size) &&
-        (station.dwFlags & WSF_VISIBLE)) {
-        if (elevated && !current->maintenanceProcess) {
-            if (current->personShell) CloseHandle(current->personShell);
-            current->personShell = installingPersonShell();
-            if (!current->personShell) return recordPendingKept(current);
-            current->engine->Log(BOOTSTRAPPER_LOG_LEVEL_STANDARD, L"OpenAbstractions: elevated Setup updates desktop integration as the installing person.");
-        } else if (!elevated && current->personShell) {
-            CloseHandle(current->personShell);
-            current->personShell = NULL;
-        }
-        DWORD exit = MAXDWORD;
-        if (awaitMaintenance(current, window, FALSE, &exit)) {
-            if (exit == MaintenanceRunning && !current->maintenanceDeferred) {
-                int choice = maintenanceChoice(window);
-                if (choice != RetryMaintenance && choice != DeferMaintenance) return FALSE;
-                if (!awaitMaintenance(current, window, choice == DeferMaintenance, &exit)) exit = MAXDWORD;
-            }
-            if (exit == MaintenanceSettled || exit == MaintenanceLater) {
-                current->engine->Log(BOOTSTRAPPER_LOG_LEVEL_STANDARD, exit == MaintenanceLater ?
-                    L"OpenAbstractions: desktop integration update deferred." :
-                    L"OpenAbstractions: desktop integration is current.");
-                return TRUE;
-            }
-            if (exit == MaintenanceRunning && !current->maintenanceDeferred) {
-                MessageBoxW(window, L"OpenCode is still running. Close it and select Finish again to retry.",
-                    L"OpenAbstractions Setup", MB_OK | MB_ICONINFORMATION);
-                return FALSE;
-            }
-        }
+    if (!readSetupElevation(&elevated, &tokenSession) || !tokenSession ||
+        !ProcessIdToSessionId(GetCurrentProcessId(), &processSession) || tokenSession != processSession ||
+        !GetUserObjectInformationW(GetProcessWindowStation(), UOI_FLAGS, &station, sizeof(station), &size) ||
+        !(station.dwFlags & WSF_VISIBLE)) {
+        current->engine->Log(BOOTSTRAPPER_LOG_LEVEL_STANDARD, L"OpenAbstractions: no desktop session; the integration update runs at the next OpenAbstractions start.");
+        return;
     }
-    current->engine->Log(BOOTSTRAPPER_LOG_LEVEL_ERROR, L"OpenAbstractions: desktop integration did not complete.");
-    MessageBoxW(window, current->maintenanceUnobserved ?
-        L"The OpenCode connection wasn't updated. Open OpenAbstractions to try again." :
-        L"The OpenCode connection wasn't updated. Select Finish to try again.",
-        L"OpenAbstractions Setup", MB_OK | MB_ICONWARNING);
-    return FALSE;
+    if (current->personShell) CloseHandle(current->personShell);
+    current->personShell = elevated ? installingPersonShell() : NULL;
+    if (elevated && !current->personShell) {
+        current->engine->Log(BOOTSTRAPPER_LOG_LEVEL_STANDARD, L"OpenAbstractions: no unelevated desktop shell; the integration update runs at the next OpenAbstractions start.");
+        return;
+    }
+    if (elevated)
+        current->engine->Log(BOOTSTRAPPER_LOG_LEVEL_STANDARD, L"OpenAbstractions: elevated Setup updates desktop integration as the installing person.");
+    if (!startMaintenance(current)) {
+        current->engine->Log(BOOTSTRAPPER_LOG_LEVEL_ERROR, L"OpenAbstractions: the integration update did not start; it runs at the next OpenAbstractions start.");
+        return;
+    }
+    CloseHandle(current->maintenanceProcess);
+    current->maintenanceProcess = NULL;
 }
 
 static void finishSetup(OA_ACTIONS_CONTEXT* current, HWND button)
 {
-    if (current->maintenanceActive) return;
     HWND window = GetAncestor(button, GA_ROOT);
-    current->maintenanceActive = TRUE;
-    BOOL settled = finishMaintenance(current, window);
-    current->maintenanceActive = FALSE;
-    if (!settled) return;
-
     if (!(current->openBox && IsWindowVisible(current->openBox) &&
         SendMessageW(current->openBox, BM_GETCHECK, 0, 0) == BST_CHECKED))
         current->engine->Log(BOOTSTRAPPER_LOG_LEVEL_STANDARD, L"OpenAbstractions: Finish closed Setup without opening OpenAbstractions.");
@@ -756,6 +640,8 @@ static HRESULT WINAPI actionsProc(BA_FUNCTIONS_MESSAGE message, const LPVOID arg
         if (input->dwApiVersion == WIX_5_BOOTSTRAPPER_APPLICATION_API_VERSION && SUCCEEDED(input->hrStatus) &&
             input->restart != BOOTSTRAPPER_APPLY_RESTART_INITIATED &&
             current->corePlanned && current->action == BOOTSTRAPPER_ACTION_INSTALL) retireOrphanedSetups(current);
+        if (input->dwApiVersion == WIX_5_BOOTSTRAPPER_APPLICATION_API_VERSION && SUCCEEDED(input->hrStatus) &&
+            input->restart != BOOTSTRAPPER_APPLY_RESTART_INITIATED) startIntegrationUpdate(current);
         return S_OK;
     }
     if (message == BA_FUNCTIONS_MESSAGE_ONEXECUTEPACKAGEBEGIN) {

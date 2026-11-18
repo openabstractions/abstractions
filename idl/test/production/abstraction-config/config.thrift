@@ -1,7 +1,7 @@
 namespace * abstraction.config
 include "../abstraction-rights/rights.thrift"
 
-// Configuration services. Run overrides are caller-supplied claims,
+// Settings services. Run overrides are caller-supplied claims,
 // never inferred from the service process environment or used as identity.
 encoding json {
   escape = "minimal"
@@ -44,7 +44,7 @@ struct Origins {
   3: required Origin log_sink
   4: required Origin log_service
   5: required Origin off
-} (unknown_fields = "refuse", doc="Provenance for every configuration key, including default answers.")
+} (unknown_fields = "refuse", doc="Provenance for every settings key, including default answers.")
 struct Snapshot {
   1: required string nas_store
   2: required string store
@@ -59,8 +59,8 @@ struct Snapshot {
 const list<string> reader_error_codes = ["storage_unavailable", "caller_unavailable", "identity_required", "wrong_user"]
 
 service ConfigReader {
-  Snapshot Read(1: RunOverrides overrides) (readonly="true",doc="Read same-user machine/user configuration with explicit caller run overrides. No writes, watch or provider fallback.")
-} (wire_name = "abstraction.config/reader@1", error_codes = "reader_error_codes", doc="Per-user configuration read service. Caller identity is checked independently of overrides.")
+  Snapshot Read(1: RunOverrides overrides) (readonly="true",doc="Read same-user machine/user settings with explicit caller run overrides. No writes, watch or provider fallback.")
+} (wire_name = "abstraction.config/reader@1", error_codes = "reader_error_codes", doc="Per-user settings read service. Caller identity is checked independently of overrides.")
 
 struct UserSettings {
   1: required string nas_store
@@ -68,11 +68,11 @@ struct UserSettings {
   3: required string log_sink
   4: required string log_service
   5: required map<string,string> off
-} (unknown_fields = "refuse", doc="User-rung overrides only. Empty values clear overrides; machine and run values never enter this record. The configuration backing-file path is selected by the service; path-valued settings grant no provider storage authority.")
+} (unknown_fields = "refuse", doc="User-location overrides only. Empty values clear overrides; machine and run values never enter this record. The configuration backing-file path is selected by the service; path-valued settings grant no provider storage authority.")
 struct UserSnapshot {
   1: required UserSettings values
   2: required string revision
-} (unknown_fields = "refuse", doc="Normalized user-rung content and an opaque content revision. A missing file yields empty values; unreadable or unsupported storage is refused. Revision may recur when identical content is restored.")
+} (unknown_fields = "refuse", doc="Normalized user-location content and an opaque content revision. A missing file yields empty values; unreadable or unsupported storage is refused. Revision may recur when identical content is restored.")
 enum UserReplaceOutcome {
   1: applied
   2: conflict
@@ -88,7 +88,7 @@ struct UserReplaceResult {
 const list<string> editor_error_codes = ["invalid_revision", "storage_unavailable", "caller_unavailable", "identity_required", "wrong_user"]
 
 service ConfigEditor {
-  UserSnapshot ReadUser() (readonly="true",doc="Read only the authenticated service user's persisted rung. No environment or machine merge. Missing storage is empty; corrupt, unsupported or unavailable storage returns storage_unavailable.")
+  UserSnapshot ReadUser() (readonly="true",doc="Read only the authenticated service user's persisted location. No environment or machine merge. Missing storage is empty; corrupt, unsupported or unavailable storage returns storage_unavailable.")
   UserReplaceResult ReplaceUser(1: string expected_revision, 2: UserSettings values) (idempotent="true",doc="Compare the opaque revision and replace atomically through the selected conditional-write store. Stale revision returns conflict. Empty revision is invalid_revision. Storage failures return storage_unavailable. A configured edit policy is evaluated after same-account proof and before storage access: refusal returns forbidden and a failed decision returns unavailable. A canceled wait leaves write outcome unresolved; reread rather than blindly retry.")
 } (wire_name = "abstraction.config/editor@1", error_codes = "editor_error_codes", doc="Same-account [Program](https://openabstractions.github.io/reference.html#concept-identity.listener-program-need)-proven user editor on the config endpoint. The service selects its private user path once. Caller claims cannot grant authority; forbidden callers cause no storage access. Existing machine and run rungs are unaffected.")
 
@@ -117,7 +117,7 @@ typedef string ConfigReason(length="0..512",pattern="no_control")
 typedef string ConfigName(length="1..128",pattern="no_control")
 typedef string ConfigRevision(length="0..64",pattern="ascii_name")
 // Published @1 records and service shapes above
-// remain the legacy projection of the same service-owned conditional store.
+// remain the deprecated projection of the same service-owned conditional store.
 enum ValueKind {
  1: boolean
  2: integer

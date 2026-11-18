@@ -15,8 +15,8 @@ import (
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-identity/fileid"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
-	"github.com/openabstractions/abstractions/mcp-gateway/startprofile"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/startprofile"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 

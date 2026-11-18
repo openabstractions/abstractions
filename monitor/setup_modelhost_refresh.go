@@ -33,7 +33,7 @@ func (p *servicePanel) reconcileModelHost(lifetime context.Context) {
 		if reason == "" {
 			reason = "the ModelHost feature is not installed"
 		}
-		log.Printf("model host: hosted models not declared again at start: %s", reason)
+		log.Printf("model hosting: hosted models not declared again at start: %s", reason)
 		return
 	}
 	var home setup.Home
@@ -44,9 +44,12 @@ func (p *servicePanel) reconcileModelHost(lifetime context.Context) {
 	}
 	if err == nil {
 		err = p.refreshModelHost(ctx, home, programs, pin)
+		if mediaErr := p.setupMediaServer(ctx, home, programs); mediaErr != nil && lifetime.Err() == nil {
+			log.Printf("model hosting: the picture server: %s", strings.ReplaceAll(mediaErr.Error(), "\n", ", "))
+		}
 	}
 	if err != nil && lifetime.Err() == nil {
-		log.Printf("model host: %s", strings.ReplaceAll(err.Error(), "\n", ", "))
+		log.Printf("model hosting: %s", strings.ReplaceAll(err.Error(), "\n", ", "))
 	}
 }
 

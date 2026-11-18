@@ -83,6 +83,8 @@ struct DownloadRow
   std::string label
   std::optional<::abstraction::job::acceptance::WorkFailure> failure
   std::string refusal
+  std::string updated_at
+  std::string digest
 struct DownloadPage
   OaImported3 outcome
   std::vector<DownloadRow> rows

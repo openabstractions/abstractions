@@ -10,12 +10,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 	"syscall"
 	"unsafe"
 
 	"github.com/openabstractions/abstraction-storage/go/layout"
 	"golang.org/x/sys/windows"
+
+	identity "github.com/openabstractions/abstraction-identity"
 )
 
 // coreUpgradeCode is the OpenAbstractions core package's upgrade code
@@ -132,13 +133,23 @@ func MachineInstallOwnsPrograms(ctx context.Context, server, program string) (bo
 	return machineInstallOwnsPrograms(ctx, server, program, installRecords, machineComponentPath)
 }
 
+// coreToolsComponent is the coreToolsComponents entry the file name names,
+// compared as identity compares path names, with its key.
+func coreToolsComponent(name string) (string, string) {
+	for key, component := range coreToolsComponents {
+		if identity.SamePathName(name, key) {
+			return key, component
+		}
+	}
+	return "", ""
+}
+
 func machineInstallOwnsPrograms(ctx context.Context, server, program string, q installQueries, componentPath func(string, string) (string, error)) (bool, error) {
-	serverName := strings.ToLower(filepath.Base(server))
+	serverName, serverComponent := coreToolsComponent(filepath.Base(server))
 	if serverName != "openabstractions.exe" && serverName != "openabstractionsw.exe" {
 		return false, nil
 	}
-	serverComponent := coreToolsComponents[serverName]
-	programComponent := coreToolsComponents[strings.ToLower(filepath.Base(program))]
+	_, programComponent := coreToolsComponent(filepath.Base(program))
 	folder := filepath.Dir(server)
 	if programComponent == "" || !InFolder(program, folder) {
 		return false, nil

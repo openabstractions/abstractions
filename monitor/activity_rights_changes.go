@@ -21,7 +21,7 @@ import (
 // Each is one row with Undo; the Panel window applies the Undo directly.
 
 const rightsChangeActivityEvent = "rights.change.applied"
-const hostRetirementActivityEvent = "rights.host.retired"
+const hostRetirementActivityEvent = "rights.host.removed"
 const hostBindingMismatchActivityEvent = "host_binding_mismatch"
 
 // rightsChangeUndo is the runtime's recorded Undo: the changes that reverse
@@ -95,7 +95,7 @@ func rightsStateActivityLine(record logwire.Record) (activityEvent, bool) {
 	case rightsIntegrityActivityEvent:
 		what, result = "Permissions changed unexpectedly", "Check the Permissions page"
 	case rightsUnavailableActivityEvent:
-		what, result = "Saved permissions are unavailable", "Apps are refused until the permissions file is restored"
+		what, result = "Saved permissions are unavailable", "Apps are refused. Put the rights folder back from a backup and restart OpenAbstractions, or start over with a factory reset"
 	default:
 		return activityEvent{}, false
 	}
@@ -108,7 +108,7 @@ func rightsStateActivityLine(record logwire.Record) (activityEvent, bool) {
 
 func hostBindingMismatchActivityLine(record logwire.Record, names *programTitler) (activityEvent, bool) {
 	program, host := record.Attrs["program"], record.Attrs["host"]
-	if record.Msg != "rights decision" || record.Attrs["oa_event"] != hostBindingMismatchActivityEvent ||
+	if record.Attrs["oa_event"] != hostBindingMismatchActivityEvent ||
 		record.Attrs["outcome"] != rwire.DecisionOutcomeNotGranted.String() ||
 		!rightsText(program, 4096) || !registryProviderName.MatchString(host) {
 		return activityEvent{}, false
@@ -203,6 +203,10 @@ func (p *servicePanel) activityRightsChanges(w http.ResponseWriter, r *http.Requ
 	}
 	ctx, cancel := panelCall(r)
 	defer cancel()
+	if posted.Connect {
+		p.undoConnectActivity(ctx, w, posted)
+		return
+	}
 	// The Undo applied is the one the runtime recorded, read again from its
 	// own log; the request names the line only.
 	undo, found, err := findRecordedUndo(ctx, posted.At, posted.Line)

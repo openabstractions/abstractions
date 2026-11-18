@@ -738,7 +738,9 @@ func TestOpenLaterDifferentPayloadsAskSeparately(t *testing.T) {
 	if run.launches.Load() != 1 || len(run.notes) != 0 {
 		t.Fatalf("one Allow performed %d opens, notes %d", run.launches.Load(), len(run.notes))
 	}
-	if got := run.handleState(t, b.Handle); got.State != appmodel.OpenHandleStatePending {
+	// handleState waits for a state other than pending; the quiet window
+	// above is this check's wait, and one read gives the state after it.
+	if got := run.describe(t, b.Handle, ""); got.Open == nil || got.Open.State != appmodel.OpenHandleStatePending {
 		t.Fatalf("the other payload's open moved: %+v", got)
 	}
 	if record, found, err := run.permission.a.book.ApplicationRecord(b.Question); err != nil || !found || !record.Pending() {

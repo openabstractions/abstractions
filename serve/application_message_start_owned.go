@@ -12,7 +12,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstractions/mcp-gateway/startprofile"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/startprofile"
 )
 
 type ownedMessageStart struct {
@@ -125,6 +125,7 @@ func (b *ownedMessageStarts) run(wait context.Context, request applicationMessag
 	if err != nil {
 		return err
 	}
+	image.env = b.d.ownedApplicationEnvironment()
 	binding := ownedApplicationBinding{application: request.Application, account: request.Account, desktop: request.Session, runtimeEpoch: b.d.epoch, manifestRevision: request.RegistrationBinding, imageCode: request.ProgramKey}
 	session, err := b.start(lifetime, image, binding, append([]string(nil), request.Descriptor.Activation.Arguments...), func(ctx context.Context, _ ownedApplicationBinding) error { return authority(ctx) })
 	if err != nil {
@@ -169,7 +170,7 @@ func (s *ownedApplicationSession) dispatchReceiverSessions(ctx context.Context, 
 	if s.protocol != "2025-11-25" || s.next != 1 {
 		return nil, errors.New("message sessions: one initialized dispatch required")
 	}
-	binding := startprofile.CustodyBinding{Account: request.Account, ProgramKey: request.ProgramKey, EnrollmentRevision: request.EnrollmentRevision, RecipeDigest: request.ProfileFingerprint}
+	binding := startprofile.Custody{Account: request.Account, ProgramKey: request.ProgramKey, EnrollmentRevision: request.EnrollmentRevision, RecipeDigest: request.ProfileFingerprint}
 	if !binding.Valid() {
 		return nil, errors.New("message sessions: custody binding unavailable")
 	}
@@ -275,7 +276,7 @@ func (s *ownedApplicationSession) dispatchReceiverStart(ctx context.Context, aut
 	if s.protocol != "2025-11-25" || s.next != 1 {
 		return errors.New("message start: one initialized dispatch required")
 	}
-	binding := startprofile.CustodyBinding{Account: request.Account, ProgramKey: request.ProgramKey, EnrollmentRevision: request.EnrollmentRevision, RecipeDigest: request.ProfileFingerprint}
+	binding := startprofile.Custody{Account: request.Account, ProgramKey: request.ProgramKey, EnrollmentRevision: request.EnrollmentRevision, RecipeDigest: request.ProfileFingerprint}
 	if !binding.Valid() {
 		return errors.New("message start: custody binding unavailable")
 	}
@@ -284,7 +285,7 @@ func (s *ownedApplicationSession) dispatchReceiverStart(ctx context.Context, aut
 		if !validMessageStartSelectedTarget(request) {
 			return errors.New("message start: cold target invalid")
 		}
-		meta[startprofile.ColdResumeMetaKey] = request.Cold.Metadata()
+		meta[startprofile.ResumeMetaKey] = request.Cold.Metadata()
 		if request.Wake != "" {
 			meta[startprofile.WakeMetaKey] = request.Wake
 		}

@@ -255,7 +255,7 @@ const registryProgramMissing = "program:missing"
 
 // errRegistryProgramMissing marks a disabled row that is a leftover of a
 // deleted program. The runtime disabled it, so it is no person's choice.
-var errRegistryProgramMissing = errors.New("the provider's program is missing")
+var errRegistryProgramMissing = errors.New("the engine's program is missing")
 
 var errForeignDeclaration = errors.New("a different provider declaration owns this name; it was preserved")
 

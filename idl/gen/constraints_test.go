@@ -435,7 +435,7 @@ func TestCredentialsPublishedInputsAllBackends(t *testing.T) {
 	}
 	// The published generations precede the next versions (ruling 2026-11-24
 	// item 32), which alone carry the rights include.
-	published, next, found := strings.Cut(string(raw), "\n// The next versions (ruling 2026-11-24 item 32")
+	published, next, found := strings.Cut(string(raw), "\n// The next versions: manager@1")
 	if !found || !strings.Contains(next, "rights.Subject") {
 		t.Fatal("credentials.thrift no longer separates the published generations from the next versions")
 	}

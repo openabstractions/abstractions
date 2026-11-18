@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	"github.com/openabstractions/abstractions/mcp-gateway/startprofile"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/startprofile"
 )
 
 func TestMessagesStartProfileUsesApprovedLiteralsAndNativeSession(t *testing.T) {

@@ -27,7 +27,7 @@ var errStepVideo = errors.New("the video part did not finish")
 type StepVideo struct {
 	// Set is the reviewed video model set and Engine its pinned engine;
 	// the question's facts come from them.
-	Set    modelhost.VideoModelSet
+	Set    modelhost.ModelSet
 	Engine modelhost.EnginePin
 	// Served reports whether the router serves the set's video on this
 	// computer now. Nil reads as not served.
@@ -43,7 +43,7 @@ type StepVideo struct {
 
 // videoTitle is a set's title as the question names it: its display title
 // without the parenthesis, "LTX-2.5" for "LTX-2.5 (video with sound)".
-func videoTitle(set modelhost.VideoModelSet) string {
+func videoTitle(set modelhost.ModelSet) string {
 	title, _, _ := strings.Cut(set.DisplayTitle(), " (")
 	return title
 }
@@ -53,7 +53,7 @@ func videoTitle(set modelhost.VideoModelSet) string {
 // needs (the download, the engine's expanded files and the headroom the
 // picture plans keep), the memory the set needs, its use policy, its Hugging
 // Face sources and its measured preset times.
-func VideoSetupFact(set modelhost.VideoModelSet, engine modelhost.EnginePin) asks.SetupVideoFact {
+func VideoSetupFact(set modelhost.ModelSet, engine modelhost.EnginePin) asks.SetupVideoFact {
 	f := asks.SetupVideoFact{Model: set.Name, Title: videoTitle(set), License: set.UsePolicy.Name, LicenseURL: set.UsePolicy.URL, MemoryBytes: set.PeakBytes,
 		Sources: []asks.SetupVideoSource{}, Presets: []asks.SetupVideoPreset{}}
 	if f.License == "" && len(set.Files) > 0 {

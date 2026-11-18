@@ -11,7 +11,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	"github.com/openabstractions/abstraction-identity/fileid"
-	"github.com/openabstractions/abstractions/mcp-gateway/startprofile"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/startprofile"
 )
 
 type messageStartIdentityFixture struct {

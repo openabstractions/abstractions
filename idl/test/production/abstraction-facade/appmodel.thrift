@@ -74,10 +74,10 @@ const list<string> command_actions = [
 ] (catalogue = "closed", closed_by = "FAC-M19")
 
 // B9. The class of a command is the application's statement about its effect
-// (FAC-M9). read: reads model state. reveal: draws attention without a state
-// change. propose: evaluates a command without effect. edit: changes model
+// (FAC-M9). read: reads application state. reveal: draws attention without a state
+// change. propose: evaluates a command without effect. edit: changes application
 // state the application's own undo reverses. commit: a reversible or cost-only
-// effect outside model state, such as run or queue. destroy: overwrite or
+// effect outside application state, such as run or queue. destroy: overwrite or
 // unrecoverable deletion. spend: money within the application's daily limit.
 // send: data leaving the machine.
 enum CommandClass {
@@ -272,7 +272,7 @@ struct CommandSpec {
  9: required bool undoable
  10: required bool idempotent
  11: required bool long_running
-}(unknown_fields="refuse",doc="B9. One named operation the application declares (FAC-M9). name is <kind>.<verb>, 3..128 bytes, each part 1..64 bytes of a-z 0-9 _ starting with a letter, and its kind part names a declared kind. title and description are untrusted application text of 1..256 and 0..4096 bytes. class is exactly one command class. input_schema and output_schema are JSON objects using the closed application-model schema profile (FAC-M29). The core checks arguments against input_schema and applied command effects against output_schema; targets adds no check. targets lists declared entity kinds the command acts on, for presentation. A core refuses to register a command, and the gateway refuses a served description, with a targets entry naming an undeclared kind, with reason targets:<name> (FAC-M9, FAC-M17). proposable, allowed only for edit, commit, destroy, spend and send and only with the extension proposal, means mode propose is served. undoable, allowed only for edit, means an applied call that changes the projection yields one undo group (FAC-M13); the flag requires no undo extension. The extension gates app_undo. idempotent means a second apply with equal arguments under a new key leaves the projection as the first left it; it still runs. long_running, allowed only for commit, spend and send and only with the extension async, means apply may answer accepted with a job. A served description that breaks one of these reads invalid with reason <flag>:<name> (FAC-M17). A command of class propose evaluates in both modes without the proposable flag or proposal extension (FAC-M9, FAC-M10).")
+}(unknown_fields="refuse",doc="B9. One named command the application declares (FAC-M9). name is <kind>.<verb>, 3..128 bytes, each part 1..64 bytes of a-z 0-9 _ starting with a letter, and its kind part names a declared kind. title and description are untrusted application text of 1..256 and 0..4096 bytes. class is exactly one command class. input_schema and output_schema are JSON objects using the closed application-model schema profile (FAC-M29). The core checks arguments against input_schema and applied command effects against output_schema; targets adds no check. targets lists declared entity kinds the command acts on, for presentation. A core refuses to register a command, and the gateway refuses a served description, with a targets entry naming an undeclared kind, with reason targets:<name> (FAC-M9, FAC-M17). proposable, allowed only for edit, commit, destroy, spend and send and only with the extension proposal, means mode propose is served. undoable, allowed only for edit, means an applied call that changes the projection yields one undo group (FAC-M13); the flag requires no undo extension. The extension gates app_undo. idempotent means a second apply with equal arguments under a new key leaves the projection as the first left it; it still runs. long_running, allowed only for commit, spend and send and only with the extension async, means apply may answer accepted with a job. A served description that breaks one of these reads invalid with reason <flag>:<name> (FAC-M17). A command of class propose evaluates in both modes without the proposable flag or proposal extension (FAC-M9, FAC-M10).")
 
 struct ContextBounds {
  1: required i64 snapshot_bytes
@@ -356,7 +356,7 @@ struct CommandDeclaration {
 // structuredContent are records of this definition.
 struct ApplicationsQuery {
  1: optional string application(omit="zero")
-}(unknown_fields="refuse",doc="The arguments of oa_applications_describe (FAC-M22, FAC-M32). Empty lists every application for which the caller's subject holds a read permit, and for a kept agent each application it may open, by name and title with no instances; it raises no question. application names one application, the name of resource app:<name>: the listing then holds that application alone, an unregistered name answers not_found, and naming one with no stored rule raises its first-use question.")
+}(unknown_fields="refuse",doc="The arguments of oa_applications_describe (FAC-M22, FAC-M32). Empty lists by name and title each registered application whose application.read the caller's subject holds, with live instances where it also holds command.read and a state otherwise, and for a kept agent each application it may open; it raises no question. application names one application, the name of resource app:<name>: the listing then holds that application alone, an unregistered name answers not_found, and naming one with no stored rule raises its first-use question.")
 
 struct OpenHandleQuery {
  1: required string open_handle(length="1..64",pattern="no_control")
@@ -402,13 +402,25 @@ struct OpenHandle {
  5: optional string reason(length="1..512",pattern="no_control",omit="absent")
 }(unknown_fields="grant",doc="The state of one open whose question outlived its call (architect ruling 2026-11-22). pending: the person has not answered. opened: the person's Allow opened the application; instance names it. expired: the question expired or was withdrawn, for instance when the requester's enrollment ended, and nothing was performed. refused: the person chose Not now, or a recheck at the Allow refused the open; reason says which. A runtime restart forgets every handle. The state grants nothing.")
 
+enum ListedApplicationState {
+ 1: disabled
+ 2: not_permitted
+ 3: unavailable
+}(unknown="grant",reader="display",doc="Why a listed application shows no instances (FAC-M22). disabled: the person turned it off. not_permitted: the caller holds no command.read permit for it. unavailable: the gateway could not start or check its registration now. A reader shows a state it does not know as unavailable.")
+
+struct ListedState {
+ 1: required string application(length="1..64",pattern="no_control")
+ 2: required ListedApplicationState state
+}(unknown_fields="grant",doc="The state of one listed application that shows no instances (FAC-M22). application names an entry of the same listing. The state grants nothing.")
+
 struct ApplicationListing {
  1: required ReadingOutcome outcome
  2: required list<ListedApplication> applications
  3: required string reason
  4: optional list<ApplicationOpenVerbs> open_verbs(length="1..64",omit="zero")
  5: optional OpenHandle open(omit="absent")
-}(max_encoded="1048576",unknown_fields="grant",doc="The answer of oa_applications_describe (FAC-M22). open is present exactly when the listing DescribeOpen answers has outcome page. page lists at most 64 applications in name order: those whose command.read the caller's subject is permitted and, for a kept agent, those it may open, shown with name and title and no instances (FAC-M22). A query naming one application answers not_found, not_permitted or refused for it with no applications and a reason. Other outcomes carry no applications and a reason.")
+ 6: optional list<ListedState> states(length="1..64",omit="zero")
+}(max_encoded="1048576",unknown_fields="grant",doc="The answer of oa_applications_describe (FAC-M22). open is present exactly when the listing DescribeOpen answers has outcome page. page lists at most 64 applications in name order: each registered application whose application.read the caller's subject is permitted, with live instances for those whose command.read it is permitted, and for a kept agent each application it may open. An entry without instances for another cause appears in states with that cause: a disabled application, one the caller may not read, and one the gateway could not check. A kept agent sees an application it may open with its open_verbs (FAC-M22). A query naming one application answers not_found, not_permitted or refused for it with no applications and a reason. Other outcomes carry no applications and a reason.")
 
 struct CommandsQuery {
  1: required string application

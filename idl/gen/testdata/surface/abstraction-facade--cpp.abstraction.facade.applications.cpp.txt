@@ -30,6 +30,14 @@ inline const std::vector<std::string> kBoxSourceNames
 inline constexpr std::string_view kBoxSourceNone
 inline constexpr std::string_view kBoxSourceDeclaration
 inline constexpr std::string_view kBoxSourcePerson
+enum class ConnectOutcome {Applied, Unchanged, Conflict, Invalid, Forbidden, Unavailable}
+inline constexpr std::string_view wire_name(ConnectOutcome value)
+inline std::optional<ConnectOutcome> parse_connect_outcome(std::string_view name)
+inline constexpr bool operator==(ConnectOutcome value, std::string_view name)
+inline constexpr bool operator!=(ConnectOutcome value, std::string_view name)
+inline constexpr bool operator==(std::string_view name, ConnectOutcome value)
+inline constexpr bool operator!=(std::string_view name, ConnectOutcome value)
+inline const std::vector<std::string> kConnectOutcomeNames
 enum class AgentEnrollmentState {None, Pending, Enrolled}
 inline constexpr std::string_view wire_name(AgentEnrollmentState value)
 inline std::optional<AgentEnrollmentState> parse_agent_enrollment_state(std::string_view name)
@@ -173,6 +181,10 @@ struct PanelReading
 struct ChangeRequest
   std::string application
   std::string expected_revision
+struct ConnectResult
+  ConnectOutcome outcome
+  std::string revision
+  std::string reason
 struct AgentEnrollmentRequest
   std::string application
   std::string expected_revision
@@ -309,9 +321,33 @@ struct LocalHostDeclaration
   std::string base
   std::vector<std::string> profiles
   std::optional<std::int64_t> job
+  std::string wire
+  std::string models_wire
 struct DeclareLocalHostResult
   Outcome outcome
   std::string reason
+struct LocalHost
+  std::string base
+  std::vector<std::string> profiles
+  std::string wire
+  std::int64_t pid
+struct LocalHostObservation
+  Outcome outcome
+  std::string cursor
+  std::optional<LocalHost> host
+  std::string reason
+struct Integration
+  std::string name
+  std::string title
+  std::string signer
+  bool self_registers
+  std::map<std::string, std::string> helper_images
+  std::string download
+  std::string core_min
+  std::string core_below
+  std::vector<std::string> labels
+struct Integrations
+  std::vector<Integration> integrations
 struct ModelOfferDownloadPlan
   Outcome outcome
   std::string reason
@@ -324,6 +360,18 @@ struct ModelOfferRow
   std::string engine
   std::string title
   std::int64_t total_size
+struct Removal
+  std::string application
+  std::string title
+  std::string program
+  std::string revision
+  std::string removed_at
+  std::string publisher
+struct RemovalPage
+  Outcome outcome
+  std::string cursor
+  std::vector<Removal> removals
+  std::string reason
 struct ModelOfferPage
   Outcome outcome
   std::string reason
@@ -386,6 +434,8 @@ inline std::string to_json(const PanelReading& v)
 inline PanelReading from_json<PanelReading>(std::string_view data)
 inline std::string to_json(const ChangeRequest& v)
 inline ChangeRequest from_json<ChangeRequest>(std::string_view data)
+inline std::string to_json(const ConnectResult& v)
+inline ConnectResult from_json<ConnectResult>(std::string_view data)
 inline std::string to_json(const AgentEnrollmentRequest& v)
 inline AgentEnrollmentRequest from_json<AgentEnrollmentRequest>(std::string_view data)
 inline std::string to_json(const AgentEnrollment& v)
@@ -448,10 +498,22 @@ inline std::string to_json(const LocalHostDeclaration& v)
 inline LocalHostDeclaration from_json<LocalHostDeclaration>(std::string_view data)
 inline std::string to_json(const DeclareLocalHostResult& v)
 inline DeclareLocalHostResult from_json<DeclareLocalHostResult>(std::string_view data)
+inline std::string to_json(const LocalHost& v)
+inline LocalHost from_json<LocalHost>(std::string_view data)
+inline std::string to_json(const LocalHostObservation& v)
+inline LocalHostObservation from_json<LocalHostObservation>(std::string_view data)
+inline std::string to_json(const Integration& v)
+inline Integration from_json<Integration>(std::string_view data)
+inline std::string to_json(const Integrations& v)
+inline Integrations from_json<Integrations>(std::string_view data)
 inline std::string to_json(const ModelOfferDownloadPlan& v)
 inline ModelOfferDownloadPlan from_json<ModelOfferDownloadPlan>(std::string_view data)
 inline std::string to_json(const ModelOfferRow& v)
 inline ModelOfferRow from_json<ModelOfferRow>(std::string_view data)
+inline std::string to_json(const Removal& v)
+inline Removal from_json<Removal>(std::string_view data)
+inline std::string to_json(const RemovalPage& v)
+inline RemovalPage from_json<RemovalPage>(std::string_view data)
 inline std::string to_json(const ModelOfferPage& v)
 inline ModelOfferPage from_json<ModelOfferPage>(std::string_view data)
 inline std::string to_json(const EndpointRefusalDetail& v)
@@ -515,6 +577,7 @@ struct Applications
   virtual SetupRequestRead receive_setup_request(const std::string& after)
   virtual SetupStepReport report_setup_step(const SetupPresenterReceipt& receipt)
   virtual DeclareLocalHostResult declare_local_host(const LocalHostDeclaration& host)
+  virtual LocalHostObservation observe_local_host(const std::string& application, const std::string& cursor, const std::int64_t& wait_ms)
 template<class Transport>struct ApplicationsClient : Applications
   Transport& transport_
   AgentUpdateResult find_agent_update(const AgentUpdateRequest& request) override
@@ -545,6 +608,8 @@ template<class Transport>struct ApplicationsClient : Applications
   SetupRequestRead receive_setup_request(const std::string& after) override
   SetupStepReport report_setup_step(const SetupPresenterReceipt& receipt) override
   DeclareLocalHostResult declare_local_host(const LocalHostDeclaration& host) override
+  LocalHostObservation observe_local_host(const std::string& application, const std::string& cursor, const std::int64_t& wait_ms) override
+  auto observe_local_host_pages(const std::string& application, const std::string& cursor, const std::int64_t& wait_ms)
 struct ApplicationsService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -561,6 +626,9 @@ struct ApplicationsOperator
   virtual ModelOfferDownloadPlan read_model_offer(const std::string& provider, const std::string& model, const std::string& engine)
   virtual::abstraction::job::acceptance::SetAcceptance reserve_offer_download(const std::string& plan, const std::string& key)
   virtual::abstraction::facade::ApplicationChange expect_connect(const ConnectExpectation& expectation)
+  virtual ConnectResult connect(const ChangeRequest& request)
+  virtual Change remove_for_person(const ChangeRequest& request)
+  virtual RemovalPage removals_for_person(const std::string& cursor)
   virtual ApplicationBox read_box(const std::string& application)
   virtual ApplicationBox set_box(const std::string& application, const bool& boxed)
   virtual PanelReading read_panel(const std::string& application)
@@ -572,6 +640,9 @@ template<class Transport>struct ApplicationsOperatorClient : ApplicationsOperato
   ModelOfferDownloadPlan read_model_offer(const std::string& provider, const std::string& model, const std::string& engine) override
   ::abstraction::job::acceptance::SetAcceptance reserve_offer_download(const std::string& plan, const std::string& key) override
   ::abstraction::facade::ApplicationChange expect_connect(const ConnectExpectation& expectation) override
+  ConnectResult connect(const ChangeRequest& request) override
+  Change remove_for_person(const ChangeRequest& request) override
+  RemovalPage removals_for_person(const std::string& cursor) override
   ApplicationBox read_box(const std::string& application) override
   ApplicationBox set_box(const std::string& application, const bool& boxed) override
   PanelReading read_panel(const std::string& application) override
@@ -612,6 +683,8 @@ inline std::string encode_panel_reading(const PanelReading& v)
 inline PanelReading decode_panel_reading(std::string_view in)
 inline std::string encode_change_request(const ChangeRequest& v)
 inline ChangeRequest decode_change_request(std::string_view in)
+inline std::string encode_connect_result(const ConnectResult& v)
+inline ConnectResult decode_connect_result(std::string_view in)
 inline std::string encode_agent_enrollment_request(const AgentEnrollmentRequest& v)
 inline AgentEnrollmentRequest decode_agent_enrollment_request(std::string_view in)
 inline std::string encode_agent_enrollment(const AgentEnrollment& v)
@@ -674,10 +747,22 @@ inline std::string encode_local_host_declaration(const LocalHostDeclaration& v)
 inline LocalHostDeclaration decode_local_host_declaration(std::string_view in)
 inline std::string encode_declare_local_host_result(const DeclareLocalHostResult& v)
 inline DeclareLocalHostResult decode_declare_local_host_result(std::string_view in)
+inline std::string encode_local_host(const LocalHost& v)
+inline LocalHost decode_local_host(std::string_view in)
+inline std::string encode_local_host_observation(const LocalHostObservation& v)
+inline LocalHostObservation decode_local_host_observation(std::string_view in)
+inline std::string encode_integration(const Integration& v)
+inline Integration decode_integration(std::string_view in)
+inline std::string encode_integrations(const Integrations& v)
+inline Integrations decode_integrations(std::string_view in)
 inline std::string encode_model_offer_download_plan(const ModelOfferDownloadPlan& v)
 inline ModelOfferDownloadPlan decode_model_offer_download_plan(std::string_view in)
 inline std::string encode_model_offer_row(const ModelOfferRow& v)
 inline ModelOfferRow decode_model_offer_row(std::string_view in)
+inline std::string encode_removal(const Removal& v)
+inline Removal decode_removal(std::string_view in)
+inline std::string encode_removal_page(const RemovalPage& v)
+inline RemovalPage decode_removal_page(std::string_view in)
 inline std::string encode_model_offer_page(const ModelOfferPage& v)
 inline ModelOfferPage decode_model_offer_page(std::string_view in)
 inline std::string encode(const HostActivationResult& v)

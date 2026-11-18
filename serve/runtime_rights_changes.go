@@ -978,8 +978,8 @@ func afterState(change rwire.PolicyChange) *changeAfter {
 }
 
 // scriptHostCaller reports whether by, the subject peer binds, names a script
-// host on identity's reviewed list: by its program alone (defaultExcluded),
-// or with the code evidence the binding read from the peer.
+// host: by its program alone (defaultExcluded), or with the code evidence the
+// binding read from the peer.
 func scriptHostCaller(by rwire.Subject, peer *identity.Peer) bool {
 	if defaultExcluded(by) {
 		return true

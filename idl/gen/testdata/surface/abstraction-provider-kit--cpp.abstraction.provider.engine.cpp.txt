@@ -2,7 +2,7 @@ using Raw = std::string
 class Refusal : public std::runtime_error
   const char* word
   std::size_t offset
-enum class EngineBindingKind {OaIpc, HttpInherited, Loopback, HttpPath}
+enum class EngineBindingKind {OaIpc, HttpInherited, Loopback, HttpPath, OaEngine}
 inline constexpr std::string_view wire_name(EngineBindingKind value)
 inline std::optional<EngineBindingKind> parse_engine_binding_kind(std::string_view name)
 inline constexpr bool operator==(EngineBindingKind value, std::string_view name)

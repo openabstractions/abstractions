@@ -2791,11 +2791,10 @@ export function newCapabilityObservation() {
 }
 
 // Client-composed point-in-time diagnostics, with no new service or activation
-// operation. Platform evidence is explicit and may be unknown. Capability
-// queries use one caller waiting budget and authority; observations are
-// sequential and not an atomic snapshot. Transport or cancellation errors are
-// reported separately by the language observation API; unanswered entries
-// retain absent results.
+// method. Platform evidence is explicit and may be unknown. Capability queries
+// use one caller deadline and authority; observations are sequential and not an
+// atomic snapshot. Transport or cancellation errors are reported separately by
+// the language observation API; unanswered entries retain absent results.
 export function newRuntimeObservation() {
   return { bootstrap: newBootstrapObservation(), capabilities: [] };
 }
@@ -2864,7 +2863,7 @@ export function newDeclarationCeiling() {
   return { tokensPerDay: 0n, microsPerDay: 0n, requestsPerDay: 0n, imagesPerDay: 0n, audioSecondsPerDay: 0n, charactersPerDay: 0n };
 }
 
-// The foreign HTTP engine a declaration of role host names, the fields
+// The foreign HTTP model server a declaration of role host names, the fields
 // abstraction.inference/operator@1 HostEntry carries. base is its https or
 // loopback http API root, with no user information, query or fragment. kind is
 // the wire it speaks: an inference local_host_kinds member for a local engine,
@@ -2916,7 +2915,7 @@ export function newDeclaration() {
 }
 
 // One atomic registry@2 edit. The extension inventory is validated against the
-// declaration's served inference profiles and stored with that declaration
+// declaration's served inference modalities and stored with that declaration
 // generation. An empty inventory asserts no required extension support.
 export function newDeclarationWithExtensions() {
   return { declaration: newDeclaration(), supportedExtensions: [] };
@@ -3002,7 +3001,7 @@ export function newDeclarationObservationV2() {
 // explicit remote server leaf SPKI SHA-256 pin. A remote edit requires
 // remote_server_key_sha256 as 64 lowercase hexadecimal digits; native and HTTP
 // edits must omit it. The inventory is validated against served inference
-// profiles. All fields are stored in the same declaration generation; the pin
+// modalities. All fields are stored in the same declaration generation; the pin
 // is configuration, not authentication evidence.
 export function newPinnedDeclaration() {
   return { declaration: newDeclaration(), supportedExtensions: [], remoteServerKeySha256: "" };
@@ -3101,13 +3100,14 @@ export function newApplicationInstance() {
 }
 
 // One installed application's descriptor with its currently leased instances.
-// scope records directory provenance; this local profile supplies local and
+// scope records directory provenance; this local service supplies local and
 // never imports remote announcements. An empty instance list makes no claim
 // about whether an unregistered process is running. self_registered is present
 // and true while the entry was registered by its own program under the
 // account-wide registration default and the person has not answered Keep to the
 // runtime's question about it (AskConfirmation). Only such entries carry the
-// field.
+// field. Deprecated in 0.9.1: a registration is registered, and the field reads
+// false.
 export function newApplicationEntry() {
   return { descriptor: newApplicationDescriptor(), instances: [], scope: "", selfRegistered: false };
 }
@@ -8057,7 +8057,7 @@ export const ApplicationsService = Object.freeze({wireName:"abstraction.facade/a
 
 /** The contract identity resolveRegistry requests. */
 export const registryContract = "abstraction.facade/registry@1";
-/** Bind abstraction.facade/registry@1 through a facade Machine. The runtime's one directory of the programs it knows, for operator tools: providers it launches or attaches to, foreign HTTP engines the router reaches, and other runtimes over mutual TLS. */
+/** Bind abstraction.facade/registry@1 through a facade Machine. The runtime's one registry of the programs it knows, for operator tools: providers it launches or attaches to, foreign HTTP model servers the router reaches, and other runtimes over mutual TLS. */
 export async function resolveRegistry(machine, options = {}) {
   const {guarantees = [], scope = 'any'} = options;
   const binding = await machine.resolveService(registryContract, {guarantees, scope, waitMs: 30000});
@@ -8075,7 +8075,7 @@ export async function resolveRegistryV2(machine, options = {}) {
 
 /** The contract identity resolveApplicationsV2 requests. */
 export const applicationsV2Contract = "abstraction.facade/applications@2";
-/** Bind abstraction.facade/applications@2 through a facade Machine. [Applications](https://openabstractions.github.io/reference.html#concept-facade.applications-rpc): Experimental application-presence profile owned by the OA service. */
+/** Bind abstraction.facade/applications@2 through a facade Machine. [Applications](https://openabstractions.github.io/reference.html#concept-facade.applications-rpc): Experimental application-presence service owned by the runtime. */
 export async function resolveApplicationsV2(machine, options = {}) {
   const {guarantees = [], scope = 'any'} = options;
   const binding = await machine.resolveService(applicationsV2Contract, {guarantees, scope, waitMs: 30000});

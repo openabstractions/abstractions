@@ -568,7 +568,8 @@ func runtimeRecordSections(record logwire.Record) []string {
 		return []string{"memory"}
 	case event == elevatedActivityEvent || event == openLaterActivityEvent || event == rightsChangeActivityEvent ||
 		event == hostRetirementActivityEvent || event == hostBindingMismatchActivityEvent || event == waitingNoticeFailureActivityEvent ||
-		event == rightsIntegrityActivityEvent || event == rightsUnavailableActivityEvent,
+		event == rightsIntegrityActivityEvent || event == rightsUnavailableActivityEvent || event == repinActivityEvent ||
+		event == connectRulesEvent || event == connectRemovedEvent || event == commandAllowedEvent,
 		record.Msg == "abstraction.facade/appmodel@1" && record.Attrs["operation"] == "application.command":
 		return []string{"elevated"}
 	}

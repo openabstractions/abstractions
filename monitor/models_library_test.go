@@ -15,6 +15,7 @@ import (
 	"time"
 
 	inference "github.com/openabstractions/abstraction-inference/go"
+	"github.com/openabstractions/abstraction-inference/go/abstraction/inference/speeds"
 	rclient "github.com/openabstractions/abstraction-router/go/client"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
@@ -64,6 +65,9 @@ func useLibrary(t *testing.T, catalog rclient.ModelsSnapshot, catalogErr error, 
 	}
 	libraryReadPrograms = func(context.Context) map[string][]string { return nil }
 	useOfferDoor(t, &offerDoorFake{})
+	realSpeeds := readSpeeds
+	readSpeeds = func(context.Context) ([]speeds.Speed, error) { return nil, nil }
+	t.Cleanup(func() { readSpeeds = realSpeeds })
 	t.Cleanup(func() {
 		libraryReadCatalog, libraryReadCard, stepResolveInventory, libraryInventoryWait = readCatalog, readCard, resolve, wait
 		libraryReadHosted, libraryReadPrograms, libraryReadResidents = readHosted, readPrograms, readResidents

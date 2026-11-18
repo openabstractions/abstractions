@@ -2062,6 +2062,121 @@ function writeSelectorEdit(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeSelectorRuleKey(out, v, depth) {
+  { const n = ENC.encode(v.origin).length; if (n !== 0 && (n < 1 || n > 128)) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.origin)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "subject");
+  out.ascii(": ");
+  writeSubject(out, v.subject, depth + 1);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "selection");
+  out.ascii(": ");
+  writePermissionSelection(out, v.selection, depth + 1);
+  if (v.origin !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "origin");
+    out.ascii(": ");
+    esc(out, v.origin);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeSelectorRulesEdit(out, v, depth) {
+  { const n = ENC.encode(v.expectedRevision).length; if (n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.expectedRevision)) throw new Refusal("bad_value",0);
+  { const n = v.set.length; if (n > 64) throw new Refusal("bad_value",0); }
+  { const n = v.remove.length; if (n > 64) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.why).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.why)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "expected_revision");
+  out.ascii(": ");
+  esc(out, v.expectedRevision);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "set");
+  out.ascii(": ");
+  writeList(out, v.set, depth + 1, writeSelectorRule);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "remove");
+  out.ascii(": ");
+  writeList(out, v.remove, depth + 1, writeSelectorRuleKey);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "why");
+  out.ascii(": ");
+  esc(out, v.why);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeSelectorRulesResult(out, v, depth) {
+  { const n = ENC.encode(v.revision).length; if (n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.revision)) throw new Refusal("bad_value",0);
+  if (v.set < 0n || v.set > 64n) throw new Refusal("bad_value",0);
+  if (v.removed < 0n || v.removed > 64n) throw new Refusal("bad_value",0);
+  if (v.kept < 0n || v.kept > 64n) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.origin).length; if (n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.origin)) throw new Refusal("bad_value",0);
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "applied" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "revision");
+  out.ascii(": ");
+  esc(out, v.revision);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "set");
+  out.ascii(": ");
+  num(out, v.set);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "removed");
+  out.ascii(": ");
+  num(out, v.removed);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "kept");
+  out.ascii(": ");
+  num(out, v.kept);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "origin");
+  out.ascii(": ");
+  esc(out, v.origin);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeLegacyOperationRequest(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
@@ -2675,6 +2790,18 @@ function writeOASelectorAuthorizationCheckLegacyOperationForArguments(out, v, de
   esc(out, "request");
   out.ascii(": ");
   writeLegacyOperationRequest(out, v.request, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOASelectorAuthorizationOperatorEditSelectorRulesArguments(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "edit");
+  out.ascii(": ");
+  writeSelectorRulesEdit(out, v.edit, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -3314,6 +3441,18 @@ function writeOASelectorAuthorizationCheckLegacyOperationForResult(out, v, depth
   out.byte(0x7d);
 }
 
+function writeOASelectorAuthorizationOperatorEditSelectorRulesResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeSelectorRulesResult(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOASelectorAuthorizationOperatorListSelectorRulesResult(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
@@ -3714,9 +3853,8 @@ function readList(r, elem) {
   return out;
 }
 
-// Deprecated native token-service request descriptor. Removal is scheduled for
-// Train B (expected 0.9.0), W2-01a.1, under TD13/TD57's stored-state and
-// declared outside-adopter retirement conditions. Secret/token/admin remain
+// Deprecated native token-service request descriptor. It is kept while stored
+// state or an outside adopter still uses it. Secret/token/admin remain
 // credential inputs checked by the service; request text never substitutes for
 // native peer identity. This descriptor does not replace the existing
 // handwritten line transport.
@@ -3739,12 +3877,11 @@ export function newHoldMetadata() {
   return { app: "", name: "", right: "", why: "", since: "" };
 }
 
-// Deprecated native token-service response descriptor. Removal is scheduled for
-// Train B (expected 0.9.0), W2-01a.1, under TD13/TD57's stored-state and
-// declared outside-adopter retirement conditions. Own response fields are
-// projected without native Seen evidence. Any nonempty code/error is refusal,
-// including unknown codes. This is a common descriptor, not a replacement
-// legacy Response codec or generated service client.
+// Deprecated native token-service response descriptor. It is kept while stored
+// state or an outside adopter still uses it. Own response fields are projected
+// without native Seen evidence. Any nonempty code/error is refusal, including
+// unknown codes. This is a common descriptor, not a replacement legacy Response
+// codec or generated service client.
 export function newResponseMetadata() {
   return { code: "", error: "", secret: "", token: "", expires: "", app: null, right: "", apps: [], holds: [] };
 }
@@ -3769,7 +3906,7 @@ export function newSubject() {
 
 // A point-in-time policy decision. Only permitted allows an enforcement point
 // to proceed. denied is an explicit exact deny; not_granted has no unexpired
-// exact rule; unknown_action is outside the current catalogue. Evaluated
+// exact rule; unknown_action is outside the registered actions. Evaluated
 // permitted/denied/not_granted/unknown_action decisions carry an opaque
 // revision observed with that decision. Errors carry none. No lease, token,
 // cached permission lifetime or human consent is conveyed.
@@ -3793,17 +3930,18 @@ export function newRevisionDecision() {
 // <owner>/<name>; question the pending question's id; credential the
 // credential's name; retry_after_ms the earliest useful retry in milliseconds,
 // omitted when zero. Stop asking is denied with ask none. Current carriers
-// include config@2, messages@1, registry@3, endpoint@2 and chat@3, declared in
-// config.thrift, messages.thrift, registration.thrift and inference.thrift.
-// Other services adopt it in their scheduled versions.
+// include config@2, messages@1, registry@3, endpoint@2, chat@3 and models@1,
+// declared in config.thrift, messages.thrift, registration.thrift,
+// inference.thrift and models.thrift. Other services adopt it in their
+// scheduled versions.
 export function newRefusalDetail() {
   return { source: "", decision: "", ask: "", action: "", question: "", credential: "", retryAfterMs: 0n };
 }
 
-// One exact policy rule. Subject is the administrative target, never caller
-// proof. Account is 1..128 UTF-8 bytes; program is a normalized absolute path
-// up to 4096 bytes; action is 1..128 bytes and belongs to the current
-// catalogue; resource is 1..1024 bytes. All strings exclude control characters.
+// One exact rule. Subject is the administrative target, never caller proof.
+// Account is 1..128 UTF-8 bytes; program is a normalized absolute path up to
+// 4096 bytes; action is 1..128 bytes and belongs to the current catalogue;
+// resource is 1..1024 bytes. All strings exclude control characters.
 // permit=false is an explicit deny; revocation removes the exact rule and
 // restores not_granted.
 export function newPolicyRule() {
@@ -3880,10 +4018,10 @@ export function newCatalogEntry() {
   return { action: "", registeredBy: newSubject(), registeredAt: "" };
 }
 
-// Operator-declared description of a stable app feature. feature_app names the
-// described app, never the grant/decision subject. app_label and description
-// are trimmed control-free UTF-8 text of 1..128 and 1..512 bytes. declared_risk
-// is trimmed 1..32 bytes of display metadata: routine, sensitive,
+// An operator's description of a stable application feature. feature_app names
+// the described app, never the grant/decision subject. app_label and
+// description are trimmed control-free UTF-8 text of 1..128 and 1..512 bytes.
+// declared_risk is trimmed 1..32 bytes of display metadata: routine, sensitive,
 // administrative and unknown align existing words; unfamiliar words have
 // unknown interpretation. Risk text changes no authorization, question tier or
 // answerer authority. Metadata establishes no code behavior or vendor trust.
@@ -4081,8 +4219,8 @@ export function newBatchDecision() {
 // Full key is definition.action plus definition.resource_profile. Service-owned
 // collection/all_effect state membership and present/future meaning. Only
 // actually served receiving selectors are advertised. Existing
-// PermissionDefinition.first_use remains the legacy projection; new selector
-// first use uses first_use_selectors.
+// PermissionDefinition.first_use remains the deprecated projection; new
+// selector first use uses first_use_selectors.
 export function newSelectorPermissionDefinition() {
   return { definition: newPermissionDefinition(), label: "", supportedSelectors: [], firstUseSelectors: [], collection: "", allEffect: "", requestType: "" };
 }
@@ -4149,6 +4287,23 @@ export function newSelectorRuleRead() {
 // bundle origin; remaining rows keep historical origin.
 export function newSelectorEdit() {
   return { outcome: "", revision: "", current: [], bundleOrigin: null };
+}
+
+// Exact retained rule key. When supplied, origin restricts removal to the edit
+// that wrote the rule.
+export function newSelectorRuleKey() {
+  return { subject: newSubject(), selection: newPermissionSelection(), origin: "" };
+}
+
+// One revision-guarded edit of at most 64 total rules across subjects.
+export function newSelectorRulesEdit() {
+  return { expectedRevision: "", set: [], remove: [], why: "" };
+}
+
+// The service assigns an origin to rules it sets. A remove whose rule has since
+// changed counts as kept.
+export function newSelectorRulesResult() {
+  return { outcome: "", revision: "", set: 0n, removed: 0n, kept: 0n, origin: "" };
 }
 
 // Old exact authority plus an optional receiver-known concrete effect. Trusted
@@ -4275,6 +4430,10 @@ function newOASelectorAuthorizationCheckBatchForArguments() {
 
 function newOASelectorAuthorizationCheckLegacyOperationForArguments() {
   return { subject: newSubject(), request: newLegacyOperationRequest() };
+}
+
+function newOASelectorAuthorizationOperatorEditSelectorRulesArguments() {
+  return { edit: newSelectorRulesEdit() };
 }
 
 function newOASelectorAuthorizationOperatorListSelectorRulesArguments() {
@@ -4435,6 +4594,10 @@ function newOASelectorAuthorizationCheckBatchForResult() {
 
 function newOASelectorAuthorizationCheckLegacyOperationForResult() {
   return { value: newDecision() };
+}
+
+function newOASelectorAuthorizationOperatorEditSelectorRulesResult() {
+  return { value: newSelectorRulesResult() };
 }
 
 function newOASelectorAuthorizationOperatorListSelectorRulesResult() {
@@ -6891,6 +7054,170 @@ function readSelectorEdit(r) {
   return v;
 }
 
+function readSelectorRuleKey(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newSelectorRuleKey();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "subject") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.subject = readSubject(r);
+      } else if (key === "selection") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.selection = readPermissionSelection(r);
+      } else if (key === "origin") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.origin = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.origin).length; if (n !== 0 && (n < 1 || n > 128)) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.origin)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readSelectorRulesEdit(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newSelectorRulesEdit();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "expected_revision") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.expectedRevision = r.string();
+      } else if (key === "set") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.set = readList(r, readSelectorRule);
+      } else if (key === "remove") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.remove = readList(r, readSelectorRuleKey);
+      } else if (key === "why") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.why = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 15) >>> 0) !== 15) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.expectedRevision).length; if (n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.expectedRevision)) throw r.refuse("bad_value");
+  { const n = v.set.length; if (n > 64) throw r.refuse("bad_value"); }
+  { const n = v.remove.length; if (n > 64) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.why).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.why)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readSelectorRulesResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newSelectorRulesResult();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "revision") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.revision = r.string();
+      } else if (key === "set") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.set = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "removed") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.removed = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "kept") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.kept = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "origin") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.origin = r.string();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 63) >>> 0) !== 63) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.revision).length; if (n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.revision)) throw r.refuse("bad_value");
+  if (v.set < 0n || v.set > 64n) throw r.refuse("bad_value");
+  if (v.removed < 0n || v.removed > 64n) throw r.refuse("bad_value");
+  if (v.kept < 0n || v.kept > 64n) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.origin).length; if (n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.origin)) throw r.refuse("bad_value");
+    if (v.outcome !== "applied" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
 function readLegacyOperationRequest(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -8115,6 +8442,41 @@ function readOASelectorAuthorizationCheckLegacyOperationForArguments(r) {
   r.pos++;
   r.depth--;
   if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOASelectorAuthorizationOperatorEditSelectorRulesArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOASelectorAuthorizationOperatorEditSelectorRulesArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "edit") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.edit = readSelectorRulesEdit(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
   return v;
 }
 
@@ -9618,6 +9980,41 @@ function readOASelectorAuthorizationCheckLegacyOperationForResult(r) {
   return v;
 }
 
+function readOASelectorAuthorizationOperatorEditSelectorRulesResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOASelectorAuthorizationOperatorEditSelectorRulesResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readSelectorRulesResult(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
 function readOASelectorAuthorizationOperatorListSelectorRulesResult(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -9956,6 +10353,9 @@ const JSON_RECORDS = Object.freeze({
   SelectorRulePage: [writeSelectorRulePage, readSelectorRulePage],
   SelectorRuleRead: [writeSelectorRuleRead, readSelectorRuleRead],
   SelectorEdit: [writeSelectorEdit, readSelectorEdit],
+  SelectorRuleKey: [writeSelectorRuleKey, readSelectorRuleKey],
+  SelectorRulesEdit: [writeSelectorRulesEdit, readSelectorRulesEdit],
+  SelectorRulesResult: [writeSelectorRulesResult, readSelectorRulesResult],
   LegacyOperationRequest: [writeLegacyOperationRequest, readLegacyOperationRequest],
 });
 
@@ -10090,6 +10490,9 @@ _serviceRecords["SelectorRuleRecord"] = [["rule","SelectorRule","never"],["setBy
 _serviceRecords["SelectorRulePage"] = [["outcome","string","never"],["revision","string","never"],["records","list<SelectorRuleRecord>","never"],["next","string","never"],["complete","bool","never"],];
 _serviceRecords["SelectorRuleRead"] = [["outcome","string","never"],["revision","string","never"],["record","SelectorRuleRecord","absent"],];
 _serviceRecords["SelectorEdit"] = [["outcome","string","never"],["revision","string","never"],["current","list<SelectorRuleRecord>","never"],["bundleOrigin","BundleOrigin","absent"],];
+_serviceRecords["SelectorRuleKey"] = [["subject","Subject","never"],["selection","PermissionSelection","never"],["origin","string","absent"],];
+_serviceRecords["SelectorRulesEdit"] = [["expectedRevision","string","never"],["set","list<SelectorRule>","never"],["remove","list<SelectorRuleKey>","never"],["why","string","never"],];
+_serviceRecords["SelectorRulesResult"] = [["outcome","string","never"],["revision","string","never"],["set","i64","never"],["removed","i64","never"],["kept","i64","never"],["origin","string","never"],];
 _serviceRecords["LegacyOperationRequest"] = [["legacyAction","string","never"],["legacyResource","string","never"],["concreteOperation","ConcreteResource","absent"],];
 _serviceRecords["OAAuthorizationDecideForAtLeastRevisionArguments"] = [["subject","Subject","never"],["action","string","never"],["resource","string","never"],["atLeastRevision","string","never"],];
 _serviceRecords["OAAuthorizationListActionDescriptionsArguments"] = [["cursor","string","never"],["limit","i64","never"],];
@@ -10120,6 +10523,7 @@ _serviceRecords["OASelectorAuthorizationListPermissionBundlesArguments"] = [["cu
 _serviceRecords["OASelectorAuthorizationCheckBatchArguments"] = [["request","CheckBatchRequest","never"],];
 _serviceRecords["OASelectorAuthorizationCheckBatchForArguments"] = [["subject","Subject","never"],["request","CheckBatchRequest","never"],];
 _serviceRecords["OASelectorAuthorizationCheckLegacyOperationForArguments"] = [["subject","Subject","never"],["request","LegacyOperationRequest","never"],];
+_serviceRecords["OASelectorAuthorizationOperatorEditSelectorRulesArguments"] = [["edit","SelectorRulesEdit","never"],];
 _serviceRecords["OASelectorAuthorizationOperatorListSelectorRulesArguments"] = [["cursor","string","never"],["limit","i64","never"],];
 _serviceRecords["OASelectorAuthorizationOperatorReadSelectorRuleArguments"] = [["subject","Subject","never"],["selection","PermissionSelection","never"],];
 _serviceRecords["OASelectorAuthorizationOperatorSetSelectorRuleArguments"] = [["expectedRevision","string","never"],["rule","SelectorRule","never"],["ttlMs","i64","never"],["why","string","never"],];
@@ -10160,6 +10564,7 @@ _serviceRecords["OASelectorAuthorizationListPermissionBundlesResult"] = [["value
 _serviceRecords["OASelectorAuthorizationCheckBatchResult"] = [["value","BatchDecision","never"],];
 _serviceRecords["OASelectorAuthorizationCheckBatchForResult"] = [["value","BatchDecision","never"],];
 _serviceRecords["OASelectorAuthorizationCheckLegacyOperationForResult"] = [["value","Decision","never"],];
+_serviceRecords["OASelectorAuthorizationOperatorEditSelectorRulesResult"] = [["value","SelectorRulesResult","never"],];
 _serviceRecords["OASelectorAuthorizationOperatorListSelectorRulesResult"] = [["value","SelectorRulePage","never"],];
 _serviceRecords["OASelectorAuthorizationOperatorReadSelectorRuleResult"] = [["value","SelectorRuleRead","never"],];
 _serviceRecords["OASelectorAuthorizationOperatorSetSelectorRuleResult"] = [["value","SelectorEdit","never"],];
@@ -10642,6 +11047,19 @@ export const SelectorAuthorizationService = Object.freeze({wireName:"abstraction
 export class SelectorAuthorizationOperatorClient {
   constructor(transport) { this._transport = transport; }
 
+  async editSelectorRules(edit) {
+    const _args = newOASelectorAuthorizationOperatorEditSelectorRulesArguments();
+    _args.edit = edit;
+    _serviceCheck("OASelectorAuthorizationOperatorEditSelectorRulesArguments", _args);
+    const _payload = _serviceEncode(writeOASelectorAuthorizationOperatorEditSelectorRulesArguments, _args, 1);
+    _serviceDecode(readOASelectorAuthorizationOperatorEditSelectorRulesArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.rights/operator@2", "EditSelectorRules", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@2", "EditSelectorRules", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.rights/operator@2", "EditSelectorRules");
+    const _result = _serviceDecode(readOASelectorAuthorizationOperatorEditSelectorRulesResult, _reply, 1);
+    return _result.value;
+  }
+
   async listSelectorRules(cursor, limit) {
     const _args = newOASelectorAuthorizationOperatorListSelectorRulesArguments();
     _args.cursor = cursor;
@@ -10849,6 +11267,9 @@ _namedRecords["SelectorRuleRecord"] = [["rule","SelectorRule","never"],["setBy",
 _namedRecords["SelectorRulePage"] = [["outcome","string","never"],["revision","string","never"],["records","list<SelectorRuleRecord>","never"],["next","string","never"],["complete","bool","never"],];
 _namedRecords["SelectorRuleRead"] = [["outcome","string","never"],["revision","string","never"],["record","SelectorRuleRecord","absent"],];
 _namedRecords["SelectorEdit"] = [["outcome","string","never"],["revision","string","never"],["current","list<SelectorRuleRecord>","never"],["bundleOrigin","BundleOrigin","absent"],];
+_namedRecords["SelectorRuleKey"] = [["subject","Subject","never"],["selection","PermissionSelection","never"],["origin","string","absent"],];
+_namedRecords["SelectorRulesEdit"] = [["expectedRevision","string","never"],["set","list<SelectorRule>","never"],["remove","list<SelectorRuleKey>","never"],["why","string","never"],];
+_namedRecords["SelectorRulesResult"] = [["outcome","string","never"],["revision","string","never"],["set","i64","never"],["removed","i64","never"],["kept","i64","never"],["origin","string","never"],];
 _namedRecords["LegacyOperationRequest"] = [["legacyAction","string","never"],["legacyResource","string","never"],["concreteOperation","ConcreteResource","absent"],];
 function _namedCheck(kind, value, depth = 0, limit = DEPTH_LIMIT) {
   if (depth > limit) throw new Refusal("depth_exceeded", 0);
@@ -11077,6 +11498,18 @@ export function checkSelectorRuleRead(v, depth = 0, limit = DEPTH_LIMIT) {
 
 export function checkSelectorEdit(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("SelectorEdit", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkSelectorRuleKey(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("SelectorRuleKey", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkSelectorRulesEdit(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("SelectorRulesEdit", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkSelectorRulesResult(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("SelectorRulesResult", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function checkLegacyOperationRequest(v, depth = 0, limit = DEPTH_LIMIT) {
@@ -12852,6 +13285,117 @@ export function encodeSelectorEdit(v) {
 
 export function decodeSelectorEdit(data) {
   const [v, n] = decodeSelectorEditAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeSelectorRuleKeyAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readSelectorRuleKey(r);
+  return [v, r.pos];
+}
+
+export function encodeSelectorRuleKeyAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkSelectorRuleKey(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeSelectorRuleKey(out, v, depth);
+  const bytes = out.bytes();
+  decodeSelectorRuleKeyAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeSelectorRuleKey(v) {
+  const bytes = encodeSelectorRuleKeyAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeSelectorRuleKey(data) {
+  const [v, n] = decodeSelectorRuleKeyAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeSelectorRulesEditAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readSelectorRulesEdit(r);
+  return [v, r.pos];
+}
+
+export function encodeSelectorRulesEditAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkSelectorRulesEdit(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeSelectorRulesEdit(out, v, depth);
+  const bytes = out.bytes();
+  decodeSelectorRulesEditAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeSelectorRulesEdit(v) {
+  const bytes = encodeSelectorRulesEditAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeSelectorRulesEdit(data) {
+  const [v, n] = decodeSelectorRulesEditAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeSelectorRulesResultAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readSelectorRulesResult(r);
+  return [v, r.pos];
+}
+
+export function encodeSelectorRulesResultAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkSelectorRulesResult(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeSelectorRulesResult(out, v, depth);
+  const bytes = out.bytes();
+  decodeSelectorRulesResultAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeSelectorRulesResult(v) {
+  const bytes = encodeSelectorRulesResultAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeSelectorRulesResult(data) {
+  const [v, n] = decodeSelectorRulesResultAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();

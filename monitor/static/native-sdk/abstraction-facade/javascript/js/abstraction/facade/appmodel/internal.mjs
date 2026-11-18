@@ -170,6 +170,12 @@ export const OpenHandleState = Object.freeze({
   Refused: "refused",
 });
 
+export const ListedApplicationState = Object.freeze({
+  Disabled: "disabled",
+  NotPermitted: "not_permitted",
+  Unavailable: "unavailable",
+});
+
 export const versions = ["appmodel@1"];
 
 export const extensions = ["collection_delta", "undo", "proposal", "async", "by_person", "detail"];
@@ -1168,9 +1174,31 @@ function writeOpenHandle(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeListedState(out, v, depth) {
+  { const n = ENC.encode(v.application).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw new Refusal("bad_value",0);
+    if (typeof v.state !== "string") throw new Refusal("wrong_type",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "application");
+  out.ascii(": ");
+  esc(out, v.application);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "state");
+  out.ascii(": ");
+  esc(out, v.state);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeApplicationListing(out, v, depth) {
   const encodedCounter = new CompactEncodedCounter(out.b.length);
   { const n = v.openVerbs.length; if (n !== 0 && (n < 1 || n > 64)) throw new Refusal("bad_value",0); }
+  { const n = v.states.length; if (n !== 0 && (n < 1 || n > 64)) throw new Refusal("bad_value",0); }
     if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
     if (v.outcome !== "page" && v.outcome !== "gap" && v.outcome !== "conflict" && v.outcome !== "stale" && v.outcome !== "invalid" && v.outcome !== "unsupported" && v.outcome !== "not_permitted" && v.outcome !== "refused" && v.outcome !== "exhausted" && v.outcome !== "not_found" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
   out.byte(0x7b);
@@ -1210,6 +1238,15 @@ function writeApplicationListing(out, v, depth) {
     esc(out, "open");
     out.ascii(": ");
     writeOpenHandle(out, v.open, depth + 1);
+  }
+  encodedCounter.check(out.b, 1048576);
+  if (v.states.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "states");
+    out.ascii(": ");
+    writeList(out, v.states, depth + 1, writeListedState);
   }
   encodedCounter.check(out.b, 1048576);
   out.byte(0x0a);
@@ -2117,7 +2154,7 @@ export function newChangeBatch() {
   return { outcome: "", context: newContextRef(), changes: [], revision: "", reason: "" };
 }
 
-// B9. One named operation the application declares (FAC-M9). name is
+// B9. One named command the application declares (FAC-M9). name is
 // <kind>.<verb>, 3..128 bytes, each part 1..64 bytes of a-z 0-9 _ starting with
 // a letter, and its kind part names a declared kind. title and description are
 // untrusted application text of 1..256 and 0..4096 bytes. class is exactly one
@@ -2262,13 +2299,14 @@ export function newCommandDeclaration() {
   return { version: "", commands: [] };
 }
 
-// The arguments of oa_applications_describe (FAC-M22, FAC-M32). Empty lists
-// every application for which the caller's subject holds a read permit, and for
-// a kept agent each application it may open, by name and title with no
-// instances; it raises no question. application names one application, the name
-// of resource app:<name>: the listing then holds that application alone, an
-// unregistered name answers not_found, and naming one with no stored rule
-// raises its first-use question.
+// The arguments of oa_applications_describe (FAC-M22, FAC-M32). Empty lists by
+// name and title each registered application whose application.read the
+// caller's subject holds, with live instances where it also holds command.read
+// and a state otherwise, and for a kept agent each application it may open; it
+// raises no question. application names one application, the name of resource
+// app:<name>: the listing then holds that application alone, an unregistered
+// name answers not_found, and naming one with no stored rule raises its
+// first-use question.
 export function newApplicationsQuery() {
   return { application: "" };
 }
@@ -2322,15 +2360,25 @@ export function newOpenHandle() {
   return { handle: "", application: "", state: "", instance: "", reason: "" };
 }
 
+// The state of one listed application that shows no instances (FAC-M22).
+// application names an entry of the same listing. The state grants nothing.
+export function newListedState() {
+  return { application: "", state: "" };
+}
+
 // The answer of oa_applications_describe (FAC-M22). open is present exactly
 // when the listing DescribeOpen answers has outcome page. page lists at most 64
-// applications in name order: those whose command.read the caller's subject is
-// permitted and, for a kept agent, those it may open, shown with name and title
-// and no instances (FAC-M22). A query naming one application answers not_found,
-// not_permitted or refused for it with no applications and a reason. Other
-// outcomes carry no applications and a reason.
+// applications in name order: each registered application whose
+// application.read the caller's subject is permitted, with live instances for
+// those whose command.read it is permitted, and for a kept agent each
+// application it may open. An entry without instances for another cause appears
+// in states with that cause: a disabled application, one the caller may not
+// read, and one the gateway could not check. A kept agent sees an application
+// it may open with its open_verbs (FAC-M22). A query naming one application
+// answers not_found, not_permitted or refused for it with no applications and a
+// reason. Other outcomes carry no applications and a reason.
 export function newApplicationListing() {
-  return { outcome: "", applications: [], reason: "", openVerbs: [], open: null };
+  return { outcome: "", applications: [], reason: "", openVerbs: [], open: null, states: [] };
 }
 
 // The arguments of oa_applications_commands_list (FAC-M32): one application and
@@ -3908,6 +3956,50 @@ function readOpenHandle(r) {
   return v;
 }
 
+function readListedState(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newListedState();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "application") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.application = r.string();
+      } else if (key === "state") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.state = r.string();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.application).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw r.refuse("bad_value");
+  return v;
+}
+
 function readApplicationListing(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   checkEncodedSize(r, 1048576);
@@ -3946,6 +4038,10 @@ function readApplicationListing(r) {
         if (seen & 16) throw r.refuse("duplicate_field");
         seen |= 16;
         v.open = readOpenHandle(r);
+      } else if (key === "states") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.states = readList(r, readListedState);
       } else {
         if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
         unknownKeys.add(key);
@@ -3961,6 +4057,7 @@ function readApplicationListing(r) {
   r.depth--;
   if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
   { const n = v.openVerbs.length; if (n !== 0 && (n < 1 || n > 64)) throw r.refuse("bad_value"); }
+  { const n = v.states.length; if (n !== 0 && (n < 1 || n > 64)) throw r.refuse("bad_value"); }
     if (v.outcome !== "page" && v.outcome !== "gap" && v.outcome !== "conflict" && v.outcome !== "stale" && v.outcome !== "invalid" && v.outcome !== "unsupported" && v.outcome !== "not_permitted" && v.outcome !== "refused" && v.outcome !== "exhausted" && v.outcome !== "not_found" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
   return v;
 }
@@ -4414,6 +4511,7 @@ const JSON_RECORDS = Object.freeze({
   ListedOpenVerb: [writeListedOpenVerb, readListedOpenVerb],
   ApplicationOpenVerbs: [writeApplicationOpenVerbs, readApplicationOpenVerbs],
   OpenHandle: [writeOpenHandle, readOpenHandle],
+  ListedState: [writeListedState, readListedState],
   ApplicationListing: [writeApplicationListing, readApplicationListing],
   CommandsQuery: [writeCommandsQuery, readCommandsQuery],
   CommandListing: [writeCommandListing, readCommandListing],
@@ -4487,7 +4585,8 @@ _namedRecords["ListedApplication"] = [["application","string","never"],["title",
 _namedRecords["ListedOpenVerb"] = [["name","string","never"],["description","string","never"],["inputSchema","json","never"],];
 _namedRecords["ApplicationOpenVerbs"] = [["application","string","never"],["verbs","list<ListedOpenVerb>","never"],];
 _namedRecords["OpenHandle"] = [["handle","string","never"],["application","string","never"],["state","string","never"],["instance","string","absent"],["reason","string","absent"],];
-_namedRecords["ApplicationListing"] = [["outcome","string","never"],["applications","list<ListedApplication>","never"],["reason","string","never"],["openVerbs","list<ApplicationOpenVerbs>","zero"],["open","OpenHandle","absent"],];
+_namedRecords["ListedState"] = [["application","string","never"],["state","string","never"],];
+_namedRecords["ApplicationListing"] = [["outcome","string","never"],["applications","list<ListedApplication>","never"],["reason","string","never"],["openVerbs","list<ApplicationOpenVerbs>","zero"],["open","OpenHandle","absent"],["states","list<ListedState>","zero"],];
 _namedRecords["CommandsQuery"] = [["application","string","never"],["instance","string","never"],];
 _namedRecords["CommandListing"] = [["outcome","string","never"],["application","string","never"],["instance","string","never"],["commands","list<CommandSpec>","never"],["reason","string","never"],];
 _namedRecords["GatewayCall"] = [["application","string","never"],["instance","string","never"],["tool","string","never"],["arguments","json","never"],["mode","string","absent"],["expectedRevision","string","zero"],["idempotencyKey","string","zero"],["context","string","zero"],["proposal","string","zero"],["requireReadPermit","bool","absent"],];
@@ -4652,6 +4751,10 @@ export function checkApplicationOpenVerbs(v, depth = 0, limit = DEPTH_LIMIT) {
 
 export function checkOpenHandle(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("OpenHandle", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkListedState(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("ListedState", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function checkApplicationListing(v, depth = 0, limit = DEPTH_LIMIT) {
@@ -5822,6 +5925,43 @@ export function encodeOpenHandle(v) {
 
 export function decodeOpenHandle(data) {
   const [v, n] = decodeOpenHandleAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeListedStateAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readListedState(r);
+  return [v, r.pos];
+}
+
+export function encodeListedStateAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkListedState(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeListedState(out, v, depth);
+  const bytes = out.bytes();
+  decodeListedStateAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeListedState(v) {
+  const bytes = encodeListedStateAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeListedState(data) {
+  const [v, n] = decodeListedStateAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();

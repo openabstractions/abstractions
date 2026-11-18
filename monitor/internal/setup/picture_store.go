@@ -56,7 +56,7 @@ func pictureStoreConfig(home Home) string {
 }
 
 // pictureStoreCatalogue is the picture store's catalogue: every file of
-// every PyTorch image set Setup offers, at the path it is staged at below
+// every PyTorch image set Setup offers and of every model host picture set, at the path it is staged at below
 // the store root, with the engine table's size, SHA-256 and role, and each
 // set as a model made of its files.
 func pictureStoreCatalogue() ([]localsource.PinnedFile, []localsource.PinnedModel) {
@@ -78,6 +78,16 @@ func pictureStoreCatalogue() ([]localsource.PinnedFile, []localsource.PinnedMode
 			}
 			seen[p] = true
 			files = append(files, localsource.PinnedFile{Path: p, Size: f.Size, SHA256: f.SHA256, Role: f.Role})
+		}
+		models = append(models, model)
+	}
+	for _, set := range MediaSets() {
+		setFiles, model := mediaCatalogue(set)
+		for _, f := range setFiles {
+			if !seen[f.Path] {
+				seen[f.Path] = true
+				files = append(files, f)
+			}
 		}
 		models = append(models, model)
 	}
@@ -132,7 +142,7 @@ func registerPictureStoreAt(ctx context.Context, journal Journal, home Home, pro
 	}
 	registry, err := setupEngineRegistry(ctx)
 	if err != nil {
-		return errors.New("the provider registry is unavailable")
+		return errors.New("the app registry is unavailable")
 	}
 	page, err := pictureSetupDeclarations(ctx, registry)
 	if err != nil {
@@ -226,7 +236,7 @@ func declarePictureStore(ctx context.Context, journal Journal, registry engineRe
 	return intent, nil
 }
 
-var errPictureStoreConfigWrite = errors.New("the picture store configuration could not be updated")
+var errPictureStoreConfigWrite = errors.New("the picture store settings could not be updated")
 
 // refreshPictureStoreConfig writes Setup's fixed catalogue after validating
 // its model folder and pins. Configuration errors use one path-free result.
@@ -313,14 +323,14 @@ var (
 	errPictureStoreRegistrationMissing = errors.New("the picture store registration is missing")
 	errPictureStoreRegistrationChanged = errors.New("the listed picture store differs from the approved declaration")
 	errPictureStoreProgramUnavailable  = errors.New("the installed picture store program is unavailable")
-	errPictureStoreStarting            = errors.New("Waiting for the picture provider to become ready")
+	errPictureStoreStarting            = errors.New("Waiting for the picture model to become ready")
 	errPictureStoreInventory           = errors.New("Couldn't check OA's picture store inventory")
 )
 
 func readPictureSetupDeclarations(ctx context.Context) (fwire.DeclarationListV2, error) {
 	registry, err := setupEngineRegistry(ctx)
 	if err != nil {
-		return fwire.DeclarationListV2{}, errors.New("the provider registry is unavailable")
+		return fwire.DeclarationListV2{}, errors.New("the app registry is unavailable")
 	}
 	return pictureSetupDeclarations(ctx, registry)
 }
@@ -328,7 +338,7 @@ func readPictureSetupDeclarations(ctx context.Context) (fwire.DeclarationListV2,
 func pictureSetupDeclarations(ctx context.Context, registry engineRegistry) (fwire.DeclarationListV2, error) {
 	page, err := registry.Declarations(ctx)
 	if err != nil || page.Outcome != fwire.DeclarationListOutcomePage || page.Revision == "" {
-		return fwire.DeclarationListV2{}, errors.New("the provider registry refused its current declarations")
+		return fwire.DeclarationListV2{}, errors.New("the app registry refused its current declarations")
 	}
 	return page, nil
 }
@@ -340,7 +350,7 @@ func pictureRegistryRow(page fwire.DeclarationListV2, name string) (*fwire.Decla
 			continue
 		}
 		if found != nil {
-			return nil, errors.New("the provider registry returned an ambiguous picture registration")
+			return nil, errors.New("the app registry returned an ambiguous picture registration")
 		}
 		found = &row
 	}

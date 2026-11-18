@@ -13,10 +13,10 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	api "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
-	"github.com/openabstractions/abstraction-provider-kit/go/modelpack"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelplace"
 	router "github.com/openabstractions/abstraction-router/go"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
+	"github.com/openabstractions/abstraction-storage/go/modelpack"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
 )
 

@@ -33,6 +33,7 @@ func TestKeptClassCommandReadsTheDeclaration(t *testing.T) {
 		offered bool
 	}{
 		{"declared", manifest(appmodel.CommandClassEdit, edit), "canvas.edit", appmodel.CommandClassEdit, true, true},
+		{"destroy remains person-only", manifest(appmodel.CommandClassDestroy, request("abstraction.facade/command.destroy", `{"command":"canvas.edit"}`)), "canvas.edit", appmodel.CommandClassDestroy, true, true},
 		{"no request", manifest(appmodel.CommandClassEdit), "canvas.edit", appmodel.CommandClassEdit, false, true},
 		{"other command", manifest(appmodel.CommandClassEdit, edit), "canvas.read", appmodel.CommandClassRead, false, true},
 		{"offered as commit", manifest(appmodel.CommandClassCommit, edit), "canvas.edit", appmodel.CommandClassCommit, false, false},
@@ -65,8 +66,7 @@ func TestKeptClassCommandReadsTheDeclaration(t *testing.T) {
 // ComfyUI's two signed manifests, copied under testdata/comfyui, ask for the
 // kept-class permission for graph.edit, and registration admits them with the
 // real rights catalogue.
-// A request for a command the manifest does not offer, or for a class with no
-// kept-class definition, refuses the manifest.
+// A request that names a different command or class refuses the manifest.
 func TestComfyUIManifestsAskForKeptGraphEdit(t *testing.T) {
 	catalog, err := grants.SelectorPermissionDefinitions(grants.SelectorServices{})
 	if err != nil {
@@ -88,7 +88,7 @@ func TestComfyUIManifestsAskForKeptGraphEdit(t *testing.T) {
 		for _, bad := range []string{
 			strings.Replace(string(raw), `"resource":{"command":"graph.edit"}`, `"resource":{"command":"graph.erase"}`, 1),
 			strings.Replace(string(raw), `"resource":{"command":"graph.edit"}`, `"resource":{"command":"graph.run"}`, 1),
-			strings.Replace(string(raw), `{"action":"abstraction.facade/command.edit","resource":{"command":"graph.edit"}`, `{"action":"abstraction.facade/command.commit","resource":{"command":"graph.run"}`, 1),
+			strings.Replace(string(raw), `{"action":"abstraction.facade/command.edit","resource":{"command":"graph.edit"}`, `{"action":"abstraction.facade/command.commit","resource":{"command":"graph.edit"}`, 1),
 		} {
 			if bad == string(raw) {
 				t.Fatalf("%s: the request text changed; update this test", path)

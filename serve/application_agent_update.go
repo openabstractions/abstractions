@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -350,6 +351,12 @@ func agentUpdateQuestionExpired(u *applicationAgentUpdate, view applications.Age
 	return !u.Committed && !u.Maintenance && view.Outcome == applications.OutcomeConflict && view.Reason == "question_gone"
 }
 func updateImage(ctx context.Context, program string) (pin agentUpdateImage, err error) {
+	return heldUpdateImage(ctx, program, nil)
+}
+
+// heldUpdateImage is updateImage that also requires held, when given, to
+// accept the open file whose key and bytes it returns.
+func heldUpdateImage(ctx context.Context, program string, held func(*os.File) bool) (pin agentUpdateImage, err error) {
 	h, err := fileid.Open(ctx, fileid.Self, program, fileid.Options{Links: fileid.RefuseLinks, Read: true})
 	if err != nil {
 		return pin, err
@@ -369,6 +376,9 @@ func updateImage(ctx context.Context, program string) (pin agentUpdateImage, err
 	}
 	if n != info.Size() {
 		return pin, errors.New("agent update: image changed")
+	}
+	if held != nil && !held(h.File()) {
+		return pin, errors.New("agent update: the open image has no standing")
 	}
 	pin = agentUpdateImage{Program: h.FileID().Path(), Key: h.FileID().Key(), Hash: hex.EncodeToString(hash.Sum(nil)), Bytes: n}
 	named, err := fileid.Resolve(ctx, fileid.Self, program, fileid.Options{Links: fileid.RefuseLinks})

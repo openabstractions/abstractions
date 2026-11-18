@@ -402,6 +402,45 @@ func messageSame(r *messageRecord, actor messageActor, spec []byte) bool {
 	return r.Actor.Account == actor.Account && r.Actor.Program == actor.Program && r.Actor.Context == actor.Context && chatSame && (messageRequestBytesEqual(r.Spec, spec) || r.Lost && messageRequestDigestMatches(r.LostDigest, spec) || r.Forward != nil && messageRequestDigestMatches(r.Forward.Digest, spec))
 }
 
+// messageHeldPairLimit is how many messages one sender may have waiting for
+// the person's permission to message one receiver.
+const messageHeldPairLimit = 5
+
+// messageHeldPairFullReason refuses a send while the sender already has
+// messageHeldPairLimit messages waiting for the person's permission answer.
+const messageHeldPairFullReason = "permission_pending"
+
+// heldPairFull reports whether the pair already has messageHeldPairLimit
+// unexpired messages waiting for the person's permission. It reads the
+// pair's unexpired messages, newest first, and stops at the limit.
+func (s *messageStore) heldPairFull(ctx context.Context, p *messagePair, now int64) (bool, error) {
+	count := 0
+	for i := len(p.Pointers) - 1; i >= 0 && count < messageHeldPairLimit; i-- {
+		ref := p.Pointers[i]
+		if ref.Alias || !ref.Queued || ref.ExpiresUnixMs <= now {
+			continue
+		}
+		r, err := s.recordForPointer(ctx, ref)
+		if err != nil {
+			return false, err
+		}
+		if r == nil || r.Token != ref.Token || !r.Held || r.Refused || r.Lost || r.Alias || r.Control {
+			continue
+		}
+		state, err := s.currentState(ctx, ref.Key, r)
+		if errors.Is(err, errMessageStateInvalid) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if state.Held && !state.Refused {
+			count++
+		}
+	}
+	return count >= messageHeldPairLimit, nil
+}
+
 // recoverPair runs before fresh admission under this pair's CAS lock. Missing
 // pending records are canceled; their original publisher must recheck the
 // reservation under this same lock before publishing. A completed canonical
@@ -794,7 +833,7 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 	}
 	path := s.pairPath(actor, receiver)
 	result := unknown
-	reserved := false
+	reserved, heldFull := false, false
 	var original *messageRecord
 	err = cas.ChangeLimitContext(ctx, path, messageIndexLimit, func(raw []byte) ([]byte, error) {
 		p, err := readMessagePair(raw)
@@ -812,6 +851,14 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 				}
 				original = r
 				break
+			}
+		}
+		if held && original == nil && request.Withdraw == "" {
+			if heldFull, err = s.heldPairFull(ctx, &p, now); err != nil {
+				return nil, err
+			}
+			if heldFull {
+				return json.Marshal(p)
 			}
 		}
 		if len(p.Pointers) >= messageIndexEntries {
@@ -838,11 +885,14 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 		reserved = true
 		return json.Marshal(p)
 	})
+	if err == nil && heldFull {
+		return msg.SendResult{Outcome: msg.OutcomeForbidden, Reason: messageHeldPairFullReason}
+	}
 	if err != nil || !reserved {
 		return result
 	}
 	if original == nil && request.Withdraw == "" {
-		queued, err := s.reserveQueue(ctx, actor, receiver, ref)
+		queued, err := s.reserveQueue(ctx, actor, receiver, ref, held)
 		if err != nil {
 			return unknown
 		}
@@ -981,7 +1031,7 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 		if accepted.Alias || accepted.Control {
 			err = publish()
 		} else {
-			err = s.publishQueue(ctx, actor, receiver, ref, launcherTarget, func() error {
+			err = s.publishQueue(ctx, actor, receiver, ref, held && original == nil, launcherTarget, func() error {
 				var e error
 				loopReplies, e = s.publishWithMessageLoop(ctx, loop, key, token, publish)
 				if loopReplies != 0 {

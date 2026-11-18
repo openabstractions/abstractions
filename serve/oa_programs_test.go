@@ -13,13 +13,13 @@ func TestOAProgramSets(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		suffix = ".exe"
 	}
-	if got, want := oaProgramFiles(oaRuntimeProgramStems), []string{"openabstractions" + suffix, "openabstractionsw" + suffix}; !slices.Equal(got, want) {
+	if got, want := oaProgramFiles(oaRuntimeProgramStems), []string{"openabstractions" + suffix}; !slices.Equal(got, want) {
 		t.Fatalf("runtime programs = %q, want %q", got, want)
 	}
-	if got, want := oaProgramFiles(oaProgramStems), []string{"openabstractions" + suffix, "openabstractionsw" + suffix, "Abstraction Panel" + suffix, "OpenAbstractions Presenter" + suffix}; !slices.Equal(got, want) {
+	if got, want := oaProgramFiles(oaProgramStems), []string{"openabstractions" + suffix, "Abstraction Panel" + suffix, "OpenAbstractions Presenter" + suffix}; !slices.Equal(got, want) {
 		t.Fatalf("OA programs = %q, want %q", got, want)
 	}
-	if len(oaRuntimeProgramStems) != 2 {
+	if len(oaRuntimeProgramStems) != 1 {
 		t.Fatalf("building the operator set changed the runtime set: %q", oaRuntimeProgramStems)
 	}
 }

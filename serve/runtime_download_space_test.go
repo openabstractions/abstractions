@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -61,6 +62,7 @@ type diskSpaceTest struct {
 	provider *acceptanceprovider.Provider
 	requests atomic.Int64
 	url      string
+	jobs     string
 }
 
 func newDiskSpaceTest(t *testing.T, disk func(folder string) (free, total uint64, err error), serve http.HandlerFunc) *diskSpaceTest {
@@ -81,6 +83,7 @@ func newDiskSpaceTest(t *testing.T, disk func(folder string) (free, total uint64
 	localDownloadDiskSpace = disk
 	t.Cleanup(func() { localDownloadDiskSpace = read })
 	root := privatetest.Dir(t)
+	d.jobs = root
 	executor, err := managedDownloadExecutor(root, nil, "native")
 	if err != nil {
 		t.Fatal(err)
@@ -151,6 +154,9 @@ func TestManagedDownloadLargerThanFreeSpaceIsRefusedNamingItsSize(t *testing.T) 
 		t.Fatalf("snapshot = %+v", *snapshot)
 	}
 	want := "not enough disk space: this download needs 20.0 GiB and the disk has 12.0 GiB free; OpenAbstractions keeps 1.0 GiB free"
+	if volume := filepath.VolumeName(d.jobs); volume != "" {
+		want = strings.Replace(want, "the disk has", "the disk "+volume+" has", 1)
+	}
 	if snapshot.Failure.Message != want || snapshot.Failure.Classification != api.FailureClassPermanent {
 		t.Fatalf("failure = %+v", *snapshot.Failure)
 	}

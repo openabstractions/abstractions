@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -74,7 +75,7 @@ func panelChoiceRuntime(t *testing.T) (*askclient.ChoiceClient, *askclient.Opera
 	}
 	t.Cleanup(func() {
 		after, err := os.ReadFile(policyPath)
-		if err != nil || !bytes.Equal(before, after) {
+		if err != nil || !samePersonRules(before, after) {
 			t.Errorf("ordinary answering changed Rights policy: %v", err)
 		}
 	})
@@ -185,4 +186,19 @@ func TestChoicePageUsesExactAppLabelsAndIndependentHistory(t *testing.T) {
 	if len(report.ChoiceHistory) != 2 || len(report.Choices) == 2 {
 		t.Fatalf("ordinary history %+v pending %+v", report.ChoiceHistory, report.Choices)
 	}
+}
+
+// samePersonRules reports two Rights decision files equal apart from the
+// image pins the platform records for unsigned programs on their first check
+// and the audit head that record advances.
+func samePersonRules(a, b []byte) bool {
+	var x, y map[string]any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return bytes.Equal(a, b)
+	}
+	delete(x, "image_pins")
+	delete(y, "image_pins")
+	delete(x, "audit_head")
+	delete(y, "audit_head")
+	return reflect.DeepEqual(x, y)
 }

@@ -77,8 +77,8 @@ func TestMessagesPrepareClaudeFolderLabelsInActualChoices(t *testing.T) {
 	}
 }
 
-// A Watch on the earlier chat leaves the newest opened chat first among the
-// choices (ruling P3).
+// A Watch on the earlier chat leaves a name alone listing the newest chat first,
+// and a title several chats share still offers choices.
 func TestMessagesPrepareWatchingDoesNotChangeOpenTimeOrder(t *testing.T) {
 	const application = "oa-claude-integration"
 	const title = "AI abstractions"
@@ -109,12 +109,12 @@ func TestMessagesPrepareWatchingDoesNotChangeOpenTimeOrder(t *testing.T) {
 		}
 		t.Cleanup(stop)
 	}
-	if out := prepare("", ""); out.Outcome != msg.OutcomeConflict || out.SendRequest != nil || len(out.Choices) != 2 || out.Choices[0].Context != first {
-		t.Fatal("newest inbox is not the first choice", out)
+	if out := prepare("", ""); out.Outcome != msg.OutcomeInvalid || out.Reason != messageChatRequired || len(out.Choices) != 2 || out.Choices[0].Context != first {
+		t.Fatal("a name alone did not list the newest chat first", out)
 	}
 	watch(dormantInstance, dormant)
-	if out := prepare("", ""); out.Outcome != msg.OutcomeConflict || out.SendRequest != nil || len(out.Choices) != 2 || out.Choices[0].Context != first {
-		t.Fatal("watch on earlier chat changed the choice order", out)
+	if out := prepare("", ""); out.Outcome != msg.OutcomeInvalid || len(out.Choices) != 2 || out.Choices[0].Context != first {
+		t.Fatal("watch on earlier chat changed the order", out)
 	}
 	watch(firstInstance, first)
 	out := prepare("", title)

@@ -201,10 +201,53 @@ func readWindowsLogon(ctx context.Context, ops windowsLogonOps) (runtime, presen
 	return in[0], in[1], nil
 }
 
+// logonImages are the programs each owned Run entry has started, runtime
+// first, presenter second.
+var logonImages = [2][]string{{windowlessName}, {presenterImage, legacyPresenterImage}}
+
+// logonLeftover reports whether value is an owned entry an earlier OA
+// installation left behind: a plain string command whose program is one of
+// that entry's images at an absolute local path that no longer exists.
+func logonLeftover(value logonValue, images []string, stat func(string) (os.FileInfo, error)) bool {
+	if value.kind != registry.SZ || len(value.data)%2 != 0 {
+		return false
+	}
+	units := make([]uint16, len(value.data)/2)
+	for i := range units {
+		units[i] = binary.LittleEndian.Uint16(value.data[i*2:])
+	}
+	for len(units) > 0 && units[len(units)-1] == 0 {
+		units = units[:len(units)-1]
+	}
+	command := string(utf16.Decode(units))
+	program, _, _ := strings.Cut(command, " ")
+	if rest, quoted := strings.CutPrefix(command, `"`); quoted {
+		var closed bool
+		if program, _, closed = strings.Cut(rest, `"`); !closed {
+			return false
+		}
+	}
+	if !filepath.IsAbs(program) || identity.LocalPath(program) != nil {
+		return false
+	}
+	own := false
+	for _, image := range images {
+		own = own || identity.SamePathName(filepath.Base(program), image)
+	}
+	if !own {
+		return false
+	}
+	_, err := stat(program)
+	return errors.Is(err, os.ErrNotExist)
+}
+
 // reconcileWindowsLogon writes or removes both owned Run entries. A presenter
 // entry an earlier version wrote for the Panel's background mode beside this
 // runtime is this installation's own: it is replaced by the presenter's
-// value, or removed, as the presenter's own would be.
+// value, or removed, as the presenter's own would be. An owned entry whose
+// program no longer exists is an earlier installation's leftover and is
+// replaced or removed the same way. An entry naming an existing program of
+// another installation or product is refused.
 func reconcileWindowsLogon(ctx context.Context, enabled bool, ops windowsLogonOps) error {
 	names, values, legacy, panel, err := windowsLogonEntriesWithLegacy(ctx, ops)
 	if err != nil {
@@ -219,7 +262,7 @@ func reconcileWindowsLogon(ctx context.Context, enabled bool, ops windowsLogonOp
 		if err != nil {
 			return err
 		}
-		if exists[i] && !previous[i].equal(values[i]) && (legacy[i] == nil || !previous[i].equal(*legacy[i])) {
+		if exists[i] && !previous[i].equal(values[i]) && (legacy[i] == nil || !previous[i].equal(*legacy[i])) && !logonLeftover(previous[i], logonImages[i], ops.stat) {
 			return fmt.Errorf("runtime login refuses foreign value %q", names[i])
 		}
 	}

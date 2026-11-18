@@ -9,7 +9,7 @@ import (
 	"os"
 
 	"github.com/openabstractions/abstraction-facade/go/client"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 // AgentImageCurrency reads the native-owned image and installed payload without
@@ -46,12 +46,16 @@ func AgentImageCurrency(ctx context.Context, machine *client.Machine, party Agen
 // EnrolledAgentImageUpdate compares the fixed enrolled integration image with
 // the installed runtime's gateway, as after a runtime upgrade: "update" with
 // the installed gateway's hash, "current", "absent" when no integration image
-// was made, or "unknown". It reads both images and changes neither: the person
+// was made, "disconnected" when the helper file stays but its enrollment is
+// not active, or "unknown". It reads both images and changes neither: the person
 // updates the image and answers its Keep question in the Panel.
 func EnrolledAgentImageUpdate(ctx context.Context, machine *client.Machine, party AgentParty) (state, installed string) {
 	old, err := HoldEnrolledAgentImage(ctx, machine, party)
 	if errors.Is(err, os.ErrNotExist) {
 		return "absent", ""
+	}
+	if errors.Is(err, ErrAgentNotEnrolled) {
+		return "disconnected", ""
 	}
 	if err != nil {
 		return "unknown", ""

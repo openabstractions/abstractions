@@ -63,7 +63,7 @@ func selectInstalledMessaging(ctx context.Context, tools, selection, pending str
 		return nil, err
 	}
 	runtime := filepath.Join(tools, "openabstractions.exe")
-	if !strings.EqualFold(identity.CanonicalProgramPath(runtime), identity.CanonicalProgramPath(installed.Server.Program)) {
+	if !identity.SamePathName(identity.CanonicalProgramPath(runtime), identity.CanonicalProgramPath(installed.Server.Program)) {
 		return nil, errors.New("messaging tools must come from the registered runtime installation")
 	}
 	images := &installedMessagingImages{}

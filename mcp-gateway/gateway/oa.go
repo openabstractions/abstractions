@@ -26,7 +26,7 @@ import (
 	jobwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/job"
 	inferenceclient "github.com/openabstractions/abstraction-inference/go/client"
 	routerwire "github.com/openabstractions/abstraction-router/go/abstraction/router"
-	"github.com/openabstractions/abstractions/mcp-gateway/internal/chatlifetime"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/chatlifetime"
 )
 
 const (
@@ -109,9 +109,9 @@ var modelFileType = regexp.MustCompile(`(?i)\.(gguf|safetensors|bin|onnx|ggml)$`
 const unnamedModel = "Unnamed model"
 
 // plainModelName is the first of names no part of which carries a digest,
-// else the plain last part of one without its file type, else "": the
-// OpenCode plugin's rule (adopters/opencode inventory.js plainModelName), so
-// both clients name a model alike.
+// else the plain last part of one without its file type, else "". Host
+// plugins that list models apply the same rule, so every client names a model
+// alike.
 func plainModelName(names []string) string {
 	for _, name := range names {
 		if name != "" && !digestText.MatchString(name) {
@@ -870,9 +870,6 @@ func (o *OA) refusalOf(handle string) (jobRefusal, bool) {
 // jobReasonSentence is the sentence a model passes to the person for a
 // provider refusal word found in a job's reason or failure text, or "".
 func jobReasonSentence(text string) string {
-	if strings.Contains(text, "gpu:standby") {
-		return "The computer is going to sleep; try again when it's awake."
-	}
 	return startFailedSentence(text)
 }
 

@@ -73,7 +73,10 @@ func TestToastActivatorReceivesActivate(t *testing.T) {
 	go func() {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
-		coInitializeEx.Call(0, coinitMultithreaded) //unchecked: a failed initialization fails CoCreateInstance below
+		if r, _, _ := coInitializeEx.Call(0, coinitMultithreaded); int32(r) >= 0 { //unchecked: the HRESULT in r1 is the answer; a failed initialization fails CoCreateInstance below
+			// The thread leaves the apartment before it unlocks.
+			defer windows.CoUninitialize()
+		}
 		var callback comObject
 		if r, _, _ := coCreateInstance.Call(uintptr(unsafe.Pointer(&clsid)), 0, clsctxLocalServer, uintptr(unsafe.Pointer(&iidNotificationActivator)), uintptr(unsafe.Pointer(&callback))); int32(r) < 0 { //unchecked: the HRESULT in r1 is the answer
 			done <- windows.Errno(r)
@@ -99,5 +102,33 @@ func TestToastActivatorReceivesActivate(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the activator never received the click")
+	}
+}
+
+// The toast thread leaves its multithreaded COM apartment before it goes back
+// to the runtime's thread pool, so a WebView2 window that later lands on the
+// same thread enters its single-threaded apartment.
+func TestToastThreadLeavesItsApartment(t *testing.T) {
+	ended := make(chan uint32, 1)
+	toastThreadEnded = func() {
+		hr, _, _ := coInitializeEx.Call(0, coinitApartmentThreaded) //unchecked: the HRESULT in r1 is the answer
+		if int32(hr) >= 0 {
+			windows.CoUninitialize()
+		}
+		ended <- uint32(hr)
+	}
+	t.Cleanup(func() { toastThreadEnded = nil })
+	center, err := OpenToasts("OpenAbstractions.Test.Unregistered", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	center.Close()
+	select {
+	case hr := <-ended:
+		if int32(hr) < 0 {
+			t.Fatalf("the ending toast thread cannot enter a single-threaded apartment: CoInitializeEx %#x", hr)
+		}
+	case <-t.Context().Done():
+		t.Fatal("the toast thread did not end")
 	}
 }

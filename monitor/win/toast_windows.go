@@ -202,6 +202,10 @@ type ToastCenter struct {
 	OnDismissed func(tag string)
 }
 
+// toastThreadEnded, when set by a test, runs on the toast thread after it
+// leaves its COM apartment and before it unlocks.
+var toastThreadEnded func()
+
 // OpenToasts starts the toast thread for appID. When clsid is non-nil it also
 // registers the activator class object, and onActivate receives each click's
 // arguments ("" for none) on a COM worker thread.
@@ -211,10 +215,17 @@ func OpenToasts(appID string, clsid *windows.GUID, onActivate func(args string))
 	go func() {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
+		if toastThreadEnded != nil {
+			defer toastThreadEnded()
+		}
 		if r, _, _ := coInitializeEx.Call(0, coinitMultithreaded); int32(r) < 0 { //unchecked: the HRESULT in r1 is the answer
 			started <- fmt.Errorf("CoInitializeEx: %#x", uint32(r))
 			return
 		}
+		// The thread goes back to the runtime's pool when it unlocks; it
+		// leaves the apartment first, so a later window on the same thread
+		// can enter a single-threaded one.
+		defer windows.CoUninitialize()
 		if clsid != nil {
 			c.factory = newClassFactory(onActivate)
 			var cookie uint32

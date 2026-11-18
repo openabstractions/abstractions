@@ -257,7 +257,7 @@ func identityLimits(goos string, declarations []declarationView, limits identity
 		statements = append(statements, "On macOS, the installed runtime uses XPC to prove the calling program for protected calls. A standalone Unix socket cannot supply that proof and protected calls through it are refused.")
 	}
 	if platform := core.UnsupportedPlatform(goos); platform != "" {
-		statements = append(statements, "The platform declaration lists "+platform+" as unsupported: no application can use a runtime service here.")
+		statements = append(statements, "The platform declaration lists "+platform+" as unsupported: no application can use OpenAbstractions here.")
 	}
 	for _, d := range declarations {
 		for _, limit := range d.Limits {

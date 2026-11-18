@@ -25,15 +25,23 @@ func runtimeLogonUnavailable(platform string) error {
 // watchRuntimeLogon serializes platform operations over fresh service snapshots.
 // A change during an operation is observed immediately afterwards; a previous
 // removal therefore cannot finish after a newer registration's platform write.
-// Failures are reported and retried only on another directory notification.
+// The directory notifies on every presence heartbeat, so an operation runs
+// only for the first snapshot and when enabled differs from the last attempt.
+// A refused operation waits for the next change of enabled, or a runtime
+// start, and each distinct (enabled, error) refusal is reported once.
 // No registration, permission, accepted work or process is rolled back here.
 func watchRuntimeLogon(parent context.Context, read func(context.Context) (applicationLoginState, error), apply runtimeLogonApply, report func(error)) func() {
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		var applied bool
-		haveApplied := false
+		type refusal struct {
+			enabled bool
+			err     string
+		}
+		var attempted bool
+		haveAttempted := false
+		reported := map[refusal]bool{}
 		for {
 			if ctx.Err() != nil {
 				return
@@ -45,17 +53,18 @@ func watchRuntimeLogon(parent context.Context, read func(context.Context) (appli
 				}
 				return
 			}
-			if !haveApplied || state.enabled != applied {
+			if !haveAttempted || state.enabled != attempted {
+				attempted, haveAttempted = state.enabled, true
 				if err := apply(ctx, state.enabled); err != nil {
-					// A platform operation may have changed one of several entries
-					// before failing. Its previous successful state is no longer a
-					// trustworthy basis for skipping the next reconciliation.
-					haveApplied = false
-					if ctx.Err() == nil && report != nil {
+					// A partial failure leaves the platform between states; the
+					// next change of enabled runs the opposite operation in full.
+					key := refusal{state.enabled, err.Error()}
+					if ctx.Err() == nil && report != nil && !reported[key] {
+						reported[key] = true
 						report(fmt.Errorf("runtime login reconciliation: %w", err))
 					}
 				} else {
-					applied, haveApplied = state.enabled, true
+					clear(reported)
 				}
 			}
 			select {

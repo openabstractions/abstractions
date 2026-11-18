@@ -122,7 +122,7 @@ func TestModelOnlyPageReopensSavedInstall(t *testing.T) {
 	// 2026-11-09): the coding download the job service keeps shows
 	// its bytes, and Install continues it; nothing is approved,
 	// planned or started on opening.
-	if report.Sentence != "Finish installing Qwen3.6 35B." || report.Button != "Install" || !strings.HasPrefix(report.Line, "Downloading · ") || !strings.HasSuffix(report.Line, " of 21.3 GB") {
+	if report.Sentence != "Finish installing Qwen4 35B." || report.Button != "Install" || !strings.HasPrefix(report.Line, "Downloading · ") || !strings.HasSuffix(report.Line, " of 33.6 GB") {
 		t.Fatalf("reopened background state is unclear: %s", out)
 	}
 	for _, call := range report.Calls {

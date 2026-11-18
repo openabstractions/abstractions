@@ -24,6 +24,7 @@ import (
 )
 
 func TestApplicationPresenceNativeCaseSensitiveContexts(t *testing.T) {
+	standInForOfficialProgram(t)
 	ctx := context.Background()
 	state := privatetest.Dir(t)
 	app := rights.Subject{Account: "account", Program: filepath.Join(state, "opencode.exe")}
@@ -190,7 +191,7 @@ console.log(JSON.stringify({pid:process.pid,program:process.execPath,contexts:co
 	}
 }
 
-func TestApplicationsLoginUsesOnlyConfirmedDescriptors(t *testing.T) {
+func TestApplicationsLoginFollowsRegistrations(t *testing.T) {
 	ctx := context.Background()
 	dir := privatetest.Dir(t)
 	operator := rights.Subject{Account: "account", Program: filepath.Join(dir, "panel.exe")}
@@ -212,24 +213,11 @@ func TestApplicationsLoginUsesOnlyConfirmedDescriptors(t *testing.T) {
 	if r := d.register(ctx, app, v); r.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatal(r)
 	}
-	pending := check(false)
+	check(true) // A registration is registered.
 	select {
 	case <-initial.changed:
 	default:
 		t.Fatal("committed registration did not notify")
-	}
-	if r := d.announce(ctx, app, wire.ApplicationPresence{Application: "editor", LeaseMs: 1000}); r.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(r)
-	}
-	check(false) // Live presence does not turn a pending registration into Keep.
-	if !d.setQuestion(ctx, "editor", app.Program, "keep-question") || !d.keepOwned(ctx, "editor", app.Program, "keep-question") {
-		t.Fatal("keep did not commit")
-	}
-	check(true)
-	select {
-	case <-pending.changed:
-	default:
-		t.Fatal("Keep did not notify")
 	}
 	if r := d.remove(ctx, operator, "editor"); r.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatal(r)
@@ -238,7 +226,7 @@ func TestApplicationsLoginUsesOnlyConfirmedDescriptors(t *testing.T) {
 	if r := d.register(ctx, operator, v); r.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatal(r)
 	}
-	check(true) // The person's operator registration is already confirmed.
+	check(true)
 	other, err := openApplications(privatetest.Dir(t), "other-account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)

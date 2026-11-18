@@ -9,7 +9,8 @@ import (
 //go:embed permission_result.schema.json
 var permissionResultSchemaJSON []byte
 
-// The listed native catalogue describes the common permission result once.
+// The listed native catalogue describes the common permission result once
+// per tool.
 // Successful operation schemas and their original payloads remain intact.
 func permissionCatalogueResult(result mcp.Result) mcp.Result {
 	listed, ok := result.(*mcp.ListToolsResult)
@@ -24,13 +25,16 @@ func permissionCatalogueResult(result mcp.Result) mcp.Result {
 		if json.Unmarshal(permissionResultSchemaJSON, &pending) != nil {
 			panic("invalid embedded permission result schema")
 		}
-		cloned.Meta = make(mcp.Meta, len(tool.Meta)+1)
-		for key, value := range tool.Meta {
-			cloned.Meta[key] = value
-		}
-		cloned.Meta["org.openabstractions/permission_result_schema"] = pending
 		if tool.OutputSchema != nil {
 			cloned.OutputSchema = map[string]any{"type": "object", "anyOf": []any{tool.OutputSchema, pending}}
+		} else {
+			// A tool with no output schema carries the permission result in
+			// its _meta; one with an output schema carries it in the anyOf.
+			cloned.Meta = make(mcp.Meta, len(tool.Meta)+1)
+			for key, value := range tool.Meta {
+				cloned.Meta[key] = value
+			}
+			cloned.Meta["org.openabstractions/permission_result_schema"] = pending
 		}
 		copy.Tools = append(copy.Tools, &cloned)
 	}

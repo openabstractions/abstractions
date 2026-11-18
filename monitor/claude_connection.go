@@ -1,7 +1,7 @@
 package main
 
 import (
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 
 	"bytes"
 	"context"
@@ -79,6 +79,7 @@ type claudePanelView struct {
 // This is one Panel adapter. The gateway remains the configuration/marker
 // owner; native application enrollment and OA consent retain their owners.
 type claudePanelConnections struct {
+	title                string // the agent's name in logs and Activity
 	mu                   sync.Mutex
 	actionMu             sync.Mutex
 	startRecipe          sync.Mutex // one start recipe registration at a time
@@ -126,6 +127,7 @@ func (p *servicePanel) claudeConnectionsForPanel() *claudePanelConnections {
 	defer p.mu.Unlock()
 	if p.claudeConnections == nil {
 		p.claudeConnections = &claudePanelConnections{
+			title:   claudeConnectionTitle,
 			image:   panelGatewayImage,
 			command: runClaudePanelCommand,
 			state: func() (string, error) {
@@ -505,7 +507,7 @@ func (p *servicePanel) claudeConnectionRoutes(mux *http.ServeMux, key string) {
 			// whole error is its Technical details.
 			sentence := panelConfigurationSentence(err)
 			if sentence == "" {
-				sentence = agentSetupBlocker(err, claudeConnectionTitle)
+				sentence = agentSetupBlocker(err, control.title)
 			}
 			if sentence != "" {
 				p.connectFailed("claude", claudeConnectionTitle, sentence)
@@ -517,7 +519,7 @@ func (p *servicePanel) claudeConnectionRoutes(mux *http.ServeMux, key string) {
 			return
 		}
 		// The saved connection gets its start recipe.
-		ensureStartRecipeLater(p.startRecipeFailed(claudeConnectionTitle), control.ensureStartRecipe)
+		ensureStartRecipeLater(p.startRecipeFailed(control.title), control.ensureStartRecipe)
 		panelJSON(w, result)
 	}))
 	mux.HandleFunc("/connections/claude/cancel", guard(key, func(w http.ResponseWriter, r *http.Request) {
@@ -540,7 +542,10 @@ func (p *servicePanel) claudeConnectionRoutes(mux *http.ServeMux, key string) {
 			http.Error(w, "invalid saved connection request", 400)
 			return
 		}
-		if err := p.claudeConnectionsForPanel().disconnect(r.Context(), edit); err != nil {
+		control := p.claudeConnectionsForPanel()
+		err := control.disconnect(r.Context(), edit)
+		p.disconnectDone(control.title, err)
+		if err != nil {
 			panelError(w, err)
 			return
 		}

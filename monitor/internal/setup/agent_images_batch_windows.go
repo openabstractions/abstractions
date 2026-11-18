@@ -8,7 +8,8 @@ import (
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 // Windows publication goes ahead over a running helper
@@ -100,7 +101,7 @@ func PublishAgentUpdates(ctx context.Context, stages []*StagedAgentUpdate) error
 	}
 	// OpenCode keeps earlier stages and backups for installer recovery.
 	// For other connectors, this update's exact backup stays for its Undo.
-	opencode := nativecli.AgentApplicationForParty(string(AgentOpenCode))
+	opencode := integrations.HelperOf(string(AgentOpenCode))
 	for _, s := range stages {
 		if nativecli.AgentApplicationBase(s.Old.application) == opencode {
 			continue

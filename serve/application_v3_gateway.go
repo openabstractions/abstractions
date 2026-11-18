@@ -16,8 +16,6 @@ import (
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
-const hostConnectCommand = "host.connect"
-
 // A kept declaration copy comes from the existing registration owner. No caller
 // can supply a manifest, process binding, or these composition functions.
 type applicationV3Kept struct {
@@ -31,20 +29,22 @@ type applicationV3Kept struct {
 }
 
 type applicationV3Gateway struct {
-	mu         sync.Mutex
-	directory  *applicationDirectory
-	receipts   *applicationV3Receipts
-	policy     *runtimeRights
-	asks       *runtimeAsks
-	epoch      string
-	owned      map[string]*ownedApplicationSession
-	starting   map[string]chan struct{}
-	start      func(context.Context, ownedApplicationImage, ownedApplicationBinding, []string, func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error)
-	load       func(context.Context, *identity.Peer, string) (*applicationV3Kept, error)
-	list       func(context.Context, *identity.Peer) ([]*applicationV3Kept, error)
-	consent    func(context.Context, applicationV3ConsentRequest) applicationV3ConsentResult
-	audit      func(context.Context, appmodel.CallRecord, string) error
-	auditCheck func(appmodel.CallRecord, string) error
+	connectUpgrade  map[string]priorConnectRegistration
+	connectUpgraded sync.Map
+	mu              sync.Mutex
+	directory       *applicationDirectory
+	receipts        *applicationV3Receipts
+	policy          *runtimeRights
+	asks            *runtimeAsks
+	epoch           string
+	owned           map[string]*ownedApplicationSession
+	starting        map[string]chan struct{}
+	start           func(context.Context, ownedApplicationImage, ownedApplicationBinding, []string, func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error)
+	load            func(context.Context, *identity.Peer, string) (*applicationV3Kept, error)
+	list            func(context.Context, *identity.Peer) ([]*applicationV3Kept, error)
+	consent         func(context.Context, applicationV3ConsentRequest) applicationV3ConsentResult
+	audit           func(context.Context, appmodel.CallRecord, string) error
+	auditCheck      func(appmodel.CallRecord, string) error
 	// report logs one bounded line for a failed owned start: the
 	// application name and the error, never arguments or payloads.
 	report func(error)
@@ -53,6 +53,8 @@ type applicationV3Gateway struct {
 	later applicationV3OpenLater
 	// noteOpen receives a deferred open's result for its requester.
 	noteOpen func(applicationV3OpenOutcome)
+	// pending holds Connects made before the host they name was declared.
+	pending *pendingConnects
 }
 
 type applicationV3Caller struct {
@@ -274,6 +276,11 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 	call.Application = k.manifest.Name
 	record.Application = call.Application
 	regarding = k.program
+	// An integration's wake verb is the runtime's own call; public Call never
+	// delivers it, even under a command of the same name.
+	if !v.binding && call.Tool == integrationWakeVerb && g.directory.declaresIntegrationWake(ctx, k.manifest.Name) {
+		return refuse("forbidden", "wake", v)
+	}
 	if !v.binding {
 		found := false
 		for _, decl := range k.manifest.Offers.Commands {
@@ -540,7 +547,15 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 			if b != s.bindingValue() {
 				return errors.New("owned_host")
 			}
-			return authorization.recheck(ctx)
+			if err := authorization.recheck(ctx); err != nil {
+				return err
+			}
+			if authorization.exactHighRisk && g.directory.activity != nil {
+				g.directory.activity("application.command.allowed", "Used a command you allowed", map[string]string{
+					"app": k.manifest.Name, "program": c.subject.Program, "command": call.Tool, "title": k.manifest.Title,
+				})
+			}
+			return nil
 		})
 		_ = raw
 		sentDetail = answered
@@ -583,9 +598,6 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 	if call.Tool == "app_describe" {
 		env = &appmodel.Envelope{Description: &appmodel.DescriptionResult{Outcome: appmodel.ReadingOutcomePage, Description: g.describedFor(ctx, c, k, s, description)}}
 	} else {
-		if !v.binding && call.Tool == hostConnectCommand {
-			return refuse("unavailable", "owned_host", v)
-		}
 		send()
 	}
 	// Only the gateway's own revision can be refreshed. Keep the original

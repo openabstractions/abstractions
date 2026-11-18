@@ -69,7 +69,7 @@ func TestOpenCodeNativeMessagesUsesKeptHelperWithoutStockEnrollment(t *testing.T
 		t.Fatal("two native processes share an occurrence")
 	}
 	senderInstance, sender := messagesStateOpen(t, f, f.reader, "native-agent", "source")
-	prepared, err := helper.Prepare(first, "source-a", msg.PrepareRequest{Receiver: "app:native-agent", Body: "ping"})
+	prepared, err := helper.Prepare(first, "source-a", msg.PrepareRequest{Receiver: "app:native-agent", Context: "source", Body: "ping"})
 	if err != nil || prepared.Outcome != msg.OutcomePage || prepared.SendRequest == nil {
 		t.Fatal(prepared, err)
 	}

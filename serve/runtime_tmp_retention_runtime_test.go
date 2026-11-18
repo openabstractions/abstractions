@@ -19,18 +19,17 @@ import (
 	"github.com/openabstractions/abstraction-provider-kit/go/modelplace"
 )
 
-// A real runtime's scheduled temporary pass frees a staged model's bytes once
-// the person removed the model file and the result's retention has passed. It
-// keeps that result while the staged name exists, keeps the result of a
-// download no caller fetched yet and the partial of a download that is still
-// running, and removes a failed download's partial. Each removal writes one
-// log record, and no pass reports a problem.
+// A real runtime's collection pass, run when work ends, frees a staged
+// model's bytes once the person removed the model file and the result's
+// retention has passed. It keeps that result while the staged name exists,
+// keeps the partial of a download that is still running, and removes a
+// failed download's partial and a result nothing ever linked. Each pass
+// writes one log line, and no pass reports a problem.
 func TestRuntimeCollectsRemovedStagedModelAndKeepsActiveWork(t *testing.T) {
 	if !statusTransportProvesProgram(t) {
 		t.Skip("Program proof unavailable on current shared transport")
 	}
-	priorFirst, priorInterval, priorBound, priorClock := runtimeJobTmpFirstPass, runtimeJobTmpInterval, runtimeJobTmpPassBound, runtimeJobTmpClock
-	runtimeJobTmpFirstPass, runtimeJobTmpInterval, runtimeJobTmpPassBound = 200*time.Millisecond, 200*time.Millisecond, runtimeWait
+	priorClock := runtimeJobTmpClock
 	// Passes see the real time while the work below is set up, then a year
 	// on, which is past every result retention and temporary grace. Each pass
 	// reads the clock once as it starts, and passes run one after another, so
@@ -44,15 +43,20 @@ func TestRuntimeCollectsRemovedStagedModelAndKeepsActiveWork(t *testing.T) {
 		return time.Now().Add(time.Duration(d))
 	}
 	t.Cleanup(func() {
-		runtimeJobTmpFirstPass, runtimeJobTmpInterval, runtimeJobTmpPassBound, runtimeJobTmpClock = priorFirst, priorInterval, priorBound, priorClock
+		runtimeJobTmpClock = priorClock
 	})
-	// completedPasses waits until n more year-ahead passes have ended.
+	// endWork starts one more download nobody fetches; its end
+	// starts a pass, and the next pass's start means it has ended.
+	var endWork func()
 	completedPasses := func(n int64) {
 		t.Helper()
-		target := aheadPasses.Load() + n + 1
-		for deadline := testWaitDeadline(t); aheadPasses.Load() < target; time.Sleep(20 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatalf("%d year-ahead passes did not complete", n)
+		for range n + 1 {
+			target := aheadPasses.Load() + 1
+			endWork()
+			for deadline := testWaitDeadline(t); aheadPasses.Load() < target; time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("a pass did not run after work ended")
+				}
 			}
 		}
 	}
@@ -78,6 +82,14 @@ func TestRuntimeCollectsRemovedStagedModelAndKeepsActiveWork(t *testing.T) {
 		}
 	})
 	endpoint := options.endpoint
+	ended := 0
+	endWork = func() {
+		t.Helper()
+		ended++
+		runJSON(t, "download ends", func(out, diag io.Writer) error {
+			return downloadCommand([]string{served(t, []byte("ending work "+strconv.Itoa(ended))), "--endpoint", endpoint, "--no-wait", "--json"}, out, diag)
+		})
+	}
 	jobs := modelplace.JobStoreIn(options.stateDir)
 
 	// A download that is still running: its source sends part of a larger
@@ -170,7 +182,7 @@ func TestRuntimeCollectsRemovedStagedModelAndKeepsActiveWork(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A completed download no caller has fetched yet: its result stays.
+	// A completed download nothing linked: its result stays at any age.
 	unfetched := runJSON(t, "download unfetched", func(out, diag io.Writer) error {
 		return downloadCommand([]string{served(t, []byte("bytes a caller fetches later")), "--endpoint", endpoint, "--no-wait", "--json"}, out, diag)
 	})
@@ -202,8 +214,8 @@ func TestRuntimeCollectsRemovedStagedModelAndKeepsActiveWork(t *testing.T) {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
-	// The passes from now on see a year later. The first one, with all three
-	// downloads in place, removes the failed partial only.
+	// The passes from now on see a year later. The first one keeps the staged
+	// result and the result nothing linked, and removes the failed partial.
 	ahead.Store(int64(365 * 24 * time.Hour))
 	completedPasses(1)
 	gone(failedPartial, "the failed download's partial")
@@ -211,17 +223,18 @@ func TestRuntimeCollectsRemovedStagedModelAndKeepsActiveWork(t *testing.T) {
 		t.Fatalf("the staged model's result was removed while it is staged: %v", err)
 	}
 	stillRunning("after the first collection")
-
-	// The person removes the staged model. The next pass frees its bytes.
+	// The person removes the staged model. The pass after the next ended work
+	// frees its bytes.
 	if err := aroundScanners(t, func() error { return os.Remove(staged.Out) }); err != nil {
 		t.Fatal(err)
 	}
+	completedPasses(1)
 	gone(result, "the removed model's result")
 	// Two further whole passes keep the running download's partial.
 	completedPasses(2)
 	stillRunning("after the result was collected")
 	if _, err := os.Lstat(unfetchedResult); err != nil {
-		t.Fatalf("a result no caller fetched was removed: %v", err)
+		t.Fatalf("the result nothing linked was removed: %v", err)
 	}
 
 	// The collected result reads as gone.
@@ -229,23 +242,24 @@ func TestRuntimeCollectsRemovedStagedModelAndKeepsActiveWork(t *testing.T) {
 		t.Fatal("jobs result read a collected result")
 	}
 
-	// One removal record each for the failed partial and the freed result;
-	// none names the running download.
+	// The pass lines name the failed partial and the freed result, with
+	// their bytes; none names the running download or the unfetched result.
 	var lines []string
 	for deadline := testWaitDeadline(t); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-		lines = lines[:0]
 		data, _ := readStoredLog(options.out)
+		lines = lines[:0]
 		for _, line := range strings.Split(string(data), "\n") {
-			if strings.Contains(line, "abstraction.storage/retention.removed") {
+			if strings.Contains(line, "abstraction.storage/retention.pass") {
 				lines = append(lines, line)
 			}
 		}
-		if len(lines) >= 2 {
+		all := strings.Join(lines, "\n")
+		if strings.Contains(all, "work/"+failedID) && strings.Contains(all, "results/"+stagedID) {
 			break
 		}
 	}
-	if len(lines) != 2 || !strings.Contains(lines[0], "work/"+failedID) || !strings.Contains(lines[1], "results/"+stagedID) || strings.Contains(strings.Join(lines, "\n"), activeID) {
-		t.Fatalf("removal records: %q", lines)
+	if all := strings.Join(lines, "\n"); !strings.Contains(all, "work/"+failedID) || !strings.Contains(all, "results/"+stagedID) || strings.Contains(all, "results/"+unfetchedID) || strings.Contains(all, activeID) {
+		t.Fatalf("pass lines: %q", lines)
 	}
 	// A staged result, a running download and a never-linked result are the
 	// ordinary state: no pass reports a problem with them.

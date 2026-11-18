@@ -11,9 +11,9 @@ func TestHoldAwakeSetsAndReleases(t *testing.T) {
 	old := keepJourneyAwake
 	t.Cleanup(func() { keepJourneyAwake = old })
 	var calls, releases int
-	keepJourneyAwake = func(who, why string, display bool) (func(), error) {
-		if who == "" || why == "" || !display {
-			t.Fatalf("wake request = %q, %q, display=%v", who, why, display)
+	keepJourneyAwake = func(who, why string) (func(), error) {
+		if who == "" || why == "" {
+			t.Fatalf("wake request = %q, %q", who, why)
 		}
 		calls++
 		return func() { releases++ }, nil
@@ -33,7 +33,7 @@ func TestHoldAwakeSetsAndReleases(t *testing.T) {
 func TestHoldAwakeFailureAllowsRelease(t *testing.T) {
 	old := keepJourneyAwake
 	t.Cleanup(func() { keepJourneyAwake = old })
-	keepJourneyAwake = func(string, string, bool) (func(), error) {
+	keepJourneyAwake = func(string, string) (func(), error) {
 		return nil, errors.New("wake request failed")
 	}
 	var logged []string

@@ -100,12 +100,10 @@ func (s *messageStore) expireWakeOrder(ctx context.Context, key, token string) e
 	return nil
 }
 
-// A token-bound sidecar beside the wake order records that a body Wait
-// answered this message's inbox owner with it (architect ruling 2026-11-09).
-// A shown message projects no Page.wake for the 30-minute wake lease. One
-// still unacknowledged after the lease wakes once more; once a Wait hands it
-// again it wakes nothing further. ACK, unread count and delivery stay with
-// the cursor's after.
+// A token-bound sidecar beside the wake order that earlier runtimes wrote when
+// a body Wait answered this message's inbox owner with it. It stays readable
+// and is no longer written: the chat's delivery record holds read state. A shown message projects
+// no Page.wake for the 30-minute wake lease.
 type messageWakeShown struct {
 	Binding string
 	At      int64
@@ -118,41 +116,16 @@ func (s *messageStore) wakeShownPath(key, token string) string {
 	return filepath.Join(s.dir, "states", key+"-"+token+"-shown.json")
 }
 
-func (s *messageStore) markWakeShown(ctx context.Context, binding, key, token string) error {
-	now := s.now().UnixMilli()
-	err := cas.ChangeLimitContext(ctx, s.wakeShownPath(key, token), 1024, func(raw []byte) ([]byte, error) {
-		if raw != nil {
-			var shown messageWakeShown
-			if err := messageStoredJSON(raw, &shown); err == nil && shown.Binding == binding {
-				// A hand-over after the lease spent the one later wake.
-				if !shown.Rewoken && now-shown.At >= messageWakeShownLease.Milliseconds() {
-					shown.Rewoken, shown.At = true, now
-					return json.Marshal(shown)
-				}
-				return raw, nil
-			}
-		}
-		// An expired acceptance gets no sidecar its expiry would not remove.
-		current, err := s.readRecord(ctx, key)
-		if err != nil {
-			return nil, err
-		}
-		if current == nil || current.Token != token || current.ExpiresUnixMs <= now {
-			return raw, nil
-		}
-		return json.Marshal(messageWakeShown{Binding: binding, At: now})
-	})
-	if errors.Is(err, cas.ErrNoValue) {
-		return nil
-	}
-	return err
-}
-
 // handedToReceiver reports that a body Wait returned this acceptance to its
-// receiving inbox's native owner: markWakeShown writes the token-bound mark
-// only after that Wait's final ownership recheck, for the record's own
-// receiving binding, and expiry removes it after the terminal delivery.
+// receiving inbox's native owner: the chat's live page holds it as answered,
+// or a shown mark an earlier runtime wrote says so. Expiry removes the mark
+// after the terminal delivery.
 func (s *messageStore) handedToReceiver(ctx context.Context, key, token string) bool {
+	if r, err := s.readRecord(ctx, key); err == nil && r != nil && r.Token == token {
+		if request, err := decodeRetainedMessageRequest(r.Spec); err == nil && s.answeredOnLivePage(ctx, r.Actor.Account, r.Receiver, request.Context, key, token) {
+			return true
+		}
+	}
 	raw, err := cas.ReadLimitContext(ctx, s.wakeShownPath(key, token), 1024)
 	if err != nil || raw == nil {
 		return false
@@ -271,6 +244,19 @@ func (s *messageStore) noticePath(key, token string) string {
 	return filepath.Join(s.dir, "states", key+"-"+token+"-notice.json")
 }
 
+// messageReleaseNoticeSuffix names the side file that holds the wake order
+// of a held send's release notice, apart from its delivery report's order.
+const messageReleaseNoticeSuffix = "-released-notice.json"
+
+// noticeOrderPath is the side file holding the wake order of one notice
+// about a message: its release notice, or its delivery report.
+func (s *messageStore) noticeOrderPath(ref messageEventRef) string {
+	if ref.Change == messageReleaseChange(ref.Token) {
+		return filepath.Join(s.dir, "states", ref.Key+"-"+ref.Token+messageReleaseNoticeSuffix)
+	}
+	return s.noticePath(ref.Key, ref.Token)
+}
+
 func readMessageNoticeWake(raw []byte) (messageNoticeWake, error) {
 	var n messageNoticeWake
 	if raw == nil {
@@ -303,9 +289,10 @@ func (s *messageStore) recordNoticeChain(ctx context.Context, key, token string,
 	return err
 }
 
-// wakeForNotice is the wake key an undelivered report projects in its
-// sender's binding. Its order comes once from the store owner's durable
-// sequence, the one message keys use.
+// wakeForNotice is the wake key a notice projects in its sender's binding.
+// Its order comes once from the store owner's durable sequence, the one
+// message keys use. A release notice and the delivery report of the same
+// message each hold their own order; both carry the message's chain.
 func (s *messageStore) wakeForNotice(ctx context.Context, actor messageActor, ref messageEventRef) (string, error) {
 	binding := messageWakeBinding(actor)
 	raw, err := cas.ReadLimitContext(ctx, s.noticePath(ref.Key, ref.Token), messageNoticeLimit)
@@ -318,6 +305,18 @@ func (s *messageStore) wakeForNotice(ctx context.Context, actor messageActor, re
 	}
 	if n.Quiet {
 		return "", nil
+	}
+	orderPath := s.noticeOrderPath(ref)
+	if orderPath != s.noticePath(ref.Key, ref.Token) {
+		raw, err := cas.ReadLimitContext(ctx, orderPath, messageNoticeLimit)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		o, err := readMessageNoticeWake(raw)
+		if err != nil {
+			return "", err
+		}
+		n.Binding, n.Order = o.Binding, o.Order
 	}
 	if n.Order == 0 {
 		// The ordinal is consumed in the owner file first; the sidecar then
@@ -345,7 +344,7 @@ func (s *messageStore) wakeForNotice(ctx context.Context, actor messageActor, re
 		if err != nil {
 			return "", err
 		}
-		err = cas.ChangeLimitContext(ctx, s.noticePath(ref.Key, ref.Token), messageNoticeLimit, func(raw []byte) ([]byte, error) {
+		err = cas.ChangeLimitContext(ctx, orderPath, messageNoticeLimit, func(raw []byte) ([]byte, error) {
 			current, err := readMessageNoticeWake(raw)
 			if err != nil {
 				return nil, err
@@ -353,7 +352,7 @@ func (s *messageStore) wakeForNotice(ctx context.Context, actor messageActor, re
 			if current.Order == 0 {
 				current.Binding, current.Order = binding, order
 			}
-			n = current
+			n.Binding, n.Order = current.Binding, current.Order
 			return json.Marshal(current)
 		})
 		if err != nil {
@@ -369,7 +368,10 @@ func (s *messageStore) wakeForNotice(ctx context.Context, actor messageActor, re
 }
 
 func (s *messageStore) removeNotice(ctx context.Context, key, token string) error {
-	path := s.noticePath(key, token)
+	return s.removeNoticeFile(ctx, s.noticePath(key, token))
+}
+
+func (s *messageStore) removeNoticeFile(ctx context.Context, path string) error {
 	release, err := cas.LockContext(ctx, path, false)
 	if err != nil {
 		return err

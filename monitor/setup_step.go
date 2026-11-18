@@ -16,6 +16,7 @@ import (
 	"time"
 
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
+	cas "github.com/openabstractions/abstraction-cas/go"
 	facade "github.com/openabstractions/abstraction-facade/go"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
@@ -686,7 +687,7 @@ func (p *servicePanel) stepHosting(ctx context.Context, controller setup.ModelCo
 		return false, err
 	}
 	for _, object := range objects {
-		if stepHostedAs(hosted, object, "", stepModelContent(controller.ReviewedPlan())) {
+		if stepHostedAs(hosted, object, "", stepModelContent(setup.StepModelPlan(state, controller.ReviewedPlan()))) {
 			return true, nil
 		}
 	}
@@ -701,7 +702,7 @@ func (p *servicePanel) stepModelObjects(ctx context.Context, controller setup.Mo
 		if err != nil {
 			return nil, err
 		}
-		found, err := stepPinnedLocal(ctx, controller.ReviewedPlan(), inventory, state.Adopted)
+		found, err := stepPinnedLocal(ctx, setup.StepModelPlan(state, controller.ReviewedPlan()), inventory, state.Adopted)
 		if err != nil || found.Local == nil {
 			return nil, err
 		}
@@ -712,7 +713,7 @@ func (p *servicePanel) stepModelObjects(ctx context.Context, controller setup.Mo
 		if err != nil {
 			return nil, err
 		}
-		return stepObservedDownloads(controller.ReviewedPlan(), store, models), nil
+		return stepObservedDownloads(setup.StepModelPlan(state, controller.ReviewedPlan()), store, models), nil
 	}
 	home, programs, pin, err := p.modelHostInstalled(ctx, false)
 	if err != nil {
@@ -723,7 +724,7 @@ func (p *servicePanel) stepModelObjects(ctx context.Context, controller setup.Mo
 	if err != nil || root == nil {
 		return nil, err
 	}
-	return stepObservedDownloads(controller.ReviewedPlan(), root.Store, root.Models), nil
+	return stepObservedDownloads(setup.StepModelPlan(state, controller.ReviewedPlan()), root.Store, root.Models), nil
 }
 
 // stepDownloadedObjects finds staging candidates. The host command checks
@@ -809,7 +810,7 @@ func (p *servicePanel) stepNamed(ctx context.Context, controller setup.ModelCont
 		return false, err
 	}
 	for _, object := range objects {
-		want := stepModelContent(controller.ReviewedPlan())
+		want := stepModelContent(setup.StepModelPlan(state, controller.ReviewedPlan()))
 		if stepHostedAs(hosted, object, "", want) && !stepHostedAs(hosted, object, state.Family, want) {
 			return false, nil
 		}
@@ -865,6 +866,9 @@ func stepViewOf(state setup.StepState, signIn *applications.SignInStart, signInE
 	case state.Ready() && state.PicturesStopped:
 		// Chat works; pictures keep their own sentence and retry (A3).
 		v.Model, v.Action, v.Ready = state.Title+" on this computer; "+pictures+" stopped", "Try pictures again", true
+	case state.Ready() && state.Kept != "":
+		// An earlier release's model stays the default, and the row says why.
+		v.Model, v.Action, v.Ready = work+" on this computer. "+state.Kept, "Check", true
 	case state.Ready():
 		v.Model, v.Action, v.Ready = work+" on this computer", "Check", true
 	case state.Approved():
@@ -1018,7 +1022,33 @@ func (p *servicePanel) readStepView(ctx context.Context) stepView {
 	state := p.readStepState(ctx)
 	signIn, signInErr := readSignInStart(ctx)
 	_, read, chatErr := stepChatDefault(ctx)
-	return stepViewOf(state, signIn, signInErr, chatErr == nil && state.Family != "" && stepSelects(read, state.Family), chatErr)
+	v := stepViewOf(state, signIn, signInErr, chatErr == nil && state.Family != "" && stepSelects(read, state.Family), chatErr)
+	return stepUpgradeView(v, state, p.readCodingJournal(ctx))
+}
+
+// stepUpgradeView turns the row into the switch to the recommended coding
+// model when the account's model came from an earlier release's plan.
+// Switch runs the step, which asks once and downloads it.
+func stepUpgradeView(v stepView, state setup.StepState, codingJournal []byte) stepView {
+	if plan, ok := setup.UpgradeOffer(state, codingJournal); ok {
+		v.Model, v.Action = plan.Title+" is the new recommended model", "Switch"
+	}
+	return v
+}
+
+// readCodingJournal is the coding-model journal's bytes, nil when it cannot
+// be read; the row then offers no switch and logs why.
+func (p *servicePanel) readCodingJournal(ctx context.Context) []byte {
+	controller, err := p.codingModelController()
+	if err != nil {
+		return nil
+	}
+	raw, err := cas.ReadLimitContext(ctx, controller.JournalPath, 1<<20)
+	if err != nil {
+		log.Printf("setup step: the coding-model journal cannot be read: %v", err)
+		return nil
+	}
+	return raw
 }
 
 func readSignInStart(ctx context.Context) (*applications.SignInStart, error) {

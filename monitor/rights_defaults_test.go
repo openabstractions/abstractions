@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	wire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
@@ -74,6 +76,52 @@ func TestServicePanelDefaultsListAndTurnASwitch(t *testing.T) {
 	}
 }
 
+func TestOffDefaultNamesAnAppWithItsOwnConnectRule(t *testing.T) {
+	own(t)
+	var allow atomic.Bool
+	allow.Store(true)
+	policy := panelDefaultsRuntime(t, &allow)
+	actor := rightsSubject(exploreSelf())
+	program := filepath.Join(t.TempDir(), "notes.exe")
+	caller := wire.Subject{Account: actor.Account, Program: program}
+	if err := policy.ConfigureDefaults(actor.Account, grants.RuntimeAccountDefaults(), func(s wire.Subject) bool { return s == caller }); err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.RegisterAction(grants.JobSubmitAction); err != nil {
+		t.Fatal(err)
+	}
+	rule := wire.PolicyRule{Subject: caller, Action: grants.JobSubmitAction, Resource: "job:download", Permit: true}
+	admit := func() error { return nil }
+	added, err := policy.WriteConnectRules(t.Context(), "notes", strings.Repeat("a", 48), []wire.PolicyRule{rule},
+		[]rights.ConnectProgram{{Path: program}}, actor, false, admit, nil)
+	if err != nil || len(added) != 1 {
+		t.Fatalf("Connect: %v, %v", added, err)
+	}
+	revision, _, err := policy.DefaultsSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit, err := policy.SetDefault(revision, rights.DefaultDownload, false, actor, admit)
+	if err != nil || edit.Outcome != wire.PolicyEditOutcomeApplied {
+		t.Fatalf("turn off download: %v, %v", edit, err)
+	}
+	p := servicePanel{setupApps: &appPageDirectory{entries: []fwire.ApplicationEntry{{
+		Scope:      fwire.ScopeLocal,
+		Descriptor: fwire.ApplicationDescriptor{Name: "notes", Program: program, Title: "Notes"},
+	}}}}
+	r := panelRequest(t, p.handler("test-key"), "/rights/defaults", nil)
+	view := decodePanel[defaultsView](t, r.Code, r.Body.Bytes())
+	for _, row := range view.Defaults {
+		if row.Name == rights.DefaultDownload {
+			if row.On || len(row.KeptApps) != 1 || row.KeptApps[0] != (defaultKeptApp{Name: "notes", Title: "Notes"}) {
+				t.Fatalf("download row: %+v", row)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing download switch: %+v", view)
+}
+
 // A switch turned off and on again within the first write's save keeps the
 // second choice: the switch stays usable, the second write follows the first
 // and the saved state ends on (panel audit 2026-11-01: "Send you
@@ -115,6 +163,9 @@ func TestRightsPageDefaultsGroupTurnsASwitch(t *testing.T) {
 	allow.Store(true)
 	panelDefaultsRuntime(t, &allow)
 	report := runRightsPageMode(t, "defaults")
+	if !strings.Contains(rightsPage, `<p class="oa-caption">Every app may do these unless you block it. Programs that run other people's scripts get none of them.</p>`) {
+		t.Fatal("the Defaults for all apps caption differs from the page text")
+	}
 	if len(report.Defaults) != 5 {
 		t.Fatalf("defaults shown %+v; status %q", report.Defaults, report.DefaultsStatus)
 	}

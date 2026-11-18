@@ -114,9 +114,9 @@ async function saveMessageLoop(edit){
  oaSetStatus('message-loop-status','loading','Saving…');
  let problem='';
  try{
-  const result=await call(messageLoopRoute,edit);
-  if(result.outcome==='conflict')problem='Messages changed. Review the latest settings.';
-  else if(result.outcome!=='applied')problem='OpenAbstractions could not apply that change.';
+  const reply=await call(messageLoopRoute,edit);
+  if(reply.outcome==='conflict')problem='Messages changed. Review the latest settings.';
+  else if(reply.outcome!=='applied')problem='OpenAbstractions could not apply that change.';
  }catch(e){problem=e.message||String(e)}
  finally{
   messageLoopSaving=false;

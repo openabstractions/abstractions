@@ -10,7 +10,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
+
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
@@ -101,8 +103,8 @@ var agentReadBlocked sync.Map
 // An app's own integration is the sections its Panel manifest declares.
 func setupIntegrations(ctx context.Context, desktop setupDesktopIntegrationFacts) []setupIntegration {
 	var rows []setupIntegration
-	for _, base := range nativecli.AgentApplicationBases() {
-		row := agentIntegration(ctx, setup.AgentParty(nativecli.AgentDeclarationName(base)), desktop)
+	for _, base := range integrations.Helpers() {
+		row := agentIntegration(ctx, setup.AgentParty(integrations.NameOf(base)), desktop)
 		if row.Installed || row.Connected || row.Download != "" {
 			rows = append(rows, row)
 		}
@@ -117,7 +119,7 @@ func setupIntegrations(ctx context.Context, desktop setupDesktopIntegrationFacts
 // manifest registers its stock program under the party's name
 // (holdInstalledConnectionHost refuses any other).
 func agentIntegration(ctx context.Context, party setup.AgentParty, desktop setupDesktopIntegrationFacts) setupIntegration {
-	base := nativecli.AgentApplicationForParty(string(party))
+	base := integrations.HelperOf(string(party))
 	row := setupIntegration{ID: string(party), Title: product.AgentConnectionTitle(string(party)), Caption: "Coding assistant", Page: "/connections/" + string(party),
 		Registrations: []string{base}}
 	if party == setup.AgentClaude {

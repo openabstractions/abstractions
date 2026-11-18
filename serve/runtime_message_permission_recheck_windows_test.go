@@ -53,7 +53,7 @@ func TestMessagePermissionRecheckSavesRecordedAllow(t *testing.T) {
 	}
 	prepare := func() msg.PrepareResult {
 		t.Helper()
-		out, err := f.reader.Prepare(self, "source", msg.PrepareRequest{Receiver: "app:" + receiver, Kind: new(msg.KindNote), Body: "hello"})
+		out, err := f.reader.Prepare(self, "source", msg.PrepareRequest{Receiver: "app:" + receiver, Context: "opencode-chat", Kind: new(msg.KindNote), Body: "hello"})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -45,6 +45,13 @@ func TestFailedConnectAppearsInActivity(t *testing.T) {
 	if !strings.Contains(recorder.Body.String(), `"what":"Connect stopped. OpenAbstractions couldn't connect Codex."`) {
 		t.Fatalf("the timeline read lacks the line: %s", recorder.Body)
 	}
+	remove := httptest.NewRequest(http.MethodPost, "/connections/codex/remove", strings.NewReader(`{"revision":"1"}`))
+	remove.Header.Set("X-Panel-Key", "fixture")
+	mux.ServeHTTP(httptest.NewRecorder(), remove)
+	lines = panel.appActivity.lines()
+	if len(lines) != 2 || lines[1].What != "Disconnect stopped. Codex is still connected to OpenAbstractions." {
+		t.Fatalf("a Disconnect press reads as a Connect: %+v", lines)
+	}
 	controller.close()
 }
 

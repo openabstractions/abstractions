@@ -12,7 +12,9 @@ import (
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstraction-identity/listen"
 
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
+
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 // S5 promotion (decisions/RULING-2026-11-22-S5-reply-only.md, 0.9.0): an
@@ -299,7 +301,7 @@ func (d *applicationDirectory) nativeInboxOpened(application, contextName string
 
 // messageAgentTitle names an agent application as the person knows it.
 func messageAgentTitle(application string) string {
-	if title, ok := nativecli.AgentTitle(nativecli.AgentApplicationBase(application)); ok {
+	if title, ok := integrations.TitleOf(nativecli.AgentApplicationBase(application)); ok {
 		return title
 	}
 	return application

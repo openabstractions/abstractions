@@ -15,7 +15,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
 
-	"github.com/openabstractions/abstractions/mcp-gateway/cacheproducer"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/cacheproducer"
 )
 
 type setupCopyActivityFixture struct{ records []logstore.Record }

@@ -27,10 +27,10 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	api "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
-	"github.com/openabstractions/abstraction-provider-kit/go/modelfiles"
-	"github.com/openabstractions/abstraction-provider-kit/go/modelpack"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelplace"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
+	"github.com/openabstractions/abstraction-storage/go/modelfiles"
+	"github.com/openabstractions/abstraction-storage/go/modelpack"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
 )
 
@@ -589,6 +589,10 @@ func TestRuntimeSettlesAProviderProvenFill(t *testing.T) {
 			if r.result.Outcome != modelpack.IngestPacked {
 				t.Fatalf("pack %+v; log:\n%s", r.result, b.logs)
 			}
+			// The bed's runtime settles the catalogue on each proof with no
+			// path readers; under load it removed the file before this
+			// case's runtime read it. The case's runtime alone settles.
+			b.stop()
 			loader, err := modelpack.OpenLoader(modelplace.ModelStoreIn(b.state), modelpack.LoaderOptions{Name: "provider", Conditions: mainsCores{}, Logf: b.logs.logf})
 			if err != nil {
 				t.Fatal(err)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstractions/serve/internal/knownfolders"
 	"github.com/openabstractions/abstractions/serve/internal/personfolders"
 	"golang.org/x/sys/windows"
 	"io"
@@ -68,7 +69,7 @@ func TestMain(m *testing.M) {
 		h.Wait()
 		os.Exit(0)
 	}
-	os.Exit(personfolders.Main(m))
+	os.Exit(personfolders.Main(knownfolders.Pinned(m)))
 }
 func options(mode string) Options {
 	return Options{Executable: os.Args[0], Args: []string{mode}, StartupTimeout: 10 * time.Second, ShutdownTimeout: 10 * time.Second, ForceTimeout: forceTimeout}

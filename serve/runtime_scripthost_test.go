@@ -41,7 +41,7 @@ func TestNativeRoleReceiptStartupFailureKeepsEligibilityUnavailable(t *testing.T
 	}
 	permit := true
 	revision := f.revision(t)
-	edit, err := f.a.rights.policy.ChangeRuleContext(t.Context(), revision, f.answerer, asks.AnswerAction, rights.MetaScopeApps, rights.RuleEdit{Permit: &permit, By: f.panel, TTL: rights.MetaRuleLapse}, func() error { return nil })
+	edit, err := f.a.rights.policy.ChangeRuleContext(t.Context(), revision, f.answerer, asks.AnswerAction, rights.MetaScopeApps, rights.RuleEdit{Permit: &permit, By: f.panel, TTL: 0}, func() error { return nil })
 	if edit.Outcome != rwire.PolicyEditOutcomeUnavailable || !errors.Is(err, rights.ErrMetaHolderUnavailable) || f.revision(t) != revision {
 		t.Fatal("failed startup permitted enrollment edit", edit, err)
 	}
@@ -112,9 +112,9 @@ func TestDeclaredHostVetoesExistingEnrollmentAndRuntimeConsumers(t *testing.T) {
 }
 
 // asks ASK-R7, rights RIGHTS-R22: the shared table runs through every
-// runtime caller. The download default refuses a script host (Host); an
-// answerer enrollment, the caller check and a shared choice answer refuse
-// every program that runs foreign code (Foreign), a host named by the
+// runtime caller. The download default, an answerer enrollment, the caller
+// check and a shared choice answer refuse every program that runs foreign
+// code (Foreign), a host named by the
 // receiving peer's publisher evidence included. Enrollment reads the program
 // alone: a row whose program alone runs foreign code is refused there and is
 // enrolled around the check before the answer checks; a row foreign only by
@@ -132,7 +132,7 @@ func TestScriptHostRuleForEveryRuntimeCaller(t *testing.T) {
 		aloneForeign[c.Program] = c.Foreign
 		subject := rwire.Subject{Account: r.owner, Program: c.Program}
 		want := rwire.DecisionOutcomePermitted
-		if c.Host {
+		if c.Foreign {
 			want = rwire.DecisionOutcomeNotGranted
 		}
 		if got := r.decide(ctx, subject, rights.ActionJobSubmit, "job:download").Outcome; got != want {

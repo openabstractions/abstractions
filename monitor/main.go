@@ -85,6 +85,7 @@ func main() {
 	exampleName := flag.String("review-examples", "", "private panel_review demonstration isolated runtime name")
 	exampleProgram := flag.String("review-example-program", "", "private panel_review example executable")
 	exampleSource := flag.String("review-example-source", "", "private panel_review loopback source")
+	inferenceSpeeds := flag.Int("inference-speeds", 0, "print how fast each model ran on its newest `N` setups (1 to 512), with each setup in full, and exit")
 	flag.Parse()
 	var setupFlags []string
 	flag.Visit(func(value *flag.Flag) { setupFlags = append(setupFlags, value.Name) })
@@ -100,6 +101,34 @@ func main() {
 		cancel()
 		if err != nil {
 			log.Fatal(err)
+		}
+		return
+	}
+	if *inferenceSpeeds != 0 {
+		valid := *inferenceSpeeds >= 1 && *inferenceSpeeds <= speedPage*speedPages && flag.NArg() == 0
+		flag.Visit(func(value *flag.Flag) {
+			switch value.Name {
+			case "inference-speeds", "runtime-endpoint", "runtime-program", "runtime-state-dir":
+			default:
+				valid = false
+			}
+		})
+		if !valid {
+			fmt.Fprintln(os.Stderr, "-inference-speeds takes a count from 1 to 512 and only the -runtime-* flags")
+			os.Exit(2)
+		}
+		if *endpoint != "" || *program != "" || *stateDir != "" {
+			if err := bindExplicitRuntime(*endpoint, *program, *stateDir); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), logsReadWait)
+		err := printInferenceSpeeds(ctx, os.Stdout, *inferenceSpeeds)
+		cancel()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
 		}
 		return
 	}

@@ -12,6 +12,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	identity "github.com/openabstractions/abstraction-identity"
 )
 
 // A program Windows cannot close, such as antivirus, a search indexer or a
@@ -73,8 +75,8 @@ func removalBlockers(holders []removalHolder, folder string) []removalHolder {
 }
 
 func withinFolder(path, folder string) bool {
-	rel, err := filepath.Rel(filepath.Clean(folder), filepath.Clean(path))
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+	path, folder = filepath.Clean(path), filepath.Clean(folder)
+	return identity.SamePathName(path, folder) || identity.PathNameWithin(path, folder)
 }
 
 // awaitRemovalRelease asks for the holders of files until no blocker remains

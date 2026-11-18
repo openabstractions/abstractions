@@ -10,7 +10,6 @@ import (
 
 	facade "github.com/openabstractions/abstraction-facade/go/client"
 	inference "github.com/openabstractions/abstraction-inference/go"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // setupToolKey carries whether this connection lists oa_setup_prepare, so a
@@ -52,13 +51,10 @@ func profileSetupUse(profile string) string {
 // refusalSentence is the one plain sentence, with its next step, for a
 // router or engine refusal word the runtime gave for model and profile
 // (inference provider.pick: router:<verdict>, engine:unverified:<host>,
-// approval:pending and program:changed from the runtime's provider state,
-// gpu:standby; a job's carry host:). The machine word
-// stays in the result's reason field. "" for a word with no sentence.
+// approval:pending and program:changed from the runtime's provider state;
+// a job's carry host:). The machine word stays in the result's reason
+// field. "" for a word with no sentence.
 func refusalSentence(ctx context.Context, reason, model, profile string) string {
-	if strings.Contains(reason, "gpu:standby") {
-		return "The computer is going to sleep; try again when it's awake."
-	}
 	if sentence := startFailedSentence(reason); sentence != "" {
 		return sentence
 	}
@@ -105,7 +101,7 @@ func startFailedSentence(reason string) string {
 	if !found || name == "" {
 		return ""
 	}
-	if title, ok := product.EngineTitle(name); ok {
+	if title, ok := engineFacts().EngineTitle(name); ok {
 		return fmt.Sprintf("%s isn't set up on this computer. Set it up from the Catalog in OpenAbstractions Panel.", title)
 	}
 	return fmt.Sprintf("The %s service can't start on this computer. OpenAbstractions Panel shows why under Activity.", name)
@@ -136,7 +132,7 @@ func notSetUpSentence(ctx context.Context, model, profile string) string {
 // plainRefusal is refusalSentence after reading what this computer serves,
 // for a router not-here or no-host word. Those words also come back when
 // the model is set up and was asked for through the tool of another
-// profile, or by a spelling the router does not resolve (R34: OpenCode
+// profile, or by a spelling the router does not resolve (R34: an agent
 // asked oa_image_generate for ltx-2.5 and was told LTX-2.5 isn't set up).
 // The "isn't set up" sentence stays for a model nothing here serves. A
 // listing that cannot be read keeps the sentence the word alone gives.

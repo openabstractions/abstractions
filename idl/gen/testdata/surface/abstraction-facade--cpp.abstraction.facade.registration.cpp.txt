@@ -308,22 +308,31 @@ struct PanelSection
   std::vector<std::string> commands
 struct PanelDeclaration
   std::vector<PanelSection> sections
+struct TestedVersions
+  std::string lowest
+  std::string highest
 struct AgentHost
   std::string program
   std::string signer
   std::string uninstall_key
+  std::optional<TestedVersions> tested
+  std::string package_family
+  std::string bundle_id
 struct BoxWidening
   std::string kind
   std::string reason
 struct BoxDeclaration
   std::vector<BoxWidening> widenings
   std::optional<AgentHost> host
+struct AgentWake
+  bool limits_host_tools
 struct PanelManifest
   std::string name
   std::vector<SettingDeclaration> settings
   std::optional<PanelDeclaration> panel
   std::optional<AgentHost> agent_host
   std::optional<BoxDeclaration> box
+  std::optional<AgentWake> wake
 struct Manifest
   std::string version
   std::string name
@@ -497,12 +506,16 @@ inline std::string to_json(const PanelSection& v)
 inline PanelSection from_json<PanelSection>(std::string_view data)
 inline std::string to_json(const PanelDeclaration& v)
 inline PanelDeclaration from_json<PanelDeclaration>(std::string_view data)
+inline std::string to_json(const TestedVersions& v)
+inline TestedVersions from_json<TestedVersions>(std::string_view data)
 inline std::string to_json(const AgentHost& v)
 inline AgentHost from_json<AgentHost>(std::string_view data)
 inline std::string to_json(const BoxWidening& v)
 inline BoxWidening from_json<BoxWidening>(std::string_view data)
 inline std::string to_json(const BoxDeclaration& v)
 inline BoxDeclaration from_json<BoxDeclaration>(std::string_view data)
+inline std::string to_json(const AgentWake& v)
+inline AgentWake from_json<AgentWake>(std::string_view data)
 inline std::string to_json(const PanelManifest& v)
 inline PanelManifest from_json<PanelManifest>(std::string_view data)
 inline std::string to_json(const Manifest& v)
@@ -663,12 +676,16 @@ inline std::string encode_panel_section(const PanelSection& v)
 inline PanelSection decode_panel_section(std::string_view in)
 inline std::string encode_panel_declaration(const PanelDeclaration& v)
 inline PanelDeclaration decode_panel_declaration(std::string_view in)
+inline std::string encode_tested_versions(const TestedVersions& v)
+inline TestedVersions decode_tested_versions(std::string_view in)
 inline std::string encode_agent_host(const AgentHost& v)
 inline AgentHost decode_agent_host(std::string_view in)
 inline std::string encode_box_widening(const BoxWidening& v)
 inline BoxWidening decode_box_widening(std::string_view in)
 inline std::string encode_box_declaration(const BoxDeclaration& v)
 inline BoxDeclaration decode_box_declaration(std::string_view in)
+inline std::string encode_agent_wake(const AgentWake& v)
+inline AgentWake decode_agent_wake(std::string_view in)
 inline std::string encode_panel_manifest(const PanelManifest& v)
 inline PanelManifest decode_panel_manifest(std::string_view in)
 inline std::string encode_manifest(const Manifest& v)

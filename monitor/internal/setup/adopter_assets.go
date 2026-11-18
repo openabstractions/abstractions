@@ -23,7 +23,10 @@ type adopterAssetPins struct {
 	ReleaseTag string            `json:"release_tag"`
 	Apps       []adopterAssetPin `json:"apps"`
 	// Extensions are the per-user packages that integrate official apps.
-	Extensions         []adopterExtensionPin `json:"extensions,omitempty"`
+	Extensions []adopterExtensionPin `json:"extensions,omitempty"`
+	// Integrations are the catalog entries of released app integrations,
+	// earlier releases included (IntegrationRelease).
+	Integrations       []IntegrationRelease `json:"integrations,omitempty"`
 	desktopIntegration *DesktopIntegration
 	// ReleaseAdmission is passive release metadata. The release facts owner
 	// validates it; Setup derives its catalog exclusively from the app pins.
@@ -123,6 +126,8 @@ func checkJSONKeys(dec *json.Decoder, allowed map[string]bool) error {
 					childKeys = exactJSONFields(adopterAssetPin{})
 				case "extensions":
 					childKeys = exactJSONFields(adopterExtensionPin{})
+				case "integrations":
+					childKeys = exactJSONFields(IntegrationRelease{})
 				case "corresponding_source":
 					childKeys = exactJSONFields(adopterSourceOffer{})
 					if allowed["comfyui_ref"] {
@@ -188,6 +193,11 @@ func parseAdopterAssets(data []byte) (adopterAssetPins, error) {
 	}
 	if (pins.Schema != 1 && pins.Schema != 2) || !assetTag.MatchString(pins.ReleaseTag) || pins.Apps == nil {
 		return pins, errors.New("invalid app pin schema, release tag or apps list")
+	}
+	for _, release := range pins.Integrations {
+		if err := release.validate(); err != nil {
+			return pins, err
+		}
 	}
 	var raw struct {
 		Apps []map[string]json.RawMessage `json:"apps"`
@@ -333,6 +343,7 @@ func projectAdopterAssets(c *Catalog, goos, goarch string, data []byte) error {
 	if pins.desktopIntegration != nil {
 		c.DesktopIntegration = pins.desktopIntegration
 	}
+	c.IntegrationReleases = pins.Integrations
 	archiveChoice, hasArchive := sharedAdopterArchiveChoice()
 	for _, app := range pins.Apps {
 		// Desktop rows are passive. Only the shared component supplies a

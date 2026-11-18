@@ -4,11 +4,12 @@ package setup
 
 import (
 	"errors"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 func agentApplicationName(party AgentParty, name string) (string, error) {
-	base := nativecli.AgentApplicationForParty(string(party))
+	base := integrations.HelperOf(string(party))
 	application := nativecli.AgentApplicationName(name)
 	if base != "" && nativecli.AgentApplicationBase(application) == base {
 		return application, nil

@@ -220,19 +220,8 @@ func (j Journal) savePlan(ctx context.Context, plan Plan, carriedChecked *State)
 				return nil, errCheckedEngineOff
 			}
 		}
-		for id, effect := range previous.Effects {
-			if effect.ComponentRootKey == "" {
-				continue
-			}
-			old, had := planComponent(previous.Plan, id)
-			next, has := planComponent(plan, id)
-			if !had || !has || old.Artifact == nil || next.Artifact == nil || !reflect.DeepEqual(old.Artifact, next.Artifact) {
-				title := old.Title
-				if title == "" {
-					title = id
-				}
-				return nil, fmt.Errorf("remove the journal-owned component %s explicitly before changing or dropping its package", title)
-			}
+		if title := ownedComponentChanged(previous, plan); title != "" {
+			return nil, fmt.Errorf("remove the journal-owned component %s explicitly before changing or dropping its package", title)
 		}
 		if previous.Plan.ID != "" && previous.Plan.ID != plan.ID {
 			for _, effect := range previous.Effects {
@@ -783,4 +772,23 @@ func sameArtifact(a, b *Artifact) bool {
 		return a == nil && b == nil
 	}
 	return a.SHA256 == b.SHA256 && a.InstallIdentity == b.InstallIdentity && a.Action == b.Action && a.ApplicationProgram == b.ApplicationProgram && a.ServiceProgram == b.ServiceProgram && a.ArchiveToolProgram == b.ArchiveToolProgram && reflect.DeepEqual(a.NativeResources, b.NativeResources)
+}
+
+// ownedComponentChanged names the first component previous installed that
+// plan changes or drops, and answers "" when plan keeps every one.
+func ownedComponentChanged(previous State, plan Plan) string {
+	for id, effect := range previous.Effects {
+		if effect.ComponentRootKey == "" {
+			continue
+		}
+		old, had := planComponent(previous.Plan, id)
+		next, has := planComponent(plan, id)
+		if !had || !has || old.Artifact == nil || next.Artifact == nil || !reflect.DeepEqual(old.Artifact, next.Artifact) {
+			if old.Title != "" {
+				return old.Title
+			}
+			return id
+		}
+	}
+	return ""
 }

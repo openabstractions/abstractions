@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"log/slog"
 	"os"
 	"strings"
@@ -17,8 +18,8 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
-	"github.com/openabstractions/abstractions/mcp-gateway/cacheproducer"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/cacheproducer"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 	"golang.org/x/sys/windows"
 )
@@ -34,6 +35,9 @@ type agentConnectionBatchMember struct {
 // ownedAgentConnectionUpdates uses the existing configuration owners' positive
 // inventory. Every foreign row stays with its current configuration owner.
 func ownedAgentConnectionUpdates(ctx context.Context, p *servicePanel, only ...setup.AgentParty) ([]agentConnectionBatchMember, error) {
+	if removed, kept := setup.PruneInstalledMovedAgentImages(ctx); removed+kept > 0 {
+		log.Printf("agent connection update: removed %d moved helper copies; %d still in use stay", removed, kept)
+	}
 	return ownedAgentConnectionUpdatesWith(ctx, p, func(ctx context.Context, party setup.AgentParty) (string, string) {
 		return setup.EnrolledAgentImageUpdate(ctx, panelMachine(), party)
 	}, only...)
@@ -47,7 +51,12 @@ func ownedAgentConnectionUpdatesWith(ctx context.Context, p *servicePanel, curre
 			continue
 		}
 		state, _ := currency(ctx, party.party)
+		if state == "disconnected" {
+			noteAgentConnectionSkip(party.name, state, "its helper is kept but OpenAbstractions no longer has it enrolled; open the "+party.name+" page in OpenAbstractions and select Connect")
+			continue
+		}
 		if state == "unknown" {
+			noteAgentConnectionSkip(party.name, state, "its helper or enrollment could not be read; open the "+party.name+" page in OpenAbstractions and select Connect")
 			failures = append(failures, setup.AgentStop(setup.ErrAgentStopSave, fmt.Errorf("%s connection image unavailable", party.name)))
 			continue
 		}
@@ -1073,4 +1082,15 @@ func commitPublishedAgentUpdate(ctx context.Context, intent string, commit func(
 		}
 	}
 	return result, err
+}
+
+var agentConnectionSkips sync.Map
+
+// noteAgentConnectionSkip logs once per process why a start skipped an agent's
+// connection update and what the person can do next.
+func noteAgentConnectionSkip(name, state, why string) {
+	if _, seen := agentConnectionSkips.LoadOrStore(name+"|"+state, true); seen {
+		return
+	}
+	log.Printf("agent connection update: %s skipped: %s", name, why)
 }

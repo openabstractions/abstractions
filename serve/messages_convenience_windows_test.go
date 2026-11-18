@@ -11,7 +11,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/startprofile"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/startprofile"
 	"testing"
 	"time"
 )
@@ -44,7 +44,7 @@ func TestMessagesNativePrepareRetainsApprovedContextAcrossReceiverRestart(t *tes
 	ri, oldClient := messagesStateOpen(t, f, old, "other-agent", profile.Context)
 	prepare := func(body string) msg.SendRequest {
 		t.Helper()
-		got, err := sender.Prepare(si, "source", msg.PrepareRequest{Receiver: "app:other-agent", Body: body})
+		got, err := sender.Prepare(si, "source", msg.PrepareRequest{Receiver: "app:other-agent", Context: profile.Context, Body: body})
 		if err != nil || got.Outcome != msg.OutcomePage || got.SendRequest == nil || got.SendRequest.Context != profile.Context {
 			t.Fatal(got, err)
 		}
@@ -142,7 +142,7 @@ func TestMessagesNativePrepareUngrantedRegistrationHidesAllInboxMetadata(t *test
 	if edit, err := f.run.f.a.applyPermissionAllow(f.run.ctx, f.run.f.panel, revision, observed.Answer.ID, func() error { return nil }); err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
 		t.Fatal(edit, err)
 	}
-	prepared, err := sender.Prepare(si, "source", msg.PrepareRequest{Receiver: "app:other-agent", Body: "ping"})
+	prepared, err := sender.Prepare(si, "source", msg.PrepareRequest{Receiver: "app:other-agent", Context: "secret-context", Body: "ping"})
 	if err != nil || prepared.Outcome != msg.OutcomePage || prepared.SendRequest == nil || prepared.SendRequest.Context != "secret-context" {
 		t.Fatal(prepared, err)
 	}
@@ -166,7 +166,7 @@ func TestMessagesNativePrepareExplicitSendAndReply(t *testing.T) {
 	si, sender := messagesStateOpen(t, f, f.reader, "native-agent", "source")
 	ri, receiver := messagesStateOpen(t, f, f.other, "other-agent", "target")
 	for _, lifetime := range []int64{1000, 604800000} {
-		out, e := f.reader.Prepare(si, "source", msg.PrepareRequest{Receiver: "app:other-agent", Body: "bounded time", TTLMs: lifetime, AnswerWithinMs: lifetime})
+		out, e := f.reader.Prepare(si, "source", msg.PrepareRequest{Receiver: "app:other-agent", Context: "target", Body: "bounded time", TTLMs: lifetime, AnswerWithinMs: lifetime})
 		if e != nil || out.Outcome != msg.OutcomePage || out.SendRequest == nil || out.SendRequest.ExpiresUnixMs != f.now.UnixMilli()+lifetime || out.SendRequest.AnswerByUnixMs != f.now.UnixMilli()+lifetime {
 			t.Fatal("millisecond lifetime", out, e)
 		}
@@ -181,7 +181,7 @@ func TestMessagesNativePrepareExplicitSendAndReply(t *testing.T) {
 			t.Fatal("duration overflow/bound", out, e)
 		}
 	}
-	prepared, err := sender.Prepare(si, "source", msg.PrepareRequest{Receiver: "app:other-agent", Body: "question", AnswerWithinMs: 60000})
+	prepared, err := sender.Prepare(si, "source", msg.PrepareRequest{Receiver: "app:other-agent", Context: "target", Body: "question", AnswerWithinMs: 60000})
 	if err != nil || prepared.Outcome != msg.OutcomePage || prepared.SendRequest == nil {
 		t.Fatal(prepared, err)
 	}
@@ -292,11 +292,11 @@ func TestMessagesNativePrepareFallbackRespectsPermissionAndIgnoresRecipe(t *test
 			t.Fatal(opened, e)
 		}
 	}
-	// Two live inboxes: a program-only prepare offers both (ruling P3).
+	// Two live inboxes: a program-only prepare lists both chats and sends nothing.
 	prepare := func() msg.PrepareResult {
 		t.Helper()
 		got, err := sender.Prepare(si, "source", msg.PrepareRequest{Receiver: "app:other-agent", Body: "x"})
-		if err != nil || got.Outcome != msg.OutcomeConflict || got.Reason != "ambiguous_receiver" || got.SendRequest != nil || len(got.Choices) != 2 {
+		if err != nil || got.Outcome != msg.OutcomeInvalid || got.Reason != messageChatRequired || got.SendRequest != nil || len(got.Choices) != 2 {
 			t.Fatal("program-only prepare", got, err)
 		}
 		return got
@@ -317,7 +317,7 @@ func TestMessagesNativePrepareFallbackRespectsPermissionAndIgnoresRecipe(t *test
 			return nil
 		}}, nil
 	}
-	// A registered recipe's context leaves the live choices unchanged.
+	// A registered recipe's context leaves the listed order unchanged.
 	if got := prepare(); got.Choices[0].Context != selected {
 		t.Fatal("approved default chose a chat", got)
 	}

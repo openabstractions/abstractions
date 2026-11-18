@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -229,12 +230,15 @@ func TestRollbackWithoutAnAsideStillProvesBothProgramOrigins(t *testing.T) {
 
 // A standard user's per-user rollback runs under the elevated Windows Installer
 // service, which this account may not open. The rollback releases the
-// exclusion that installer began and starts nothing; another occurrence keeps it.
-func TestUnprovedRollbackReleasesItsExclusionWithoutStarting(t *testing.T) {
+// exclusion that installer began, then runs the ordinary activation; another
+// occurrence keeps the exclusion and starts nothing. A failed activation keeps
+// the release.
+func TestUnprovedRollbackReleasesThenActivates(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		release bool
-	}{{"same installer", true}, {"other installer", false}} {
+		fail    error
+	}{{"same installer", true, nil}, {"same installer, activation fails", true, errors.New("no runtime")}, {"other installer", false, nil}} {
 		t.Run(row.name, func(t *testing.T) {
 			x := newUpgradeLibraryExclusion(t)
 			folder := t.TempDir()
@@ -247,13 +251,28 @@ func TestUnprovedRollbackReleasesItsExclusionWithoutStarting(t *testing.T) {
 			if !row.release {
 				caller.PID = 62
 			}
-			notes, _, err := releaseUnprovedUpgradeRollback(t.Context(), x.env, "user", caller)
+			activated := 0
+			activate := func(context.Context) error {
+				if record, _, err := x.env.load("user"); err != nil || record != nil {
+					t.Fatalf("activation ran while the exclusion was held: %+v, %v", record, err)
+				}
+				activated++
+				return row.fail
+			}
+			notes, _, err := releaseUnprovedUpgradeRollback(t.Context(), x.env, "user", caller, activate)
 			record, _, loadErr := x.env.load("user")
 			if loadErr != nil || (err == nil) != row.release || (record == nil) != row.release {
 				t.Fatalf("release=%t: outcome %v, record %+v, load %v", row.release, err, record, loadErr)
 			}
-			if row.release && (len(notes) == 0 || notes[len(notes)-1] != upgradeRollbackUnprovedStart) {
-				t.Fatalf("the released rollback did not say it started nothing: %q", notes)
+			if row.release != (activated == 1) {
+				t.Fatalf("release=%t: activations %d", row.release, activated)
+			}
+			want := upgradeRollbackRestarted
+			if row.fail != nil {
+				want = fmt.Sprintf(upgradeRollbackNotRestarted, row.fail)
+			}
+			if row.release && (len(notes) == 0 || notes[len(notes)-1] != want) {
+				t.Fatalf("the released rollback did not say it started OpenAbstractions: %q", notes)
 			}
 		})
 	}
@@ -272,5 +291,56 @@ func TestHostRegisterRefusesMissingPackageProgramProof(t *testing.T) {
 	args := []string{"register", "--folder", t.TempDir(), "--programs", ""}
 	if err := hostCommand(args, io.Discard, io.Discard); err == nil || report != 1 {
 		t.Fatalf("the exact registrar did not report the failed package proof: %v (%d reports)", err, report)
+	}
+}
+
+// A proved rollback start can refuse after Windows Installer has restored the
+// earlier files. The wiring then releases the hold and runs the ordinary
+// activation; with the same bytes restored, the proved start runs instead.
+func TestProvedRollbackStartFallsBackOrRunsPrepared(t *testing.T) {
+	for _, refused := range []bool{true, false} {
+		t.Run(fmt.Sprintf("refused=%t", refused), func(t *testing.T) {
+			report := reportRollbackNotes
+			t.Cleanup(func() { reportRollbackNotes = report })
+			var reported []string
+			reportRollbackNotes = func(_ io.Writer, _, _ string, notes []string) { reported = append(reported, notes...) }
+			x := newUpgradeLibraryExclusion(t)
+			folder := t.TempDir()
+			name := upgradeAsideLibraries[0]
+			installed := filepath.Join(folder, "tools", name)
+			writeAsideFile(t, installed, "earlier library")
+			holder := holderFor(63)
+			x.alive[holder.PID] = true
+			if err := x.env.begin("user", []string{folder}, holder); err != nil {
+				t.Fatal(err)
+			}
+			if notes := moveFixtureUpgradeImagesAside(x.env, "user", []string{folder}, folder, []relatedProduct{{location: folder}}); len(notes) != 0 {
+				t.Fatalf("stage the exact library: %q", notes)
+			}
+			// Windows Installer's rollback puts the same bytes back as a new file.
+			writeAsideFile(t, installed, "earlier library")
+			if refused {
+				x.env.proveLive = func(processIdentity) bool { return false }
+			}
+			prepared, activated := 0, 0
+			prepare := func(*upgradeExclusion) error { prepared++; return nil }
+			activate := func(context.Context) error {
+				if record, _, err := x.env.load("user"); err != nil || record != nil {
+					t.Fatalf("activation ran while the exclusion was held: %+v, %v", record, err)
+				}
+				activated++
+				return nil
+			}
+			proved, err := startProvedUpgradeRollback(t.Context(), x.env, "user", holder, io.Discard, prepare, activate)
+			if err != nil || proved == refused || (activated == 1) != refused || (prepared == 1) == refused {
+				t.Fatalf("proved %t, err %v, prepared %d, activated %d, notes %q", proved, err, prepared, activated, reported)
+			}
+			if refused && (len(reported) == 0 || reported[len(reported)-1] != upgradeRollbackRestarted) {
+				t.Fatalf("the fallback did not say it started OpenAbstractions: %q", reported)
+			}
+			if record, _, err := x.env.load("user"); err != nil || record != nil {
+				t.Fatalf("rollback kept the exclusion: %+v, %v", record, err)
+			}
+		})
 	}
 }

@@ -11,7 +11,6 @@ import (
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	asksservice "github.com/openabstractions/abstraction-asks/go/application"
-	legacy "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
 	registrationwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
@@ -37,14 +36,7 @@ func agentOpenFixture(t *testing.T, class appmodel.CommandClass, kept bool) (*ap
 	if kept {
 		run := &selfRegisteredRun{f: permission, d: f.g.directory, ctx: t.Context()}
 		run.k = permission.a.keepSelfRegistered(t.Context(), f.g.directory)
-		if got := f.g.directory.askConfirmation(t.Context(), permission.panel, "fixture"); got.Outcome != legacy.ApplicationOutcomeApplied {
-			t.Fatal(got)
-		}
-		answer(t, permission, selfRegisteredQuestion(t, permission, f.g.directory, "fixture").ID, "keep")
-		waitDirectory(t, f.g.directory, func() bool {
-			registered, unconfirmed := unconfirmedNow(f.g.directory, "fixture")
-			return registered && !unconfirmed
-		})
+		keepIfWaiting(t, permission, f.g.directory, "fixture")
 		agent1478Attach(t, run)
 		f.g.directory.agentImage = nil
 		if pending := agent1478Set(t, run, "fixture", "", true); pending.State != applications.AgentEnrollmentStatePending {
@@ -178,7 +170,7 @@ func stopFixture(f *applicationV3GatewayFixture) (launches, starts *atomic.Int32
 	f.g.directory.mu.Lock()
 	f.g.directory.instances = map[string]applicationLease{}
 	f.g.directory.mu.Unlock()
-	f.g.directory.unsignedLaunch = func(string, bool) { launches.Add(1) }
+	f.g.directory.startAttempt = func(string, bool) { launches.Add(1) }
 	f.g.start = func(context.Context, ownedApplicationImage, ownedApplicationBinding, []string, func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error) {
 		starts.Add(1)
 		return nil, errors.New("fixture start")

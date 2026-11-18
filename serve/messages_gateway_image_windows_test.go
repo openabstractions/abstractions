@@ -7,10 +7,23 @@ import (
 	"testing"
 )
 
-var messagesGatewayFixture compiledFixtureImage
+var (
+	messagesGatewayFixture compiledFixtureImage
+	journeyGatewayFixture  compiledFixtureImage
+)
 
 func buildMessagesGatewayImage(path string) error {
-	module, err := filepath.Abs(filepath.Join("..", "mcp-gateway"))
+	return buildGatewayTestImage(path, filepath.Join("..", "mcp-gateway", "gateway", "internal", "agentconn"))
+}
+
+// buildJourneyGatewayImage is the gateway program's own test binary. Under
+// OA_JOURNEY_GATEWAY it runs the shipped program against an isolated runtime.
+func buildJourneyGatewayImage(path string) error {
+	return buildGatewayTestImage(path, filepath.Join("..", "mcp-gateway"))
+}
+
+func buildGatewayTestImage(path, dir string) error {
+	module, err := filepath.Abs(dir)
 	if err != nil {
 		return err
 	}

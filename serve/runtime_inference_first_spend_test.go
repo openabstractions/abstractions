@@ -589,12 +589,13 @@ func TestNativeFirstUseCredentialInputAndOutputAdmission(t *testing.T) {
 				done := make(chan error, 1)
 				go func() { done <- host.Serve(serveCtx) }()
 				defer func() { stop(); <-done; provider.Close() }()
-				budget := 3 * time.Second
-				if end == "deadline" {
-					budget = 250 * time.Millisecond
-				}
-				call, cancel := context.WithTimeout(context.Background(), budget)
+				// Every wait ends with the test. The deadline caller's call
+				// reaches its deadline while its first-use question is pending.
+				testCtx, stopTest := runtimeTestContext(t, t.Context())
+				defer stopTest()
+				callParent, cancel := context.WithCancel(testCtx)
 				defer cancel()
+				call := newArmedDeadline(callParent)
 				transport := listen.FrameClient{Endpoint: endpoint, Timeout: 3 * time.Second}.WithContext(call)
 				type reply struct {
 					admission iwire.Admission
@@ -618,8 +619,15 @@ func TestNativeFirstUseCredentialInputAndOutputAdmission(t *testing.T) {
 				select {
 				case id = <-asked:
 				case v := <-returned:
-					t.Fatalf("Start escaped first-use gate: %+v %v", v.admission, v.err)
-				case <-time.After(time.Second):
+					// A reply ready together with the question ended after it;
+					// the reply is read again where the case settles.
+					select {
+					case id = <-asked:
+						returned <- v
+					default:
+						t.Fatalf("Start escaped first-use gate: %+v %v", v.admission, v.err)
+					}
+				case <-testCtx.Done():
 					t.Fatal("no first-use question")
 				}
 				if id == "" {
@@ -647,7 +655,7 @@ func TestNativeFirstUseCredentialInputAndOutputAdmission(t *testing.T) {
 				}
 				if gate == "credential" && end == "allow" {
 					assertJobFirstUseDoesNotOwnNativeWait(t, r, subject, peer, upstream.URL)
-					otherCtx, stopOther := context.WithTimeout(context.Background(), 2*time.Second)
+					otherCtx, stopOther := context.WithCancel(testCtx)
 					otherReturn := make(chan error, 1)
 					go func() {
 						_, err := iwire.NewChatClient(listen.FrameClient{Endpoint: endpoint, Timeout: 2 * time.Second}.WithContext(otherCtx)).Start(iwire.Request{Model: "fixture-model", Credential: credential, Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeHostedAllowed}, Messages: []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: "other call"}}}}})
@@ -656,7 +664,7 @@ func TestNativeFirstUseCredentialInputAndOutputAdmission(t *testing.T) {
 					var other context.Context
 					select {
 					case other = <-captured:
-					case <-time.After(time.Second):
+					case <-testCtx.Done():
 						stopOther()
 						t.Fatal("concurrent call did not reach admission")
 					}
@@ -670,7 +678,7 @@ func TestNativeFirstUseCredentialInputAndOutputAdmission(t *testing.T) {
 						select {
 						case otherID := <-asked:
 							reached = otherID == id
-						case <-time.After(time.Second):
+						case <-testCtx.Done():
 							stopOther()
 							t.Fatal("second credential decision blocked behind waiting holder")
 						}
@@ -681,15 +689,19 @@ func TestNativeFirstUseCredentialInputAndOutputAdmission(t *testing.T) {
 						if err == nil {
 							t.Fatal("cancelled other request succeeded")
 						}
-					case <-time.After(time.Second):
+					case <-testCtx.Done():
 						t.Fatal("other caller did not close")
 					}
 				}
 				var admission iwire.Admission
-				select {
-				case v := <-returned:
-					t.Fatalf("pending first-use gate returned: %+v %v", v.admission, v.err)
-				case <-time.After(10 * time.Millisecond):
+				// The deadline caller's channel cancels its call when its
+				// 250 ms end, which may already have passed here.
+				if end != "deadline" {
+					select {
+					case v := <-returned:
+						t.Fatalf("pending first-use gate returned: %+v %v", v.admission, v.err)
+					case <-time.After(10 * time.Millisecond):
+					}
 				}
 				if posts.Load() != 0 {
 					t.Fatal("paid request started before permission")
@@ -732,6 +744,8 @@ func TestNativeFirstUseCredentialInputAndOutputAdmission(t *testing.T) {
 					}
 				case "close":
 					cancel()
+				case "deadline":
+					call.expire()
 				}
 				select {
 				case v := <-returned:
@@ -742,12 +756,12 @@ func TestNativeFirstUseCredentialInputAndOutputAdmission(t *testing.T) {
 					if end != "allow" && end != "saved allow" && v.admission.Outcome == iwire.StartOutcomeAccepted {
 						t.Fatal("non-Allow admitted work")
 					}
-				case <-time.After(2 * time.Second):
+				case <-testCtx.Done():
 					t.Fatal("first-use gate did not settle")
 				}
 				select {
 				case <-nativeCtx.Done():
-				case <-time.After(time.Second):
+				case <-testCtx.Done():
 					t.Fatal("framed admission did not close")
 				}
 				if r.nativeAdmissionQuestions(nativeCtx, bound) != nil {
@@ -759,11 +773,11 @@ func TestNativeFirstUseCredentialInputAndOutputAdmission(t *testing.T) {
 					}
 					select {
 					case <-workStarted:
-					case <-time.After(time.Second):
+					case <-testCtx.Done():
 						t.Fatal("accepted operation did not survive ingress close")
 					}
 					releaseWork()
-					observeCtx, stopObserve := context.WithTimeout(t.Context(), 2*time.Second)
+					observeCtx, stopObserve := context.WithCancel(testCtx)
 					defer stopObserve()
 					observeTransport := listen.FrameClient{Endpoint: endpoint, Timeout: 2 * time.Second}.WithContext(observeCtx)
 					var page iwire.DeltaPage
@@ -806,7 +820,7 @@ func TestNativeFirstUseCredentialInputAndOutputAdmission(t *testing.T) {
 					if (end == "close" || end == "deadline") && err == nil {
 						t.Fatal("closed caller left gate context live")
 					}
-				case <-time.After(time.Second):
+				case <-testCtx.Done():
 					t.Fatal("gate work not joined")
 				}
 				if end != "allow" && end != "saved allow" && posts.Load() != 0 {

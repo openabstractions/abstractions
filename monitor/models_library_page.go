@@ -51,7 +51,7 @@ function libraryRunsOn(m){const names=[],known=e=>Object.prototype.hasOwnPropert
 function libraryCaption(m){const known=(libraryView||{}).catalog_known,parts=[];if(known&&!m.ready&&!(m.objects||[]).length&&(m.offers||[]).length)return 'Not on this PC';if(m.size)parts.push(oaBytes(m.size));if(known&&m.ready&&libraryRunsOn(m))parts.push(libraryRunsOn(m));const use=libraryDefaultUse(m);if(use)parts.push(libraryDefaultCaptions[use]);else if(known)parts.push(m.running?'Loaded now':m.ready?'Ready':'No engine runs it yet');return parts.join(' · ')}
 // libraryActions are what the person can do with m, in order.
 function libraryActions(m){const list=[],use=m.ready&&libraryPolicyUses.find(use=>m.uses.includes(use)&&!libraryIsDefault(m,use));if(use)list.push(use);if(libraryHosted(m))list.push('remove');return list}
-function libraryOfferKey(offer){return offer?JSON.stringify([offer.host,offer.model,offer.engine]):''}
+function libraryOfferKey(offer){return offer?JSON.stringify([offer.modelHost,offer.model,offer.engine]):''}
 function libraryDownloadOffers(m){return m.ready?[]:m.offers||[]}
 function libraryMainDownload(m){
  const offers=libraryDownloadOffers(m);
@@ -77,7 +77,7 @@ async function libraryDownload(row,offer,primary){
  libraryDownloadBusy(row,true);
  oaSetStatus(sid,'loading','Starting the download…');
  try{
-  const r=await call('/inference/offer-download',{host:offer.host,model:offer.model,engine:offer.engine});
+  const r=await call('/inference/offer-download',{modelHost:offer.modelHost,model:offer.model,engine:offer.engine});
   if(r.outcome==='started')oaSetStatus(sid,'ok','Downloading '+name+(r.size?', '+oaBytes(r.size):'')+'.');
   else if(r.outcome==='changed'){oaSetStatus(sid,'ok','This model changed; choose Download again.');await libraryRead()}
   else oaSetStatus(sid,'error',r.outcome==='refused'?'OpenAbstractions did not permit this Panel to download this model.':'The download could not start right now.');
@@ -152,6 +152,7 @@ function libraryUpdate(row,m){
  row.parts.label.textContent=m.title||oaModelName(m.name);
  row.parts.caption.textContent=libraryCaption(m);
  row.parts.caption.title=(m.places||[]).map(p=>p.path).filter(Boolean).join('\n');
+ librarySpeedLines(row,m.speeds||[]);
  libraryComponents(row,m.components||[]);
  const context=libraryContextRow(row,m),actions=libraryActions(m),primary=libraryMainDownload(m);
  const sig=JSON.stringify([!!context,actions,libraryOfferKey(primary)]);
@@ -162,6 +163,11 @@ function libraryUpdate(row,m){
  }
  libraryModelDetails(row,m);
 }
+// librarySpeedText writes one setup's speed line; the setup is named only
+// when the model has more than one. librarySpeedLines shows up to three
+// lines under the caption, and none for a model without timed requests.
+function librarySpeedText(line,several){const setup=several?[line.engine?oaEngineName(line.engine):'',line.device?'on '+line.device:'',line.battery?'on battery':''].filter(Boolean).join(' '):'';return line.text+(setup?' · '+setup:'')}
+function librarySpeedLines(row,lines){if(!row.parts.speed){if(!lines.length)return;row.parts.speed=node('div');row.parts.speed.dataset.speed='yes';row.parts.caption.after?row.parts.caption.after(row.parts.speed):row.children[0].append(row.parts.speed)}row.parts.speed.hidden=!lines.length;row.parts.speed.replaceChildren(...lines.slice(0,3).map(l=>{const n=node('div','oa-row-caption');n.textContent=librarySpeedText(l,lines.length>1);return n}))}
 const libraryComponentWords={projector:'Vision projector',vae:'Picture decoder',lora:'Model adjustment',adapter:'Model adapter',encoder:'Input encoder'};
 function libraryComponents(row,components){if(!components.length){if(row.parts.components)row.parts.components.hidden=true;return}if(!row.parts.components){row.parts.components=node('div');row.children[0].append(row.parts.components)}row.parts.components.hidden=false;row.parts.components.replaceChildren(...components.map(c=>{const detail=node('div','oa-row-caption'),role=libraryComponentWords[c.role]||'Model component';detail.textContent=role+(c.name?' · '+oaModelName(c.name):'')+(c.place&&c.place.name?' · in '+c.place.name:'');detail.title=c.place&&c.place.path||'';return detail}))}
 // The Use buttons make the model the account default that apps follow.
@@ -198,7 +204,7 @@ var libraryRead=serial(async()=>{let v;try{v=await call('/inference/library')}ca
  if(v.reading&&typeof setTimeout==='function'){clearTimeout(libraryTimer);libraryTimer=setTimeout(()=>libraryRead(),3000)}});
 // Engines lists model servers and the packages each native provider declares.
 // The Registry provides readiness and the Router provides package identities.
-// A provider with an older declaration still has its own status row.
+// A model server with an earlier declaration still has its own status row.
 let libraryEngineHosts=[],libraryEngineNatives=[],libraryEngineNativeError='';
 const libraryCannotStart=new Set(['refused','unreachable','not_ready','disabled']);
 function libraryNativeEngines(v){

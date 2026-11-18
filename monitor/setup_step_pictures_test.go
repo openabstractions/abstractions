@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -131,5 +132,34 @@ func TestSetupStepPictureOfferRunsNoDeepCheck(t *testing.T) {
 	o.check = func(context.Context, setup.AppID) error { return errors.New("the picture engine's check did not pass") }
 	if err := o.prepare(ctx); err == nil {
 		t.Fatal("a failed engine check prepared")
+	}
+}
+
+// An app's picture request picks a routed account default, and the served
+// model only on an account with no picture default.
+func TestInstalledPictureChoiceKeepsThePersonsDefault(t *testing.T) {
+	routed := func(models ...string) func(string) error {
+		return func(model string) error {
+			if slices.Contains(models, model) {
+				return nil
+			}
+			return errors.New("not routed")
+		}
+	}
+	for _, row := range []struct {
+		name     string
+		defaults []string
+		served   string
+		routed   []string
+		want     string
+	}{
+		{"routed default", []string{"hosted", "local"}, "served", []string{"local", "served"}, "local"},
+		{"unrouted default keeps it", []string{"hosted"}, "served", []string{"served"}, ""},
+		{"no default takes the served model", nil, "served", []string{"served"}, "served"},
+		{"nothing routed", nil, "served", nil, ""},
+	} {
+		if got := installedPictureChoice(row.defaults, row.served, routed(row.routed...)); got != row.want {
+			t.Errorf("%s: chose %q, want %q", row.name, got, row.want)
+		}
 	}
 }

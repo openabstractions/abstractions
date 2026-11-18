@@ -50,14 +50,11 @@ func TestSignedRegistrationIsUnaffectedByUnsignedPins(t *testing.T) {
 	if r := registration1459Publish(t, d, "signed", registration1459Program("signed.exe"), "Signed", "operator", ""); d.v3.entries["signed"].State != "enabled" || r == "" {
 		t.Fatal("a signed operator registration no longer enables directly")
 	}
-	if d.unsignedProgram(context.Background(), registration1459Program("signed.exe")) {
-		t.Fatal("a signed program reads as unsigned")
-	}
 }
 
 // Only the program itself registers an unsigned image; an operator cannot
-// vouch for one, and the person keeps it before it is used.
-func TestUnsignedRegistrationIsSelfOnlyAndPending(t *testing.T) {
+// vouch for one. The registration holds the image's pin.
+func TestUnsignedRegistrationIsSelfOnly(t *testing.T) {
 	state := t.TempDir()
 	d := registration1459Directory(t, state)
 	program := registration1459Program("unsigned.exe")
@@ -65,11 +62,8 @@ func TestUnsignedRegistrationIsSelfOnlyAndPending(t *testing.T) {
 	if out := d.publishApplicationV3(context.Background(), v, f, "operator", ""); out.Outcome != wire.ApplicationOutcomeInvalid {
 		t.Fatal("an operator registered an unsigned image", out)
 	}
-	if out := d.publishApplicationV3(context.Background(), v, f, "self", ""); out.Outcome != wire.ApplicationOutcomeApplied || d.v3.entries["unsigned"].State != "pending" {
-		t.Fatal("an unsigned self-registration is not pending", out)
-	}
-	if !d.unsignedProgram(context.Background(), program) {
-		t.Fatal("the unsigned registration is not known as unsigned")
+	if out := d.publishApplicationV3(context.Background(), v, f, "self", ""); out.Outcome != wire.ApplicationOutcomeApplied || d.v3.entries["unsigned"].State != "enabled" {
+		t.Fatal("an unsigned self-registration is not registered", out)
 	}
 	reopened := registration1459Directory(t, state)
 	if got := reopened.v3.files["unsigned"]; got.Image != f.Image || got.ImageSize != f.ImageSize || got.Source.signed() {
@@ -101,9 +95,6 @@ func TestAnAssistantCannotAnswerAnUnsignedProgramsFirstUseQuestion(t *testing.T)
 	}
 	if outcome, _ := f.answer(f.me(), comfy.ID, "allow"); outcome != "forbidden" {
 		t.Fatal("an assistant answered an unsigned program's first-use question", outcome)
-	}
-	if !d.unsignedProgram(t.Context(), f.comfy.Program) || d.unsignedProgram(t.Context(), f.lemonade.Program) {
-		t.Fatal("the directory did not distinguish unsigned and signed registrations")
 	}
 	if f.answerable(f.me(), lemonade, "allow") {
 		t.Fatal("the signed program's permission question left the person")

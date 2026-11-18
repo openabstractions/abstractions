@@ -12,8 +12,8 @@ import (
 	"testing"
 
 	facade "github.com/openabstractions/abstraction-facade/go/client"
+	"github.com/openabstractions/abstraction-facade/go/oatest"
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstractions/mcp-gateway/fixture"
 )
 
 type permissionJobPolicyError struct{}
@@ -81,7 +81,7 @@ func TestRepeatedJobSubmitAfterAwaitingPermissionIsAccepted(t *testing.T) {
 	}
 	var allowed, enabled atomic.Bool
 	var prepares atomic.Int64
-	cfg := fixture.NewConfig("permission-repeat")
+	cfg := oatest.NewConfig("permission-repeat")
 	cfg.JobRoot = filepath.Join(t.TempDir(), "jobs")
 	cfg.Allowed = []string{exe}
 	cfg.Upstream = "http://127.0.0.1:1"
@@ -93,7 +93,7 @@ func TestRepeatedJobSubmitAfterAwaitingPermissionIsAccepted(t *testing.T) {
 		}
 		return nil
 	}
-	hostRun := fixture.Start(t, cfg)
+	hostRun := oatest.Start(t, cfg)
 	defer hostRun.Stop(t)
 	oa, err := NewOA(facade.New(cfg.RuntimeEndpoint), t.TempDir())
 	if err != nil {
@@ -160,7 +160,7 @@ func testPermissionJobContinuation(t *testing.T, loseMapping bool) {
 	}
 	var allowed, enabled atomic.Bool
 	var prepares atomic.Int64
-	cfg := fixture.NewConfig("permission-job")
+	cfg := oatest.NewConfig("permission-job")
 	cfg.JobRoot = filepath.Join(t.TempDir(), "jobs")
 	cfg.Allowed = []string{exe}
 	cfg.Upstream = "http://127.0.0.1:1"
@@ -172,7 +172,7 @@ func testPermissionJobContinuation(t *testing.T, loseMapping bool) {
 		}
 		return nil
 	}
-	hostRun := fixture.Start(t, cfg)
+	hostRun := oatest.Start(t, cfg)
 	defer hostRun.Stop(t)
 	oa, err := NewOA(facade.New(cfg.RuntimeEndpoint), t.TempDir())
 	if err != nil {

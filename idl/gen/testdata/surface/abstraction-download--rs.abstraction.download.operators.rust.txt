@@ -30,6 +30,8 @@ pub struct DownloadRow
   label: ::std::string::String
   failure: ::std::option::Option<OAImported2>
   refusal: ::std::string::String
+  updated_at: ::std::string::String
+  digest: ::std::string::String
 pub struct DownloadPage
   outcome: OaImported3
   rows: ::std::vec::Vec<DownloadRow>
@@ -64,6 +66,8 @@ pub fn decode_download_row_document(data: &[u8]) -> ::std::result::Result<Downlo
 pub fn encode_download_page_document(v: &DownloadPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_download_page_document(data: &[u8]) -> ::std::result::Result<DownloadPage, Refusal>
 pub mod internal
+  pub fn micros_timestamp(text: &str) -> bool
+  pub fn wide_timestamp(text: &str) -> bool
   pub fn decode_download_row_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::DownloadRow, usize), super::Refusal>
   pub fn check_download_row(v: &super::DownloadRow, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_download_row_at(v: &super::DownloadRow, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

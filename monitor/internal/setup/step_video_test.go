@@ -15,7 +15,7 @@ import (
 // production owners read them.
 func ltxStepVideo(t *testing.T) StepVideo {
 	t.Helper()
-	set, ok := modelhost.VideoModelSetNamed("ltx-2.5")
+	set, ok := modelhost.ModelSetNamed("ltx-2.5")
 	if !ok {
 		t.Fatal("ltx-2.5 is not a reviewed set")
 	}

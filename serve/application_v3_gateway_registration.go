@@ -12,6 +12,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/manifest"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
@@ -19,6 +20,7 @@ import (
 	downloadserve "github.com/openabstractions/abstraction-download/go/serve"
 	legacy "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	identity "github.com/openabstractions/abstraction-identity"
 
@@ -28,6 +30,7 @@ import (
 )
 
 var errApplicationV3NotFound = errors.New("application not found")
+var errManifestRequestLooser = errors.New("request:looser")
 
 // A nil hold is deliberately a retained declaration read, with no eligibility
 // claim. Every effect and protected reply separately calls fresh revalidation.
@@ -77,8 +80,8 @@ func (g *applicationV3Gateway) parseManifest(raw []byte, program string, held *h
 			// A JSON object asks for the kept-class form of one command the
 			// manifest offers; the check below the parse names the command.
 			if _, ok := decodeKeptClassResource(input); ok {
-				kept, ok := catalog.SelectorDefinition(rightswire.PermissionKey{Action: action, ResourceProfile: grants.KeptApplicationClassProfile})
-				if !ok || !kept.Definition.Served {
+				definition, ok := catalog.Lookup(action)
+				if !ok || !definition.Served || !slices.Contains(appmodel.CommandActions, action) {
 					return false, errors.New("request action unavailable")
 				}
 				return true, nil
@@ -89,6 +92,13 @@ func (g *applicationV3Gateway) parseManifest(raw []byte, program string, held *h
 			if _, ok := decodeStarterCommandResource(input); ok {
 				if _, ok := catalog.SelectorDefinition(rightswire.PermissionKey{Action: action, ResourceProfile: grants.StarterCommandProfile}); !ok {
 					return false, errors.New("request action unavailable")
+				}
+				return true, nil
+			}
+			if target, err := grants.DecodeAppCommandTarget([]byte(input)); err == nil {
+				selection, err := grants.AppCommandSelection(action, target)
+				if err != nil || !catalog.ValidSelection(selection) {
+					return false, errors.New("request command unavailable")
 				}
 				return true, nil
 			}
@@ -118,10 +128,16 @@ func (g *applicationV3Gateway) parseManifest(raw []byte, program string, held *h
 	}
 	parsed, err := manifest.ParseApplicationManifest(raw, owners)
 	if err == nil && !keptClassRequestsOffered(parsed) {
-		return nil, errors.New("request:kept-class command not offered")
+		return nil, errManifestRequestLooser
 	}
 	if err == nil && !starterRequestsOffered(parsed) {
-		return nil, errors.New("request:starter command not offered")
+		return nil, errManifestRequestLooser
+	}
+	if err == nil && slices.ContainsFunc(parsed.Requests, func(request registrationwire.RequestedPermission) bool {
+		target, err := grants.DecodeAppCommandTarget([]byte(request.Resource))
+		return err == nil && target.App == parsed.Name
+	}) {
+		return nil, errManifestRequestLooser
 	}
 	return parsed, err
 }
@@ -237,7 +253,11 @@ func (g *applicationV3Gateway) register(ctx context.Context, c applicationV3Call
 	if !c.valid(g.directory.owner) {
 		return applications.Change{Outcome: applications.OutcomeForbidden, Reason: "caller"}
 	}
-	return applicationV3NativeChange(g.directory.registerApplicationV3(ctx, c.subject, c.peer, request.Program, request.ExpectedRevision))
+	change := g.directory.registerApplicationV3(ctx, c.subject, c.peer, request.Program, request.ExpectedRevision)
+	if change.Outcome == legacy.ApplicationOutcomeApplied {
+		g.migrateConnectDefaults(ctx)
+	}
+	return applicationV3NativeChange(change)
 }
 
 func (g *applicationV3Gateway) change(ctx context.Context, c applicationV3Caller, name, revision, state string) applications.Change {
@@ -288,7 +308,21 @@ func enableApplicationV3(ctx context.Context, h *applicationsHost, policy *runti
 	if g.audit == nil {
 		return errors.New("applications@3: audit unavailable")
 	}
+	g.connectUpgrade, err = h.directory.connectUpgradeSnapshot(ctx)
+	if err != nil {
+		return fmt.Errorf("applications: saving the upgrade registration set: %w", err)
+	}
 	h.directory.v3Changed = g.invalidate
+	h.directory.connectRules = policy
+	g.pending = startPendingConnects(h.directory.dir, h.report)
+	h.directory.forgetUpgradeConnect = func(ctx context.Context, name string) error {
+		g.pending.forget(name)
+		return g.forgetConnectUpgrade(ctx, name)
+	}
+	g.migrateConnectDefaults(ctx)
+	if recovery := policy.rightsRecovery; recovery != nil {
+		go g.watchPendingConnects(context.WithoutCancel(ctx), recovery)
+	}
 	h.v3 = g
 	ready = true
 	return nil

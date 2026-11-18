@@ -21,7 +21,7 @@ import (
 	wire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	acceptance "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/internal/chatlifetime"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/chatlifetime"
 )
 
 type chat3CompleteFixture struct {

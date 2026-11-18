@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -21,8 +22,8 @@ import (
 	"github.com/openabstractions/abstraction-facade/go-core/childproc"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
-	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
+	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
@@ -33,7 +34,6 @@ import (
 	"github.com/openabstractions/abstraction-provider-kit/go/sandbox"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
-	projectwire "github.com/openabstractions/abstractions/serve/go/opencode/session"
 )
 
 // openCodeMessageOrders is what the stand-in sends and expects back.
@@ -51,7 +51,7 @@ const (
 // boxMessagingSent matches a Send result whose outcome is sent.
 var boxMessagingSent = regexp.MustCompile(`"outcome":\s*"sent"`)
 
-// openCodeMessagesSeen is what the stand-in saw on the SessionMessages leaf.
+// openCodeMessagesSeen is what the stand-in saw on the box-chats@1 leaf.
 type openCodeMessagesSeen struct {
 	Connect, Bound, Opened, FirstSend, Sent, Answer, DeniedOpen string
 	QueuedMessageID                                             string
@@ -61,7 +61,7 @@ type openCodeMessagesSeen struct {
 }
 
 // openCodeStandInMessages is the plugin's messaging path inside the box: the
-// generated SessionMessages client over the runtime's pipe, checking the
+// generated BoxChats client over the runtime's pipe, checking the
 // runtime's identity. It binds its chat, sends Claude a message and waits
 // for Claude's answer.
 
@@ -73,24 +73,18 @@ func openCodeStandInMessages(ctx context.Context, seen *openCodeSeen, orders ope
 	fail := func(what string, err error) { seen.Errors = append(seen.Errors, "messages "+what+": "+err.Error()) }
 	server := &listen.ServerExpectation{Principal: identity.User{Kind: "windows", SID: os.Getenv("OA_OPENCODE_RUNTIME_ACCOUNT")},
 		Program: os.Getenv("OA_OPENCODE_RUNTIME_PROGRAM")}
-	leaf := projectwire.NewSessionMessagesClient(listen.FrameClient{Endpoint: os.Getenv("OA_OPENCODE_MESSAGES_ENDPOINT"), Timeout: time.Minute, Server: server})
-	connected, err := leaf.Connect(false)
-	if err != nil {
-		fail("connect", err)
-		return
-	}
-	seen.Messages.Connect = connected.Outcome.String()
+	leaf := msg.NewBoxChatsClient(listen.FrameClient{Endpoint: os.Getenv("OA_BOX_CHATS_ENDPOINT"), Timeout: time.Minute, Server: server})
 	opened, err := leaf.Open(orders.ChatID)
-	if err != nil || opened.Outcome != projectwire.MessagesOutcomeAnswered {
+	if err != nil || opened.Outcome != msg.BoxChatOutcomeAnswered {
 		fail("open", fmt.Errorf("%s %s: %v", opened.Outcome, opened.Message, err))
 		return
 	}
-	chats := []projectwire.RetainedChat{
-		{VendorChat: orders.ChatID, Title: "Boxed build"},
-		{VendorChat: orders.ChatID + "-closed-a", Title: boxRetainedChatTitle},
-		{VendorChat: orders.ChatID + "-closed-b", Title: "Closed build B"},
+	chats := []msg.BoxChat{
+		{ChatID: orders.ChatID, Title: "Boxed build"},
+		{ChatID: orders.ChatID + "-closed-a", Title: boxRetainedChatTitle},
+		{ChatID: orders.ChatID + "-closed-b", Title: "Closed build B"},
 	}
-	if retained, err := leaf.RetainChats(chats, true); err != nil || retained.Outcome != projectwire.RetainChatsOutcomePage || retained.Retained != 3 || retained.Retired != 0 {
+	if retained, err := leaf.RetainChats(chats, true); err != nil || retained.Outcome != msg.BoxChatsOutcomePage || retained.Retained != 3 || retained.Retired != 0 {
 		fail("complete roster", fmt.Errorf("%+v: %v", retained, err))
 		return
 	}
@@ -102,20 +96,17 @@ func openCodeStandInMessages(ctx context.Context, seen *openCodeSeen, orders ope
 		}
 		seen.Messages.QueuedMessageID = id
 	}
-	if retained, err := leaf.RetainChats(chats[:1], true); err != nil || retained.Outcome != projectwire.RetainChatsOutcomePage || retained.Retained != 1 || retained.Retired != 2 {
+	if retained, err := leaf.RetainChats(chats[:1], true); err != nil || retained.Outcome != msg.BoxChatsOutcomePage || retained.Retained != 1 || retained.Retired != 2 {
 		fail("retire from roster", fmt.Errorf("%+v: %v", retained, err))
 		return
 	}
-	var active struct {
-		AdapterKey string `json:"adapter_key"`
-	}
-	if err := json.Unmarshal([]byte(opened.Result), &active); err != nil || active.AdapterKey == "" {
-		fail("open", fmt.Errorf("runtime adapter: %v", err))
+	if opened.Helper == "" {
+		fail("open", errors.New("no helper named"))
 		return
 	}
-	call := func(tool string, args any) (projectwire.MessagesReply, string) {
+	call := func(tool string, args any) (msg.BoxChatReply, string) {
 		raw, _ := json.Marshal(args)
-		reply, err := leaf.Call(projectwire.MessagesCall{ChatID: orders.ChatID, AdapterKey: active.AdapterKey, Tool: tool, Arguments: string(raw)})
+		reply, err := leaf.CallTool(msg.BoxChatCall{ChatID: orders.ChatID, Helper: opened.Helper, Tool: tool, Arguments: string(raw)})
 		if err != nil {
 			fail(tool, err)
 			return reply, ""
@@ -157,7 +148,7 @@ func openCodeStandInMessages(ctx context.Context, seen *openCodeSeen, orders ope
 	if orders.AllowFirstSendFile != "" {
 		reply, text := call("oa_messages_send", send)
 		seen.Messages.FirstSend = reply.Outcome.String() + " " + text
-		if reply.Outcome != projectwire.MessagesOutcomeAnswered || !strings.Contains(text, `"forbidden"`) {
+		if reply.Outcome != msg.BoxChatOutcomeAnswered || !strings.Contains(text, `"forbidden"`) {
 			fail("first Send", fmt.Errorf("unexpected refusal: %s", seen.Messages.FirstSend))
 			return
 		}
@@ -168,12 +159,29 @@ func openCodeStandInMessages(ctx context.Context, seen *openCodeSeen, orders ope
 		// The person changed the next start to unboxed before releasing this
 		// marker. This live box still authorizes retention from its own proof.
 		kept, err := leaf.RetainChats(chats[:1], true)
-		if err != nil || kept.Outcome != projectwire.RetainChatsOutcomePage || kept.Retained != 1 || kept.Retired != 0 {
+		if err != nil || kept.Outcome != msg.BoxChatsOutcomePage || kept.Retained != 1 || kept.Retired != 0 {
 			fail("retention after next-start box change", fmt.Errorf("%+v: %v", kept, err))
 			return
 		}
 	}
 	reply, text := call("oa_messages_send", send)
+	// A send naming only the program lists its chats; the stand-in names the
+	// listed Claude chat, as an agent does.
+	if strings.Contains(text, `"chat_required"`) {
+		var listed struct {
+			StructuredContent struct {
+				Choices []struct {
+					Context string `json:"context"`
+				} `json:"choices"`
+			} `json:"structuredContent"`
+		}
+		//unchecked: a listing without choices leaves the send unnamed and fails below
+		json.Unmarshal([]byte(reply.Result), &listed)
+		if len(listed.StructuredContent.Choices) == 1 {
+			send["context"] = listed.StructuredContent.Choices[0].Context
+			reply, text = call("oa_messages_send", send)
+		}
+	}
 	seen.Messages.Sent = reply.Outcome.String() + " " + text
 	if !boxMessagingSent.MatchString(text) {
 		fail("Send", fmt.Errorf("unexpected result: %s", seen.Messages.Sent))
@@ -181,7 +189,7 @@ func openCodeStandInMessages(ctx context.Context, seen *openCodeSeen, orders ope
 	}
 	for ctx.Err() == nil {
 		reply, text := call("oa_messages_wait", map[string]any{"wait_ms": 10000})
-		if reply.Outcome != projectwire.MessagesOutcomeAnswered {
+		if reply.Outcome != msg.BoxChatOutcomeAnswered {
 			seen.Messages.Answer = reply.Outcome.String() + " " + reply.Message
 			break
 		}
@@ -190,7 +198,7 @@ func openCodeStandInMessages(ctx context.Context, seen *openCodeSeen, orders ope
 			break
 		}
 	}
-	if _, err := leaf.End(orders.ChatID); err != nil {
+	if _, err := leaf.Close(orders.ChatID); err != nil {
 		fail("end", err)
 	}
 	if orders.DenyOpenFile == "" || seen.Messages.Answer != orders.Answer {
@@ -208,26 +216,23 @@ func openCodeStandInMessages(ctx context.Context, seen *openCodeSeen, orders ope
 	seen.Messages.DeniedOpen = check.Outcome.String() + " " + check.Message
 }
 
-func openCodeRetainedFirstWait(ctx context.Context, leaf *projectwire.SessionMessagesClient, chat projectwire.RetainedChat, body string) (string, error) {
+func openCodeRetainedFirstWait(ctx context.Context, leaf *msg.BoxChatsClient, chat msg.BoxChat, body string) (string, error) {
 	if err := os.WriteFile(boxRetainedRosterReady, nil, 0o600); err != nil {
 		return "", err
 	}
 	if !waitBoxFixtureFile(ctx, boxRetainedMessageSent) {
 		return "", fmt.Errorf("no closed-chat send arrived: %w", ctx.Err())
 	}
-	opened, err := leaf.Open(chat.VendorChat)
-	if err != nil || opened.Outcome != projectwire.MessagesOutcomeAnswered {
+	opened, err := leaf.Open(chat.ChatID)
+	if err != nil || opened.Outcome != msg.BoxChatOutcomeAnswered {
 		return "", fmt.Errorf("Open: %+v, %v", opened, err)
 	}
-	var adapter struct {
-		Key string `json:"adapter_key"`
-	}
-	if err := json.Unmarshal([]byte(opened.Result), &adapter); err != nil || adapter.Key == "" {
-		return "", fmt.Errorf("Open adapter: %v", err)
+	if opened.Helper == "" {
+		return "", errors.New("Open named no helper")
 	}
 	call := func(tool string, arguments string) (json.RawMessage, error) {
-		reply, err := leaf.Call(projectwire.MessagesCall{ChatID: chat.VendorChat, AdapterKey: adapter.Key, Tool: tool, Arguments: arguments})
-		if err != nil || reply.Outcome != projectwire.MessagesOutcomeAnswered {
+		reply, err := leaf.CallTool(msg.BoxChatCall{ChatID: chat.ChatID, Helper: opened.Helper, Tool: tool, Arguments: arguments})
+		if err != nil || reply.Outcome != msg.BoxChatOutcomeAnswered {
 			return nil, fmt.Errorf("%s: %s %s, %v", tool, reply.Outcome, reply.Message, err)
 		}
 		var result struct {
@@ -267,8 +272,8 @@ func openCodeRetainedFirstWait(ctx context.Context, leaf *projectwire.SessionMes
 	if err != nil || page.Outcome != msg.OutcomePage || len(page.Messages) != 1 || page.Messages[0].Body != body {
 		return "", fmt.Errorf("first Wait did not deliver the queued body: %s, %v", raw, err)
 	}
-	ended, err := leaf.End(chat.VendorChat)
-	if err != nil || ended.Outcome != projectwire.MessagesOutcomeAnswered {
+	ended, err := leaf.Close(chat.ChatID)
+	if err != nil || ended.Outcome != msg.BoxChatOutcomeAnswered {
 		return "", fmt.Errorf("End: %+v, %v", ended, err)
 	}
 	return page.Messages[0].Header.MessageID, nil
@@ -367,19 +372,19 @@ func allowMessaging(t *testing.T, ctx context.Context, machine *client.Machine, 
 func buildBoxMessagingGateway(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "gateway.test.exe")
-	writeMessagesGatewayFixture(t, path)
+	journeyGatewayFixture.write(t, path, buildJourneyGatewayImage)
 	return path
 }
 
-// TestBoxedOpenCodeMessagesClaudeThroughRuntime is the box messaging
-// ruling's acceptance on the real runtime start, registry and schema, in an
-// isolated test home: `opencode open --project` starts OpenCode in its box;
-// the plugin's path in the box, the runtime's private listener, binds
-// its chat on OpenCode's kept helper, which the runtime starts outside the
-// box; it sends Claude a message, which Claude's chat receives through OA, and
-// it receives Claude's answer. The runtime refuses every helper tool outside
-// messaging, and the box never learns the helper's path.
-func TestBoxedOpenCodeMessagesClaudeThroughRuntime(t *testing.T) {
+// TestBoxChatsCarryOpenCodeMessagesClaudeThroughRuntime is the box
+// messaging acceptance on the real runtime start, registry and schema, in an
+// isolated test home: OpenCode starts in its box; the plugin's path in the
+// box, abstraction.facade/box-chats@1, binds its chat on OpenCode's kept
+// helper, which the runtime starts outside the box; it sends Claude a
+// message, which Claude's chat receives through OA, and it receives Claude's
+// answer. The runtime refuses every helper tool outside messaging, and the
+// box never learns the helper's path.
+func TestBoxChatsCarryOpenCodeMessagesClaudeThroughRuntime(t *testing.T) {
 	fixed, err := sandbox.ApplicationProfileName("opencode", "")
 	if err != nil {
 		t.Fatal(err)
@@ -439,9 +444,9 @@ func TestBoxedOpenCodeMessagesClaudeThroughRuntime(t *testing.T) {
 		return []string{"OA_JOURNEY_GATEWAY=" + string(config), "OA_TEST_PERSON=" + person, "USERPROFILE=" + person, "HOME=" + person,
 			"APPDATA=" + roaming, "LOCALAPPDATA=" + localData}
 	}
-	savedFixture := openCodeHelperFixture
-	openCodeHelperFixture = fixture(filepath.Join(base, "opencode-helper-state"))
-	t.Cleanup(func() { openCodeHelperFixture = savedFixture })
+	savedFixture := boxChatHelperFixture
+	boxChatHelperFixture = fixture(filepath.Join(base, "opencode-helper-state"))
+	t.Cleanup(func() { boxChatHelperFixture = savedFixture })
 
 	// Claude's chat: its helper as Claude Code starts it, outside any box.
 	claudeCmd := childproc.Hidden(exec.Command(claude.program))
@@ -492,8 +497,7 @@ func TestBoxedOpenCodeMessagesClaudeThroughRuntime(t *testing.T) {
 	var stdout, diag bytes.Buffer
 	done := make(chan error, 1)
 	go func() {
-		done <- openCodeSessionCommand([]string{"--project", ws, "--program", program, "--plugin", plugin, "--config", filepath.Join(base, "opencode.json"),
-			"--state-dir", options.stateDir, "--endpoint", options.endpoint, "--runtime-program", runtimeProgram}, &stdout, &diag)
+		done <- openCodeBoxOpen(t, options, runtimeProgram, ws, program, plugin, filepath.Join(base, "opencode.json"), &stdout, &diag)
 	}()
 	t.Cleanup(func() {
 		b, err := openCodeBoxOf(options.stateDir, ws)
@@ -553,8 +557,18 @@ func TestBoxedOpenCodeMessagesClaudeThroughRuntime(t *testing.T) {
 		t.Fatalf("Claude's chat never received the box's message: %s\nlaunch: %s", received, diag.String())
 	}
 	answer := ""
+	reply := map[string]any{"receiver": "OpenCode", "body": orders.Messages.Answer}
 	for i := 0; i < 20 && !strings.Contains(answer, `"sent"`); i++ {
-		answer = claudeCall("oa_messages_send", map[string]any{"receiver": "OpenCode", "body": orders.Messages.Answer})
+		answer = claudeCall("oa_messages_send", reply)
+		// A send naming only the program lists its chats; Claude names the
+		// listed OpenCode chat.
+		var listed struct {
+			Choices []struct{ Context string } `json:"choices"`
+		}
+		if json.Unmarshal([]byte(answer), &listed) == nil && len(listed.Choices) == 1 {
+			reply["context"] = listed.Choices[0].Context
+			answer = claudeCall("oa_messages_send", reply)
+		}
 		if !strings.Contains(answer, `"sent"`) {
 			time.Sleep(time.Second)
 		}
@@ -611,15 +625,15 @@ func TestBoxedOpenCodeMessagesClaudeThroughRuntime(t *testing.T) {
 	if got.QueuedMessageID != queued.MessageID {
 		t.Fatalf("the retained chat's first Wait delivered %q, want queued message %q", got.QueuedMessageID, queued.MessageID)
 	}
-	if got.Connect != "answered" || !strings.Contains(got.Bound, `"observed"`) || !boxMessagingSent.MatchString(got.Sent) || got.Answer != orders.Messages.Answer {
+	if got.Connect != "" || !strings.Contains(got.Bound, `"observed"`) || !boxMessagingSent.MatchString(got.Sent) || got.Answer != orders.Messages.Answer {
 		t.Fatalf("the box's messaging: %+v\nlaunch: %s", got, diag.String())
 	}
-	if got.DeniedOpen != "refused retained_chat" {
+	if got.DeniedOpen != "forbidden retained_chat" {
 		t.Fatalf("the explicit person Deny did not fence the next Open: %q", got.DeniedOpen)
 	}
 	assertOpenCodeBoxOwnAudit(t, options.endpoint, runtimeProgram)
 	for tool, outcome := range got.Refused {
-		if outcome != "refused" {
+		if outcome != "forbidden" {
 			t.Errorf("the runtime carried %s for the box: %s", tool, outcome)
 		}
 	}
@@ -678,11 +692,11 @@ func sendToBoxRetainedChat(t *testing.T, ctx context.Context, sender *mcp.Client
 		t.Fatal(err)
 	}
 	var target struct {
-		Outcome, Reach, Context string
-		ChatTitle               string          `json:"chat_title"`
-		SendArguments           json.RawMessage `json:"send_arguments"`
+		Outcome, Context string
+		ChatTitle        string          `json:"chat_title"`
+		SendArguments    json.RawMessage `json:"send_arguments"`
 	}
-	if err := json.Unmarshal(raw, &target); err != nil || target.Outcome != "prepared" || target.Reach != "queued" ||
+	if err := json.Unmarshal(raw, &target); err != nil || target.Outcome != "prepared" ||
 		target.Context == "" || target.ChatTitle != boxRetainedChatTitle || len(target.SendArguments) == 0 {
 		t.Fatalf("prepare did not select the closed chat: %s, %v", raw, err)
 	}
@@ -695,7 +709,7 @@ func sendToBoxRetainedChat(t *testing.T, ctx context.Context, sender *mcp.Client
 		t.Fatal(err)
 	}
 	receipt, err := msg.DecodeSendResult(raw)
-	if err != nil || receipt.Outcome != msg.OutcomeSent || receipt.ReceiverWatching || receipt.Reason != "opencode_closed" ||
+	if err != nil || receipt.Outcome != msg.OutcomeSent || !receipt.ReceiverWatching || receipt.Reason != "opencode_closed" ||
 		receipt.ChatTitle != boxRetainedChatTitle || receipt.MessageID == "" {
 		t.Fatalf("the closed chat did not queue the message: %s, %v", raw, err)
 	}
@@ -791,39 +805,39 @@ func newBoxTestUUID() string {
 // holds more helpers than the bound (security review M2, box messaging
 // ruling 2026-11-23). A helper still starting is never evicted, the live
 // count covers helpers until their close returns, and one launch starts at
-// most openCodeChatStarts helpers.
+// most boxChatStarts helpers.
 func TestBoxedChatHelpersStayBounded(t *testing.T) {
 	ctx := context.Background()
-	m := newOpenCodeMessaging(ctx, nil, nil, nil)
+	m := newBoxChatHelpers(ctx, nil, nil, nil)
 	defer m.cancel()
-	call := func(id string) projectwire.MessagesReply {
+	call := func(id string) msg.BoxChatReply {
 		_, reply := m.chat(ctx, id, true)
 		return reply
 	}
 	// Every live helper is still starting: none may be evicted.
 	m.mu.Lock()
-	for i := 0; i < openCodeChatHelpers; i++ {
+	for i := 0; i < boxChatHelperLimit; i++ {
 		id := fmt.Sprintf("ses_starting%d", i)
-		m.chats[id] = &openCodeChatHelper{id: id, ready: make(chan struct{})}
+		m.chats[id] = &boxChatHelper{id: id, ready: make(chan struct{})}
 	}
-	m.live = openCodeChatHelpers
+	m.live = boxChatHelperLimit
 	m.mu.Unlock()
-	if reply := call("ses_new"); reply.Outcome != projectwire.MessagesOutcomeUnavailable || reply.Message != "helper_capacity" {
-		t.Fatalf("a new chat beside %d starting helpers: %+v", openCodeChatHelpers, reply)
+	if reply := call("ses_new"); reply.Outcome != msg.BoxChatOutcomeUnavailable || reply.Message != "helper_capacity" {
+		t.Fatalf("a new chat beside %d starting helpers: %+v", boxChatHelperLimit, reply)
 	}
 	// Helpers that were dropped but whose close has not returned still count.
 	m.mu.Lock()
-	m.chats = map[string]*openCodeChatHelper{}
+	m.chats = map[string]*boxChatHelper{}
 	m.mu.Unlock()
 	if reply := call("ses_new"); reply.Message != "helper_capacity" {
-		t.Fatalf("a new chat while %d helpers are closing: %+v", openCodeChatHelpers, reply)
+		t.Fatalf("a new chat while %d helpers are closing: %+v", boxChatHelperLimit, reply)
 	}
 	// A launch that started its whole allowance starts no more.
 	m.mu.Lock()
-	m.live, m.started = 0, openCodeChatStarts
+	m.live, m.started = 0, boxChatStarts
 	m.mu.Unlock()
 	if reply := call("ses_new"); reply.Message != "helper_capacity" {
-		t.Fatalf("a chat past %d starts: %+v", openCodeChatStarts, reply)
+		t.Fatalf("a chat past %d starts: %+v", boxChatStarts, reply)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -811,7 +811,7 @@ func messageStartDisplay(names *programTitler, action, resource string) (string,
 // enrollmentHeading is the enrollment question's heading (asks ASK-R10),
 // naming the app that will answer.
 func enrollmentHeading(name string) string {
-	return "Let " + name + " answer routine questions for you?"
+	return "Let " + name + " answer everyday questions for you?"
 }
 
 func firstUseHeadingPhrase(names *programTitler, action, resource string) string {
@@ -855,7 +855,7 @@ var slotlessQuestionActs = map[string]struct {
 	"content.replace":         {"replace a saved item once", "", true},
 	"rights.register":         {"use these permissions", "", true},
 	"download.reach":          {"download from a website", "", true},
-	asks.FirstUseKey:          {"use an OpenAbstractions service", "", true},
+	asks.FirstUseKey:          {"use OpenAbstractions", "", true},
 }
 
 // slotlessQuestionLine words a catalogue question line read without its

@@ -1,6 +1,6 @@
 {
   "name": "llama.cpp-oa",
-  "version": "b10825",
+  "version": "b13171",
   "publisher": "OpenAbstractions",
   "serves": [
     "abstraction.inference/chat@3",

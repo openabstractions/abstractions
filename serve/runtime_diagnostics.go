@@ -29,6 +29,9 @@ type runtimeDiagnostics struct {
 	emitter logstore.Emitter
 }
 
+// questionIDAttr names the question a record is about.
+const questionIDAttr = "question.id"
+
 // runtimeDiag is the open store's diagnostics, or nil before it opens and
 // after it closes.
 var runtimeDiag atomic.Pointer[runtimeDiagnostics]
@@ -47,7 +50,20 @@ func useRuntimeDiagnostics(sink logstore.Sink) (stop func(), err error) {
 	if err != nil {
 		return func() {}, err
 	}
-	d := &runtimeDiagnostics{admit: store.AdmitAttributed, emitter: emitter}
+	admit := store.AdmitAttributed
+	if kept, ok := sink.(interface {
+		AdmitInfoMilestone(logstore.Record, logstore.Emitter) error
+	}); ok {
+		// A record about a question (a popup shown or answered) reaches the
+		// disk at every keep level.
+		admit = func(r logstore.Record, e logstore.Emitter) error {
+			if r.Attrs[questionIDAttr] != "" {
+				return kept.AdmitInfoMilestone(r, e)
+			}
+			return store.AdmitAttributed(r, e)
+		}
+	}
+	d := &runtimeDiagnostics{admit: admit, emitter: emitter}
 	runtimeDiag.Store(d)
 	return func() { runtimeDiag.CompareAndSwap(d, nil) }, nil
 }

@@ -12,7 +12,7 @@ import (
 	facade "github.com/openabstractions/abstraction-facade/go"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
@@ -44,8 +44,11 @@ type installedAgentConnectionView struct {
 	Reason           string   `json:"reason,omitempty"`
 	// Guidance is the page's plain sentence for a failure; Reason is the
 	// error for Technical details.
-	Guidance   string `json:"guidance,omitempty"`
-	hostDigest string
+	Guidance string `json:"guidance,omitempty"`
+	// IntegrationUpdate is whether an installed integration needs the
+	// catalog update to work with this core.
+	IntegrationUpdate bool `json:"integration_update,omitempty"`
+	hostDigest        string
 }
 
 // This private composition grants no stock-host enrollment, answering or peer
@@ -89,7 +92,7 @@ func (o *installedAgentConnectionOwner) read(ctx context.Context) (installedAgen
 			v.HostRegistration = "registered"
 		}
 	}
-	name := nativecli.AgentApplicationForParty(string(o.connection.party))
+	name := integrations.HelperOf(string(o.connection.party))
 	if o.helper != nil {
 		if err := o.helper.Check(ctx); err != nil {
 			return v, err
@@ -124,7 +127,7 @@ func (o *installedAgentConnectionOwner) read(ctx context.Context) (installedAgen
 			}
 		}
 	default:
-		return v, fmt.Errorf("%s helper enrollment could not be read", o.connection.title)
+		return v, fmt.Errorf("%s helper enrollment could not be read: %s %s", o.connection.title, result.Outcome, result.Reason)
 	}
 	// Physical helper creation supplies no saved authority and changes no view
 	// revision until its native registration/enrollment changes.

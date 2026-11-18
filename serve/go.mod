@@ -3,6 +3,7 @@ module github.com/openabstractions/abstractions/serve
 go 1.26.0
 
 require (
+	github.com/openabstractions/abstractions/mcp-gateway/gateway v0.9.0
 	github.com/openabstractions/abstraction-asks/go v0.9.0
 	github.com/openabstractions/abstraction-config/go v0.9.0
 	github.com/openabstractions/abstraction-download/go v0.9.0

@@ -8,12 +8,12 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	identity "github.com/openabstractions/abstraction-identity"
 	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	lend "github.com/openabstractions/abstraction-storage/go/abstraction/storage/lend"
@@ -454,10 +454,7 @@ func linkTargets(folders []string) ([]linkTarget, error) {
 		if err != nil {
 			return nil, fmt.Errorf("the final path of %s: %w", folder, err)
 		}
-		key := root
-		if runtime.GOOS == "windows" {
-			key = strings.ToLower(root)
-		}
+		key := identity.PathNameKey(root)
 		if visited[key] {
 			continue
 		}
@@ -492,13 +489,10 @@ func linkTargets(folders []string) ([]linkTarget, error) {
 	return out, nil
 }
 
-// inFolder reports p inside folder or equal to it, ignoring case on Windows.
+// inFolder reports p inside folder or equal to it, comparing names as
+// identity compares path names.
 func inFolder(p, folder string) bool {
-	if runtime.GOOS == "windows" {
-		p, folder = strings.ToLower(p), strings.ToLower(folder)
-	}
-	rel, err := filepath.Rel(folder, p)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+	return identity.SamePathName(p, folder) || identity.PathNameWithin(p, folder)
 }
 
 // sameFileAsAny reports the first link that is the file at path: its own

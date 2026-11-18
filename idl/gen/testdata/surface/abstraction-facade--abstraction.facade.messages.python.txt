@@ -1,6 +1,55 @@
 dataclass AgentApplication
   program: str
   title: str
+dataclass BoxChat
+  chat_id: str
+  title: str
+dataclass BoxChatCall
+  chat_id: str
+  helper: str
+  tool: str
+  arguments: bytes | str
+enum BoxChatOutcome
+  ANSWERED = 'answered'
+  NOT_CONNECTED = 'not_connected'
+  CONNECT_PENDING = 'connect_pending'
+  FORBIDDEN = 'forbidden'
+  UNAVAILABLE = 'unavailable'
+  INVALID = 'invalid'
+dataclass BoxChatReply
+  outcome: BoxChatOutcome | None
+  result: bytes | str
+  message: str
+  helper: str
+class BoxChats
+  open(chat_id: str) -> BoxChatReply
+  retain_chats(chats: list[BoxChat], complete: bool) -> BoxChatsResult
+  call_tool(call: BoxChatCall) -> BoxChatReply
+  close(chat_id: str) -> BoxChatReply
+class BoxChatsClient(BoxChats)
+  __init__(transport)
+  open(chat_id: str) -> BoxChatReply
+  retain_chats(chats: list[BoxChat], complete: bool) -> BoxChatsResult
+  call_tool(call: BoxChatCall) -> BoxChatReply
+  close(chat_id: str) -> BoxChatReply
+class BoxChatsDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
+enum BoxChatsOutcome
+  PAGE = 'page'
+  FORBIDDEN = 'forbidden'
+  UNAVAILABLE = 'unavailable'
+  INVALID = 'invalid'
+  EXHAUSTED = 'exhausted'
+  UNKNOWN = 'unknown'
+dataclass BoxChatsResult
+  outcome: BoxChatsOutcome | None
+  retained: int
+  retired: int
 class CallContext
   __init__(deadline, closed)
   remaining()
@@ -152,6 +201,8 @@ dataclass Inbox
   chat_title: str
   mine: bool | None
   hints: list[str]
+  last_exchanged_unix_ms: int
+  wake_blocked: WakeBlocked | None
 dataclass InboxChange
   outcome: Outcome | None
   revision: str
@@ -346,6 +397,7 @@ dataclass SendResult
   context: str
   chat_title: str
   loop_replies: int
+  wake_blocked: WakeBlocked | None
 class ServiceError(Exception)
   __init__(code, message)
 enum ServiceErrorCode
@@ -381,9 +433,34 @@ enum UndeliveredReason
 enum View
   BODY = 'body'
   HEADERS = 'headers'
+enum WakeBlocked
+  HELPER_UNSIGNED = 'helper_unsigned'
+  HELPER_OTHER_PUBLISHER = 'helper_other_publisher'
+  HELPER_MISSING = 'helper_missing'
+  WAKE_FAILED = 'wake_failed'
+  WAKE_UNSUPPORTED = 'wake_unsupported'
+enum WakeOutcome
+  ACCEPTED = 'accepted'
+  UNSUPPORTED = 'unsupported'
+  NOT_FOUND = 'not_found'
+  UNAVAILABLE = 'unavailable'
+  INVALID = 'invalid'
+  FORBIDDEN = 'forbidden'
+dataclass WakeRequest
+  context: str
+  pointer: str
+  chat: ChatBinding
+  limit_host_tools: bool
+dataclass WakeResult
+  outcome: WakeOutcome | None
+  reason: str
 def call_context()
 def decode(data)
 def decode_agent_application(data)
+def decode_box_chat(data)
+def decode_box_chat_call(data)
+def decode_box_chat_reply(data)
+def decode_box_chats_result(data)
 def decode_chat_binding(data)
 def decode_chat_inbox_change(data)
 def decode_chat_launch(data)
@@ -413,8 +490,14 @@ def decode_send_request(data)
 def decode_send_result(data)
 def decode_stop_result(data)
 def decode_turn_wake_result(data)
+def decode_wake_request(data)
+def decode_wake_result(data)
 def encode(v)
 def encode_agent_application(v)
+def encode_box_chat(v)
+def encode_box_chat_call(v)
+def encode_box_chat_reply(v)
+def encode_box_chats_result(v)
 def encode_chat_binding(v)
 def encode_chat_inbox_change(v)
 def encode_chat_launch(v)
@@ -444,7 +527,10 @@ def encode_send_request(v)
 def encode_send_result(v)
 def encode_stop_result(v)
 def encode_turn_wake_result(v)
+def encode_wake_request(v)
+def encode_wake_result(v)
 def from_json(kind, data)
 def new_idempotency_key()
 def serve_endpoint(frame, program, version, *services, closed)
+def service_name(frame)
 def to_json(value)

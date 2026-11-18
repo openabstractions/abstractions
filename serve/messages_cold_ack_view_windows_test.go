@@ -8,6 +8,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
+	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
 )
 
@@ -87,9 +88,12 @@ func TestMessagesColdAckViewNativeTakeoverRedeliversOnlyUnansweredQuestion(t *te
 			if again != canonical {
 				t.Fatal("canonical context changed", again, canonical)
 			}
-			late, err := ui.Wait(ci, canonical, msg.ViewBody, "", "", 0)
-			if err != nil || late.Outcome != msg.OutcomePage {
-				t.Fatal(late, err)
+			// The late UI runs in its own process. The test's chats share one
+			// process, so the successor reads the store as another process.
+			successor := messageDeliveryOwner("same-cold-session", ci, identity.Process{PID: 1, StartTime: *f.now, Generation: 1})
+			late, _ := f.store.deliveryPage(f.run.ctx, f.otherSubject.Account, f.selfProgram, canonical, successor, "", true, messagesPermitted(t, f.store, actor, f.selfProgram, canonical), nil)
+			if late.Outcome != msg.OutcomePage {
+				t.Fatal(late)
 			}
 			unanswered := 0
 			for _, message := range late.Messages {

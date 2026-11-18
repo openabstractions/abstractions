@@ -78,7 +78,7 @@
         {
           "path": "research/release-0.8.0/published.json",
           "url": "https://github.com/openabstractions/redist/releases/tag/v0.8.0",
-          "shows": "Historical 0.8.0 packages and checksums. Linux archives are unsigned; earlier lifecycle evidence retains its original release scope."
+          "shows": "Historical 0.8.0 packages and checksums. The 0.8.0 Linux archives are unsigned; earlier lifecycle evidence retains its original release scope."
         },
         {
           "path": "research/release-0.4.0/PLAN.md",
@@ -110,7 +110,7 @@
         {
           "path": "research/release-0.8.0/published.json",
           "url": "https://github.com/openabstractions/redist/releases/tag/v0.8.0",
-          "shows": "Historical 0.8.0 packages and checksums. Linux archives are unsigned; earlier lifecycle evidence retains its original release scope."
+          "shows": "Historical 0.8.0 packages and checksums. The 0.8.0 Linux archives are unsigned; earlier lifecycle evidence retains its original release scope."
         },
         {
           "path": "research/release-0.4.0/PLAN.md",

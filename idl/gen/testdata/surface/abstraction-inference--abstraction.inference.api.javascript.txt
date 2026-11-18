@@ -1062,6 +1062,9 @@ function newServedBy()
   place
   server
   machine
+  engine
+  engineVersion
+  resources
 function newSpeechReply()
   outcome
   reason

@@ -1,0 +1,40 @@
+{
+  "name": "engine-template",
+  "version": "0.1.0",
+  "publisher": "OpenAbstractions",
+  "serves": [
+    "abstraction.inference/chat@3",
+    "abstraction.inference/speech@1"
+  ],
+  "binding": {
+    "kind": "oa-ipc"
+  },
+  "builds": [
+    {
+      "os": "windows",
+      "arch": "x64",
+      "backend": "cpu",
+      "program": "engine-template.exe",
+      "files": [
+        {
+          "path": "engine-template.exe",
+          "size": 0,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
+    }
+  ],
+  "arguments": [
+    {
+      "words": [
+        "--endpoint",
+        "{endpoint}"
+      ]
+    }
+  ],
+  "parts": [],
+  "resources": {
+    "device": "cpu",
+    "base": 1048576
+  }
+}

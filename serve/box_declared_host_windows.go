@@ -34,7 +34,7 @@ func holdDeclaredBoxHost(ctx context.Context, declaration *registrationwire.BoxD
 }
 
 func holdDeclaredBoxHostUnder(ctx context.Context, host *registrationwire.AgentHost, localData string) (*heldApplicationManifest, applicationV3Source, error) {
-	if !filepath.IsAbs(localData) {
+	if !filepath.IsAbs(localData) || !pathAgentHost(host) {
 		return nil, applicationV3Source{}, errors.New("box: invalid declared program pin")
 	}
 	return holdDeclaredVendor(ctx, filepath.Join(localData, filepath.FromSlash(host.Program)), host.Signer)

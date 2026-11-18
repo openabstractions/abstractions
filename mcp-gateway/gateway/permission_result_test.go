@@ -102,16 +102,20 @@ func TestPermissionNativeCatalogueAdvertisesCommonResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Each tool describes the permission result once: in its output
+	// schema's anyOf, or in _meta when it has no output schema.
 	for _, tool := range listed.Tools {
 		raw, _ := json.Marshal(tool.Meta)
-		if !strings.Contains(string(raw), "awaiting_permission") {
-			t.Fatal(tool.Name, string(raw))
-		}
-		if tool.OutputSchema != nil {
-			schema, _ := json.Marshal(tool.OutputSchema)
-			if !strings.Contains(string(schema), "anyOf") || !strings.Contains(string(schema), "awaiting_permission") {
-				t.Fatal(tool.Name, string(schema))
+		inMeta := strings.Contains(string(raw), "awaiting_permission")
+		if tool.OutputSchema == nil {
+			if !inMeta {
+				t.Fatal(tool.Name, string(raw))
 			}
+			continue
+		}
+		schema, _ := json.Marshal(tool.OutputSchema)
+		if inMeta || !strings.Contains(string(schema), "anyOf") || !strings.Contains(string(schema), "awaiting_permission") {
+			t.Fatal(tool.Name, string(raw), string(schema))
 		}
 	}
 }

@@ -71,8 +71,8 @@ func TestMessagesManyWaitingChatsKeepListingAndPrepareFast(t *testing.T) {
 	began = time.Now()
 	prepared := r.prepare("")
 	took := time.Since(began)
-	// Many live chats: Prepare answers with the bounded choices (ruling P3).
-	if prepared.Outcome != msg.OutcomeConflict || prepared.SendRequest != nil || len(prepared.Choices) != 8 {
+	// Many live chats: a program-only Prepare lists them and sends nothing.
+	if prepared.Outcome != msg.OutcomeInvalid || prepared.Reason != messageChatRequired || prepared.SendRequest != nil || len(prepared.Choices) == 0 {
 		t.Fatal("prepare", prepared)
 	}
 	t.Logf("checks=%.0f/s listing=%v prepare=%v", rate, listed, took)

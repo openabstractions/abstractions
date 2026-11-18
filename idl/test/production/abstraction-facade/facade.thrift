@@ -78,7 +78,7 @@ struct CapabilityObservation {
 struct RuntimeObservation {
  1: required BootstrapObservation bootstrap
  2: required list<CapabilityObservation> capabilities
-}(unknown_fields="refuse",doc="Client-composed point-in-time diagnostics, with no new service or activation operation. Platform evidence is explicit and may be unknown. Capability queries use one caller waiting budget and authority; observations are sequential and not an atomic snapshot. Transport or cancellation errors are reported separately by the language observation API; unanswered entries retain absent results.")
+}(unknown_fields="refuse",doc="Client-composed point-in-time diagnostics, with no new service or activation method. Platform evidence is explicit and may be unknown. Capability queries use one caller deadline and authority; observations are sequential and not an atomic snapshot. Transport or cancellation errors are reported separately by the language observation API; unanswered entries retain absent results.")
 
 // What the receiving boundary bound for the caller of this connection. The
 // proof and ceiling words are the abstraction.identity Proof names; this record
@@ -108,7 +108,7 @@ struct CallerObservation {
 }(unknown_fields="refuse",doc="The receiving runtime's assertion of how it bound the caller. mechanism names the establishing facility as the logging service stamp does, identity/<os>. account is the Windows SID or the decimal POSIX uid, and program the executable path, each at the proof its attribute reports. pid is -1 where unestablished. platform, transport, bindable and stronger restate the receiving platform's identity ceiling: whether a binding pins the caller's process, and which transport would prove more (empty when none). Only observed carries identity; forbidden, unavailable and invalid carry empty strings, pid -1, no attributes, and bindable false.")
 service Caller {
  CallerObservation Observe()(readonly="true",doc="Return what the receiving boundary bound for this connection's caller. It is the same [Program](https://openabstractions.github.io/reference.html#concept-identity.listener-program-need) evidence every runtime-hosted local service requires. unavailable means the binding could not be rechecked; forbidden is reserved for a boundary policy that withholds the echo; invalid for a request this provider cannot interpret. Observe grants, checks and changes nothing.")
-}(wire_name="abstraction.facade/caller@1",doc="The runtime resolver endpoint's echo of its bound caller, for diagnostics such as the control panel. Local transport only: a remote service states its own authentication and never inherits these proofs.")
+}(wire_name="abstraction.facade/caller@1",doc="The runtime resolver endpoint's echo of its bound caller, for diagnostics such as the Panel. Local transport only: a remote service states its own authentication and never inherits these proofs.")
 
 // Every generated endpoint answers abstraction.facade/endpoint@1 beside its own
 // services: the Go and C++ generators emit it for every dispatcher, so any
@@ -143,19 +143,19 @@ service Endpoint {
 }(wire_name="abstraction.facade/endpoint@1",doc="The base-protocol description every generated endpoint serves beside its own contracts. A registry probes readiness with it over a connection that requires the declared program as the server. An endpoint built before this service answers unknown_service.")
 
 // abstraction.facade/registry@1: the declarations a person, a product or the
-// installation placed in the runtime, the one directory of the programs it
+// installation placed in the runtime, the one registry of the programs it
 // knows (FAC-R1 to FAC-R8 in CONTRACT.md).
 // The transports a declaration names: oa-native@1 is the shared framed IPC
 // every generated dispatcher serves at a local endpoint name, oa-remote@1
 // another runtime over mutual TLS at tls://<host>:<port>, and http@1 a
-// foreign HTTP engine whose own wire is named by host.kind.
+// foreign HTTP model server whose own wire is named by host.kind.
 enum DeclarationTransport {
  1: native(wire="oa-native@1")
  2: remote(wire="oa-remote@1")
  3: http(wire="http@1")
 }(unknown="refuse",reader="act")
 // The role a declaration plays: provider serves OA contracts on an OA
-// endpoint the runtime launches or attaches to, host is a foreign HTTP engine
+// endpoint the runtime launches or attaches to, host is a foreign HTTP model server
 // the router reaches at a base URL, and remote is another runtime over mutual
 // TLS. A declaration without a role reads remote for oa-remote@1, host for
 // http@1 and provider otherwise.
@@ -198,7 +198,7 @@ struct DeclarationHost {
  3: required bool hosted
  4: optional string credential(omit="zero")
  5: optional DeclarationCeiling ceiling(omit="absent")
-}(unknown_fields="refuse",doc="The foreign HTTP engine a declaration of role host names, the fields abstraction.inference/operator@1 HostEntry carries. base is its https or loopback http API root, with no user information, query or fragment. kind is the wire it speaks: an inference local_host_kinds member for a local engine, and a router wire kind or <owner>/<name>@<n> for a hosted one. hosted false is an engine on this machine, which carries no credential and no ceiling; hosted true is a provider endpoint off it, whose credential names the abstraction.credentials record the service applies and whose ceiling limits that credential. The profiles the host serves are its profile:<name> resources.")
+}(unknown_fields="refuse",doc="The foreign HTTP model server a declaration of role host names, the fields abstraction.inference/operator@1 HostEntry carries. base is its https or loopback http API root, with no user information, query or fragment. kind is the wire it speaks: an inference local_host_kinds member for a local engine, and a router wire kind or <owner>/<name>@<n> for a hosted one. hosted false is an engine on this machine, which carries no credential and no ceiling; hosted true is a provider endpoint off it, whose credential names the abstraction.credentials record the service applies and whose ceiling limits that credential. The profiles the host serves are its profile:<name> resources.")
 struct DeclarationExtension {
  1: required string profile
  2: required string key
@@ -221,7 +221,7 @@ struct Declaration {
 struct DeclarationWithExtensions {
  1: required Declaration declaration
  2: optional list<DeclarationExtension> supported_extensions(omit="zero")
-}(unknown_fields="refuse",doc="One atomic registry@2 edit. The extension inventory is validated against the declaration's served inference profiles and stored with that declaration generation. An empty inventory asserts no required extension support.")
+}(unknown_fields="refuse",doc="One atomic registry@2 edit. The extension inventory is validated against the declaration's served inference modalities and stored with that declaration generation. An empty inventory asserts no required extension support.")
 enum DeclarationReadiness {
  1: ready
  2: idle
@@ -284,11 +284,11 @@ struct DeclarationObservation {
 }(unknown_fields="refuse",doc="page carries every declaration and cursor, a digest of the declarations and their readings. It answers once cursor differs from the cursor given, or when wait_ms ends. invalid means wait_ms is outside 0..30000. Refusals carry an empty cursor and no declarations.")
 service Registry {
  DeclarationList Declarations()(readonly="true",doc="Read every declaration and its reading. Gated by abstraction.facade/provider.manage on resource account.")
- DeclarationChange Declare(1:string expected_revision,2:Declaration declaration)(idempotent="true",doc="Conditionally add one native or HTTP declaration, kept as providers/<name>.json in the runtime state. Gated by provider.manage. A remote declaration refuses as invalid, remote:registry@2, before writes, grants or TLS; use registry@2 with an explicit pin. A program cannot declare itself (invalid, program:self). A store:<name> resource writes the permit rule abstraction.storage/inventory.provide on store:<name> for program; an existing rule on a target is left as it is. A declaration grants nothing else.")
+ DeclarationChange Declare(1:string expected_revision,2:Declaration declaration)(idempotent="true",doc="Conditionally add one native or HTTP declaration, kept in the runtime state. Gated by provider.manage. A remote declaration refuses as invalid, remote:registry@2, before writes, grants or TLS; use registry@2 with an explicit pin. A program cannot declare itself (invalid, program:self). A store:<name> resource writes the permit rule abstraction.storage/inventory.provide on store:<name> for program; an existing rule on a target is left as it is. A declaration grants nothing else.")
  DeclarationChange Withdraw(1:string expected_revision,2:string name)(idempotent="true",doc="Conditionally remove one declaration: the runtime withdraws its candidates and hosts and ends a launched child. Gated by provider.manage. A declaration the installation or a product declared is disabled by name instead of removed, so a reinstall or a later probe does not resurrect it. A later Declare re-enables the name only for the person; for other callers it reports disabled. Rules are left as they are.")
  DeclarationChange TurnOnDeclaration(1:string name(length="1..64",pattern="no_control"),2:string revision(length="1..128",pattern="no_control"))(remote="local",idempotent="true",doc="The person's native Panel, under provider.manage, clears an off-list name with no registration record. A current revision is required. Applied carries the current revision, including when the name was already on. A registration record uses registry@3 SetEnabled instead. Program verification and approval still gate the engine.")
  DeclarationObservation Observe(1:string cursor,2:i64 wait_ms)(readonly="true",doc="Wait up to wait_ms milliseconds for the declarations or their readings to differ from cursor, then read them. An empty cursor answers at once. Gated by provider.manage.")
-}(wire_name="abstraction.facade/registry@1",doc="The runtime's one directory of the programs it knows, for operator tools: providers it launches or attaches to, foreign HTTP engines the router reaches, and other runtimes over mutual TLS. Applications never read it; they resolve. Each call is a rights decision for the bound operator subject; same-account identity alone grants nothing. A decision point that cannot answer reads unavailable. The registry is local: a remote runtime's services come from its own endpoint@1 Describe, and no registry is read across machines.")
+}(wire_name="abstraction.facade/registry@1",doc="The runtime's one registry of the programs it knows, for operator tools: providers it launches or attaches to, foreign HTTP model servers the router reaches, and other runtimes over mutual TLS. Applications never read it; they resolve. Each call is a rights decision for the bound operator subject; same-account identity alone grants nothing. A decision point that cannot answer reads unavailable. The registry is local: a remote runtime's services come from its own endpoint@1 Describe, and no registry is read across machines.")
 struct DeclarationStateV2 {
  1: required DeclarationState state
  2: optional list<DeclarationExtension> supported_extensions(omit="zero")
@@ -307,7 +307,7 @@ struct PinnedDeclaration {
  1: required Declaration declaration
  2: optional list<DeclarationExtension> supported_extensions(omit="zero",length="..64")
  3: optional string remote_server_key_sha256(omit="zero",length="64..64")
-}(unknown_fields="refuse",doc="One atomic registry@2 edit: base declaration, extension inventory and explicit remote server leaf SPKI SHA-256 pin. A remote edit requires remote_server_key_sha256 as 64 lowercase hexadecimal digits; native and HTTP edits must omit it. The inventory is validated against served inference profiles. All fields are stored in the same declaration generation; the pin is configuration, not authentication evidence.")
+}(unknown_fields="refuse",doc="One atomic registry@2 edit: base declaration, extension inventory and explicit remote server leaf SPKI SHA-256 pin. A remote edit requires remote_server_key_sha256 as 64 lowercase hexadecimal digits; native and HTTP edits must omit it. The inventory is validated against served inference modalities. All fields are stored in the same declaration generation; the pin is configuration, not authentication evidence.")
 struct PinnedDeclarationState {
  1: required DeclarationState state
  2: optional list<DeclarationExtension> supported_extensions(omit="zero",length="..64")
@@ -415,7 +415,7 @@ struct ApplicationEntry {
  2: required list<ApplicationInstance> instances
  3: required Scope scope
  4: optional bool self_registered(omit="zero")
-}(unknown_fields="refuse",doc="One installed application's descriptor with its currently leased instances. scope records directory provenance; this local profile supplies local and never imports remote announcements. An empty instance list makes no claim about whether an unregistered process is running. self_registered is present and true while the entry was registered by its own program under the account-wide registration default and the person has not answered Keep to the runtime's question about it (AskConfirmation). Only such entries carry the field.")
+}(unknown_fields="refuse",doc="One installed application's descriptor with its currently leased instances. scope records directory provenance; this local service supplies local and never imports remote announcements. An empty instance list makes no claim about whether an unregistered process is running. self_registered is present and true while the entry was registered by its own program under the account-wide registration default and the person has not answered Keep to the runtime's question about it (AskConfirmation). Only such entries carry the field. Deprecated in 0.9.1: a registration is registered, and the field reads false.")
 struct ApplicationChange {
  1: required ApplicationOutcome outcome
  2: required string instance
@@ -447,12 +447,12 @@ struct ApplicationStartPage {
  5: required i64 complete_since_unix_ms
 }(unknown_fields="refuse",doc="page carries at most the requested 1..64 starts, newest first. complete means the log was exhausted; otherwise cursor continues it. complete_since_unix_ms is zero while every retained start is listed; otherwise starts at or before it may have been evicted. stale means the cursor's log changed or belongs to another runtime: restart from an empty cursor. Other outcomes carry no starts or cursor.")
 service Applications {
- ApplicationChange Register(1:ApplicationDescriptor descriptor)(doc="Add an installed descriptor. Requires application.manage on account for another program's descriptor, or application.register_self on account for the caller's own program, which the account-wide registration default permits; such an entry is self_registered until confirmed. A title that reads as OpenAbstractions is invalid with reason title. Existing names conflict; a program's second self-registration while one is unconfirmed conflicts with reason unconfirmed. Does not launch or grant use.")
- ApplicationChange AskConfirmation(1:string application)(doc="Ask the person again, through the runtime's own asks question application.self_registered, whether to keep a self-registered entry. Requires application.manage on account. The person's Keep clears self_registered; Remove removes every unconfirmed entry of its program and blocks that program from registering itself; closing or expiry leaves it unconfirmed. A pending question is replayed. A confirmed or operator-registered entry applies without asking; an unknown name is unknown. An earlier applications@2 service returns unknown_method.")
+ ApplicationChange Register(1:ApplicationDescriptor descriptor)(doc="Add an installed descriptor. Requires application.manage on account for another program's descriptor, or application.register_self on account for the caller's own program, which the account-wide registration default permits; such an entry is self_registered until confirmed. A title that reads as OpenAbstractions is invalid with reason title. Existing names conflict; a program's second self-registration while one is unconfirmed conflicts with reason unconfirmed. Does not launch or grant use. From 0.9.1 the entry is registered at once, and a name Setup's catalogue lists registers itself only from a program proving that app's publisher; another program reads forbidden with reason program.")
+ ApplicationChange AskConfirmation(1:string application)(doc="Ask the person again, through the runtime's own asks question application.self_registered, whether to keep a self-registered entry. Requires application.manage on account. The person's Keep clears self_registered; Remove removes every unconfirmed entry of its program and blocks that program from registering itself; closing or expiry leaves it unconfirmed. A pending question is replayed. A confirmed or operator-registered entry applies without asking; an unknown name is unknown. An earlier applications@2 service returns unknown_method. Deprecated in 0.9.1: it answers applied for a registered name and unknown otherwise, raises nothing, and leaves with the service's next version.")
  ApplicationChange Remove(1:string application)(doc="Remove an installed descriptor and its presence. Requires application.manage on account. Does not terminate user applications.")
  ApplicationChange Announce(1:ApplicationPresence presence)(doc="Publish or renew presence. Requires application.announce on app:<name>, a bound native program and kernel session matching this runtime, and current owner/session/epoch for renewal. Claims never alter descriptors or grants.")
  ApplicationChange Withdraw(1:string application,2:string instance)(idempotent="true",doc="Withdraw only the bound program and session's own current instance. Requires application.announce on app:<name>. Does not terminate the application or remove its installed descriptor.")
  ApplicationPage Observe(1:string cursor,2:i64 wait_ms)(readonly="true",doc="Read or wait for a caller-filtered complete snapshot. Requires application.read on each returned app:<name>; hidden entries and changes remain undisclosed. Empty cursor answers immediately. wait_ms is 0..30000; permissions and lease expiry are rechecked while waiting. No activation occurs.")
  ApplicationActivationResult Activate(1:string application)(doc="Reuse a matching descriptor-program-bound presence or share one bounded authorized start attempt in this local runtime session. Requires application.activate on app:<name>. Only the operator-registered typed recipe executes; guidance and announcements remain inert. Caller cancellation stops its wait and never terminates or restarts the application.")
  ApplicationStartPage ListStarts(1:string cursor,2:i64 limit)(readonly="true",doc="Read the runtime's start log newest first, for this runtime's operator programs only: any other caller, another account and a remote peer get forbidden. Each start is kept seven days, at most 256. limit is 1..64; cursor is empty or a previous page's, at most 256 bytes. An earlier applications@2 service returns unknown_method.")
-}(wire_name="abstraction.facade/applications@2",doc="[Applications](https://openabstractions.github.io/reference.html#concept-facade.applications-rpc): Experimental application-presence profile owned by the OA service. Persistent operator descriptors and transient app announcements have distinct authority and lifetime. This is a local directory; MCP/UI metadata are claims, and invocation remains behind OA capability mediation. Native callers retain their actual account/program identity. Unsupported platform identity refuses access.")
+}(wire_name="abstraction.facade/applications@2",doc="[Applications](https://openabstractions.github.io/reference.html#concept-facade.applications-rpc): Experimental application-presence service owned by the runtime. Persistent operator descriptors and transient application announcements have distinct authority and lifetime. This is a local directory; MCP/UI metadata are claims, and invocation remains behind OA capability mediation. Native callers retain their actual account/program identity. Unsupported platform identity refuses access.")

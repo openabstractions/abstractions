@@ -36,7 +36,7 @@ struct Request {
  7: optional string why(omit="absent")
  8: optional string app(omit="absent")
  9: optional string admin(omit="absent")
-}(document="true",unknown_fields="refuse",doc="Deprecated native token-service request descriptor. Removal is scheduled for Train B (expected 0.9.0), W2-01a.1, under TD13/TD57's stored-state and declared outside-adopter retirement conditions. Secret/token/admin remain credential inputs checked by the service; request text never substitutes for native peer identity. This descriptor does not replace the existing handwritten line transport.")
+}(document="true",unknown_fields="refuse",doc="Deprecated native token-service request descriptor. It is kept while stored state or an outside adopter still uses it. Secret/token/admin remain credential inputs checked by the service; request text never substitutes for native peer identity. This descriptor does not replace the existing handwritten line transport.")
 struct AppMetadata {
  1: required string id
  2: required string name
@@ -60,7 +60,7 @@ struct ResponseMetadata {
  7: optional string right(omit="absent")
  8: optional list<AppMetadata> apps(omit="zero")
  9: optional list<HoldMetadata> holds(omit="zero")
-}(unknown_fields="refuse",doc="Deprecated native token-service response descriptor. Removal is scheduled for Train B (expected 0.9.0), W2-01a.1, under TD13/TD57's stored-state and declared outside-adopter retirement conditions. Own response fields are projected without native Seen evidence. Any nonempty code/error is refusal, including unknown codes. This is a common descriptor, not a replacement legacy Response codec or generated service client.")
+}(unknown_fields="refuse",doc="Deprecated native token-service response descriptor. It is kept while stored state or an outside adopter still uses it. Own response fields are projected without native Seen evidence. Any nonempty code/error is refusal, including unknown codes. This is a common descriptor, not a replacement legacy Response codec or generated service client.")
 const list<string> operations = ["register", "ask", "hold", "check", "apps", "grant", "revoke", "forget", "holds"]
 const list<string> known_rights = ["awake"]
 const list<string> refusal_codes = ["internal", "invalid_request", "caller_refused", "unknown_operation", "not_administrator", "pending", "denied", "denied_permanently", "unsupported_hold", "platform_refused", "unknown_app", "unknown_right", "not_granted", "bad_secret", "bad_token"]
@@ -84,7 +84,7 @@ enum DecisionOutcome {
 struct Decision {
  1: required DecisionOutcome outcome
  2: optional string policy_revision(omit="absent")
-}(unknown_fields="refuse",doc="A point-in-time policy decision. Only permitted allows an enforcement point to proceed. denied is an explicit exact deny; not_granted has no unexpired exact rule; unknown_action is outside the current catalogue. Evaluated permitted/denied/not_granted/unknown_action decisions carry an opaque revision observed with that decision. Errors carry none. No lease, token, cached permission lifetime or human consent is conveyed.")
+}(unknown_fields="refuse",doc="A point-in-time policy decision. Only permitted allows an enforcement point to proceed. denied is an explicit exact deny; not_granted has no unexpired exact rule; unknown_action is outside the registered actions. Evaluated permitted/denied/not_granted/unknown_action decisions carry an opaque revision observed with that decision. Errors carry none. No lease, token, cached permission lifetime or human consent is conveyed.")
 struct RevisionDecision {
  1: required Decision decision
  2: optional string observed_revision(omit="absent",length="..128",pattern="no_control")
@@ -114,14 +114,14 @@ struct RefusalDetail {
  5: optional string question(omit="absent",length="1..128")
  6: optional string credential(omit="absent",length="1..64")
  7: optional i64 retry_after_ms(omit="zero",range="0..86400000")
-}(unknown_fields="grant",doc="The one refusal record every OA service carries beside a refusing outcome (RIGHTS-E3; conventions CONV-E4). source names the authority that refused: rights, credentials, license, terms, identity or os. decision is denied for an explicit refusal, not_granted where no rule permits, and person_only where only the person may answer the question. ask says whether asking can change the answer: available, or none. action is the exact registered <owner>/<name>; question the pending question's id; credential the credential's name; retry_after_ms the earliest useful retry in milliseconds, omitted when zero. Stop asking is denied with ask none. Current carriers include config@2, messages@1, registry@3, endpoint@2 and chat@3, declared in config.thrift, messages.thrift, registration.thrift and inference.thrift. Other services adopt it in their scheduled versions.")
+}(unknown_fields="grant",doc="The one refusal record every OA service carries beside a refusing outcome (RIGHTS-E3; conventions CONV-E4). source names the authority that refused: rights, credentials, license, terms, identity or os. decision is denied for an explicit refusal, not_granted where no rule permits, and person_only where only the person may answer the question. ask says whether asking can change the answer: available, or none. action is the exact registered <owner>/<name>; question the pending question's id; credential the credential's name; retry_after_ms the earliest useful retry in milliseconds, omitted when zero. Stop asking is denied with ask none. Current carriers include config@2, messages@1, registry@3, endpoint@2, chat@3 and models@1, declared in config.thrift, messages.thrift, registration.thrift, inference.thrift and models.thrift. Other services adopt it in their scheduled versions.")
 service Authorization {
  RevisionDecision DecideForAtLeastRevision(1:Subject subject,2:string action(length="1..128",pattern="no_control"),3:string resource(length="1..1024",pattern="no_control"),4:string at_least_revision(length="..128",pattern="no_control"))(readonly="true",doc="Evaluate through the existing explicitly admitted enforcer boundary. Empty minimum requests an observation. A nonempty minimum is mandatory: an older or incomparable state refuses unavailable. Unknown method never permits fallback dropping the minimum. Both observations and minima are bounded opaque values, not permission leases.")
  DescriptionPage ListActionDescriptions(1:string cursor,2:i64 limit)(readonly="true",doc="Read published descriptive metadata for the current catalogue under same-account receiving [Program](https://openabstractions.github.io/reference.html#concept-identity.listener-program-need) admission. No rules are exposed. Pages carry one durable revision; continuations bind subject, host epoch and revision and return gap after change/restart. Requested limit is 1..64 and encoded replies are at most 256 KiB. Recheck admission before returning. An earlier authorization@1 service returns unknown_method.")
  Decision Decide(1:string action,2:string resource)(readonly="true",doc="Evaluate the bound receiving account/program against an exact action/resource rule. This result is advisory to the caller; resource services query the decision point themselves.")
  Decision DecideFor(1:Subject subject,2:string action,3:string resource)(readonly="true",doc="Evaluate a subject assertion only when the receiving peer is explicitly authorized as an enforcement point for this action/resource. Same account alone grants no relay authority. The designated enforcer is trusted to supply its actual bound subject. Nil or refusing enforcer policy yields forbidden before policy lookup.")
-}(wire_name="abstraction.rights/authorization@1",doc="General exact-rule authorization decision point with a bounded, registrable catalogue and persistence. Unknown, absent, unspecified, expired, failed and refused decisions never permit. Explicitly authorized operator configuration registers actions and grants/revokes exact rules; no serialized awake lease is introduced.")
-// The OA seed of the action catalogue. A policy host starts from the seed it is
+}(wire_name="abstraction.rights/authorization@1",doc="General exact-rule authorization decision point with a bounded, registrable catalogue and persistence. Unknown, absent, unspecified, expired, failed and refused decisions never permit. Explicitly authorized operator configuration registers actions and grants/revokes exact rules; no serialized wake lease is introduced.")
+// The OA seed of the action catalogue. A rights service starts from the seed it is
 // configured with; resource services register further <owner>/<name> actions
 // through RegisterAction or the native registration API.
 const list<string> resource_actions = ["abstraction.storage/content.read", "abstraction.storage/content.write", "abstraction.job/acceptance.submit", "abstraction.job/acceptance.cancel", "abstraction.config/user.replace", "abstraction.logging/history.read", "abstraction.model/lookup", "abstraction.router/inventory.read", "abstraction.router/route", "abstraction.storage/content.observe", "abstraction.storage/content.remove"](catalogue="open")
@@ -132,7 +132,7 @@ struct PolicyRule {
  2: required string action
  3: required string resource
  4: required bool permit
-}(unknown_fields="refuse",doc="One exact policy rule. Subject is the administrative target, never caller proof. Account is 1..128 UTF-8 bytes; program is a normalized absolute path up to 4096 bytes; action is 1..128 bytes and belongs to the current catalogue; resource is 1..1024 bytes. All strings exclude control characters. permit=false is an explicit deny; revocation removes the exact rule and restores not_granted.")
+}(unknown_fields="refuse",doc="One exact rule. Subject is the administrative target, never caller proof. Account is 1..128 UTF-8 bytes; program is a normalized absolute path up to 4096 bytes; action is 1..128 bytes and belongs to the current catalogue; resource is 1..1024 bytes. All strings exclude control characters. permit=false is an explicit deny; revocation removes the exact rule and restores not_granted.")
 enum PolicyPageOutcome {
  1: page
  2: gap
@@ -208,7 +208,7 @@ struct ActionDescription {
  3: required string app_label
  4: required string description
  5: required string declared_risk
-}(unknown_fields="refuse",doc="Operator-declared description of a stable app feature. feature_app names the described app, never the grant/decision subject. app_label and description are trimmed control-free UTF-8 text of 1..128 and 1..512 bytes. declared_risk is trimmed 1..32 bytes of display metadata: routine, sensitive, administrative and unknown align existing words; unfamiliar words have unknown interpretation. Risk text changes no authorization, question tier or answerer authority. Metadata establishes no code behavior or vendor trust.")
+}(unknown_fields="refuse",doc="An operator's description of a stable application feature. feature_app names the described app, never the grant/decision subject. app_label and description are trimmed control-free UTF-8 text of 1..128 and 1..512 bytes. declared_risk is trimmed 1..32 bytes of display metadata: routine, sensitive, administrative and unknown align existing words; unfamiliar words have unknown interpretation. Risk text changes no authorization, question tier or answerer authority. Metadata establishes no code behavior or vendor trust.")
 enum PermissionFirstUse {
  1: none
  2: exact
@@ -350,7 +350,7 @@ service AuthorizationOperator {
  PolicyEdit ApplyFirstUseAllow(1:string expected_revision,2:string question_id)(idempotent="true",doc="Apply the complete exact permit or paired permits derived by trusted runtime composition from this retained operator Allow and its runtime admission. No caller supplies targets or rules. Authorization, question occurrence and revision are checked while the [Book](https://openabstractions.github.io/reference.html#concept-asks.book) is pinned and the rights edit is locked. Commit complete permits and private durable success proof in the same rights replacement; a first receipt-only commit changes revision when permits already match. A previously completed ID conflicts without rewriting rights, including after revocation or expiry. Failed writes retain the answer for explicit Retry. Missing composition is unavailable; missing, pending, foreign, responder or non-Allow records are invalid. Both IDs and revision are bounded to 128 UTF-8 bytes. An earlier operator@1 service returns unknown_method; callers must not fall back to an untracked permit write.")
  PolicyPage ListPolicy(1:string cursor,2:i64 limit)(readonly="true",doc="Read bounded current rules and catalogue under explicit operator authorization. Every continuation rechecks authorization; no enumeration session is retained for disconnected/slow callers.")
  PolicyEdit SetRule(1:string expected_revision,2:PolicyRule rule)(idempotent="true",doc="Atomically compare the expected durable revision and set one exact permit/deny rule with no expiry and an empty reason. Revision is bounded to 128 UTF-8 bytes. Operator context and authority are checked again inside the atomic edit after lock waiting. The rule records the operator's established subject and the edit time. An unexpired rule with the same permit is a no-op that keeps its record. Uncatalogued actions and malformed targets are invalid; no resource permission is inferred from the operator request itself.")
- PolicyEdit RevokeRule(1:string expected_revision,2:Subject subject,3:string action,4:string resource)(idempotent="true",doc="Atomically remove one exact rule if the revision matches. The next fresh decision observes successful revocation. A failed/uncertain reply claims no successful revocation; inspect current state before another intent. It does not cancel an existing connection-owned awake lease.")
+ PolicyEdit RevokeRule(1:string expected_revision,2:Subject subject,3:string action,4:string resource)(idempotent="true",doc="Atomically remove one exact rule if the revision matches. The next fresh decision observes successful revocation. A failed/uncertain reply claims no successful revocation; inspect current state before another intent. It does not cancel an existing connection-owned wake lease.")
  PolicyEdit StopAnswerer(1:string expected_revision,2:Subject answerer,3:bool also_revoke_grants)(idempotent="true",doc="Atomically remove an answerer's question.answer/apps enrollment if the revision matches. When also_revoke_grants is true, remove current permits set by that answerer in the same edit; denies and rules set by another program stay. With false, prior permits retain their stored expiry. Stop ends future answers and never exits the answerer's process. Authorization and revision are rechecked after lock waiting.")
  PolicyEdit RevokeAnswerPermits(1:string expected_revision,2:Subject answerer,3:Subject target,4:list<string> actions,5:string resource,6:string question_id)(idempotent="true",doc="Atomically remove any still-current permit among one or two exact targets whose private question ID and setter match this retained first-use answer. Earlier or later grants, person edits, blocks and expired effects stay; zero matches or a revision change conflicts. The asks answer record stays; this method is the permission effect of the Panel's Undo. Authorization is rechecked after lock waiting.")
  PolicyEdit SetRuleFor(1:string expected_revision,2:PolicyRule rule,3:i64 ttl_ms,4:string why)(idempotent="true",doc="As SetRule, recording why and an expiry ttl_ms after the service's edit time. ttl_ms 0 sets no expiry; otherwise it is 1..31536000000. why is 0..256 UTF-8 bytes without control characters. A retained rule with the same permit, reason and expiry is a no-op; any other difference writes, including a new expiry.")
@@ -365,7 +365,7 @@ service AuthorizationOperator {
  ChangeRequestState ObserveChangeRequest(1:string id(length="1..128",pattern="no_control"),2:i64 wait_ms(range="0..30000"))(readonly="true",doc="Wait up to wait_ms for one request this operator program made to settle and report its state (RIGHTS-O17). A request of another program, or one the service no longer holds, is unknown.")
  ChangeRequestPage ListChangeRequests()(readonly="true",doc="List the change requests this operator program made that the service still holds (RIGHTS-O17).")
  DefaultEdit SetDefault(1:string expected_revision,2:string name,3:bool on)(idempotent="true",doc="Atomically compare the expected durable revision and turn one configured account-wide default on or off, recording the operator subject and service time. An unconfigured name is invalid. Authorization and revision are rechecked after lock waiting. The next fresh decision observes the switch. No rule is written or removed. An earlier operator@1 service returns unknown_method.")
-}(wire_name="abstraction.rights/operator@1",doc="Explicitly authorized administration of the configured decision policy: catalogue registration and retirement, exact rules with expiry and provenance. Receiving same-account Program proof plus a trusted typed-peer operator callback is required; nil refuses. Policy denial is forbidden; callback/storage failure is unavailable. No caller credential, verified flag or provider path is accepted. Resource services remain the receiving enforcement points. Legacy bearer and awake lease behavior is separate.")
+}(wire_name="abstraction.rights/operator@1",doc="Explicitly authorized administration of the configured decision policy: catalogue registration and retirement, exact rules with expiry and provenance. Receiving same-account Program proof plus a trusted typed-peer operator callback is required; nil refuses. Policy denial is forbidden; callback/storage failure is unavailable. No caller credential, verified flag or provider path is accepted. Resource services remain the receiving enforcement points. Deprecated bearer and wake lease behavior is separate.")
 
 struct PermissionKey {
   1: required string action
@@ -411,7 +411,7 @@ struct SelectorPermissionDefinition {
   5: required string collection
   6: required string all_effect
   7: required string request_type
-}(unknown_fields="refuse",doc="Full key is definition.action plus definition.resource_profile. Service-owned collection/all_effect state membership and present/future meaning. Only actually served receiving selectors are advertised. Existing PermissionDefinition.first_use remains the legacy projection; new selector first use uses first_use_selectors.")
+}(unknown_fields="refuse",doc="Full key is definition.action plus definition.resource_profile. Service-owned collection/all_effect state membership and present/future meaning. Only actually served receiving selectors are advertised. Existing PermissionDefinition.first_use remains the deprecated projection; new selector first use uses first_use_selectors.")
 struct PermissionDefinitionPage {
   1: required PolicyPageOutcome outcome
   2: required string revision
@@ -483,11 +483,31 @@ struct SelectorEdit {
   4: optional BundleOrigin bundle_origin(omit="absent")
 }(unknown_fields="refuse",doc="Applied/conflict carry the locked observed revision and complete bounded affected state. Stale expected revision always conflicts, including matching desired state. Other refusals carry empty revision/current. Atomic edits have no per-member success. Individual replacement removes that row's active bundle origin; remaining rows keep historical origin.")
 
+struct SelectorRuleKey {
+  1: required Subject subject
+  2: required PermissionSelection selection
+  3: optional string origin(omit="absent",length="1..128",pattern="no_control")
+}(unknown_fields="refuse",doc="Exact retained rule key. When supplied, origin restricts removal to the edit that wrote the rule.")
+struct SelectorRulesEdit {
+  1: required string expected_revision(length="..128",pattern="no_control")
+  2: required list<SelectorRule> set(length="0..64")
+  3: required list<SelectorRuleKey> remove(length="0..64")
+  4: required string why(length="..256",pattern="no_control")
+}(unknown_fields="refuse",doc="One revision-guarded edit of at most 64 total rules across subjects.")
+struct SelectorRulesResult {
+  1: required PolicyEditOutcome outcome
+  2: required string revision(length="..128",pattern="no_control")
+  3: required i64 set(range="0..64")
+  4: required i64 removed(range="0..64")
+  5: required i64 kept(range="0..64")
+  6: required string origin(length="..128",pattern="no_control")
+}(unknown_fields="grant",doc="The service assigns an origin to rules it sets. A remove whose rule has since changed counts as kept.")
+
 service SelectorAuthorization {
   PermissionDefinitionPage ListPermissionDefinitions(1:string cursor,2:i64 limit)(readonly="true",doc="List the typed permission definitions the catalogue serves: each action with its resource profile and the selectors it supports. Callers of the runtime's own account only. A page binds one policy revision; a cursor from another revision reads gap.")
   PermissionBundlePage ListPermissionBundles(1:string cursor,2:i64 limit)(readonly="true",doc="List the named permission bundles an operator can apply as one consent, each an immutable version with its member permissions. Callers of the runtime's own account only. A page binds one policy revision.")
   BatchDecision CheckBatch(1:CheckBatchRequest request)(readonly="true",doc="Decide the calling program's own typed permissions for 1..256 resources and an optional All collection admission, from one policy snapshot (RIGHTS-R19). Each target is the owning capability's document for the resource, which this service prepares; a caller supplies no captured evidence. The result is advisory to the caller: a resource service decides with CheckBatchFor. Asks nobody and writes nothing.")
-  BatchDecision CheckBatchFor(1:Subject subject,2:CheckBatchRequest request)(readonly="true",doc="Decide a subject's typed permissions as CheckBatch does. The receiving host must designate the calling program as the enforcer of every requested permission and of the collection admission; otherwise forbidden. Subject and caller belong to the runtime's own account, and subject is the enforcer's assertion. Asks nobody and writes nothing.")
+  BatchDecision CheckBatchFor(1:Subject subject,2:CheckBatchRequest request)(readonly="true",doc="Decide a subject's typed permissions as CheckBatch does. The receiving runtime must designate the calling program as the enforcer of every requested permission and of the collection admission; otherwise forbidden. Subject and caller belong to the runtime's own account, and subject is the enforcer's assertion. Asks nobody and writes nothing.")
   Decision CheckLegacyOperationFor(1:Subject subject,2:LegacyOperationRequest request)(readonly="true",doc="Decide one exact authorization@1 action and resource for a subject with live typed blocks carried across known equivalence (RIGHTS-R20). The caller enforces the legacy action, and the concrete operation when one is supplied. It grants no typed permit.")
 }(wire_name="abstraction.rights/authorization@2",doc="Typed authorization: permissions keyed by action and resource profile, decided for One resources and All collections from one snapshot. authorization@1 decides exact action and resource strings; a program uses this service for typed selectors. The Go client type rights.Client serves both services: ResolveRightsAuthorization binds authorization@1 for Decide, DecideFor, DecideForAtLeastRevision, Require and ListActionDescriptions, and ResolveRightsAuthorizationV2 binds this service for ListPermissionDefinitions, ListPermissionBundles, CheckBatch, CheckBatchFor and CheckLegacyOperationFor. A method of the other service answers unknown_method.")
 struct LegacyOperationRequest {
@@ -496,6 +516,7 @@ struct LegacyOperationRequest {
   3: optional ConcreteResource concrete_operation(omit="absent")
 }(unknown_fields="refuse",doc="Old exact authority plus an optional receiver-known concrete effect. Trusted compiled capability equivalence validates the supplied effect against this old operation and its fixed collection. Original legacy authority and live equivalent typed restrictions are evaluated at one snapshot. Missing concrete detail on a coarse view uses conservative collection intersection. This method imports explicit blocks only; it grants no typed permit.")
 service SelectorAuthorizationOperator {
+  SelectorRulesResult EditSelectorRules(1:SelectorRulesEdit edit)(idempotent="true",doc="Set and remove a batch of rules at one observed revision. A removal with an origin leaves a later replacement in place. The Panel window's edit only (RIGHTS-O17).")
   SelectorRulePage ListSelectorRules(1:string cursor,2:i64 limit)(readonly="true",doc="List every typed rule with its setter, time, reason, expiry and bundle origin. Operator programs only. A page binds one policy revision.")
   SelectorRuleRead ReadSelectorRule(1:Subject subject,2:PermissionSelection selection)(readonly="true",doc="Read the one rule for a subject and an exact permission selection, addressed by the selection's retained bytes with no new target preparation. Operator programs only.")
   SelectorEdit SetSelectorRule(1:string expected_revision,2:SelectorRule rule,3:i64 ttl_ms,4:string why)(idempotent="true",doc="Set one typed permit or block at expected_revision; a stale revision conflicts. ttl_ms 0 keeps the rule until removed, and at most one year bounds it. Replacing a row detaches its bundle origin (RIGHTS-O12). The Panel window's edit only (RIGHTS-O17).")

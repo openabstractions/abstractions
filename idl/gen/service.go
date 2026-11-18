@@ -72,7 +72,7 @@ func (p *parser) serviceDef() error {
 			return e
 		}
 		for k := range ann {
-			if k != "doc" && k != "idempotent" && k != "readonly" && k != "idempotency_key" && k != "remote" && k != "observe" && k != "observe_next" && k != "result_present" && k != "result_when" && k != "result_is" && k != "crash_hook" && k != "client" && k != "idempotency_key_from" {
+			if k != "doc" && k != "idempotent" && k != "readonly" && k != "idempotency_key" && k != "remote" && k != "observe" && k != "observe_next" && k != "result_present" && k != "result_when" && k != "result_is" && k != "crash_hook" && k != "client" && k != "idempotency_key_from" && k != "events" {
 				return fmt.Errorf("unknown method annotation %s", k)
 			}
 		}
@@ -80,6 +80,7 @@ func (p *parser) serviceDef() error {
 			return e
 		}
 		m.Doc = ann["doc"]
+		m.Events = ann["events"]
 		m.ResultPresent, m.ResultWhen, m.ResultIs = ann["result_present"], ann["result_when"], ann["result_is"]
 		for _, k := range []string{"result_present", "result_when", "result_is"} {
 			if v, ok := ann[k]; ok && v == "" {
@@ -192,6 +193,13 @@ func argsName(s Service, m Method) string { return "OA" + s.Name + m.Name + "Arg
 func (p *parser) validateServices() error {
 	if len(p.def.Services) == 0 {
 		return nil
+	}
+	for _, s := range p.def.Services {
+		for _, m := range s.Methods {
+			if m.Events != "" {
+				return fmt.Errorf("method %s: events belongs to a thrift_compact engine service ([DEF-E11])", m.Name)
+			}
+		}
 	}
 	if reindentsOpaque(p.def) {
 		return fmt.Errorf("opaque = \"reindent\" lays opaque values out again and a service frame carries them verbatim ([DEF-E6]); a service belongs in a definition that declares opaque = \"verbatim\"")

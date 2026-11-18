@@ -1,8 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+
 	"context"
 	"errors"
+	"github.com/openabstractions/abstraction-facade/go/client"
 	"testing"
 	"time"
 
@@ -150,4 +158,103 @@ func (f followerFunc) FollowJob(ctx context.Context, id api.RequestIdentity, aft
 
 func (f followerFunc) FollowWork(ctx context.Context, id api.RequestIdentity, after string, waitMS int64) (api.WorkObservation, error) {
 	return f(ctx, id, after, waitMS)
+}
+
+// restartingFollower passes reads to the runtime's client. The first read
+// after the download starts is in flight when the runtime stops, so its
+// connection closes under it; the runtime then starts again.
+type restartingFollower struct {
+	jobs    *client.JobsClient
+	started <-chan struct{}
+	restart func()
+	done    bool
+}
+
+func (f *restartingFollower) read(ctx context.Context, id api.RequestIdentity, after string, waitMS int64,
+	call func(*client.JobsClient, context.Context, api.RequestIdentity, string, int64) (api.WorkObservation, error)) (api.WorkObservation, error) {
+	if f.done || after == "" {
+		return call(f.jobs, ctx, id, after, waitMS)
+	}
+	type answer struct {
+		page api.WorkObservation
+		err  error
+	}
+	answered := make(chan answer, 1)
+	go func() { page, err := call(f.jobs, ctx, id, after, waitMS); answered <- answer{page, err} }()
+	select {
+	case a := <-answered:
+		return a.page, a.err
+	case <-f.started:
+	}
+	f.done = true
+	f.restart()
+	a := <-answered
+	if a.err == nil {
+		return api.WorkObservation{}, errors.New("the follow read outlived the runtime it read from")
+	}
+	return a.page, a.err
+}
+
+func (f *restartingFollower) FollowJob(ctx context.Context, id api.RequestIdentity, after string, waitMS int64) (api.WorkObservation, error) {
+	return f.read(ctx, id, after, waitMS, (*client.JobsClient).FollowJob)
+}
+
+func (f *restartingFollower) FollowWork(ctx context.Context, id api.RequestIdentity, after string, waitMS int64) (api.WorkObservation, error) {
+	return f.read(ctx, id, after, waitMS, (*client.JobsClient).FollowWork)
+}
+
+// A wait that loses its connection mid-download, through the real runtime
+// start, registry and job schema, reads again after the runtime comes back
+// and prints the job's final state.
+func TestJobsWaitOutlivesALostConnection(t *testing.T) {
+	if !statusTransportProvesProgram(t) {
+		t.Skip("Program proof unavailable on current shared transport")
+	}
+	body := bytes.Repeat([]byte("follow fixture\n"), 8192)
+	started := make(chan struct{})
+	var first sync.Once
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		opened := false
+		first.Do(func() { opened = true })
+		if opened {
+			w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+			//unchecked: the runtime stopping is what this response waits for
+			_, _ = w.Write(body[:4096])
+			w.(http.Flusher).Flush()
+			close(started)
+			<-r.Context().Done()
+			return
+		}
+		http.ServeContent(w, r, "model", time.Time{}, bytes.NewReader(body))
+	}))
+	t.Cleanup(origin.Close)
+	options, _ := isolatedRuntime(t)
+	stop := startGroupRuntime(t, options)
+	jobs := groupJobs(t, options.endpoint)
+	ctx, cancel := context.WithDeadline(t.Context(), testWaitDeadline(t))
+	defer cancel()
+	window, err := jobs.GetHistoryWindow(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	member := downloadMember(t, window.HistoryEpoch, "follow/model", origin.URL+"/model", body)
+	accepted, err := jobs.Submit(ctx, member.Submission)
+	if err != nil || accepted.Outcome != api.AcceptanceOutcomeAccepted {
+		t.Fatalf("submit: %+v %v", accepted, err)
+	}
+	follower := &restartingFollower{jobs: jobs, started: started, restart: func() {
+		stop()
+		stop = startGroupRuntime(t, options)
+	}}
+	var printed bytes.Buffer
+	snapshot, err := follow(testWaiting(ctx), "jobs wait", follower, member.Submission.Identity, func(s *api.OperationSnapshot) error {
+		_, err := fmt.Fprintf(&printed, "%-10s %d / %d\n", s.State, s.Progress.Done, s.Progress.Total)
+		return err
+	})
+	if err != nil || snapshot == nil || snapshot.State != api.WorkStateComplete || !follower.done {
+		t.Fatalf("wait across a restart: %+v %v (restarted %v)\n%s", snapshot, err, follower.done, printed.String())
+	}
+	if !strings.Contains(printed.String(), "complete") {
+		t.Fatalf("the final state was not printed:\n%s", printed.String())
+	}
 }

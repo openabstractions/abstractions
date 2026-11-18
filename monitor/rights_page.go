@@ -4,6 +4,17 @@ import "strings"
 
 const desktopQuestionDetailsSlot = "<!-- desktop question details -->"
 
+// developerMachineSlot is where the Permissions page shows its one line while
+// identity.DeveloperMachine reports a developer machine.
+const developerMachineSlot = "<!-- developer mode -->"
+
+// developerMachineRow is that line, with a link to Windows' Developer
+// settings.
+func developerMachineRow() string {
+	return `<div id="developer-mode" class="oa-group">` +
+		oaRowNav("Developer Mode", "OA keeps permissions for its own unsigned tools when they update.", "ms-settings:developers") + `</div>`
+}
+
 // rightsPage is the Permissions page (research/panel-redesign/SPEC.md §4,
 // S3): what your apps may do. Its words follow
 // research/vocabulary/DECISION.md: permissions, Allow and Block (D53);
@@ -33,7 +44,7 @@ var rightsPage = pageOwnsReady(oaPageHead("rights", "Permissions", "What your ap
 	`</section>` +
 	`<div id="rights-box-own" data-runtime-echo class="oa-group" hidden>` +
 	strings.Replace(oaRow("", boxOwnCaption, "", ""), `<span class="oa-row-label">`, `<span class="oa-row-label" id="rights-box-own-label">`, 1) + `</div>` +
-	`<section id="defaults" data-runtime-echo class="oa-group"><h2>Defaults for all apps</h2><p class="oa-caption">Every app may do these unless you block that app.</p>` +
+	`<section id="defaults" data-runtime-echo class="oa-group"><h2>Defaults for all apps</h2><p class="oa-caption">Every app may do these unless you block it. Programs that run other people's scripts get none of them.</p>` +
 	`<p class="oa-status" id="defaults-status" role="status" aria-live="polite" data-state="idle"></p><div id="defaults-list"></div></section>` +
 	// The switch stays hidden, its status line loading, until the first
 	// defaults read shows its saved state (agentAskShow) or says why it cannot.
@@ -43,8 +54,9 @@ var rightsPage = pageOwnsReady(oaPageHead("rights", "Permissions", "What your ap
 		`<div id="agent-tools-list"></div><p class="oa-status" id="agent-tools-status" role="status" aria-live="polite" data-state="idle"></p>`)) +
 	`<section id="assistant" data-runtime-echo class="oa-group"><h2>Answering access</h2><p class="oa-caption">The app that answers routine questions for you.</p><span id="answer-delegation"></span>` +
 	`<div id="assistant-list"></div><p class="oa-status" id="assistant-status" role="status" aria-live="polite" data-state="idle"></p>` +
-	`<details class="oa-expander"><summary>Choose an app that answers<span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><form id="assistant-form"><label for="assistant-program-select">App that answers</label> <select id="assistant-program-select"></select><input id="assistant-program" hidden data-oa-other><div id="assistant-warning"></div><label><input id="assistant-confirm" type="checkbox"> I have read this.</label> <button id="assistant-save" data-status="assistant-status" disabled>Let it answer</button><p class="oa-caption" id="assistant-lapse">Turns off after 30 days without use.</p></form></div></details>` +
+	`<details class="oa-expander"><summary>Choose an app that answers<span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><form id="assistant-form"><label for="assistant-program-select">App that answers</label> <select id="assistant-program-select"></select><input id="assistant-program" hidden data-oa-other><div id="assistant-warning"></div><label><input id="assistant-confirm" type="checkbox"> I have read this.</label> <button id="assistant-save" data-status="assistant-status" disabled>Let it answer</button><p class="oa-caption" id="assistant-lapse">Stays on until you stop it.</p></form></div></details>` +
 	`<details class="oa-expander"><summary>Answered for you<span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><div id="answered-list"></div></div></details><p class="oa-status" id="answered-status" role="status" aria-live="polite" data-state="idle"></p></section>` +
+	developerMachineSlot +
 	`<section id="rights-advanced" data-runtime-echo class="oa-group"><h2>Advanced</h2><p class="oa-caption">Exact permissions.</p>` +
 	`<details id="rights-editor" class="oa-expander"><summary id="rights-editor-heading">Permission editor<span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><form id="rights-grant"><p class="oa-caption">Choose Other… to enter an account, app path or exact resource that is not listed. All three are required.</p>
 <label>Account <select id="rights-account-select" aria-label="Account"></select><input id="rights-account" required hidden data-oa-other></label>
@@ -201,7 +213,7 @@ async function questionAct(a){
 // 2026-10-02, D5). The raw Text sits behind Technical details; a question
 // with no sentence (every other key) reads unchanged. A program whose
 // trusted signature the runtime recorded (prog, the listing's programs
-// entry) adds its publisher line and, for a script host, the sentence asks
+// entry) adds its publisher line and, for an app that runs scripts, the sentence asks
 // gives for it (asks ASK-A6, ASK-A8; VISION 2026-10-01). The full path,
 // description and original file name sit in the line's title. A question
 // whose bound asker program the service recorded (asker, the listing's
@@ -473,7 +485,7 @@ el('rights-editor').ontoggle=()=>{if(el('rights-editor').open&&!rightsDrafts.gra
 // Saved permissions read by app: the app's registered name (its program's
 // file name when it has none) as a heading, then one row per permission
 // with its state, Edit and Remove. One closed Technical details per app keeps
-// the exact subject, rule, scope and setter inspectable. A
+// the exact app, rule, scope and setter inspectable. A
 // resource that names an app by its kind and name reads as the app's
 // registered title; one that names a model server or a saved key reads as
 // that name in words.
@@ -560,7 +572,7 @@ function rightsRevisionDetails(revision){const details=el('rights-revision'),bod
 // never sorts onto the page rightsCursor happened to be sitting on; it was
 // never shown, on arrival or on Refresh, even though the confirmation said
 // it was set (task 2026-09-23, fifteenth first-time visitor, finding 3).
-// A caller that just wrote a rule instead passes target, the exact subject,
+// A caller that just wrote a rule instead passes target, the exact app,
 // action and resource the write echoed back; rightsList then walks forward
 // from the first page, rendering every page along the way, until that rule
 // turns up or the list is complete, so the page it actually landed on is
@@ -674,8 +686,16 @@ function defaultCaption(d){return [d.Caption||'',d.SetBy?(d.On?'Turned on':'Turn
 async function defaultsList(refresh=false){if(rightsClosed||!rightsAvailable)return;if(!refresh)void messageToolsList();const readMark=++defaultsReadMark;try{const v=await call('/rights/defaults');if(rightsClosed||readMark!==defaultsReadMark||!rightsAvailable)return;if(v.Outcome!=='page'){invalidateDefaultsSnapshot();agentAskShow(v);show('defaults-status',defaultStatus(v.Outcome));return}el('rights-box-own-label').textContent=v.BoxOwn===true?v.BoxOwnLabel||'':'';el('rights-box-own').hidden=v.BoxOwn!==true;defaultsRevision=v.Revision;agentAskShow(v);const shown=JSON.stringify(v.Defaults);if(shown===defaultsShown)return;defaultsShown=shown;rightsRows(el('defaults-list'),defaultsRows,v.Defaults,d=>d.Name,defaultItem,defaultFill,'No defaults.')}catch(e){if(rightsClosed||readMark!==defaultsReadMark||!rightsAvailable)return;invalidateDefaultsSnapshot();fail('defaults-status',e)}}
 // defaultFill shows a default's saved state; a switch that is saving keeps
 // the person's choice until its saves finish.
-function defaultFill(box,d){box.d=d;box.saved=!!d.On;rightsFill(box,d.Label,defaultCaption(d));if(!box.saving){box.wanted=box.saved;box.toggle.checked=box.saved}}
-function defaultItem(d){const toggle=document.createElement('input');toggle.type='checkbox';toggle.className='switch';if(toggle.setAttribute)toggle.setAttribute('aria-label',d.Label);const box=rightsItem({label:d.Label,caption:defaultCaption(d),controls:[toggle]});box.toggle=toggle;toggle.onchange=()=>{box.wanted=!!toggle.checked;return defaultSave(box)};return box}
+function defaultFill(box,d){box.d=d;box.saved=!!d.On;rightsFill(box,d.Label,defaultCaption(d));if(!box.saving){box.wanted=box.saved;box.toggle.checked=box.saved}
+ box.keptApps.replaceChildren();
+ for(const app of d.KeptApps||[]){
+  const row=document.createElement('p'),link=document.createElement('a');
+  row.className='oa-row-caption';
+  link.href='/app/'+encodeURIComponent(app.Name)+'?k='+encodeURIComponent(key);
+  link.textContent=app.Title;
+  row.append(link,' keeps its own permission (you connected it).');box.keptApps.append(row);
+ }}
+function defaultItem(d){const toggle=document.createElement('input');toggle.type='checkbox';toggle.className='switch';if(toggle.setAttribute)toggle.setAttribute('aria-label',d.Label);const box=rightsItem({label:d.Label,caption:defaultCaption(d),controls:[toggle]});box.toggle=toggle;box.keptApps=document.createElement('div');box.append(box.keptApps);toggle.onchange=()=>{box.wanted=!!toggle.checked;return defaultSave(box)};return box}
 // defaultSave writes until the saved state is the person's latest choice.
 // One conflict rereads the revision and tries again.
 async function defaultSave(box){if(box.saving)return box.saving;const run=defaultWrites(box);box.saving=run;try{await run}finally{box.saving=null;defaultsShown='';await defaultsList()}}

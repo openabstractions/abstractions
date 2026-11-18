@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/openabstractions/abstractions/mcp-gateway/cacheproducer"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/cacheproducer"
 )
 
 // setupController is the runtime's private Setup owner. Receipt and cooldown

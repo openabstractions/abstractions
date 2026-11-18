@@ -156,7 +156,7 @@ func TestMessagePermissionSavedRuleSurvivesConnectorUpdate(t *testing.T) {
 			t.Fatal(out, err)
 		}
 	}
-	prepared, err := f.reader.Prepare(self, "source", msg.PrepareRequest{Receiver: "app:other-agent", Kind: new(msg.KindNote), Body: "after the update"})
+	prepared, err := f.reader.Prepare(self, "source", msg.PrepareRequest{Receiver: "app:other-agent", Context: "updated-chat", Kind: new(msg.KindNote), Body: "after the update"})
 	if err != nil || prepared.Outcome != msg.OutcomePage || prepared.SendRequest == nil {
 		t.Fatal("prepare after the update", prepared, err)
 	}

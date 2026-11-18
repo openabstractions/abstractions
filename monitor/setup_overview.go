@@ -411,13 +411,15 @@ func (o *setupOverview) observeCatalogPictures(ctx context.Context, journal setu
 // download is verified or the setup step set it up and it was not removed
 // from OA since, used by the apps the step gave it.
 func (p *servicePanel) setupCodingFacts(ctx context.Context, catalog setup.Catalog) setupChatModel {
-	model := setupChatModel{ModelPlan: setup.CodingModelPlan()}
-	if c, err := p.codingModelController(); err == nil {
+	step := setupOverviewStep(p, ctx)
+	// A step that approved an earlier release's coding plan (Qwen3.6 on a
+	// machine upgraded from 0.9.0) shows that plan until Qwen4 replaces it.
+	model := setupChatModel{ModelPlan: setup.StepModelPlan(step, setup.CodingModelPlan())}
+	if c, err := p.codingModelController(); err == nil && model.ID == setup.CodingModelPlan().ID {
 		if status, err := c.Status(ctx); err == nil {
 			model.Installed = len(status.Assets) > 0 && status.Assets[0].Phase == setup.Verified
 		}
 	}
-	step := setupOverviewStep(p, ctx)
 	// The step's pick is this model when it approved this plan's download,
 	// or served or adopted the model's own family; its title is display.
 	sameModel := step.ModelPlanID == model.ID || (step.ModelPlanID == "" && step.Family != "" && strings.EqualFold(step.Family, model.Model))

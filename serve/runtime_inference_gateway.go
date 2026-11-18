@@ -175,17 +175,48 @@ func (o *inferenceOperator) windowModels(ctx context.Context, subject inference.
 }
 
 func (o *inferenceOperator) windowModelNames(ctx context.Context, listHost func(string) bool) []string {
-	permitted := map[string]bool{}
-	for _, h := range o.router.Hosts() {
-		if h.Servable() && listHost(h.Name) {
-			permitted[h.Name] = true
+	// Each host is decided once per call; a host the store read declares is
+	// decided when it first appears.
+	decided := map[string]bool{}
+	permittedHosts := func() map[string]bool {
+		permitted := map[string]bool{}
+		for _, h := range o.router.Hosts() {
+			if !h.Servable() {
+				continue
+			}
+			allowed, known := decided[h.Name]
+			if !known {
+				allowed = listHost(h.Name)
+				decided[h.Name] = allowed
+			}
+			if allowed {
+				permitted[h.Name] = true
+			}
+		}
+		return permitted
+	}
+	// A caller allowed to list no host reads no source. Whenever no host is
+	// permitted, the caller is decided for the runtime's standing model host
+	// by name.
+	if len(permittedHosts()) == 0 {
+		allowed, known := decided[modelHostName]
+		if !known {
+			allowed = listHost(modelHostName)
+			decided[modelHostName] = allowed
+		}
+		if !allowed {
+			return nil
 		}
 	}
-	if len(permitted) == 0 {
+	// A fresh read reads the stores: a model the person put in a store since
+	// the last read is listed, and the runtime's standing model host is
+	// declared for it.
+	families, _, err := o.router.ModelsContext(ctx, true)
+	if err != nil {
 		return nil
 	}
-	families, _, err := o.router.ModelsContext(ctx, false)
-	if err != nil {
+	permitted := permittedHosts()
+	if len(permitted) == 0 {
 		return nil
 	}
 	seen := map[string]bool{}

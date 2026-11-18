@@ -34,7 +34,7 @@ func TestNamedCredentialUseRemainsSensitiveToEnrolledAndExactAnswerers(t *testin
 			}
 			permit := true
 			edit, err := f.a.rights.policy.ChangeRule(f.revision(t), f.answerer, asks.AnswerAction, name,
-				rights.RuleEdit{Permit: &permit, By: f.panel, TTL: rights.MetaRuleLapse}, func() error { return nil })
+				rights.RuleEdit{Permit: &permit, By: f.panel, TTL: 0}, func() error { return nil })
 			if err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
 				t.Fatal("exact answer delegation control failed")
 			}

@@ -1,0 +1,136 @@
+pub type Raw
+pub mod rate_unit
+  pub const INPUT_TOKENS: &str
+  pub const OUTPUT_TOKENS: &str
+  pub const IMAGES: &str
+  pub const STEPS: &str
+  pub const AUDIO_MS: &str
+  pub const VIDEO_MS: &str
+  pub const ALL: [&str; 6]
+pub mod clock
+  pub const RUNTIME: &str
+  pub const ENGINE: &str
+  pub const ALL: [&str; 2]
+pub mod power
+  pub const MAINS: &str
+  pub const BATTERY: &str
+  pub const ALL: [&str; 2]
+pub enum SpeedListOutcome
+  Listed
+  Forbidden
+  Unavailable
+  Invalid
+  Gap
+  pub const ALL: [Self; 5]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum SpeedObservationOutcome
+  Changed
+  Unchanged
+  Forbidden
+  Unavailable
+  Invalid
+  pub const ALL: [Self; 5]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub mod service_error_code
+  pub const HANDLER_ERROR: &str
+  pub const INVALID_RESULT: &str
+  pub const UNKNOWN_VERSION: &str
+  pub const UNKNOWN_SERVICE: &str
+  pub const UNKNOWN_METHOD: &str
+  pub const WRONG_MODE: &str
+  pub const INTERNAL: &str
+  pub const ALL: [&str; 7]
+pub struct Rate
+  unit: ::std::string::String
+  amount: i64
+  ms: i64
+  clock: ::std::string::String
+pub struct Shape
+  width: i32
+  height: i32
+  steps: i32
+  fps: i32
+pub struct Speed
+  modality: ::std::string::String
+  model: ::std::string::String
+  model_digest: ::std::string::String
+  served_by: OAImported0
+  engine_settings: ::std::string::String
+  shape: ::std::option::Option<Shape>
+  power: ::std::option::Option<::std::string::String>
+  rates: ::std::vec::Vec<Rate>
+  requests: i64
+  load_ms: ::std::option::Option<i64>
+  first_output_ms: ::std::option::Option<i64>
+  first_output_requests: i64
+  updated: ::std::string::String
+pub struct SpeedList
+  outcome: SpeedListOutcome
+  speeds: ::std::vec::Vec<Speed>
+  next: ::std::string::String
+  version: ::std::string::String
+  refusal: ::std::option::Option<OAImported1>
+  reason: ::std::string::String
+pub struct SpeedObservation
+  outcome: SpeedObservationOutcome
+  version: ::std::string::String
+  refusal: ::std::option::Option<OAImported1>
+  reason: ::std::string::String
+pub fn encode(v: &SpeedList) -> ::std::vec::Vec<u8>
+pub struct Refusal
+  word: &'static str
+  offset: usize
+pub fn decode(data: &[u8]) -> ::std::result::Result<SpeedList, Refusal>
+pub trait JsonRecord: ::std::marker::Sized
+  fn to_json(&self) -> ::std::vec::Vec<u8>
+  fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal>
+pub trait FrameTransport
+  type Error
+  fn write_frame(&self, frame: &[u8]) -> ::std::result::Result<(), Self::Error>
+  fn exchange_frame(&self, frame: &[u8]) -> ::std::result::Result<::std::vec::Vec<u8>, Self::Error>
+pub struct ServiceError
+  code: ::std::string::String
+  message: ::std::string::String
+pub enum CallError<E>
+  Transport(E)
+  Refusal(Refusal)
+  Dispatch(&'static str)
+  Service(ServiceError)
+pub trait Speeds
+  type Error
+  fn list(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<SpeedList, Self::Error>
+  fn observe(&self, version: ::std::string::String, wait_ms: i64) -> ::std::result::Result<SpeedObservation, Self::Error>
+pub struct SpeedsClient<T>
+  pub fn new(transport: T) -> Self
+  pub fn transport(&self) -> &T
+  pub fn observe_pages(&self, version: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<SpeedObservation,CallError<T::Error>>> + '_
+pub fn encode_rate_document(v: &Rate) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_rate_document(data: &[u8]) -> ::std::result::Result<Rate, Refusal>
+pub fn encode_shape_document(v: &Shape) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_shape_document(data: &[u8]) -> ::std::result::Result<Shape, Refusal>
+pub fn encode_speed_document(v: &Speed) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_speed_document(data: &[u8]) -> ::std::result::Result<Speed, Refusal>
+pub fn encode_speed_list_document(v: &SpeedList) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_speed_list_document(data: &[u8]) -> ::std::result::Result<SpeedList, Refusal>
+pub fn encode_speed_observation_document(v: &SpeedObservation) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_speed_observation_document(data: &[u8]) -> ::std::result::Result<SpeedObservation, Refusal>
+pub mod internal
+  pub fn micros_timestamp(text: &str) -> bool
+  pub fn wide_timestamp(text: &str) -> bool
+  pub fn decode_rate_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Rate, usize), super::Refusal>
+  pub fn check_rate(v: &super::Rate, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_rate_at(v: &super::Rate, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_shape_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Shape, usize), super::Refusal>
+  pub fn check_shape(v: &super::Shape, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_shape_at(v: &super::Shape, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_speed_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Speed, usize), super::Refusal>
+  pub fn check_speed(v: &super::Speed, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_speed_at(v: &super::Speed, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_speed_list_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SpeedList, usize), super::Refusal>
+  pub fn check_speed_list(v: &super::SpeedList, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_speed_list_at(v: &super::SpeedList, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_speed_observation_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SpeedObservation, usize), super::Refusal>
+  pub fn check_speed_observation(v: &super::SpeedObservation, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_speed_observation_at(v: &super::SpeedObservation, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

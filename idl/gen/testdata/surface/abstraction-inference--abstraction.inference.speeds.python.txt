@@ -1,0 +1,111 @@
+class CallContext
+  __init__(deadline, closed)
+  remaining()
+  done()
+  wait(timeout)
+enum Clock
+  RUNTIME = 'runtime'
+  ENGINE = 'engine'
+class DispatchError(ValueError)
+  __init__(code)
+enum Power
+  MAINS = 'mains'
+  BATTERY = 'battery'
+dataclass Rate
+  unit: RateUnit | str
+  amount: int
+  ms: int
+  clock: Clock | str
+enum RateUnit
+  INPUT_TOKENS = 'input_tokens'
+  OUTPUT_TOKENS = 'output_tokens'
+  IMAGES = 'images'
+  STEPS = 'steps'
+  AUDIO_MS = 'audio_ms'
+  VIDEO_MS = 'video_ms'
+class Refusal(ValueError)
+  __init__(word, offset)
+class ServiceError(Exception)
+  __init__(code, message)
+enum ServiceErrorCode
+  HANDLER_ERROR = 'handler_error'
+  INVALID_RESULT = 'invalid_result'
+  UNKNOWN_VERSION = 'unknown_version'
+  UNKNOWN_SERVICE = 'unknown_service'
+  UNKNOWN_METHOD = 'unknown_method'
+  WRONG_MODE = 'wrong_mode'
+  INTERNAL = 'internal'
+dataclass Shape
+  width: int
+  height: int
+  steps: int
+  fps: int
+dataclass Speed
+  modality: str
+  model: str
+  model_digest: str
+  served_by: _dependency_inference.ServedBy
+  engine_settings: str
+  shape: Shape | None
+  power: Power | None
+  rates: list[Rate]
+  requests: int
+  load_ms: int | None
+  first_output_ms: int | None
+  first_output_requests: int
+  updated: str
+dataclass SpeedList
+  outcome: SpeedListOutcome | None
+  speeds: list[Speed]
+  next: str
+  version: str
+  refusal: _dependency_rights.RefusalDetail | None
+  reason: str
+enum SpeedListOutcome
+  LISTED = 'listed'
+  FORBIDDEN = 'forbidden'
+  UNAVAILABLE = 'unavailable'
+  INVALID = 'invalid'
+  GAP = 'gap'
+dataclass SpeedObservation
+  outcome: SpeedObservationOutcome | None
+  version: str
+  refusal: _dependency_rights.RefusalDetail | None
+  reason: str
+enum SpeedObservationOutcome
+  CHANGED = 'changed'
+  UNCHANGED = 'unchanged'
+  FORBIDDEN = 'forbidden'
+  UNAVAILABLE = 'unavailable'
+  INVALID = 'invalid'
+class Speeds
+  list(cursor: str, limit: int) -> SpeedList
+  observe(version: str, wait_ms: int) -> SpeedObservation
+class SpeedsClient(Speeds)
+  __init__(transport)
+  list(cursor: str, limit: int) -> SpeedList
+  observe(version: str, wait_ms: int) -> SpeedObservation
+  observe_pages(version: str, wait_ms: int)
+class SpeedsDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
+def call_context()
+def decode(data)
+def decode_rate(data)
+def decode_shape(data)
+def decode_speed(data)
+def decode_speed_list(data)
+def decode_speed_observation(data)
+def encode(v)
+def encode_rate(v)
+def encode_shape(v)
+def encode_speed(v)
+def encode_speed_list(v)
+def encode_speed_observation(v)
+def from_json(kind, data)
+def serve_endpoint(frame, program, version, *services, closed)
+def to_json(value)

@@ -421,6 +421,7 @@ class SelectorAuthorizationDispatcher
   write_frame(frame)
   exchange_frame(frame, closed)
 class SelectorAuthorizationOperator
+  edit_selector_rules(edit: SelectorRulesEdit) -> SelectorRulesResult
   list_selector_rules(cursor: str, limit: int) -> SelectorRulePage
   read_selector_rule(subject: Subject, selection: PermissionSelection) -> SelectorRuleRead
   set_selector_rule(expected_revision: str, rule: SelectorRule, ttl_ms: int, why: str) -> SelectorEdit
@@ -431,6 +432,7 @@ class SelectorAuthorizationOperator
   undo_permission_effect(expected_revision: str, question_id: str) -> SelectorEdit
 class SelectorAuthorizationOperatorClient(SelectorAuthorizationOperator)
   __init__(transport)
+  edit_selector_rules(edit: SelectorRulesEdit) -> SelectorRulesResult
   list_selector_rules(cursor: str, limit: int) -> SelectorRulePage
   read_selector_rule(subject: Subject, selection: PermissionSelection) -> SelectorRuleRead
   set_selector_rule(expected_revision: str, rule: SelectorRule, ttl_ms: int, why: str) -> SelectorEdit
@@ -463,6 +465,10 @@ dataclass SelectorRule
   subject: Subject
   selection: PermissionSelection
   permit: bool
+dataclass SelectorRuleKey
+  subject: Subject
+  selection: PermissionSelection
+  origin: str
 dataclass SelectorRulePage
   outcome: PolicyPageOutcome | None
   revision: str
@@ -480,6 +486,18 @@ dataclass SelectorRuleRecord
   why: str
   expires: str
   bundle_origin: BundleOrigin | None
+dataclass SelectorRulesEdit
+  expected_revision: str
+  set: list[SelectorRule]
+  remove: list[SelectorRuleKey]
+  why: str
+dataclass SelectorRulesResult
+  outcome: PolicyEditOutcome | None
+  revision: str
+  set: int
+  removed: int
+  kept: int
+  origin: str
 class ServiceError(Exception)
   __init__(code, message)
 enum ServiceErrorCode
@@ -540,9 +558,12 @@ def decode_rule_record(data)
 def decode_selector_edit(data)
 def decode_selector_permission_definition(data)
 def decode_selector_rule(data)
+def decode_selector_rule_key(data)
 def decode_selector_rule_page(data)
 def decode_selector_rule_read(data)
 def decode_selector_rule_record(data)
+def decode_selector_rules_edit(data)
+def decode_selector_rules_result(data)
 def decode_subject(data)
 def encode(v)
 def encode_account_default(v)
@@ -590,9 +611,12 @@ def encode_rule_record(v)
 def encode_selector_edit(v)
 def encode_selector_permission_definition(v)
 def encode_selector_rule(v)
+def encode_selector_rule_key(v)
 def encode_selector_rule_page(v)
 def encode_selector_rule_read(v)
 def encode_selector_rule_record(v)
+def encode_selector_rules_edit(v)
+def encode_selector_rules_result(v)
 def encode_subject(v)
 def from_json(kind, data)
 def serve_endpoint(frame, program, version, *services, closed)

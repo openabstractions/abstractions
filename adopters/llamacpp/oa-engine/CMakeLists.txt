@@ -40,3 +40,18 @@ if (WIN32)
     target_compile_definitions(llama-oa-engine PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(llama-oa-engine PRIVATE ws2_32)
 endif()
+
+# llama-chat-engine: the same model code on chat-engine@1, through OA's
+# engine SDK headers staged with the others.
+add_executable(llama-chat-engine chat_engine.cpp)
+target_include_directories(llama-chat-engine PRIVATE "${OA_ENGINE_INCLUDE}")
+target_link_libraries(llama-chat-engine PRIVATE llama-common llama)
+target_compile_features(llama-chat-engine PRIVATE cxx_std_17)
+if (WIN32)
+    target_compile_definitions(llama-chat-engine PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+
+# The prompt check build_native.py runs after every engine build.
+add_executable(llama-oa-engine-prompt-check prompt_check.cpp)
+target_link_libraries(llama-oa-engine-prompt-check PRIVATE llama-common llama)
+target_compile_features(llama-oa-engine-prompt-check PRIVATE cxx_std_17)

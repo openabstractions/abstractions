@@ -20,19 +20,19 @@ import (
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
-// The person's Connect click in the Panel is the Keep (architect ruling
-// 2026-11-11, APPLICATIONS.md "Connect is the Keep"). The Panel's Connect
-// handler records one expectation through ExpectConnect on the operator-only
-// abstraction.applications/operator@1: the app name, its program path and the
-// SHA-256 of the exact image the Panel installed. Admission is the caller's
-// same-account Program proof and the operator check narrowed to the Panel
-// program; the runtime holds the record in memory for ten minutes. The
-// first applied own register-self for the name inside the window consumes
-// it. When that registration comes from the same normalized path and its
-// held image hashes to the pin, the runtime keeps exactly that registration,
-// bound to its revision, with decision source panel_connect. Any other
-// registration waits for the person's Keep question, which the Panel raises
-// (AskConfirmation).
+// The person's Connect click in the Panel connects an app (APPLICATIONS.md
+// "Connect"). The Panel's Connect handler records one expectation through
+// ExpectConnect on the operator-only abstraction.applications/operator@1: the
+// app name, its program path and the SHA-256 of the exact image the Panel
+// installed. Admission is the caller's same-account Program proof and the
+// operator check narrowed to the Panel program; the runtime holds the record
+// in memory for ten minutes. The first applied own register-self for the
+// name inside the window consumes it. When that registration comes from the
+// same normalized path, its held image hashes to the pin and it is the
+// entry's current revision, the runtime records it as OA's integration image
+// with decision source panel_connect. An unsigned image waiting for the
+// person's review is reviewed by the click; a registered entry is recorded.
+// The click asks nothing.
 
 // connectExpectationWindow is how long one Connect click stays good.
 const connectExpectationWindow = 10 * time.Minute
@@ -167,7 +167,7 @@ func (d *applicationDirectory) matchConnect(ctx context.Context, name, revision,
 		return false
 	}
 	question, kept := d.keepConnected(name, revision)
-	if !kept {
+	if !kept && !d.connectCurrent(ctx, name, revision) {
 		return false
 	}
 	keep := connectKept{Decision: connectDecisionSource, At: d.clock().UTC(), Program: e.program, SHA256: e.sha256, FileKey: fileKey}
@@ -178,11 +178,12 @@ func (d *applicationDirectory) matchConnect(ctx context.Context, name, revision,
 		d.writeKeptHolds(ctx)
 		return true
 	}
-	// The record makes this registration a kept OA integration image: it
-	// holds the card and memory (registry_v3_keep_hold.go).
+	// The record makes this registration OA's integration image: the
+	// person's click grants it the card and memory holds
+	// (registry_v3_keep_hold.go).
 	d.writeKeptHoldsAfterKeep(ctx, func(current keptIntegration) bool {
 		record := current.Record
-		return current.Name == name && current.Question == question && question != "" &&
+		return current.Name == name && (!kept || current.Question == question && question != "") &&
 			record.Decision == keep.Decision && record.Receipt == keep.Receipt &&
 			record.At.Equal(keep.At) && record.Program == keep.Program && record.SHA256 == keep.SHA256 && record.FileKey == keep.FileKey
 	})
@@ -210,6 +211,19 @@ func (d *applicationDirectory) matchInstallerUpdate(ctx context.Context, name, p
 
 	d.writeKeptHolds(ctx)
 	return true
+}
+
+// connectRecordedLocked reports a record of name's integration image, made
+// by the person's Connect click or an installer update. The caller holds the
+// directory lock.
+func (d *applicationDirectory) connectRecordedLocked(ctx context.Context, name string) bool {
+	raw, err := rawcas.ReadLimitContext(ctx, filepath.Join(d.dir, connectKeptFile), connectKeptLimit)
+	kept := map[string]connectKept{}
+	if err != nil || raw == nil || json.Unmarshal(raw, &kept) != nil {
+		return false
+	}
+	_, ok := kept[name]
+	return ok
 }
 
 func (d *applicationDirectory) recordConnectKeep(ctx context.Context, name string, keep connectKept) error {
@@ -288,4 +302,18 @@ func (k *selfRegisteredQuestions) keepConnected(name, revision string) (string, 
 		}
 	}
 	return token, true
+}
+
+// connectCurrent reports name's registered applications@3 entry an app
+// registered itself, at revision.
+func (d *applicationDirectory) connectCurrent(ctx context.Context, name, revision string) bool {
+	if revision == "" || !d.lock(ctx) {
+		return false
+	}
+	defer d.unlock()
+	if d.v3 == nil {
+		return false
+	}
+	e, ok := d.v3.entries[name]
+	return ok && e.Revision == revision && e.State == "enabled" && e.Source == "self" && e.servesApplication(name)
 }

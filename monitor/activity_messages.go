@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
 	"net/http"
 	"strconv"
 	"strings"
@@ -78,8 +79,8 @@ type activityMessage struct {
 	// it says another assistant's woken turn asked this.
 	Origin string `json:"origin,omitempty"`
 	// Delivery is how a woken session received the turn: copy, read_only
-	// (Codex app closed), desktop_queue (the Codex app runs it, not OA) or
-	// resumed (a closed Claude chat answered in place).
+	// (the agent's desktop app closed), desktop_queue (the agent's desktop app
+	// runs it, not OA) or resumed (a closed chat answered in place).
 	Delivery          string `json:"delivery,omitempty"`
 	DeliveryState     string `json:"deliveryState,omitempty"`
 	UndeliveredReason string `json:"undeliveredReason,omitempty"`
@@ -177,6 +178,9 @@ func (p *servicePanel) activityMessages(w http.ResponseWriter, r *http.Request) 
 						if row.LastSeenUnixMs > 0 {
 							label = "Chat last seen " + time.UnixMilli(row.LastSeenUnixMs).Local().Format("2006-01-02 15:04")
 						}
+					}
+					if row.WakeBlocked != nil {
+						label += " · " + gateway.WakeBlockedSentence(*row.WakeBlocked, integrationTitle(names, row.Program))
 					}
 					labels[row.Program+"\x00"+row.Context] = label
 				}
@@ -369,4 +373,13 @@ func (p *servicePanel) activityMessageStop(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	panelJSON(w, map[string]string{"outcome": result.Outcome.String(), "reason": messageActivityLabel(result.Reason)})
+}
+
+// integrationTitle names the integration that serves a chat's program, as
+// the Panel titles the program: "<agent title> integration", otherwise its name.
+func integrationTitle(names *programTitler, program string) string {
+	if title, ok := names.title(program); ok {
+		return title + " integration"
+	}
+	return names.name(program)
 }

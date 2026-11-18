@@ -217,19 +217,18 @@ func testProviderMediationRetainsOperations(t *testing.T, readinessStage string)
 	}
 	defer providers.Close()
 	hosts := providers.hostRouterHosts()
-	if len(hosts) != 1 || hosts[0].Base != engine.base || hosts[0].DeclaredBy != router.DeclaredByLMStudio || hosts[0].BindingID == "" {
+	if len(hosts) != 1 || hosts[0].Base != engine.base || hosts[0].DeclaredBy != "lmstudio" || hosts[0].BindingID == "" {
 		t.Fatalf("expected the verified fixture product's binding: %v", hosts)
 	}
 	route := hosts[0]
 	var clock atomic.Int64
 	clock.Store(time.Now().UnixNano())
 	provider, err := inference.New(inference.Config{
-		Router:              router.NewWithHTTPClient(runtimeEngineHTTPClient(providers, fixtureClientTimeout), route),
-		LocalHTTP:           providers.localInferenceHTTP,
-		ValidateHostBinding: providers.currentHostBinding,
-		Retention:           time.Second,
-		Now:                 func() time.Time { return time.Unix(0, clock.Load()) },
-		Decide:              func(context.Context, inference.Subject, string, string) (string, error) { return "permitted", nil },
+		Router:    router.NewWithHTTPClient(runtimeEngineHTTPClient(providers, fixtureClientTimeout), route),
+		LocalHTTP: providers.localInferenceHTTP,
+		Retention: time.Second,
+		Now:       func() time.Time { return time.Unix(0, clock.Load()) },
+		Decide:    func(context.Context, inference.Subject, string, string) (string, error) { return "permitted", nil },
 		Apply: func(context.Context, inference.Subject, string, string, string) (map[string]string, string) {
 			return nil, "not_permitted"
 		},

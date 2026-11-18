@@ -81,7 +81,7 @@ func (p *servicePanel) reviewClaudeBackgroundScope(ctx context.Context, cli clau
 			cleanup, close := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 			defer close()
 			if _, err := operator.RetireQuestionContext(cleanup, id); err != nil {
-				log.Printf("claude background review: question %s was not retired: %v", id, err)
+				log.Printf("claude background review: question %s was not removed: %v", id, err)
 			}
 		}
 		return false, errors.New("background review did not complete")

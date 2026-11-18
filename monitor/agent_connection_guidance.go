@@ -101,3 +101,13 @@ func (p *servicePanel) connectFailed(party, title, sentence string) {
 	noteAgentAttention(party, sentence)
 	p.appActivity.add(applicationActivity{App: title, What: "Connect stopped. " + firstSentence(sentence), Outcome: "Not connected"})
 }
+
+// disconnectDone records the outcome of a Disconnect press as one Activity
+// line in the words of the action the person chose.
+func (p *servicePanel) disconnectDone(title string, err error) {
+	if err != nil {
+		p.appActivity.add(applicationActivity{App: title, What: "Disconnect stopped. " + title + " is still connected to OpenAbstractions.", Outcome: "Connected"})
+		return
+	}
+	p.appActivity.add(applicationActivity{App: title, What: "Disconnected " + title + " from OpenAbstractions.", Outcome: "Not connected"})
+}

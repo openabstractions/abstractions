@@ -112,7 +112,7 @@ func factoryResetOffline() error {
 }
 
 func resetProcessName(image string) bool {
-	for _, name := range oaProgramFiles(oaProgramStems) {
+	for _, name := range oaProgramFiles(append(oaProgramStems, oaWindowlessStem)) {
 		if identity.SamePathName(image, name) {
 			return true
 		}

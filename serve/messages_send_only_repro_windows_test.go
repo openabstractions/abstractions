@@ -50,10 +50,10 @@ func TestMessagesExplicitReceivingDefaultAndMultipleChats(t *testing.T) {
 		}
 		return out
 	}
-	// Both the legacy inbox and canonical chat are eligible while live, so a
-	// program-only prepare offers both (ruling P3).
-	if out := prepare(""); out.Outcome != msg.OutcomeConflict || out.SendRequest != nil || len(out.Choices) != 2 {
-		t.Fatal("program-only choices unavailable", out)
+	// Both the legacy inbox and canonical chat are known; a program-only
+	// prepare lists them and sends nothing.
+	if out := prepare(""); out.Outcome != msg.OutcomeInvalid || out.Reason != messageChatRequired || out.SendRequest != nil || len(out.Choices) != 2 {
+		t.Fatal("program-only prepare", out)
 	}
 	if out := prepare(bound); out.Outcome != msg.OutcomePage || out.SendRequest == nil || out.SendRequest.Context != bound {
 		t.Fatal("explicit bound chat lost", out)
@@ -85,7 +85,7 @@ func TestMessagesSendOnlySourceCurrentlyRequiresAdvertisedInbox(t *testing.T) {
 	if presence.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatal(presence)
 	}
-	request := msg.PrepareRequest{Receiver: "app:other-agent", Body: "valid ordinary message"}
+	request := msg.PrepareRequest{Receiver: "app:other-agent", Context: "target", Body: "valid ordinary message"}
 	if out, err := f.reader.Prepare(presence.Instance, "source", request); err != nil || out.Outcome != msg.OutcomeForbidden {
 		t.Fatal("send-only absence counterexample changed", out, err)
 	}

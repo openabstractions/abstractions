@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -258,8 +260,17 @@ func settleUpgradeLibrary(asideDir *os.File, installed, name string, ledger *upg
 	}
 	if rollback || abandoned {
 		// The old installer can no longer settle. Return its exact original
-		// only to a vacant name. A new install may already own that name.
-		return renameUpgradeLibrary(source, tools, name, false)
+		// only to a vacant name. A new install may already own that name. When
+		// Windows Installer has already restored the same bytes there, the
+		// aside copy is a duplicate and is retired; a different file keeps both.
+		err := renameUpgradeLibrary(source, tools, name, false)
+		if errors.Is(err, windows.STATUS_OBJECT_NAME_COLLISION) && sameUpgradeLibraryBytes(filepath.Join(asideDir.Name(), name), installed) {
+			err = deleteUpgradeFile(source)
+			if errors.Is(err, windows.STATUS_CANNOT_DELETE) {
+				return laterUpgradeLibrary(ledger.scope, filepath.Join(asideDir.Name(), name), err)
+			}
+		}
+		return err
 	}
 	// Read access makes the replacement's share restrictions effective.
 	// Keep that exact installed entry in place while retiring the predecessor.
@@ -271,7 +282,64 @@ func settleUpgradeLibrary(asideDir *os.File, installed, name string, ledger *upg
 		return err
 	}
 	defer func() { failure = errors.Join(failure, replacement.Close()) }()
-	return deleteUpgradeFile(source)
+	err = deleteUpgradeFile(source)
+	if errors.Is(err, windows.STATUS_CANNOT_DELETE) {
+		return laterUpgradeLibrary(ledger.scope, filepath.Join(asideDir.Name(), name), err)
+	}
+	return err
+}
+
+var removeUpgradeLibraryAtRestart = func(path string) error {
+	target, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	return windows.MoveFileEx(target, nil, windows.MOVEFILE_DELAY_UNTIL_REBOOT)
+}
+
+var noteUpgradeLibraryLater = func(scope, note string) {
+	log.Printf("upgrade settle --%s: %s", scope, note)
+	appendInstallerAction(installerActionsPath, scope, fmt.Sprintf("%s settle: %s\n", time.Now().UTC().Format(time.RFC3339), note))
+}
+
+func sameUpgradeLibraryBytes(aside, installed string) bool {
+	read := func(path string) ([]byte, error) {
+		file, err := openUpgradeFile(path, windows.FILE_READ_DATA|windows.FILE_READ_ATTRIBUTES,
+			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE)
+		if err != nil {
+			return nil, err
+		}
+		defer file.Close()
+		return io.ReadAll(file)
+	}
+	a, err := read(aside)
+	if err != nil {
+		return false
+	}
+	b, err := read(installed)
+	return err == nil && bytes.Equal(a, b)
+}
+
+// upgradeLibraryLater reports a predecessor library that a live process still
+// maps. The next upgrade's recovery retries the removal. For the machine
+// scope Windows also removes it at the next restart. Neither leaves the
+// upgrade unsettled.
+type upgradeLibraryLater struct{ note string }
+
+func (l *upgradeLibraryLater) Error() string { return l.note }
+
+// The restart removal runs by path in the boot session. Only the machine
+// installation's administrator-protected folder schedules one; a link placed
+// in a user-writable folder would redirect it.
+func laterUpgradeLibrary(scope, path string, cause error) error {
+	retry := fmt.Sprintf("predecessor library %s is still in use (%v); the next upgrade retries its removal", path, cause)
+	if scope != "machine" {
+		return &upgradeLibraryLater{note: retry}
+	}
+	if err := removeUpgradeLibraryAtRestart(path); err != nil {
+		return &upgradeLibraryLater{note: fmt.Sprintf("%s (restart removal: %v)", retry, err)}
+	}
+	return &upgradeLibraryLater{note: fmt.Sprintf("predecessor library %s is still in use (%v); removal waits for the next restart", path, cause)}
 }
 
 func deleteUpgradeFile(source *os.File) error {
@@ -311,7 +379,11 @@ func settleUpgradeAsideDir(folder, dir string, ledger *upgradeLibraryLedger, rec
 		aside := filepath.Join(dir, entry.Name())
 		installed := filepath.Join(folder, "tools", entry.Name())
 		if isUpgradeAsideLibrary(entry.Name()) {
-			if err := settleUpgradeLibrary(asideDir, installed, entry.Name(), ledger, recoverTools, rollback, stale); err != nil {
+			err := settleUpgradeLibrary(asideDir, installed, entry.Name(), ledger, recoverTools, rollback, stale)
+			var later *upgradeLibraryLater
+			if errors.As(err, &later) {
+				noteUpgradeLibraryLater(ledger.scope, later.note)
+			} else if err != nil {
 				notes = append(notes, fmt.Sprintf("settle predecessor library %s: %v", aside, err))
 			}
 			continue

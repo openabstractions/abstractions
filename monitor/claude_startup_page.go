@@ -1,7 +1,7 @@
 package main
 
 import (
-	"github.com/openabstractions/abstractions/mcp-gateway/startprofile"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/startprofile"
 	"strconv"
 )
 

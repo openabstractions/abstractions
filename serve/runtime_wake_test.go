@@ -61,7 +61,7 @@ func TestTheRuntimeLeaseBookHoldsOnePlatformWakeRequest(t *testing.T) {
 	wake := &standInWake{}
 	composed.path = filepath.Join(t.TempDir(), "resources")
 	options := leaseBookOptions(composed, router.New(), nil, wake)
-	if options.KeepAwake == nil {
+	if options.KeepSystemAwake == nil {
 		t.Fatal("the runtime's lease book takes no platform wake request")
 	}
 	options.Hold = permitFixtureHold
@@ -70,11 +70,6 @@ func TestTheRuntimeLeaseBookHoldsOnePlatformWakeRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	gpu := resourceservice.Subject{Program: `C:\OA\modelhostd.exe`, Account: "S-1-5-21-test"}
-	// The request keeps the display on, so it is held only while the wake
-	// lease's holder holds a card lease (RES-A1, RES-G5).
-	if card := book.Acquire(context.Background(), gpu, &identity.Peer{}, "card:0", 1<<20, 0); card.Lease == nil {
-		t.Fatalf("card lease read %s", card.Outcome)
-	}
 	first := book.Acquire(context.Background(), gpu, &identity.Peer{}, resourceservice.ResourceAwake, 0, 0)
 	second := book.Acquire(context.Background(), gpu, &identity.Peer{}, resourceservice.ResourceAwake, 0, 0)
 	if first.Lease == nil || second.Lease == nil {

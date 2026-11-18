@@ -653,3 +653,26 @@ func TestInboxOpenChatCarriesPredecessorThroughGeneratedClient(t *testing.T) {
 		t.Fatal("a fork took the address of a predecessor whose inbox is open", forked, held, err)
 	}
 }
+
+// TestMessagesChatClaimWithoutTitleKeepsTheTitle: a chat bound with a title
+// and claimed again with an empty title keeps the title it had.
+func TestMessagesChatClaimWithoutTitleKeepsTheTitle(t *testing.T) {
+	f := messagesObserveFixture(t)
+	instance, canonical := messagesTypedChatAt(t, f, f.reader, "native-agent", "titled-chat", "Plan the trip", "source-a")
+	if out, err := f.reader.InboxOpenChat(instance, "source-a", "", msg.ChatBinding{ChatID: "titled-chat", SourceInstance: instance}); err != nil || out.Context != canonical {
+		t.Fatal(out, err)
+	}
+	listed, err := messagesBaseListing(f.other, msg.InboxQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range listed.Inboxes {
+		if row.Context == canonical {
+			if row.ChatTitle != "Plan the trip" {
+				t.Fatalf("the chat's title after a claim without one: %q", row.ChatTitle)
+			}
+			return
+		}
+	}
+	t.Fatal("the chat is not listed", listed)
+}

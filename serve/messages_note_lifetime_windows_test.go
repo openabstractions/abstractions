@@ -21,14 +21,14 @@ func TestMessagesNoteOutlivesTwoHourReceiverTurn(t *testing.T) {
 	si, _ := messagesStateOpen(t, f, f.reader, "native-agent", "source")
 	ri, _ := messagesStateOpen(t, f, f.other, "other-agent", "target")
 	note := msg.KindNote
-	prepared, err := f.reader.Prepare(si, "source", msg.PrepareRequest{Receiver: "app:other-agent", Kind: &note, Body: "release handoff"})
+	prepared, err := f.reader.Prepare(si, "source", msg.PrepareRequest{Receiver: "app:other-agent", Context: "target", Kind: &note, Body: "release handoff"})
 	if err != nil || prepared.Outcome != msg.OutcomePage || prepared.SendRequest == nil {
 		t.Fatal(prepared, err)
 	}
 	if got := prepared.SendRequest.ExpiresUnixMs - f.now.UnixMilli(); got != messagePrepareDefaultTTLMs {
 		t.Fatal("default note lifetime", got)
 	}
-	question, err := f.reader.Prepare(si, "source", msg.PrepareRequest{Receiver: "app:other-agent", Body: "ready?"})
+	question, err := f.reader.Prepare(si, "source", msg.PrepareRequest{Receiver: "app:other-agent", Context: "target", Body: "ready?"})
 	if err != nil || question.SendRequest == nil || question.SendRequest.ExpiresUnixMs != prepared.SendRequest.ExpiresUnixMs || question.SendRequest.AnswerByUnixMs != question.SendRequest.ExpiresUnixMs {
 		t.Fatal("default question lifetime", question, err)
 	}

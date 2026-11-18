@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
@@ -169,7 +168,7 @@ func (s *applicationV3Registrations) publishedProviderTargets(disabled []string,
 			ref := registration.FacetReference{Kind: registration.FacetKindProvider, Name: facet.Name}
 			source := registrationFacetSourceOf(s, key, ref)
 			if expected, bundled := publishedProviderSources[facet.Name]; bundled {
-				if source != registration.SourceInstallation || !strings.EqualFold(filepath.Base(record.Spec.Program), expected) || s.programFacetDigests[key][ref] == "" {
+				if source != registration.SourceInstallation || !identity.SamePathName(filepath.Base(record.Spec.Program), expected) || s.programFacetDigests[key][ref] == "" {
 					return nil, false
 				}
 				if roster != nil && (!roster.installed[facet.Name] || !identity.SamePathName(filepath.Dir(record.Spec.Program), roster.tools)) {

@@ -30,7 +30,7 @@ const hostUsage = `Usage: openabstractions host register|unregister
        openabstractions host sandbox-roots grant|revoke|show
 
   register    write the per-user service template OpenAbstractionsSupervisor:
-              image openabstractionsw.exe beside this program, "serve supervisor
+              image openabstractions.exe beside this program, "serve supervisor
               --service", demand start, restart after 3s,
               10s, then every 30s. Rewrites an existing registration.
   unregister  stop and delete every per-session instance and the template,
@@ -104,11 +104,88 @@ func registerInstalledUpgradeHost(folder, argument string, output io.Writer) err
 	}
 	defer held.close()
 	registrar := systemHostRegistrar(io.Discard)
-	registrar.image = func() (string, error) { return held.supervisor.file.Name(), nil }
+	registrar.image = func() (string, error) { return held.console.file.Name(), nil }
 	if err := registrar.register(); err != nil {
 		return err
 	}
+	// A session that has not signed out since a 0.9.0 install keeps an
+	// instance naming the windowless stub, which cannot answer the service
+	// manager. The rewrite fails open: an instance left alone is recreated
+	// from the template at the next sign-in.
+	if err := registrar.rewriteInstances(hostServiceCommand(held.console.file.Name())); err != nil {
+		recordHostRegistrationFailure("register instances", err)
+		if err := printLine(output, "a per-session service instance keeps its old image until sign-out: "+err.Error()); err != nil {
+			return err
+		}
+	}
 	return printLine(output, "registered the verified OpenAbstractions supervisor")
+}
+
+// rewriteInstances gives every existing per-session instance the template's
+// command. Windows copies the template into an instance only when it creates
+// the instance at sign-in.
+func (r hostRegistrar) rewriteInstances(command string) error {
+	m, err := r.manager(windows.SC_MANAGER_CONNECT | windows.SC_MANAGER_ENUMERATE_SERVICE)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseServiceHandle(m)
+	return rewriteServiceCommands(command, func() ([]string, error) { return instances(m, r.name) },
+		func(name string) (string, error) {
+			s, err := openService(m, name, windows.SERVICE_QUERY_CONFIG)
+			if err != nil {
+				return "", err
+			}
+			defer s.Close()
+			config, err := s.Config()
+			return config.BinaryPathName, err
+		},
+		func(name, command string) error {
+			s, err := openService(m, name, windows.SERVICE_CHANGE_CONFIG)
+			if err != nil {
+				return err
+			}
+			defer s.Close()
+			binary, err := windows.UTF16PtrFromString(command)
+			if err != nil {
+				return err
+			}
+			return windows.ChangeServiceConfig(s.Handle, windows.SERVICE_NO_CHANGE, windows.SERVICE_NO_CHANGE,
+				windows.SERVICE_NO_CHANGE, binary, nil, nil, nil, nil, nil, nil)
+		})
+}
+
+func openService(m windows.Handle, name string, access uint32) (*mgr.Service, error) {
+	p, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.OpenService(m, p, access)
+	if err != nil {
+		return nil, err
+	}
+	return &mgr.Service{Name: name, Handle: h}, nil
+}
+
+// rewriteServiceCommands sets command on each listed service whose command
+// differs. It tries every service and reports each failure.
+func rewriteServiceCommands(command string, list func() ([]string, error), current func(string) (string, error),
+	change func(string, string) error) error {
+	names, err := list()
+	if err != nil {
+		return fmt.Errorf("cannot enumerate host service instances: %w", err)
+	}
+	var failed []error
+	for _, name := range names {
+		existing, err := current(name)
+		if err == nil && existing == command {
+			continue
+		}
+		if err := change(name, command); err != nil {
+			failed = append(failed, fmt.Errorf("%s: %w", name, err))
+		}
+	}
+	return errors.Join(failed...)
 }
 
 type hostRegistrar struct {
@@ -123,7 +200,7 @@ func systemHostRegistrar(output io.Writer) hostRegistrar {
 	return hostRegistrar{
 		name:    hostServiceName,
 		display: hostServiceDisplay,
-		image:   func() (string, error) { return windowlessImage(os.Executable, os.Stat) },
+		image:   func() (string, error) { return consoleImage(os.Executable, os.Stat) },
 		manager: func(access uint32) (windows.Handle, error) { return windows.OpenSCManager(nil, nil, access) },
 		output:  output,
 		budget:  time.Minute,
@@ -135,8 +212,11 @@ func hostServiceCommand(image string) string {
 	return windows.EscapeArg(image) + " serve supervisor --service"
 }
 
-// register refuses a missing windowless image before it opens the SCM, so the
-// refusal is what an unprivileged run reports.
+// register refuses a missing console image before it opens the SCM, so the
+// refusal is what an unprivileged run reports. The service manager starts the
+// console image without a console window, and a service process must answer
+// the service manager itself, so the template never names the windowless
+// stub. A 0.9.0 template named it; register rewrites it.
 func (r hostRegistrar) register() error {
 	exe, err := r.image()
 	if err != nil {

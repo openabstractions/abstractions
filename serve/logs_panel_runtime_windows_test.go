@@ -78,7 +78,7 @@ func TestInstalledPanelReadsRuntimeRecordsAsThePerson(t *testing.T) {
 	options.LogApplicationHistoryPolicy.Person = func(ctx context.Context, peer *identity.Peer) error {
 		return current.Load().panelLogReads(history)(ctx, peer)
 	}
-	options.LogApplicationHistoryPolicy.PersonTargets = runtimeLogTargets(func() (logstore.Emitter, error) { return programLogEmitter(runtimeImage) },
+	options.LogApplicationHistoryPolicy.RuntimeTargets = runtimeLogTargets(func() (logstore.Emitter, error) { return programLogEmitter(runtimeImage) },
 		func(err error) { t.Fatal(err) })
 	r.configure(&options, runtimeComposedActions(options))
 	if err := r.install(options.RightsActions, installationRules(options, nil)); err != nil {

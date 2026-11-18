@@ -17,7 +17,7 @@ import (
 	cas "github.com/openabstractions/abstraction-cas/go"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 // The nonce and required wake counter share one atomic owner record. Expiring
@@ -179,10 +179,10 @@ func (s *messageStore) chatOccurrenceKey(account, program, chat, canonical strin
 }
 
 // sameChatClaim reports a claim that leaves kept's binding facts unchanged:
-// account, program, chat, title and launch facts. The launch's file key stays
+// account, program, chat, title and launch facts. An empty title matches. The launch's file key stays
 // kept's while its launch facts are unchanged.
 func sameChatClaim(kept messageChatBindingRecord, account, program, chat string, claim *msg.ChatBinding) bool {
-	if kept.Account != account || kept.Program != program || kept.Chat != chat || kept.Title != nativeMessageHeader(claim.ChatTitle) {
+	if kept.Account != account || kept.Program != program || kept.Chat != chat || claim.ChatTitle != "" && kept.Title != nativeMessageHeader(claim.ChatTitle) {
 		return false
 	}
 	if claim.Launch == nil || kept.Launch == nil {
@@ -201,9 +201,21 @@ func (s *messageStore) contextForChat(ctx context.Context, account, program, cha
 }
 
 func (s *messageStore) contextForAdmittedChat(ctx context.Context, account, program, chat string, admission messageChatAdmission, claims ...*msg.ChatBinding) (string, error) {
+	canonical, finish, err := s.bindAdmittedChat(ctx, account, program, chat, admission, claims...)
+	if err == nil {
+		finish()
+	}
+	return canonical, err
+}
+
+// bindAdmittedChat writes the chat binding and returns finish, which retires
+// the address the chat left and then remembers the claim. A caller holding
+// another lock runs finish after releasing it. A claim is remembered only
+// after its retirement succeeded, so a failed pass repeats on the next claim.
+func (s *messageStore) bindAdmittedChat(ctx context.Context, account, program, chat string, admission messageChatAdmission, claims ...*msg.ChatBinding) (string, func(), error) {
 	enrollment := admission.Identity
 	if account == "" || program == "" || chat == "" {
-		return "", errors.New("messages: chat binding missing")
+		return "", nil, errors.New("messages: chat binding missing")
 	}
 	key := s.chatKey(account, program, chat)
 	recordKey := key
@@ -214,17 +226,17 @@ func (s *messageStore) contextForAdmittedChat(ctx context.Context, account, prog
 	}
 	now := s.now().UnixMilli()
 	if kept, ok := s.rememberChatContext(account, program, chat, "", enrollment, claim); ok {
-		return kept, nil
+		return kept, func() {}, nil
 	}
 	var cwdKey string
 	if claim != nil {
 		if claim.ChatID != chat {
-			return "", errors.New("messages: host chat correlation changed")
+			return "", nil, errors.New("messages: host chat correlation changed")
 		}
 		var err error
 		cwdKey, err = messageChatLaunchKey(chat, claim.Launch)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 	}
 	var stored messageChatBindingRecord
@@ -272,7 +284,11 @@ func (s *messageStore) contextForAdmittedChat(ctx context.Context, account, prog
 					if err := s.keepChatEnrollment(ctx, owner.Nonce, recordKey, canonical, "", enrollment, raw == nil || readmit); err != nil {
 						return nil, err
 					}
-					kept.Account, kept.Program, kept.Chat, kept.Title = account, program, chat, nativeMessageHeader(claim.ChatTitle)
+					kept.Account, kept.Program, kept.Chat = account, program, chat
+					// An empty title is unknown and keeps the recorded one.
+					if claim.ChatTitle != "" {
+						kept.Title = nativeMessageHeader(claim.ChatTitle)
+					}
 					kept.LastSeenUnixMs = now
 					kept.Launch, kept.CwdKey = nil, ""
 					if claim.Launch != nil {
@@ -357,7 +373,7 @@ func (s *messageStore) contextForAdmittedChat(ctx context.Context, account, prog
 	})
 	s.forgetRetained()
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if continued != "" {
 		// The predecessor's next claim reads its record again and moves to
@@ -371,10 +387,28 @@ func (s *messageStore) contextForAdmittedChat(ctx context.Context, account, prog
 		if messageChatWritten != nil {
 			messageChatWritten(stored)
 		}
-		s.rememberChat(key, stored, enrollment, now, write)
 		s.recordChatStarted(ctx, recordKey, canonical, first)
 	}
-	return canonical, nil
+	finish := func() {
+		if recordKey != key {
+			// The chat moved to its single replacement. Unless a later chat
+			// continued it and holds its address, the original address is
+			// history: every message still waiting there ends context_closed.
+			original := s.chatContextName(account, program, chat)
+			succeeded, err := s.chatSucceeded(ctx, key)
+			if err == nil && !succeeded {
+				err = s.retireChatQueue(ctx, account, program, original, msg.UndeliveredReasonContextClosed, messageCanonicalChatRequest)
+			}
+			if err != nil {
+				log.Printf("messages: retired %s chat keeps waiting messages until the next claim: %v", program, err)
+				return
+			}
+		}
+		if claim != nil {
+			s.rememberChat(key, stored, enrollment, now, write)
+		}
+	}
+	return canonical, finish, nil
 }
 
 // rememberedChatContext answers a claim whose binding facts match the record
@@ -405,6 +439,17 @@ func (s *messageStore) rememberChatContext(account, program, chat, box, enrollme
 		return memo.kept.Context, true
 	}
 	return "", false
+}
+
+// keptChatTitle is the title this store keeps for the chat, empty when it
+// keeps none in memory.
+func (s *messageStore) keptChatTitle(account, program, chat string) string {
+	s.chatsMu.Lock()
+	defer s.chatsMu.Unlock()
+	if memo := s.chats[s.chatKey(account, program, chat)]; memo != nil && memo.kept.Account == account && memo.kept.Chat == chat {
+		return memo.kept.Title
+	}
+	return ""
 }
 
 // rememberChat records the binding record written as write, observed at
@@ -799,4 +844,10 @@ func (s *messageStore) retainedRecords(ctx context.Context) ([]messageChatBindin
 	}
 	s.chatsMu.Unlock()
 	return out, nil
+}
+
+// messageCanonicalChatRequest reports a message addressed to a bound chat's
+// own inbox outside any launcher box.
+func messageCanonicalChatRequest(request *msg.SendRequest) bool {
+	return !requestToLauncherChat(request) && messageCanonicalChatContext(request.Context)
 }

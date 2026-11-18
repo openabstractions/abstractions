@@ -21,6 +21,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-identity/remote"
+	router "github.com/openabstractions/abstraction-router/go"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 )
 
@@ -42,6 +43,9 @@ type providerTiming struct {
 	// inventoryBudget bounds one inventory-source call. A source reads whole
 	// stores by stat, which takes longer than a readiness probe.
 	inventoryBudget time.Duration
+	// firstReading bounds a start for a first model reading; zero takes
+	// router.SurveyBound.
+	firstReading time.Duration
 	// startFailures is how many launches in a row may end before the child
 	// first reads ready; the supervisor then stops relaunching it
 	// (providerStartFailure). Zero takes defaultStartFailures.
@@ -50,6 +54,8 @@ type providerTiming struct {
 	// the first request after it launches the program once more. Zero takes
 	// defaultStartRetry.
 	startRetry time.Duration
+	// after starts the supervisor's wait between attempts; nil uses a timer.
+	after func(time.Duration) <-chan time.Time
 }
 
 var defaultProviderTiming = providerTiming{probeWaiting: 200 * time.Millisecond, probeReady: 2 * time.Second,
@@ -62,10 +68,20 @@ var defaultProviderTiming = providerTiming{probeWaiting: 200 * time.Millisecond,
 // Describe through a connection bound to the declared program, or over mutual
 // TLS for a remote runtime.
 type providerSupervisor struct {
-	p           *runtimeProviders
-	file        providerFile
-	endpoint    string
-	endpointErr error
+	p *runtimeProviders
+	// readingOnly is set while run launches the provider once for its
+	// first model reading; only run's goroutine reads it.
+	readingOnly bool
+	// firstRead asks run for another first reading.
+	firstRead chan struct{}
+	// readingRetryAt is when a first-reading start may begin again after
+	// one that kept no reading, and readingSpacing the spacing that set it;
+	// both under mu.
+	readingRetryAt time.Time
+	readingSpacing time.Duration
+	file           providerFile
+	endpoint       string
+	endpointErr    error
 
 	mu          sync.Mutex
 	readiness   wire.DeclarationReadiness
@@ -172,7 +188,7 @@ func (s *providerSupervisor) liveServerChild() *providerChildServer {
 }
 
 func newProviderSupervisor(p *runtimeProviders, f providerFile) *providerSupervisor {
-	s := &providerSupervisor{p: p, file: f, wanted: make(chan struct{}), stop: make(chan struct{}), done: make(chan struct{}), retry: make(chan struct{}, 1)}
+	s := &providerSupervisor{p: p, file: f, wanted: make(chan struct{}), firstRead: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{}), retry: make(chan struct{}, 1)}
 	if !f.Declaration.remote() {
 		s.endpoint, s.endpointErr = p.supervisedEndpoint(f.Declaration)
 	}
@@ -558,12 +574,18 @@ func (s *providerSupervisor) pid() int {
 }
 
 func (s *providerSupervisor) wait(d time.Duration) bool {
-	t := time.NewTimer(d)
-	defer t.Stop()
+	var fired <-chan time.Time
+	if s.p.timing.after != nil {
+		fired = s.p.timing.after(d)
+	} else {
+		t := time.NewTimer(d)
+		defer t.Stop()
+		fired = t.C
+	}
 	select {
 	case <-s.stop:
 		return false
-	case <-t.C:
+	case <-fired:
 		return true
 	}
 }
@@ -581,10 +603,25 @@ func (s *providerSupervisor) run() {
 		s.attach()
 		return
 	}
-	select {
-	case <-s.wanted:
-	case <-s.stop:
-		return
+	for waiting := true; waiting; {
+		if s.wantsFirstReading() && s.firstReadingDue() {
+			// Started once to be read, then stopped; requests start it again.
+			// A start that keeps no reading spaces the next one, so the
+			// surveys its own readiness changes cause cannot restart it.
+			s.readingOnly = true
+			s.launch(0)
+			s.readingOnly = false
+			if s.wantsFirstReading() {
+				s.firstReadingMissed()
+			}
+		}
+		select {
+		case <-s.wanted:
+			waiting = false
+		case <-s.firstRead:
+		case <-s.stop:
+			return
+		}
 	}
 	if !s.awaitLender() {
 		return
@@ -828,6 +865,11 @@ func (s *providerSupervisor) launch(launches int) (more, everReady bool) {
 	confirmed := false
 	defer func() { s.finishConfigChild(confirmed) }()
 	ready := false
+	readBound := s.p.timing.firstReading
+	if readBound <= 0 {
+		readBound = router.SurveyBound
+	}
+	readBy := time.Now().Add(readBound)
 	for {
 		interval := s.p.timing.probeWaiting
 		if ready {
@@ -887,6 +929,53 @@ func (s *providerSupervisor) launch(launches int) (more, everReady bool) {
 		}
 		ready = s.probeLaunched()
 		everReady = everReady || ready
+		if s.readingOnly && s.wantedNow() {
+			// A request arrived during the reading-only start: the started
+			// provider is handed over to it and keeps running.
+			s.readingOnly = false
+			if ready {
+				s.takeFirstReading()
+			}
+			continue
+		}
+		if !ready && s.readingOnly && time.Now().After(readBy) {
+			stopErr := child.Stop()
+			outcome := <-exited
+			if s.p.report != nil {
+				s.p.report(fmt.Errorf("provider %s: not ready for its first model reading within %s; stopped, the next survey starts it again", d.Name, readBound))
+			}
+			if outcome.err != nil {
+				s.noteUnconfirmedChildExit("stop-unconfirmed", errors.Join(stopErr, outcome.err))
+				return false, everReady
+			}
+			confirmed = true
+			output.settle()
+			s.set(wire.DeclarationReadinessIdle, "not read")
+			return false, everReady
+		}
+		if ready && s.readingOnly {
+			s.takeFirstReading()
+			stopErr := child.Stop()
+			outcome := <-exited
+			if outcome.err != nil {
+				s.noteUnconfirmedChildExit("stop-unconfirmed", errors.Join(stopErr, outcome.err))
+				return false, everReady
+			}
+			confirmed = true
+			output.settle()
+			s.set(wire.DeclarationReadinessIdle, "read")
+			return false, everReady
+		}
+	}
+}
+
+// wantedNow reports whether a request has asked for the provider.
+func (s *providerSupervisor) wantedNow() bool {
+	select {
+	case <-s.wanted:
+		return true
+	default:
+		return false
 	}
 }
 

@@ -72,7 +72,7 @@ function typedRender(){
  const rows=el('typed-settings-rows');rows.replaceChildren();const advanced=el('typed-advanced-rows');advanced.replaceChildren();
  for(const d of typedDescriptors){
   // Faster replies: the model host reads prompt_cache_persist and
-  // prompt_cache_max_use live (ruling 14); the retired keys are not offered.
+  // prompt_cache_max_use live (ruling 14); the removed keys are not offered.
   if(d.key.startsWith('prompt_cache_')&&!typedLabels[d.key])continue;
   // The Models page owns each local model's Context chooser.
   if(d.key==='model_context')continue;

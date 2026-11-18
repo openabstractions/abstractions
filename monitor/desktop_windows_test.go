@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/http"
@@ -261,6 +262,16 @@ func TestNativeScreenshotReadinessUsesTheRealLandingRedirect(t *testing.T) {
 				if ready(target.String(), "wrong") != http.StatusForbidden || ready(other.String(), run.key) != http.StatusForbidden {
 					t.Error("a report from a different key or document was accepted")
 				}
+				paintErr := errors.New("not yet presented")
+				paints := 0
+				resources.BindPainted(func(ctx context.Context) error {
+					paints++
+					return paintErr
+				})
+				if ready(target.String(), run.key) != http.StatusServiceUnavailable || paints != 1 {
+					t.Error("the page was announced before its frame was presented")
+				}
+				paintErr = nil
 				if ready(target.String(), run.key) != http.StatusNoContent {
 					t.Error("the exact landing document's paint signal was refused")
 				}

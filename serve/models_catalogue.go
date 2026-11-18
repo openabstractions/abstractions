@@ -27,15 +27,20 @@ func codeCatalogue(ctx context.Context) []modelwire.FitEntry {
 	return result.Entries
 }
 
-func catalogueContent(ctx context.Context, digest string, size int64) (string, error) {
+// catalogueContent pins digest, which must name exactly one reviewed coding
+// catalogue entry and, when the model catalogue states the object's own
+// hashed digest (held), equal it. The pin carries the entry's size.
+func catalogueContent(ctx context.Context, digest, held string) (string, error) {
 	matches := 0
+	var size int64
 	for _, entry := range codeCatalogue(ctx) {
-		if entry.Digest == digest && entry.DownloadBytes == size {
+		if entry.Digest == digest {
 			matches++
+			size = entry.DownloadBytes
 		}
 	}
-	if matches != 1 {
-		return "", errors.New("--content digest and object size must name one reviewed coding catalogue entry")
+	if matches != 1 || held != "" && held != digest {
+		return "", errors.New("--content digest must name one reviewed coding catalogue entry and the object's own content")
 	}
 	return digest + ":" + strconv.FormatInt(size, 10), nil
 }

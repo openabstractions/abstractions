@@ -5,15 +5,21 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 )
 
+// openAnswerBy puts a fixture question's answer-by time far past any test run;
+// it is message data, and no wait reads it.
+const openAnswerBy = time.Hour
+
 func TestColdReplyViewDefersMixedPageUntilEveryReplyIsSent(t *testing.T) {
 	v := &messagesReplyView{}
+	open := time.Now().Add(openAnswerBy).UnixMilli()
 	page := wire.Page{Outcome: wire.OutcomePage, Cursor: "page-one", Messages: []wire.Message{}}
 	for i := 0; i < 10; i++ {
-		page.Messages = append(page.Messages, wire.Message{Header: wire.Header{Kind: wire.KindQuestion, MessageID: fmt.Sprint(i)}})
+		page.Messages = append(page.Messages, wire.Message{Header: wire.Header{Kind: wire.KindQuestion, MessageID: fmt.Sprint(i), AnswerByUnixMs: open}})
 	}
 	after := ""
 	read := func(_ context.Context, in MessagesWaitInput) (wire.Page, error) { after = in.After; return page, nil }
@@ -40,16 +46,16 @@ func TestColdReplyViewDefersMixedPageUntilEveryReplyIsSent(t *testing.T) {
 	if _, err := v.wait(t.Context(), MessagesWaitInput{After: "page-one"}, read); err != nil || after != "" {
 		t.Fatal("terminal hint bypassed explicit Reply reconciliation", after, err)
 	}
-	old := page
-	page = wire.Page{Outcome: wire.OutcomePage, Cursor: "unexpected-next", Messages: []wire.Message{{Header: wire.Header{Kind: wire.KindQuestion, MessageID: "later"}}}}
-	if _, err := v.wait(t.Context(), MessagesWaitInput{After: "page-one"}, read); err == nil || after != "" || v.questions["9"] != coldQuestionUncertain {
-		t.Fatal("changed page erased uncertain Reply", after, err, v.questions)
+	// Unfinished work is answered from the held page; a reread would commit it.
+	reads := 0
+	held, err := v.wait(t.Context(), MessagesWaitInput{After: "page-one"}, func(context.Context, MessagesWaitInput) (wire.Page, error) { reads++; return page, nil })
+	if err != nil || reads != 0 || held.Cursor != "page-one" || v.questions["9"] != coldQuestionUncertain {
+		t.Fatal("unfinished page was read again", reads, held, err, v.questions)
 	}
-	page = old
 	v.reply(t.Context(), MessagesReplyInput{MessageID: "9"}, func(context.Context, MessagesReplyInput) (wire.SendResult, error) {
 		return wire.SendResult{Outcome: wire.OutcomeSent}, nil
 	})
-	page = wire.Page{Outcome: wire.OutcomePage, Cursor: "page-two", Messages: []wire.Message{{Header: wire.Header{Kind: wire.KindQuestion, MessageID: "next"}}}}
+	page = wire.Page{Outcome: wire.OutcomePage, Cursor: "page-two", Messages: []wire.Message{{Header: wire.Header{Kind: wire.KindQuestion, MessageID: "next", AnswerByUnixMs: open}}}}
 	if _, err := v.wait(t.Context(), MessagesWaitInput{After: "forged-newer"}, read); err != nil || after != "page-one" {
 		t.Fatal(after, err)
 	}
@@ -88,7 +94,7 @@ func TestColdReplyViewFailureNotesAndTerminalBounds(t *testing.T) {
 		t.Fatal("model cursor bypassed note custody")
 	}
 	v = &messagesReplyView{}
-	page = wire.Page{Outcome: wire.OutcomePage, Cursor: "pending", Messages: []wire.Message{{Header: wire.Header{Kind: wire.KindQuestion, MessageID: "q"}}}}
+	page = wire.Page{Outcome: wire.OutcomePage, Cursor: "pending", Messages: []wire.Message{{Header: wire.Header{Kind: wire.KindQuestion, MessageID: "q", AnswerByUnixMs: time.Now().Add(openAnswerBy).UnixMilli()}}}}
 	v.wait(t.Context(), MessagesWaitInput{}, func(context.Context, MessagesWaitInput) (wire.Page, error) { return page, nil })
 	v.reply(t.Context(), MessagesReplyInput{MessageID: "q"}, func(context.Context, MessagesReplyInput) (wire.SendResult, error) {
 		return wire.SendResult{}, errors.New("failed closed")
@@ -99,4 +105,52 @@ func TestColdReplyViewFailureNotesAndTerminalBounds(t *testing.T) {
 		}
 		return wire.Page{Outcome: wire.OutcomeForbidden}, nil
 	})
+}
+
+// A question past its answer-by time takes no reply. It stops holding the
+// page, and the next Wait acknowledges it and reads on.
+func TestColdReplyViewReleasesPageAfterAnswerBy(t *testing.T) {
+	clock := time.Unix(1000, 0)
+	v := &messagesReplyView{now: func() time.Time { return clock }}
+	page := wire.Page{Outcome: wire.OutcomePage, Cursor: "held", Messages: []wire.Message{{Header: wire.Header{Kind: wire.KindQuestion, MessageID: "q", AnswerByUnixMs: clock.Add(time.Minute).UnixMilli()}}}}
+	after, reads := "", 0
+	read := func(_ context.Context, in MessagesWaitInput) (wire.Page, error) {
+		after = in.After
+		reads++
+		return page, nil
+	}
+	v.wait(t.Context(), MessagesWaitInput{}, read)
+	v.reply(t.Context(), MessagesReplyInput{MessageID: "q"}, func(context.Context, MessagesReplyInput) (wire.SendResult, error) {
+		return wire.SendResult{Outcome: wire.OutcomeUnknown}, nil
+	})
+	if _, err := v.wait(t.Context(), MessagesWaitInput{}, read); err != nil || reads != 1 {
+		t.Fatal("open question released its page", reads, err)
+	}
+	clock = clock.Add(time.Minute)
+	page = wire.Page{Outcome: wire.OutcomePage, Cursor: "next", Messages: []wire.Message{}}
+	if _, err := v.wait(t.Context(), MessagesWaitInput{}, read); err != nil || reads != 2 || after != "held" {
+		t.Fatal("closed question kept holding the page", reads, after, err)
+	}
+}
+
+// A question answered by another process of this chat, or cancelled by its
+// asker, stays open on the held page. The runtime's question_closed answer
+// to a reply finishes it, so the page does not hold until answer-by.
+func TestColdReplyViewReleasesPageWhenReplyFindsQuestionClosed(t *testing.T) {
+	page := wire.Page{Outcome: wire.OutcomePage, Cursor: "held", Messages: []wire.Message{{Header: wire.Header{Kind: wire.KindQuestion, MessageID: "q", AnswerByUnixMs: time.Now().Add(openAnswerBy).UnixMilli()}}}}
+	after, reads := "", 0
+	read := func(_ context.Context, in MessagesWaitInput) (wire.Page, error) {
+		after = in.After
+		reads++
+		return page, nil
+	}
+	v := &messagesReplyView{}
+	v.wait(t.Context(), MessagesWaitInput{}, read)
+	v.reply(t.Context(), MessagesReplyInput{MessageID: "q"}, func(context.Context, MessagesReplyInput) (wire.SendResult, error) {
+		return wire.SendResult{Outcome: wire.OutcomeForbidden, Reason: "question_closed"}, nil
+	})
+	page = wire.Page{Outcome: wire.OutcomePage, Cursor: "next", Messages: []wire.Message{}}
+	if _, err := v.wait(t.Context(), MessagesWaitInput{}, read); err != nil || reads != 2 || after != "held" {
+		t.Fatal("closed question kept holding the page", reads, after, err)
+	}
 }

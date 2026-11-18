@@ -20,18 +20,26 @@ import (
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
-// buildEngineTemplate builds adopters/engine-template with build.bat and the
-// vcvars64.bat named, and packs it with pack.py into a package folder.
+// buildEngineTemplate builds testdata/engine with build.bat and the
+// vcvars64.bat named, and packs it with pack.py into a package folder. A
+// missing fixture fails the test.
 func buildEngineTemplate(t *testing.T, vcvars string) string {
 	t.Helper()
-	template, err := filepath.Abs(privateInput(t, "..", "adopters", "engine-template"))
+	template, err := filepath.Abs(filepath.Join("testdata", "engine"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(template, "build.bat")); err != nil {
+		t.Fatal(err)
+	}
+	flat, err := filepath.Abs(privateInput(t, "..", "openabstractions-flat"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	work := t.TempDir()
 	built := filepath.Join(work, "built")
 	bat := filepath.Join(work, "build.bat")
-	script := fmt.Sprintf("@echo off\r\ncall \"%s\" \"%s\" \"%s\" || exit /b 1\r\n", filepath.Join(template, "build.bat"), vcvars, built)
+	script := fmt.Sprintf("@echo off\r\ncall \"%s\" \"%s\" \"%s\" \"%s\" || exit /b 1\r\n", filepath.Join(template, "build.bat"), vcvars, built, flat)
 	if err := os.WriteFile(bat, []byte(script), 0o600); err != nil {
 		t.Fatal(err)
 	}

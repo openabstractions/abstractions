@@ -27,7 +27,7 @@ func TestAnEnrolledProgramCannotAnswerPermissionsOverIPC(t *testing.T) {
 	if len(pending) != 1 {
 		t.Fatalf("pending %+v", pending)
 	}
-	delegate(t, options, answererProgram, rights.MetaScopeApps, rights.MetaRuleLapse)
+	delegate(t, options, answererProgram, rights.MetaScopeApps, 0)
 	ctx, cancel := context.WithTimeout(t.Context(), runtimeWait)
 	defer cancel()
 	machine := client.NewVerified(options.endpoint, runtimeExpectation(t))
@@ -106,7 +106,7 @@ func TestAConnectorWithAnUnprovenLauncherAnswersNothingOverIPC(t *testing.T) {
 			t.Fatal(err)
 		}
 		rule := rightsclient.PolicyRule{Subject: rightsclient.Subject{Account: probeSelf().Account, Program: program}, Action: asks.AnswerAction, Resource: rights.MetaScopeApps, Permit: true}
-		if set, err := operator.SetRuleForContext(ctx, policy.Revision, rule, rights.MetaRuleLapse, "Let the assistant answer OpenAbstractions questions for you"); err != nil || set.Outcome.String() != "applied" {
+		if set, err := operator.SetRuleForContext(ctx, policy.Revision, rule, 0, "Let the assistant answer OpenAbstractions questions for you"); err != nil || set.Outcome.String() != "applied" {
 			t.Fatalf("enrolling the helper alone: %+v %v", set, err)
 		}
 	}

@@ -1,0 +1,363 @@
+package agentconn
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"time"
+
+	appmodel "github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
+	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
+	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
+
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
+)
+
+// S5 architect ruling 2026-11-22 (decisions/RULING-2026-11-22-S5-reply-only.md):
+// a turn OA starts in a chat because another agent's message arrived is a
+// reply-only turn until the person allows more. This connection enforces it
+// on OA's own tools. The Claude Mod and the OpenCode plugin also enforce it
+// on their hosts' tools; for Codex this is the only enforcement in 0.8.1.
+//
+// The mark starts when this inbox's wake is reserved for a pointer, when a
+// read confirms a wake key, or, for Codex, when a body read happens while a
+// queued pointer is still held. It ends with the host adapter's keyed turn
+// signal ("ended" or "person") or after gateway.ReplyOnlyLease. A model cannot end
+// it: the turn signal needs the adapter key, and Codex registers none.
+
+// replyOnlyHostTools are the host adapters' lifecycle tools a reply-only turn
+// keeps beside OA's own (gateway.ReplyOnlyKeeps).
+var replyOnlyHostTools = map[string]bool{ToolChatStart: true, ToolChatEnd: true, "oa_claude_session_start": true, "oa_claude_session_end": true, modBackgroundWatchTool: true}
+
+const replyOnlyEarlierMessage = "This turn can't answer that earlier message. Send a new message to a chat whose message this turn has read, or call oa_messages_request_full_tools to ask the person."
+const replyOnlyAsksRefusal = "This chat can't answer questions after a message from another agent. The question stays open for you."
+
+// The connection's agent limits a woken turn's host tools itself.
+func (b *messagesBackend) codexMessages() bool {
+	agent := agentFor(b.application)
+	return agent != nil && agent.HostTools()
+}
+
+// turnBackend is the backend that owns this connection's chat inbox and so
+// its mark: the chat receiver when one is bound.
+func (b *messagesBackend) turnBackend() *messagesBackend {
+	b.chatMu.Lock()
+	defer b.chatMu.Unlock()
+	if b.requireChat && b.chatReceiver != nil {
+		return b.chatReceiver
+	}
+	return b
+}
+
+// fullTools reports whether the person allowed full tool use for every
+// sender of the marked turn: this receiving program's own rule
+// application.message_full_tools on app:<sender>, or the person's answer
+// for every chat of that sender the turn read (the S5 promotion, kept per
+// thread by OA). Any failure is reply-only.
+func (b *messagesBackend) fullTools(ctx context.Context, senders []string) bool {
+	if len(senders) == 0 {
+		return false
+	}
+	call, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	for _, sender := range senders {
+		// A paired computer's sender has no local rule: never full use.
+		if strings.HasPrefix(sender, gateway.ReplyOnlyRemote) {
+			return false
+		}
+		if b.decideFullTools != nil {
+			if decision, err := b.decideFullTools(call, "app:"+sender); err == nil && decision.Outcome == rightswire.DecisionOutcomePermitted {
+				continue
+			}
+		}
+		if !b.conversationFullTools(call, sender) {
+			return false
+		}
+	}
+	return true
+}
+
+// nativeFullTools is the runtime's Messages.RequestFullTools.
+type nativeFullTools interface {
+	RequestFullTools(string, string, wire.FullToolsRequest) (wire.FullToolsResult, error)
+}
+
+// conversationFullTools reports the person's Allow for every chat of sender
+// the turn read; a sender with no chat read has none.
+func (b *messagesBackend) conversationFullTools(ctx context.Context, sender string) bool {
+	chats := b.replyOnly.SenderChats(sender)
+	if len(chats) == 0 || b.native == nil {
+		return false
+	}
+	c, err := b.native(ctx)
+	if err != nil {
+		return false
+	}
+	native, ok := c.(nativeFullTools)
+	if !ok {
+		return false
+	}
+	for _, chat := range chats {
+		out, err := native.RequestFullTools(b.inboxInstance(), b.contextName, wire.FullToolsRequest{Sender: "app:" + sender, SenderContext: chat})
+		if err != nil || out.Outcome != wire.FullToolsOutcomeAllowed {
+			return false
+		}
+	}
+	return true
+}
+
+// MessagesRequestFullTools asks the person, through OA's person-only popup,
+// to let this reply-only turn's senders use all of this agent's tools in
+// each thread the turn read (S5 promotion). It reports the answer that
+// stands; a repeat call checks it again.
+func (b *messagesBackend) MessagesRequestFullTools(ctx context.Context) (gateway.MessagesFullToolsOutput, error) {
+	t := b.turnBackend()
+	senders, version, ok := t.replyOnly.VersionedState()
+	if !ok {
+		return gateway.MessagesFullToolsOutput{Outcome: "not_reply_only"}, nil
+	}
+	unavailable := gateway.MessagesFullToolsOutput{Outcome: "unavailable"}
+	if len(senders) == 0 {
+		return unavailable, nil
+	}
+	if t.fullTools(ctx, senders) {
+		if t.replyOnly.Current(version) {
+			return gateway.MessagesFullToolsOutput{Outcome: "allowed"}, nil
+		}
+		return unavailable, nil
+	}
+	if t.native == nil || !t.replyOnly.Current(version) {
+		return unavailable, nil
+	}
+	c, err := t.native(ctx)
+	if err != nil {
+		return gateway.MessagesFullToolsOutput{Outcome: "unavailable"}, nil
+	}
+	native, ok := c.(nativeFullTools)
+	if !ok {
+		return gateway.MessagesFullToolsOutput{Outcome: "unavailable"}, nil
+	}
+	// One question per call: the first chat with no Allow. A sender the
+	// person's pair rule already allows asks nothing (security review
+	// 2026-11-28, follow-up 1).
+	for _, sender := range senders {
+		if strings.HasPrefix(sender, gateway.ReplyOnlyRemote) {
+			// A paired computer's sender is never promoted (S5 review).
+			return gateway.MessagesFullToolsOutput{Outcome: "unavailable"}, nil
+		}
+		if t.decideFullTools != nil {
+			if decision, err := t.decideFullTools(ctx, "app:"+sender); err == nil && decision.Outcome == rightswire.DecisionOutcomePermitted {
+				continue
+			}
+		}
+		chats := t.replyOnly.SenderChats(sender)
+		if len(chats) == 0 {
+			return gateway.MessagesFullToolsOutput{Outcome: "not_allowed"}, nil
+		}
+		slices.Sort(chats)
+		for _, chat := range chats {
+			if !t.replyOnly.Current(version) {
+				return unavailable, nil
+			}
+			out, err := native.RequestFullTools(t.inboxInstance(), t.contextName, wire.FullToolsRequest{Sender: "app:" + sender, SenderContext: chat, Ask: true})
+			switch {
+			case err != nil:
+				return gateway.MessagesFullToolsOutput{Outcome: "unavailable"}, nil
+			case out.Outcome == wire.FullToolsOutcomeAllowed:
+				continue
+			case out.Outcome == wire.FullToolsOutcomePending:
+				return gateway.MessagesFullToolsOutput{Outcome: "pending", Question: out.Question}, nil
+			case out.Outcome == wire.FullToolsOutcomeNotAllowed:
+				return gateway.MessagesFullToolsOutput{Outcome: "not_allowed"}, nil
+			default:
+				return gateway.MessagesFullToolsOutput{Outcome: "unavailable"}, nil
+			}
+		}
+	}
+	if t.fullTools(ctx, senders) && t.replyOnly.Current(version) {
+		return gateway.MessagesFullToolsOutput{Outcome: "allowed"}, nil
+	}
+	return unavailable, nil
+}
+
+// peerFullTools is the watch result's live answer for a marked turn; nil
+// when no mark is live.
+func (b *messagesBackend) peerFullTools(ctx context.Context, includeSender bool) (*bool, string) {
+	senders, version, ok := b.replyOnly.VersionedState()
+	if !ok {
+		return nil, ""
+	}
+	title := ""
+	if includeSender {
+		title = b.senderTitle(ctx, senders)
+	}
+	full := b.fullTools(ctx, senders)
+	if !b.replyOnly.Current(version) {
+		if !b.replyOnly.Active() {
+			return nil, ""
+		}
+		full = false
+		title = ""
+	}
+	return &full, title
+}
+
+// PeerFullTools reports the live mark only for Codex body reads. Adapter
+// watches use peerFullTools directly.
+func (b *messagesBackend) PeerFullTools(ctx context.Context) *bool {
+	// A successful body read already checked admission. Keep reporting a
+	// live mark when the authority lookup itself has since become unavailable.
+	t := b.turnBackend()
+	if !t.codexMessages() {
+		return nil
+	}
+	full, _ := t.peerFullTools(ctx, false)
+	return full
+}
+
+// senderTitle names the turn's first sender in the refusal, as the ruling
+// words it ("started by a message from <sender>"): the wake prompt's title
+// when OA can vouch for it, else the agent's name from OA's own registration
+// of the sender (Claude, Codex, OpenCode, or the registered application
+// name). A paired computer's sender is named as one. Peer text never names it.
+func (b *messagesBackend) senderTitle(ctx context.Context, senders []string) string {
+	if len(senders) == 0 {
+		return ""
+	}
+	if strings.HasPrefix(senders[0], gateway.ReplyOnlyRemote) {
+		return "an agent on a paired computer"
+	}
+	if b.Backend != nil {
+		call, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		if page, err := b.Backend.Applications(call, gateway.ApplicationsInput{}); err == nil && page.Outcome == "page" {
+			for _, app := range page.Applications {
+				if app.Name == senders[0] {
+					if title := wakeSenderTitle(app); title != "" {
+						return title
+					}
+				}
+			}
+		}
+	}
+	return gateway.AgentTitle(integrations.Names{}, senders[0])
+}
+
+// ReplyOnlyRefusal is the gateway's check before any tool call: the
+// refusal text for a call a reply-only turn may not make, or "".
+func (b *messagesBackend) ReplyOnlyRefusal(ctx context.Context, name string, arguments json.RawMessage) string {
+	t := b.turnBackend()
+	senders, version, ok := t.replyOnly.VersionedState()
+	if !ok || gateway.ReplyOnlyKeeps(name) || replyOnlyHostTools[name] {
+		return ""
+	}
+	if slices.Contains(gateway.AsksAnsweringToolNames(), name) {
+		return replyOnlyAsksRefusal
+	}
+	var replyID string
+	switch name {
+	case "oa_messages_reply":
+		var in gateway.MessagesReplyInput
+		if json.Unmarshal(arguments, &in) == nil {
+			if t.replyOnly.CanReply(in.MessageID) {
+				return ""
+			}
+			replyID = in.MessageID
+		}
+	case gateway.ToolApplicationsCall:
+		if b.readOnlyCommand(ctx, arguments) {
+			return ""
+		}
+	case gateway.ToolMessagesSend:
+		var in gateway.MessagesSendInput
+		if json.Unmarshal(arguments, &in) == nil {
+			if t.replyOnly.CanResend(integrations.Names{}, in) || t.replyOnly.CanSendInThread(integrations.Names{}, in) {
+				return ""
+			}
+			replyID = in.ReplyTo
+		}
+	}
+	if t.fullTools(ctx, senders) && t.replyOnly.Current(version) {
+		return ""
+	}
+	if replyID != "" && !t.replyOnly.KnowsReply(replyID) {
+		return replyOnlyEarlierMessage
+	}
+	return gateway.ReplyOnlyReason(t.senderTitle(ctx, senders), !t.codexMessages())
+}
+
+// replyOnlySendRefusal is the backend's check of the exact chat a send goes
+// to, once Prepare chose it: in a reply-only turn it must be a sender chat
+// the turn read, or an undelivered report's chat, unless the person allowed
+// full use. It returns the refusal reason or "".
+func (b *messagesBackend) replyOnlySendRefusal(ctx context.Context, in gateway.MessagesSendInput) string {
+	t := b.turnBackend()
+	senders, version, ok := t.replyOnly.VersionedState()
+	if !ok || t.replyOnly.CanResend(integrations.Names{}, in) || t.replyOnly.CanSendInThread(integrations.Names{}, in) ||
+		t.fullTools(ctx, senders) && t.replyOnly.Current(version) {
+		return ""
+	}
+	return "reply_only_thread"
+}
+
+// readOnlyCommand reports a command call that only reads an open app: an
+// app-model read tool, or a command the kept manifest classes read or
+// reveal. A lookup that fails is not read-only.
+func (b *messagesBackend) readOnlyCommand(ctx context.Context, arguments json.RawMessage) bool {
+	var in struct {
+		Application string `json:"application"`
+		Instance    string `json:"instance"`
+		Tool        string `json:"tool"`
+	}
+	if json.Unmarshal(arguments, &in) != nil || in.Application == "" || in.Tool == "" {
+		return false
+	}
+	if gateway.ReplyOnlyReadsApp(in.Tool) {
+		return true
+	}
+	call, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := b.ApplicationsCommands(call, appmodel.CommandsQuery{Application: in.Application, Instance: in.Instance})
+	if err != nil || out.Answer == nil || out.Answer.Outcome != appmodel.ReadingOutcomePage {
+		return false
+	}
+	for _, command := range out.Answer.Commands {
+		if command.Name == in.Tool {
+			return command.Class == appmodel.CommandClassRead || command.Class == appmodel.CommandClassReveal
+		}
+	}
+	return false
+}
+
+// eligibleWakeSenders are the application names whose messages make this
+// inbox's wake, as wakeSender reads them.
+func (b *messagesBackend) eligibleWakeSenders(headers []wire.Header) []string {
+	var names []string
+	now := time.Now().UnixMilli()
+	for _, h := range headers {
+		// A delivery report is OA's notice about this chat's own message;
+		// it names no sender of the turn.
+		if h.Delivery != nil || h.To != "app:"+b.application || h.Context != b.contextName || h.Refused || h.ExpiresUnixMs <= now {
+			continue
+		}
+		eligible := h.Kind == wire.KindReply || h.Kind == wire.KindNote || h.Kind == wire.KindQuestion && h.TaskState != nil && *h.TaskState == wire.TaskStateSubmitted && h.AnswerByUnixMs > now
+		if name, ok := gateway.ReplyOnlySender(h.From, h.RemoteOrigin != nil); eligible && ok && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// incomingMessages are a page's messages addressed to this inbox's own
+// program: the peers' notes, questions and replies a turn reads.
+func (b *messagesBackend) incomingMessages(messages []wire.Message) []wire.Message {
+	var in []wire.Message
+	for _, m := range messages {
+		if m.Header.To == "app:"+b.application {
+			in = append(in, m)
+		}
+	}
+	return in
+}

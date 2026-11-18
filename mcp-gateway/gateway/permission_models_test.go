@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	facade "github.com/openabstractions/abstraction-facade/go/client"
+	"github.com/openabstractions/abstraction-facade/go/oatest"
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstractions/mcp-gateway/fixture"
 )
 
 // routerQuestionRefusal is the runtime rights decision of a fresh program's
@@ -50,7 +50,7 @@ func TestFirstModelsListWaitsForAllowAndSucceeds(t *testing.T) {
 	}
 	var allowed atomic.Bool
 	var decisions atomic.Int64
-	cfg := fixture.NewConfig("permission-models")
+	cfg := oatest.NewConfig("permission-models")
 	cfg.JobRoot = filepath.Join(t.TempDir(), "jobs")
 	cfg.Allowed = []string{exe}
 	cfg.Upstream = "http://127.0.0.1:1"
@@ -61,7 +61,7 @@ func TestFirstModelsListWaitsForAllowAndSucceeds(t *testing.T) {
 		}
 		return nil
 	}
-	hostRun := fixture.Start(t, cfg)
+	hostRun := oatest.Start(t, cfg)
 	defer hostRun.Stop(t)
 	oa, err := NewOA(facade.New(cfg.RuntimeEndpoint), t.TempDir())
 	if err != nil {

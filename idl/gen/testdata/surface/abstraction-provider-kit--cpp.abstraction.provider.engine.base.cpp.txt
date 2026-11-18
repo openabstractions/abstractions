@@ -1,0 +1,213 @@
+struct View
+  const std::byte* data
+  std::size_t size
+  const std::byte* begin() const
+  const std::byte* end() const
+struct MutableView
+  std::byte* data
+  std::size_t size
+struct ReserveStream : std::ostream
+  virtual MutableView reserve(std::size_t n)
+struct Cancellation
+  virtual bool cancelled() const
+struct ModelPart
+  std::string role
+  View bytes
+struct Model
+  std::vector<ModelPart> parts
+  std::shared_ptr<const void> hold
+  View part(std::string_view role) const
+struct Invocation
+  virtual const std::string& method() const
+  virtual std::vector<std::string_view> values(int param) const
+  virtual std::istream& in(int param)
+  virtual bool next_record(int param, std::string& record)
+  virtual std::ostream& out(int param)
+  virtual ReserveStream& reserve(int param)
+  virtual Model model(int param)
+  virtual void event(const std::string& record)
+  virtual const Cancellation& cancellation() const
+template<class T>class Records
+  bool next(T& record)
+struct Unsupported : std::runtime_error
+using Dispatch = std::function<std::optional<std::string>(Invocation&)>
+class Registration
+struct Refusal : std::runtime_error
+  const char* word
+  std::size_t offset
+inline constexpr std::string_view kEngineService
+inline constexpr std::int32_t kInlineLimit
+inline constexpr std::int32_t kFrameReserve
+inline constexpr std::int32_t kRegionAlignment
+enum class DoneReason {Finished, Cancelled, Refused, Failed, Unsupported}
+inline constexpr bool known(DoneReason v)
+enum class FaultKind {DeviceLost, OutOfMemory, Internal}
+inline constexpr bool known(FaultKind v)
+enum class FrameKind {Ready, Call, Chunk, End, Cancel, Event, Reply, Fault}
+inline constexpr bool known(FrameKind v)
+enum class ServiceReadiness {Ready, NotReady, Unknown}
+inline constexpr bool known(ServiceReadiness v)
+struct DeviceMemory
+  std::int32_t device
+  std::int64_t used
+  std::optional<std::int64_t> free
+  std::optional<std::int64_t> cache
+struct Setting
+  std::string key
+  std::optional<std::int64_t> integer
+  std::optional<std::string> text
+  std::optional<bool> flag
+struct Load
+  std::string model
+  std::vector<Setting> settings
+struct Loaded
+  std::vector<DeviceMemory> resident
+  std::int64_t load_ms
+struct LoadAdapter
+  std::string model
+  std::string adapter
+struct AdapterLoaded
+  std::int64_t load_ms
+struct MemoryUse
+  std::vector<DeviceMemory> devices
+struct Done
+  DoneReason reason
+  std::string detail
+struct Fault
+  FaultKind kind
+  std::optional<std::int32_t> device
+  std::string detail
+struct Arg
+  std::int32_t param
+  std::vector<std::uint8_t> value
+struct ServiceState
+  std::string contract
+  ServiceReadiness readiness
+  std::string why
+struct Frame
+  FrameKind kind
+  std::int64_t request
+  std::string service
+  std::string method
+  std::vector<Arg> args
+  std::optional<std::int32_t> param
+  std::vector<std::uint8_t> bytes
+  std::optional<Done> done
+  std::optional<Fault> fault
+  std::vector<ServiceState> services
+inline void append(std::string& out, const DeviceMemory& v)
+inline void append(std::string& out, const Setting& v)
+inline void append(std::string& out, const Load& v)
+inline void append(std::string& out, const Loaded& v)
+inline void append(std::string& out, const LoadAdapter& v)
+inline void append(std::string& out, const AdapterLoaded& v)
+inline void append(std::string& out, const MemoryUse& v)
+inline void append(std::string& out, const Done& v)
+inline void append(std::string& out, const Fault& v)
+inline void append(std::string& out, const Arg& v)
+inline void append(std::string& out, const ServiceState& v)
+inline void append(std::string& out, const Frame& v)
+inline void append(std::string& out, const DeviceMemory& v)
+inline std::string encode(const DeviceMemory& v)
+inline void decode(std::string_view data, DeviceMemory& v)
+inline std::size_t decode_prefix(std::string_view data, DeviceMemory& v, int depth)
+inline void append(std::string& out, const Setting& v)
+inline std::string encode(const Setting& v)
+inline void decode(std::string_view data, Setting& v)
+inline std::size_t decode_prefix(std::string_view data, Setting& v, int depth)
+inline void append(std::string& out, const Load& v)
+inline std::string encode(const Load& v)
+inline void decode(std::string_view data, Load& v)
+inline std::size_t decode_prefix(std::string_view data, Load& v, int depth)
+inline void append(std::string& out, const Loaded& v)
+inline std::string encode(const Loaded& v)
+inline void decode(std::string_view data, Loaded& v)
+inline std::size_t decode_prefix(std::string_view data, Loaded& v, int depth)
+inline void append(std::string& out, const LoadAdapter& v)
+inline std::string encode(const LoadAdapter& v)
+inline void decode(std::string_view data, LoadAdapter& v)
+inline std::size_t decode_prefix(std::string_view data, LoadAdapter& v, int depth)
+inline void append(std::string& out, const AdapterLoaded& v)
+inline std::string encode(const AdapterLoaded& v)
+inline void decode(std::string_view data, AdapterLoaded& v)
+inline std::size_t decode_prefix(std::string_view data, AdapterLoaded& v, int depth)
+inline void append(std::string& out, const MemoryUse& v)
+inline std::string encode(const MemoryUse& v)
+inline void decode(std::string_view data, MemoryUse& v)
+inline std::size_t decode_prefix(std::string_view data, MemoryUse& v, int depth)
+inline void append(std::string& out, const Done& v)
+inline std::string encode(const Done& v)
+inline void decode(std::string_view data, Done& v)
+inline std::size_t decode_prefix(std::string_view data, Done& v, int depth)
+inline void append(std::string& out, const Fault& v)
+inline std::string encode(const Fault& v)
+inline void decode(std::string_view data, Fault& v)
+inline std::size_t decode_prefix(std::string_view data, Fault& v, int depth)
+inline void append(std::string& out, const Arg& v)
+inline std::string encode(const Arg& v)
+inline void decode(std::string_view data, Arg& v)
+inline std::size_t decode_prefix(std::string_view data, Arg& v, int depth)
+inline void append(std::string& out, const ServiceState& v)
+inline std::string encode(const ServiceState& v)
+inline void decode(std::string_view data, ServiceState& v)
+inline std::size_t decode_prefix(std::string_view data, ServiceState& v, int depth)
+inline void append(std::string& out, const Frame& v)
+inline std::string encode(const Frame& v)
+inline void decode(std::string_view data, Frame& v)
+inline std::size_t decode_prefix(std::string_view data, Frame& v, int depth)
+inline std::optional<std::string> dispatch(Base& h, ::abstraction::engine::Invocation& in)
+struct Base
+  virtual Loaded load(const Load& request, const::abstraction::engine::Model& model, const::abstraction::engine::Cancellation& cancellation)
+  virtual void unload(const std::string& model, const::abstraction::engine::Cancellation& cancellation)
+  virtual AdapterLoaded load_adapter(const LoadAdapter& request, const::abstraction::engine::Model& adapter, const::abstraction::engine::Cancellation& cancellation)
+  virtual void unload_adapter(const std::string& model, const std::string& adapter, const::abstraction::engine::Cancellation& cancellation)
+  virtual MemoryUse memory(const::abstraction::engine::Cancellation& cancellation)
+inline std::optional<std::string> dispatch(Base& h, ::abstraction::engine::Invocation& in)
+inline void append_frame(std::string& out, const T& v)
+inline std::size_t frame_length(std::string_view head, std::size_t limit)
+inline constexpr std::size_t kFrameLimit
+class Channel
+  bool read(char* p, std::size_t n)
+  bool write(const char* p, std::size_t n)
+inline std::unique_ptr<Channel> open_channel()
+class OutBuf : public std::streambuf
+  ::abstraction::engine::MutableView reserve(std::size_t n)
+  bool send_pending()
+class Output : public::abstraction::engine::ReserveStream
+  ::abstraction::engine::MutableView reserve(std::size_t n) override
+  void finish()
+class InBuf : public std::streambuf
+  void push(std::string chunk)
+  void finish()
+  void wake()
+  bool next(std::string& chunk)
+struct Input
+  InBuf buf
+  std::istream stream
+class Call : public::abstraction::engine::Invocation, public::abstraction::engine::Cancellation
+  std::int64_t id() const
+  const Frame& frame() const
+  const std::string& method() const override
+  std::vector<std::string_view> values(int param) const override
+  std::istream& in(int param) override
+  bool next_record(int param, std::string& record) override
+  std::ostream& out(int param) override
+  ::abstraction::engine::ReserveStream& reserve(int param) override
+  ::abstraction::engine::Model model(int param) override
+  void event(const std::string& record) override
+  const::abstraction::engine::Cancellation& cancellation() const override
+  bool cancelled() const override
+  void cancel()
+  Input& input(int param)
+  void finish_outputs()
+  std::vector<std::shared_ptr<::abstraction::storage::lend2::ReceivedLoan>> take_loans()
+inline std::string clipped(std::string s)
+class Server
+  bool send(const Frame& f)
+  void chunk(std::int64_t request, std::int32_t param, const char* p, std::size_t n)
+  int run()
+inline bool OutBuf::send_pending()
+inline void Call::event(const std::string& record)
+inline std::atomic<Server*>& current()
+inline void report(const Fault& fault)
+int serve(Engine& engine)

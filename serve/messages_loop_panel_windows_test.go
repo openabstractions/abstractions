@@ -83,7 +83,7 @@ func TestMessageLoopPanelReadsActualStop(t *testing.T) {
 		configureApplications(o, applications, endpoint)
 		gateByRights(o, rights.decider())
 		o.LogApplicationHistoryPolicy.Person = rights.panelLogReads(o.LogHistoryPolicy)
-		o.LogApplicationHistoryPolicy.PersonTargets = runtimeLogTargets(runtimeLogEmitter, func(err error) { t.Fatal(err) })
+		o.LogApplicationHistoryPolicy.RuntimeTargets = runtimeLogTargets(runtimeLogEmitter, func(err error) { t.Fatal(err) })
 		rights.configure(o, runtimeComposedActions(*o))
 		if err := rights.install(o.RightsActions, installationRules(*o, nil)); err != nil {
 			t.Fatal(err)

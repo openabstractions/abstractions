@@ -12,7 +12,7 @@ import (
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/startprofile"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/startprofile"
 )
 
 const codexChatThread = "019a6c1e-2b3d-7e4f-8a5b-6c7d8e9f0a1b"
@@ -54,7 +54,7 @@ func TestMessagesRetainedCodexChatStartsOnlyWhileCodexRuns(t *testing.T) {
 	if calls.Load() != 1 || selected.Cold == nil {
 		t.Fatal("running Codex chat not started", calls.Load(), selected)
 	}
-	thread, err := selected.Cold.Thread()
+	thread, err := startprofile.Thread(selected.Cold)
 	if err != nil || thread != codexChatThread || selected.Target != selected.Cold.Context || !messageCanonicalChatContext(selected.Target) {
 		t.Fatal("start did not name the chat's own thread", thread, selected.Target, err)
 	}

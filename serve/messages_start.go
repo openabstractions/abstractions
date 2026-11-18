@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	asks "github.com/openabstractions/abstraction-asks/go"
+	"log"
 	"reflect"
 	"strings"
 	"sync"
@@ -18,7 +20,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/remote"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/startprofile"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/startprofile"
 )
 
 type messageStartAttempt struct {
@@ -330,10 +332,13 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 	if !messageStartKind(request.Kind.String()) || r.Actor.Remote != nil && !messageCanonicalChatContext(request.Context) || r.Alias || r.Control {
 		return nil
 	}
+	canonical := messageCanonicalChatContext(request.Context)
 	if r.Start != nil && r.Start.State != "" {
+		if canonical {
+			log.Printf("messages: no wake for %s chat %s: a start was already decided (%s)", request.To, request.Context, r.Start.State)
+		}
 		return h.flushMessageStartAudit(ctx, key, r)
 	}
-	canonical := messageCanonicalChatContext(request.Context)
 	coldClaimed := false
 	if canonical {
 		// Canonical notices follow this decision, including a disabled recipe
@@ -356,6 +361,14 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 	if !canonical {
 		attach = ""
 	}
+	// skip logs why a message to a known chat starts no turn, so the log
+	// answers what a sender's send does not.
+	skip := func(why string) error {
+		if canonical {
+			log.Printf("messages: no wake for %s chat %s: %s", application, attach, why)
+		}
+		return nil
+	}
 	reached := func() (bool, error) {
 		if attach == "" {
 			return h.receiverRunning(ctx, r.Receiver)
@@ -367,31 +380,53 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 	// verifies both agents' images, so a pass over many pending questions to a
 	// running receiver performs none. A presence error waits for eligibility.
 	if running, err := reached(); err == nil && running {
-		return nil
+		return skip("the chat is open")
 	}
 	if err := h.messageStartEligible(ctx, key, r); err != nil {
 		if errors.Is(err, errMessageStartIneligible) {
-			return nil
+			return skip("the message is not eligible")
 		}
 		return err
 	}
 	settings, err := h.readMessageStartSettings(ctx, application)
 	if err != nil || !settings.permits(request.Kind) {
+		if err == nil {
+			return skip("start settings refuse " + request.Kind.String())
+		}
 		return err
 	}
 	// Presence is read again after the eligibility read, as before.
 	if running, err := reached(); err != nil || running {
+		if err == nil {
+			return skip("the chat is open")
+		}
 		return err
 	}
 	target, err := h.directory.prepareMessageStart(ctx, application)
 	if err != nil {
 		if errors.Is(err, errMessageStartIneligible) {
-			return nil
+			return skip("no start target: " + err.Error())
 		}
 		return err
 	}
+	if target.Integration != nil && !canonical {
+		// An integration's wake reaches an existing chat only.
+		return nil
+	}
 	session, known := applicationAttachSession{}, attach == ""
-	if canonical {
+	if canonical && target.Integration != nil {
+		// An integration wakes its own chats. The decision reads the
+		// integration's published host version; outside tested, or with
+		// wake off, the question waits for the chat and nobody is asked.
+		on, err := h.decideIntegrationWake(ctx, r, application, target.Session, target)
+		if err != nil && h.report != nil {
+			h.report(fmt.Errorf("messages: wake decision for %s: %w", application, err))
+		}
+		if err != nil || !on {
+			return skip("wake is off for this sender")
+		}
+		session, known = applicationAttachSession{Context: attach}, true
+	} else if canonical {
 		if target.Descriptor.Activation == nil {
 			return nil
 		}
@@ -415,7 +450,7 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 		session, known = applicationAttachSession{Context: attach, Folder: folder}, true
 	}
 	if !known || attach == "" && target.Context != request.Context || !samePrograms(target.Program, r.Receiver) {
-		return nil
+		return skip("the start target is not this chat's program")
 	}
 	if err := target.Validate(ctx); err != nil {
 		return retryMessageStart(err)
@@ -532,11 +567,17 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 			target.Kind, target.Attempt, target.Message, target.Target = request.Kind.String(), current.Start.Attempt, key+":"+r.Token, attach
 			target.ExpiresUnixMs = r.ExpiresUnixMs
 			target.PerHour = settings.PerHour
-			if target.Cold != nil {
-				if _, err := target.Cold.Thread(); err == nil {
+			if target.Integration != nil {
+				// The wake verb's pointer is this message's wake key in the
+				// receiving chat's inbox, which its helper reads as its ticket.
+				if target.Wake, err = h.messageWakeKey(ctx, key, current, request); err != nil {
+					return err
+				}
+			} else if target.Cold != nil {
+				if _, err := startprofile.Thread(target.Cold); err == nil {
 					// A Codex chat's pointer carries a ticket reserved under
 					// this message's wake key (architect ruling 1, 2026-11-22).
-					if target.Wake, err = h.messageCodexWakeKey(ctx, key, current, request); err != nil {
+					if target.Wake, err = h.messageWakeKey(ctx, key, current, request); err != nil {
 						return err
 					}
 				}
@@ -609,7 +650,43 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 					}
 				}
 			}
-			result := h.directory.startMessageReceiver(ctx, target)
+			var result applicationMessageStartResult
+			if target.Integration != nil {
+				result = h.wakeMessageReceiver(ctx, target)
+			} else {
+				result = h.directory.startMessageReceiver(ctx, target)
+			}
+			// A start that may have queued its pointer covers this wake in the
+			// chat's record, so no helper wakes the chat for it again.
+			if target.Wake != "" && result.State != "refused" {
+				receiving := messageStateReceiver(current, request)
+				if err := h.messages.recordChatWake(delivered, receiving.Account, receiving.Program, receiving.Context, target.Wake); err != nil && h.report != nil {
+					h.report(fmt.Errorf("messages: chat wake record: %w", err))
+				}
+			}
+			// A chat its agent program no longer has ends its retained
+			// record; its waiting messages stay until they expire.
+			if target.Integration != nil && result.ChatGone && result.GoneChat != "" {
+				receiving := messageStateReceiver(current, request)
+				if err := h.messages.endRetainedChat(delivered, receiving.Account, receiving.Program, receiving.Context, result.GoneChat); err != nil && h.report != nil {
+					h.report(fmt.Errorf("messages: ending a chat its program no longer has: %w", err))
+				}
+			}
+			// A chat whose program cannot start a turn is marked until a
+			// later wake succeeds; senders and listings show it.
+			if target.Integration != nil && (result.Unsupported || result.State == "ready") {
+				receiving := messageStateReceiver(current, request)
+				if err := h.messages.recordChatWakeBlocked(delivered, receiving.Account, receiving.Program, receiving.Context, result.Unsupported); err != nil && h.report != nil {
+					h.report(fmt.Errorf("messages: chat wake blocked record: %w", err))
+				}
+			} else if target.Integration != nil && result.Blocked != "" {
+				// OA could not start or reach the chat's helper, or its wake
+				// call failed: senders and listings show why.
+				receiving := messageStateReceiver(current, request)
+				if err := h.messages.recordChatWakeBlockedReason(delivered, receiving.Account, receiving.Program, receiving.Context, result.Blocked); err != nil && h.report != nil {
+					h.report(fmt.Errorf("messages: chat wake blocked record: %w", err))
+				}
+			}
 			if err = h.messages.updateMessageNotice(ctx, key, r.Token, func(record *messageRecord) {
 				if record.Start != nil && record.Start.Attempt == target.Attempt && record.Start.State == "unknown" {
 					record.Start.State = result.State
@@ -908,4 +985,34 @@ func (s *messageStore) markMessageStartAudit(ctx context.Context, key, token str
 		s.advance()
 	}
 	return err
+}
+
+// endRetainedChat removes the retained record of chat at canonical, so it
+// is no longer listed or woken. A record at canonical that names another
+// chat stays. A later InboxOpenChat from the same chat binds it again. Its
+// queued messages are left in place.
+func (s *messageStore) endRetainedChat(ctx context.Context, account, program, canonical, chat string) error {
+	rows, err := s.retainedChats(ctx, account, program)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if row.Context != canonical || row.Chat != chat || row.Archived || row.LauncherBox != "" || row.Chat == "" {
+			continue
+		}
+		path := s.chatBindingPath(s.chatRecordKey(row))
+		raw, err := cas.ReadLimitContext(ctx, path, messageChatBindingLimit)
+		if err != nil || raw == nil {
+			return err
+		}
+		s.chatsMu.Lock()
+		delete(s.chats, s.chatKey(account, program, row.Chat))
+		s.chatWrites.Add(1)
+		s.chatsMu.Unlock()
+		err = cas.Remove(path, raw)
+		s.forgetRetained()
+		log.Printf("messages: the agent program no longer has chat %s, so its retained record ended", canonical)
+		return err
+	}
+	return nil
 }

@@ -2661,23 +2661,24 @@ export function newApplicationLogPage() {
   return { outcome: "", records: [], next: "", atEnd: false };
 }
 
-// A bounded one-program page. An incomplete result means a captured identity's
-// verdict would withhold a selected record in the scanned range. Refusals
-// preserve the supplied cursor, return no records and set at_end false.
+// A bounded one-program page. An incomplete result means the rights outcome for
+// a captured identity would withhold a selected record in the scanned range.
+// Refusals preserve the supplied cursor, return no records and set at_end
+// false.
 export function newCompleteLogPage() {
   return { outcome: "", records: [], next: "", atEnd: false };
 }
 
-// A bounded page of the runtime's memory rings (ruling A3, 2026-11-22). Records
-// come oldest first in the order the runtime admitted them. missed is true when
-// records of an application the caller may read left memory after the supplied
-// cursor and before they could be read; the page continues from the oldest
-// record still held. Empty advancing non-end pages report finite scan progress.
-// Refusals preserve the supplied cursor, contain no records and set at_end and
-// missed false. Cursors bind caller, selection, captured target, memory
-// instance and position; a runtime restart returns gap, which requires explicit
-// restart. This page stays closed within reader@2; trace queries return their
-// own struct.
+// A bounded page of the runtime's memory rings. Records come oldest first in
+// the order the runtime admitted them. missed is true when records of an
+// application the caller may read left memory after the supplied cursor and
+// before they could be read; the page continues from the oldest record still
+// held. Empty advancing non-end pages report finite scan progress. Refusals
+// preserve the supplied cursor, contain no records and set at_end and missed
+// false. Cursors bind caller, selection, captured target, memory instance and
+// position; a runtime restart returns gap, which requires explicit restart.
+// This page stays closed within reader@2; trace queries return their own
+// struct.
 export function newApplicationMemoryPage() {
   return { outcome: "", records: [], next: "", atEnd: false, missed: false };
 }

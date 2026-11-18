@@ -341,24 +341,118 @@ func pictureOfferPlan(m pictureModel) ModelPlan {
 	return plan
 }
 
-// CodingModelPlan is the base coding model retained in first-run/ENGINES.md
-// and the 2026-10-03 rank-one benchmark. License classification is source
-// attributed; no license-body digest or installed speed verdict is asserted.
+// codingModel is one single-file coding model the model catalogue
+// (abstraction-model service/catalog.json) pins, by its Hugging Face file.
+type codingModel struct {
+	model, title, repo, revision, file, sha256, licenseText string
+	size                                                    int64
+}
+
+const qwen4LicenseText = "The publisher's model card and its LICENSE file, the same text as Qwen's own, classify this model as Apache-2.0. Download approval does not approve running it or establish installed performance."
+
+// codingModels are the catalogue's coding model files, the recommended one
+// first: Qwen4 35B Q4_K_M. The others are
+// the Qwen4 Q6_K quantisation, the Heretic abliterated build of Qwen4, and
+// Qwen3.6 35B, the recommended model of 0.9.0. Licence classification is
+// source attributed; no license-body digest or installed speed verdict is
+// asserted.
+var codingModels = []codingModel{
+	{model: "Qwen4-35B-A3B", title: "Qwen4 35B", repo: "lmstudio-community/Qwen4-35B-A3B-GGUF", revision: "bfb8d610311d828f233e15a756c7e99210ec1bf2",
+		file: "Qwen4-35B-A3B-Q4_K_M.gguf", sha256: "f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b",
+		licenseText: qwen4LicenseText, size: 36078191840},
+	{model: "Qwen4-35B-A3B-Q6_K", title: "Qwen4 35B", repo: "lmstudio-community/Qwen4-35B-A3B-GGUF", revision: "bfb8d610311d828f233e15a756c7e99210ec1bf2",
+		file: "Qwen4-35B-A3B-Q6_K.gguf", sha256: "b860432fed533a378616651e9b5da6d5c675c0de2ab0a6cfebdcf3999c42ce2b",
+		licenseText: qwen4LicenseText, size: 51308755424},
+	{model: "Qwen4-35B-A3B-Heretic", title: "Qwen4 35B Heretic", repo: "synthetic0x/Qwen4-35B-A3B-Heretic-GGUF", revision: "92d5a6c6dd014ae2b13dfb5a29a1e192dcf483f5",
+		file: "Qwen4-35B-A3B-Heretic-Q4_K_M.gguf", sha256: "412000bbbca3f164ba0912a88ee0b6e24758221f40274ca7c73871738c2276d5",
+		licenseText: qwen4LicenseText, size: 36007915232},
+	{model: "Qwen3.6-35B-A3B", title: "Qwen3.6 35B", repo: "unsloth/Qwen3.6-35B-A3B-MTP-GGUF", revision: "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d",
+		file: "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf", sha256: "55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1",
+		licenseText: "Retained first-run source records classify this model as Apache-2.0. Download approval does not approve running it or establish installed performance.", size: 22853663008},
+}
+
+// CodingModelPlan is the recommended coding model.
 func CodingModelPlan() ModelPlan {
-	const repo = "unsloth/Qwen3.6-35B-A3B-MTP-GGUF"
-	const revision = "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d"
-	const file = "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
-	const size int64 = 22853663008
-	p := ModelPlan{Model: "Qwen3.6-35B-A3B", Name: "Recommended coding model", Repository: repo, Revision: revision,
-		Source: "https://huggingface.co/" + repo, LicenseText: "Retained first-run source records classify this model as Apache-2.0. Download approval does not approve running it or establish installed performance.",
-		Licenses: []string{"Apache-2.0"}, DownloadBytes: size, PeakBytes: size + bf16DiskHeadroom,
-		Assets: []ModelAsset{{ID: "coding", Role: "coding", Path: file, License: "Apache-2.0", LicenseURL: bf16LicenseURL,
-			Download: PinnedDownload{URL: "https://huggingface.co/" + repo + "/resolve/" + revision + "/" + file,
-				SHA256: "55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1", Bytes: size, Label: "Recommended coding model"}}}}
+	return codingPlan(codingModels[0], "Recommended coding model")
+}
+
+// OtherCodingModelPlans are the catalogue's other coding models, in catalogue
+// order. Setup finds a copy of each already on this computer.
+func OtherCodingModelPlans() []ModelPlan {
+	var out []ModelPlan
+	for _, m := range codingModels[1:] {
+		out = append(out, codingPlan(m, "Coding model"))
+	}
+	return out
+}
+
+// CodingModelPlanByID is the coding plan id names as a release recommended it:
+// the current one, or an earlier release's (0.9.0 recommended Qwen3.6 35B).
+// An upgraded account's answer names its plan, and Setup reads that model's
+// file and hosting from it.
+func CodingModelPlanByID(id string) (ModelPlan, bool) {
+	for _, m := range codingModels {
+		if p := codingPlan(m, "Recommended coding model"); p.ID == id {
+			return p, true
+		}
+	}
+	return ModelPlan{}, false
+}
+
+// StepModelPlan is the reviewed plan of the model state's answer set up:
+// an earlier release's coding plan, or reviewed.
+func StepModelPlan(state StepState, reviewed ModelPlan) ModelPlan {
+	if p, ok := CodingModelPlanByID(state.ModelPlanID); ok {
+		return p
+	}
+	return reviewed
+}
+
+func codingPlan(m codingModel, name string) ModelPlan {
+	p := ModelPlan{Model: m.model, Name: name, Repository: m.repo, Revision: m.revision,
+		Source: "https://huggingface.co/" + m.repo, LicenseText: m.licenseText,
+		Licenses: []string{"Apache-2.0"}, DownloadBytes: m.size, PeakBytes: m.size + bf16DiskHeadroom,
+		Assets: []ModelAsset{{ID: "coding", Role: "coding", Path: m.file, License: "Apache-2.0", LicenseURL: bf16LicenseURL,
+			Download: PinnedDownload{URL: "https://huggingface.co/" + m.repo + "/resolve/" + m.revision + "/" + m.file,
+				SHA256: m.sha256, Bytes: m.size, Label: name}}}}
 	encoded, _ := json.Marshal(p)
 	sum := sha256.Sum256(encoded)
 	p.ID = hex.EncodeToString(sum[:])
 	// Set after the identity, as the picture plans' titles are.
-	p.Title = "Qwen3.6 35B"
+	p.Title = m.title
 	return p
+}
+
+// UpgradeOffer is the recommended coding plan when this account's coding
+// model came from an earlier release's plan and the person can switch:
+// the step's answer, or for an account the earlier Setup set up, the
+// coding-model journal, names that plan. A Not now to this offer hides it;
+// a Not now to an earlier recommendation leaves it standing. Work in progress, or a
+// recorded reason the recommended model does not fit here, withdraws it.
+func UpgradeOffer(state StepState, codingJournal []byte) (ModelPlan, bool) {
+	current := CodingModelPlan()
+	if state.DeclinedPlanID == current.ID || state.Approved() || state.Kept != "" || state.Ready() && state.Served {
+		return ModelPlan{}, false
+	}
+	earlier := journalPlanID(codingJournal)
+	if state.Ready() {
+		earlier = state.ModelPlanID
+	} else if !journalApproved(codingJournal) {
+		return ModelPlan{}, false
+	}
+	if earlier == "" || earlier == current.ID {
+		return ModelPlan{}, false
+	}
+	if _, ok := CodingModelPlanByID(earlier); !ok {
+		return ModelPlan{}, false
+	}
+	return current, true
+}
+
+// journalApproved reports whether a model journal records an approved plan.
+func journalApproved(raw []byte) bool {
+	var state struct {
+		Approved bool `json:"approved"`
+	}
+	return raw != nil && json.Unmarshal(raw, &state) == nil && state.Approved
 }

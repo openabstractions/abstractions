@@ -23,7 +23,7 @@ import (
 
 // libraryOffer is one engine that offers a model, as one Download row.
 type libraryOffer struct {
-	Host   string `json:"host"`
+	Host   string `json:"modelHost"`
 	Model  string `json:"model"`
 	Engine string `json:"engine"`
 	Size   int64  `json:"size,omitempty"`

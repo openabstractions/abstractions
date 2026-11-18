@@ -28,6 +28,38 @@ func TestDesktopUpgradeRecoveryOnlyRetriesPendingRefusals(t *testing.T) {
 	}
 }
 
+func TestInstallerDesktopUpgradeDeferModeAppliesAtOnceWhenOpenCodeIsClosed(t *testing.T) {
+	read, verify, readKeep, readBusy := readCatalogDesktopPackage, verifyCatalogDesktopHost, desktopUpgradeKept, desktopUpgradeBusy
+	apply, stage := applyKeptDesktopUpgrade, stageDesktopUpgrade
+	t.Cleanup(func() {
+		readCatalogDesktopPackage, verifyCatalogDesktopHost, desktopUpgradeKept, desktopUpgradeBusy = read, verify, readKeep, readBusy
+		applyKeptDesktopUpgrade, stageDesktopUpgrade = apply, stage
+	})
+	readCatalogDesktopPackage = func(setup.DesktopIntegration) (string, error) { return "update", nil }
+	verifyCatalogDesktopHost = func(setup.OfficialProgram) error { return nil }
+	desktopUpgradeKept = func(context.Context, *servicePanel, setup.DesktopIntegration) (bool, error) { return true, nil }
+	desktopUpgradeBusy = func(setup.DesktopIntegration) (bool, error) { return false, nil }
+	stageDesktopUpgrade = func(setup.DesktopIntegration, context.Context, string, setup.Transfer) error {
+		t.Fatal("a closed OpenCode gets the update at once, never a staged copy")
+		return nil
+	}
+	applied := 0
+	applyKeptDesktopUpgrade = func(_ setup.DesktopIntegration, ctx context.Context, _ setup.Transfer, keep func(context.Context) error) error {
+		applied++
+		return keep(ctx)
+	}
+	pin := &setup.DesktopIntegration{App: setup.OpenCode, Title: "OpenCode", File: "opencode-0.8.0.msi", SHA256: "00",
+		Host: &setup.OfficialProgram{LocalAppData: "Programs/opencode/OpenCode.exe"}}
+	config := filepath.Join(t.TempDir(), "setup")
+	p := &servicePanel{appActivity: applicationActivityLog{path: filepath.Join(config, "activity.json")}}
+	if got := p.upgradeDesktopIntegration(t.Context(), pin, config, desktopUpgradeDefer); got != desktopUpgradeSettled || applied != 1 {
+		t.Fatalf("defer mode returned %d after %d applies, want settled after 1", got, applied)
+	}
+	if lines := p.appActivity.lines(); len(lines) != 1 || lines[0].Outcome != "Updated" {
+		t.Fatalf("activity: %+v", lines)
+	}
+}
+
 func TestInstallerDesktopUpgradeDefersTheVerifiedPackageUntilOpenCodeCloses(t *testing.T) {
 	busy, kept, action := true, true, "update"
 	read, verify, readKeep, readBusy := readCatalogDesktopPackage, verifyCatalogDesktopHost, desktopUpgradeKept, desktopUpgradeBusy
@@ -92,6 +124,7 @@ func TestInstallerDesktopUpgradeDefersTheVerifiedPackageUntilOpenCodeCloses(t *t
 	if err := os.WriteFile(source, body, 0600); err != nil {
 		t.Fatal(err)
 	}
+	busy = true
 	run(desktopUpgradeDefer, desktopUpgradeLater)
 	kept = false
 	run(desktopUpgradeResume, desktopUpgradeSettled)
@@ -103,5 +136,42 @@ func TestInstallerDesktopUpgradeDefersTheVerifiedPackageUntilOpenCodeCloses(t *t
 	staged := filepath.Join(config, "deferred-desktop-integration-"+pin.SHA256, pin.File)
 	if _, err := os.Stat(staged); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the cancelled staging file remains: %v", err)
+	}
+}
+
+func TestStartupPassStagesTheListedUpdateOnce(t *testing.T) {
+	read, verify, readKeep, readBusy := readCatalogDesktopPackage, verifyCatalogDesktopHost, desktopUpgradeKept, desktopUpgradeBusy
+	stage, claim := stageDesktopUpgrade, claimDesktopUpgradeStart
+	t.Cleanup(func() {
+		readCatalogDesktopPackage, verifyCatalogDesktopHost, desktopUpgradeKept, desktopUpgradeBusy = read, verify, readKeep, readBusy
+		stageDesktopUpgrade, claimDesktopUpgradeStart = stage, claim
+	})
+	action := "update"
+	readCatalogDesktopPackage = func(setup.DesktopIntegration) (string, error) { return action, nil }
+	verifyCatalogDesktopHost = func(setup.OfficialProgram) error { return nil }
+	desktopUpgradeKept = func(context.Context, *servicePanel, setup.DesktopIntegration) (bool, error) { return true, nil }
+	desktopUpgradeBusy = func(setup.DesktopIntegration) (bool, error) { return true, nil }
+	claimDesktopUpgradeStart = func() (func(), bool, error) { return func() {}, true, nil }
+	staged := 0
+	stageDesktopUpgrade = func(pin setup.DesktopIntegration, _ context.Context, dir string, _ setup.Transfer) error {
+		staged++
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dir, pin.File), []byte("staged"), 0600)
+	}
+	pin := &setup.DesktopIntegration{App: setup.OpenCode, Title: "OpenCode", File: "opencode.msi", SHA256: "ab",
+		Host: &setup.OfficialProgram{LocalAppData: "Programs/opencode/OpenCode.exe"}}
+	config := t.TempDir()
+	p := &servicePanel{appActivity: applicationActivityLog{path: filepath.Join(config, "activity.json")}}
+	if got := startupDesktopUpgradePass(t.Context(), p, pin, config); got != desktopUpgradeLater || staged != 1 {
+		t.Fatalf("first start: %d, staged %d", got, staged)
+	}
+	if got := startupDesktopUpgradePass(t.Context(), p, pin, config); got != desktopUpgradeLater || staged != 1 {
+		t.Fatalf("second start: %d, staged %d", got, staged)
+	}
+	action = "install"
+	if got := startupDesktopUpgradePass(t.Context(), p, pin, t.TempDir()); got != desktopUpgradeSettled || staged != 1 {
+		t.Fatalf("no listed update: %d, staged %d", got, staged)
 	}
 }

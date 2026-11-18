@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -123,5 +124,109 @@ func TestBorrowEnrollmentAcceptsCurrentTrustedLocalManifestOnly(t *testing.T) {
 				t.Fatalf("exact borrow resources = %v, want enrolled %v", got, want)
 			}
 		})
+	}
+}
+
+// borrowVerifyReader is an inventory source whose Verify starts the hash of
+// a model; hashed runs once the source has recorded its digest.
+type borrowVerifyReader struct {
+	verified chan string
+	hashed   func()
+}
+
+func (borrowVerifyReader) Snapshot(string, int64) (content.SourcePage, error) {
+	return content.SourcePage{Outcome: content.SourcePageOutcomeUnavailable}, nil
+}
+
+func (r borrowVerifyReader) Verify(target string) (content.SourcePage, error) {
+	r.verified <- target
+	if r.hashed != nil {
+		go r.hashed()
+	}
+	return content.SourcePage{Outcome: content.SourcePageOutcomePage}, nil
+}
+
+// A fresh GGUF in a shipped source's store has no digest, so the model host
+// holds no borrow rule for it. A load about to borrow it asks the source to
+// hash it; the digest the source records reaches the next inventory
+// observation, which writes the rule, and the load then borrows. A load
+// whose deadline ends before the digest reads its file and logs one line.
+func TestBorrowHashesAModelWithNoDigestThenWritesItsRule(t *testing.T) {
+	r := testRights(t, t.TempDir())
+	var options host.Options
+	if err := r.configure(&options, runtimeComposedActions(options)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.installContext(t.Context(), options.RightsActions, nil); err != nil {
+		t.Fatal(err)
+	}
+	machine := installedPerMachine(t)
+	borrower := filepath.Join(machine, "modelhostd.exe")
+	inventory := filepath.Join(machine, "inventoryd.exe")
+	var lines []string
+	providers := &runtimeProviders{report: func(err error) { lines = append(lines, err.Error()) }, supervisors: map[string]*providerSupervisor{
+		modelHostName: {file: providerFile{Source: declarationSourceInstallation,
+			Declaration: providerDeclaration{Name: modelHostName, Program: borrower}}},
+		"local-stores": {file: providerFile{Source: declarationSourceInstallation,
+			Declaration: providerDeclaration{Name: "local-stores", Program: inventory, Contracts: []string{storageInventorySource}}}},
+	}}
+	b := &runtimeBorrow{rights: r, providers: providers}
+	ctx := t.Context()
+	generation := inventoryGeneration{registry: make(chan struct{})}
+	fresh := content.Manifest{ID: "sha256:" + strings.Repeat("a", 64), Store: "lmstudio", Kind: modelDescriptor, Addressing: content.AddressingContent,
+		Entries: []content.Entry{{Role: "weights", Evidence: content.EvidenceNone, Locator: "oa-check/model.gguf"}}}
+	hashed := fresh
+	hashed.Entries = []content.Entry{{Role: "weights", Digest: "sha256:" + strings.Repeat("c", 64), Evidence: content.EvidenceHashed, Locator: "oa-check/model.gguf"}}
+	stores := []content.Store{{Name: "lmstudio", Placement: content.PlacementLocal}}
+	reader := borrowVerifyReader{verified: make(chan string, 2)}
+	designated := []storageservice.DesignatedSource{{Program: inventory, Stores: []string{"lmstudio"}}}
+	reader.hashed = func() {
+		if err := b.observe(ctx, storageservice.ComposedInventory{Stores: stores, Manifests: []content.ManifestHolders{{Manifest: hashed}}}, designated, generation); err != nil {
+			t.Error(err)
+		}
+	}
+	designated[0].Reader = reader
+	b.sources = func(context.Context) []storageservice.DesignatedSource { return designated }
+	if err := b.observe(ctx, storageservice.ComposedInventory{Stores: stores, Manifests: []content.ManifestHolders{{Manifest: fresh}}}, designated, generation); err != nil {
+		t.Fatal(err)
+	}
+	subject := rwire.Subject{Account: r.owner, Program: borrower}
+	resource := residency.ResourceModel(fresh.ID)
+	if got := r.policy.DecideContext(ctx, subject, storage.BorrowAction, resource); got.Outcome == rwire.DecisionOutcomePermitted {
+		t.Fatal("a model with no digest was borrowable before it was hashed")
+	}
+
+	// A load whose deadline has ended reads the file and logs one line.
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	hashing := reader.hashed
+	reader.hashed = nil
+	designated[0].Reader = reader
+	if err := b.observe(ctx, storageservice.ComposedInventory{Stores: stores, Manifests: []content.ManifestHolders{{Manifest: fresh}}}, designated, generation); err != nil {
+		t.Fatal(err)
+	}
+	if b.awaitDigest(ended, resource) {
+		t.Fatal("a load past its deadline borrowed an unhashed model")
+	}
+	if len(lines) != 1 || !strings.Contains(lines[0], "still being hashed") {
+		t.Fatalf("lines %q, want one line naming the pending hash", lines)
+	}
+	<-reader.verified
+
+	reader.hashed = hashing
+	designated[0].Reader = reader
+	if err := b.observe(ctx, storageservice.ComposedInventory{Stores: stores, Manifests: []content.ManifestHolders{{Manifest: fresh}}}, designated, generation); err != nil {
+		t.Fatal(err)
+	}
+	waiting, stop := testWaitContext(t, ctx)
+	defer stop()
+	if !b.awaitDigest(waiting, resource) {
+		t.Fatalf("the load did not borrow once the model was hashed: %q", lines)
+	}
+	if got := <-reader.verified; got != fresh.ID {
+		t.Fatalf("verified %q, want %q", got, fresh.ID)
+	}
+	if got := r.policy.DecideContext(ctx, subject, storage.BorrowAction, resource); got.Outcome != rwire.DecisionOutcomePermitted {
+		t.Fatalf("borrow after the hash = %+v", got)
 	}
 }

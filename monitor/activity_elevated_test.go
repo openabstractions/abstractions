@@ -3,10 +3,41 @@ package main
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
 	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
 )
+
+func TestActivityFoldsUnsignedRebuildsByPathAndDay(t *testing.T) {
+	const program = `C:\Tools\maker.exe`
+	day := time.Date(2026, 12, 12, 10, 0, 0, 0, time.Local)
+	record := func(app, path string, at time.Time) logwire.Record {
+		return logwire.Record{Time: at.Format(time.RFC3339Nano), Attrs: map[string]string{
+			"oa_event": repinActivityEvent, "app": app, "program": path,
+		}}
+	}
+	latest := day.Add(time.Minute)
+	history := &messageHistoryFake{page: logwire.ApplicationLogPage{Outcome: logwire.HistoryPageOutcomePage, AtEnd: true, Records: []logwire.Record{
+		record("maker", program, latest),
+		record("maker", `C:\Other\maker.exe`, day),
+		record("maker", program, day),
+		record("maker", program, day.AddDate(0, 0, -1)),
+	}}}
+	old := messageActivityHistory
+	t.Cleanup(func() { messageActivityHistory = old })
+	messageActivityHistory = func(context.Context) (messageHistoryReader, logwire.ApplicationLogTarget, error) {
+		return history, logwire.ApplicationLogTarget{Selection: logwire.ApplicationLogSelectionOneApp, Program: "native-runtime"}, nil
+	}
+	response := panelRequest(t, (&servicePanel{}).handler("test-key"), "/activity/elevated", nil)
+	page := decodePanel[activityPage](t, response.Code, response.Body.Bytes())
+	if len(page.Events) != 3 || page.Events[0].At != latest.UnixMilli() || page.Events[0].Result != "2 updates at the same path" {
+		t.Fatal(page)
+	}
+	if sections := runtimeRecordSections(history.page.Records[0]); len(sections) != 1 || sections[0] != "elevated" {
+		t.Fatal(sections)
+	}
+}
 
 // The administrator lines (rights RIGHTS-R27): only the runtime's session
 // record becomes a row, worded "<App> ran as administrator; OpenAbstractions
@@ -40,14 +71,14 @@ func TestHostRetirementActivityNamesAppAndHostWithoutUndo(t *testing.T) {
 	program := apps.entries[0].Descriptor.Program
 	const at = "2026-12-02T09:00:00Z"
 	record := logwire.Record{Time: at, Msg: "Runtime record text", Attrs: map[string]string{
-		"oa_event": "rights.host.retired", "program": program, "host": "model-host",
+		"oa_event": "rights.host.removed", "program": program, "host": "model-host",
 		"line": "fixture-line", "undo": `{"changes":[{}]}`, "requester": "command line",
 	}}
 	history := &messageHistoryFake{page: logwire.ApplicationLogPage{
 		Outcome: logwire.HistoryPageOutcomePage, AtEnd: true, Records: []logwire.Record{
 			record,
-			{Time: at, Attrs: map[string]string{"oa_event": "rights.host.retired", "program": program, "host": "host:invalid"}},
-			{Time: at, Attrs: map[string]string{"oa_event": "rights.host.retired", "host": "model-host"}},
+			{Time: at, Attrs: map[string]string{"oa_event": "rights.host.removed", "program": program, "host": "host:invalid"}},
+			{Time: at, Attrs: map[string]string{"oa_event": "rights.host.removed", "host": "model-host"}},
 			{Time: "invalid date", Attrs: record.Attrs},
 		},
 	}}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	router "github.com/openabstractions/abstraction-router/go"
 	"strings"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
@@ -69,7 +70,7 @@ func (q *setupRequests) validateFacts(ctx context.Context, d *applicationDirecto
 // set by its own name, title and use policy. The fact is display data: it
 // grants nothing, and the answered work gets the pinned set itself.
 func setupVideoFactCheck(v asks.SetupVideoFact) error {
-	set, ok := modelhost.VideoModelSetNamed(v.Model)
+	set, ok := modelhost.ModelSetFor(router.ProfileVideo, v.Model)
 	if !ok {
 		return errors.New("setup: no reviewed video model set")
 	}

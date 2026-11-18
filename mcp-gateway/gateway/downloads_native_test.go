@@ -20,13 +20,13 @@ import (
 	request "github.com/openabstractions/abstraction-download/go/abstraction/download/request"
 	downloadserve "github.com/openabstractions/abstraction-download/go/serve"
 	facade "github.com/openabstractions/abstraction-facade/go/client"
+	"github.com/openabstractions/abstraction-facade/go/oatest"
 	facaderuntime "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	jobwire "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/fixture"
 )
 
 // An agent reads the person's downloads through oa_api_read, decided for its
@@ -57,7 +57,7 @@ func TestAPIReadReachesListDownloadsUnderOperatorRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	decide := facaderuntime.JobPolicyFromRights(policy, facaderuntime.JobRightsActions)
-	cfg := fixture.NewConfig("downloads")
+	cfg := oatest.NewConfig("downloads")
 	options := facaderuntime.Options{
 		Endpoint: cfg.RuntimeEndpoint, LogEndpoint: cfg.LogEndpoint, ConfigEndpoint: cfg.ConfigEndpoint,
 		ConfigWithoutMachine: true, Sink: completionSink{},

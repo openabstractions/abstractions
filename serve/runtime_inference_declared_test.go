@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	goruntime "runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -28,7 +29,23 @@ import (
 // probes an empty fixture machine unless the test sets its own, or composes
 // through isolatedRuntime's ProductHosts option (supervised_test.go), which
 // rebinds declarationEnv to defaultDeclarationEnv for one runtime.
-func init() { declarationEnv = fixtureDeclarations(nil, nil) }
+func init() {
+	declarationEnv = fixtureDeclarations(nil, nil)
+	// Tests read the catalogue the installer ships.
+	_, self, _, _ := goruntime.Caller(0)
+	installed := filepath.Join(filepath.Dir(self), "..", "installer", "engines", router.HostKindsFile)
+	hostKindsPath = func() string { return installed }
+	// A copy of this binary a test starts in a sandbox may not read the
+	// catalogue; it runs with no core kinds.
+	if file, err := os.Open(installed); errors.Is(err, fs.ErrPermission) {
+		return
+	} else if err == nil {
+		file.Close()
+	}
+	if err := router.LoadHostKinds(hostKindsPath()); err != nil {
+		panic(err)
+	}
+}
 
 func fixtureDeclarations(files, env map[string]string) func(func(error)) router.ProbeEnv {
 	return func(report func(error)) router.ProbeEnv {
@@ -39,9 +56,6 @@ func fixtureDeclarations(files, env map[string]string) func(func(error)) router.
 					return []byte(body), nil
 				}
 				return nil, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
-			},
-			Status: func(context.Context, string, ...string) ([]byte, error) {
-				return nil, errors.New("not on the fixture machine")
 			},
 			Log: func(product, reason string) {
 				if report != nil {
@@ -67,7 +81,7 @@ func TestRuntimeDefaultListsProductDeclaredHosts(t *testing.T) {
 	declarationEnv = fixtureDeclarations(map[string]string{"/fixture-home/.lmstudio/.internal/http-server-config.json": `{"port":` + port + `}`},
 		map[string]string{"OLLAMA_HOST": server.URL})
 	t.Cleanup(func() { declarationEnv = saved })
-	placeInstallationDeclarations(t, "lemonade", "lmstudio", "ollama", "comfyui")
+	placeInstallationDeclarations(t, "lemonade", "lmstudio", "ollama")
 	// Exercise default discovery at its actual constructor with fixture state,
 	// without opening an account runtime or relying on a private-runtime waiver.
 	p, err := openFixtureRuntimeProviders(t, runtimeFlags{}, t.TempDir(), inferenceHosts{}, func(error) {})
@@ -81,7 +95,7 @@ func TestRuntimeDefaultListsProductDeclaredHosts(t *testing.T) {
 	}
 	ollamaBy, ollamaBase, studioBy, studioBase := "ollama", server.URL, "lmstudio", server.URL
 	if !identity.LoopbackCeiling().Bindable && runtime.GOOS != "darwin" {
-		ollamaBy, ollamaBase, studioBy, studioBase = "installation", router.OllamaDefaultBase, "installation", router.LMStudioDefaultBase
+		ollamaBy, ollamaBase, studioBy, studioBase = "installation", "http://127.0.0.1:11434", "installation", "http://127.0.0.1:1234"
 	}
 	if h := byName["ollama"]; h.DeclaredBy != ollamaBy || h.Base != ollamaBase {
 		t.Fatalf("ollama %+v", h)
@@ -89,12 +103,9 @@ func TestRuntimeDefaultListsProductDeclaredHosts(t *testing.T) {
 	if h := byName["lmstudio"]; h.DeclaredBy != studioBy || h.Base != studioBase {
 		t.Fatalf("lmstudio %+v", h)
 	}
-	// Lemonade and ComfyUI record no address: the installation declares them.
-	if h := byName["lemonade"]; h.DeclaredBy != "installation" || h.Base != router.LemonadeDefaultBase {
+	// Lemonade records no address: the installation declares it.
+	if h := byName["lemonade"]; h.DeclaredBy != "installation" || h.Base != "http://127.0.0.1:13305" {
 		t.Fatalf("lemonade %+v", h)
-	}
-	if h := byName["comfyui"]; h.DeclaredBy != "installation" || h.Base != router.ComfyUIDefaultBase {
-		t.Fatalf("comfyui %+v", h)
 	}
 	_, revision, err := p.read()
 	if err != nil {
@@ -111,7 +122,7 @@ func TestRuntimeDefaultListsProductDeclaredHosts(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	if strings.Join(names, " ") != "comfyui/installation lmstudio/"+studioBy+" ollama/"+ollamaBy {
+	if strings.Join(names, " ") != "lmstudio/"+studioBy+" ollama/"+ollamaBy {
 		t.Fatalf("after removing lemonade: %v", names)
 	}
 	// The withdrawal is recorded, not performed: the installation's file
@@ -216,7 +227,7 @@ func TestProductPromotionRequiresLiveServerAndPreservesSavedDeclarations(t *test
 	}
 	surveyAt := time.Now().Add(-10 * time.Second)
 	p.routerHostSnapshot = func() ([]router.HostState, time.Time) {
-		return []router.HostState{{Host: "lmstudio", Base: server.URL, DeclaredBy: router.DeclaredByLMStudio, Up: false}}, surveyAt
+		return []router.HostState{{Host: "lmstudio", Base: server.URL, DeclaredBy: "lmstudio", Up: false}}, surveyAt
 	}
 	before := listings.Load()
 	for range 2 {
@@ -234,7 +245,7 @@ func TestProductPromotionRequiresLiveServerAndPreservesSavedDeclarations(t *test
 		p.forgetProducts()
 		before := listings.Load()
 		got := p.productDeclarations()
-		if len(got) != 1 || got[0].DeclaredBy != router.DeclaredByLMStudio || !p.productAt.After(surveyAt) || listings.Load() <= before {
+		if len(got) != 1 || got[0].DeclaredBy != "lmstudio" || !p.productAt.After(surveyAt) || listings.Load() <= before {
 			t.Fatalf("owner %q suppressed fresh product evidence: %+v %v", owner, got, p.productAt)
 		}
 		if runtime.GOOS != "darwin" && (got[0].ProductPresence != "verified" || got[0].ProductProgram == "") {
@@ -445,8 +456,7 @@ func TestRuntimeSettingsIsolationPrivateDeclarationsNeverProbeAccount(t *testing
 	declarationEnv = func(func(error)) router.ProbeEnv {
 		return router.ProbeEnv{GOOS: "linux", Home: "/forbidden-owner", Getenv: func(string) string { panic("private product environment read") },
 			ReadFile: func(string) ([]byte, error) { panic("private product record read") },
-			Stat:     func(string) bool { panic("private product record stat") },
-			Status:   func(context.Context, string, ...string) ([]byte, error) { panic("private product status execution") }}
+			Stat:     func(string) bool { panic("private product record stat") }}
 	}
 	placeInstallationDeclarations(t, "comfyui") // selected carrier artifact metadata
 	// The old private-absent-config route called this unscoped constructor.

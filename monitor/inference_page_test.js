@@ -1085,8 +1085,8 @@ async function modelsPage() {
   assert.strictEqual(titledPage.element('models-running-rows').children[0].parts.label.textContent,'Running / title');
   assert(kids(titledPage.element('selection-apps').children[0].parts.select).some(o=>o.textContent==='Qwen / Chat'),'chat chooser shows Offer.Title without filename shortening');
 
-  const portable = {host:'lemonade-image',model:'user.Z-Image-Turbo',engine:'sdcpp',size:42};
-  const standalone = {host:'modelhost',model:'z-image-turbo',engine:'sdcpp',size:43};
+  const portable = {modelHost:'lemonade-image',model:'user.Z-Image-Turbo',engine:'sdcpp',size:42};
+  const standalone = {modelHost:'modelhost',model:'z-image-turbo',engine:'sdcpp',size:43};
   const picture = {key:'z-image-turbo',title:'Z-Image Turbo',names:['z-image-turbo'],uses:[],ready:false,
    offers:[standalone,portable],preferred_offer:portable};
   const pictureLibrary = {...libraryReply,models:[picture],running:[]};
@@ -1103,8 +1103,8 @@ async function modelsPage() {
   await pictureRow.parts.downloadAlternates.children[0].onclick();
   const requests = () => calls.filter(c=>c.path==='/inference/offer-download');
   assert.deepStrictEqual(requests().slice(-2).map(c=>c.body),[
-   {host:portable.host,model:portable.model,engine:portable.engine},
-   {host:standalone.host,model:standalone.model,engine:standalone.engine}]);
+   {modelHost:portable.modelHost,model:portable.model,engine:portable.engine},
+   {modelHost:standalone.modelHost,model:standalone.model,engine:standalone.engine}]);
 
   const updated = {...portable,model:'user.Z-Image-Turbo-local'};
   picture.offers = [updated,standalone];
@@ -1115,7 +1115,7 @@ async function modelsPage() {
   await initialDownload.onclick();
   assert.strictEqual(requests().length,before,'a prior primary button cannot send a stale tuple');
   await pictureRow.parts.control.children[0].onclick();
-  assert.deepStrictEqual(requests().at(-1).body,{host:updated.host,model:updated.model,engine:updated.engine});
+  assert.deepStrictEqual(requests().at(-1).body,{modelHost:updated.modelHost,model:updated.model,engine:updated.engine});
 
   delete picture.preferred_offer;
   await downloads.context.libraryRead();
@@ -1123,6 +1123,6 @@ async function modelsPage() {
   assert.strictEqual(pictureRow.parts.details.hidden,false);
   assert.strictEqual(pictureRow.parts.downloadAlternates.children.length,2,'available alternatives stay discoverable without a chosen engine');
   await pictureRow.parts.downloadAlternates.children[1].onclick();
-  assert.deepStrictEqual(requests().at(-1).body,{host:standalone.host,model:standalone.model,engine:standalone.engine});
+  assert.deepStrictEqual(requests().at(-1).body,{modelHost:standalone.modelHost,model:standalone.model,engine:standalone.engine});
  }
 }

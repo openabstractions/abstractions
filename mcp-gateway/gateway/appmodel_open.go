@@ -18,10 +18,9 @@ import (
 )
 
 // An open whose application is still starting (architect ruling 2026-11-12,
-// adopters/comfyui/connector/README.md, "OA starts a Comfy Desktop install" point 5). The application answers its
-// open verb not ready with the reason "starting:<phase>: <sentence>" and
-// keeps a context named startup whose entity carries phase and cause
-// (adopters/comfyui/node/oa_native_host.py). The gateway then follows the
+// point 5). The application answers its open verb not ready with the reason
+// "starting:<phase>: <sentence>" and keeps a context named startup whose
+// entity carries phase and cause. The gateway then follows the
 // start up to the call's wait_ms: it reads that context once and then waits on
 // its changes (architect ruling 2026-11-26, app_changes read permit). It answers:
 //

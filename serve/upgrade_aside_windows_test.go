@@ -259,8 +259,18 @@ func TestUpgradeAsideMovesOnlyInstalledMappedLibraries(t *testing.T) {
 	for _, name := range libraries {
 		writeAsideFile(t, filepath.Join(tools, name), "new")
 	}
-	if notes := settleUpgradeAside(x.env, "machine", false); len(notes) != len(libraries) {
-		t.Fatalf("commit while mapped did not retain both predecessors: %q", notes)
+	var scheduled, later []string
+	removeAtRestart, noteLater := removeUpgradeLibraryAtRestart, noteUpgradeLibraryLater
+	t.Cleanup(func() { removeUpgradeLibraryAtRestart, noteUpgradeLibraryLater = removeAtRestart, noteLater })
+	removeUpgradeLibraryAtRestart = func(path string) error { scheduled = append(scheduled, path); return nil }
+	noteUpgradeLibraryLater = func(_, note string) { later = append(later, note) }
+	// A predecessor still mapped by a live process leaves the commit settled,
+	// with its removal scheduled for the next restart.
+	if notes := settleUpgradeAside(x.env, "machine", false); len(notes) != 0 {
+		t.Fatalf("commit while mapped refused: %q", notes)
+	}
+	if len(scheduled) != len(libraries) || len(later) != len(libraries) {
+		t.Fatalf("mapped predecessors not scheduled for restart removal: %q, %q", scheduled, later)
 	}
 	for _, name := range libraries {
 		if got := readAsideFile(t, filepath.Join(tools, name)); got != "new" {
@@ -1146,5 +1156,83 @@ func TestUpgradeAsideBurnFallbackRequiresTheJoinedMSIToHaveExited(t *testing.T) 
 				t.Fatalf("unexpected exit checks: %d", exitChecks)
 			}
 		})
+	}
+}
+
+func TestUpgradeAsideLibraryRollbackRetiresACopyAlreadyRestored(t *testing.T) {
+	x := newUpgradeLibraryExclusion(t)
+	folder := t.TempDir()
+	name := upgradeAsideLibraries[0]
+	installed := filepath.Join(folder, "tools", name)
+	writeAsideFile(t, installed, "earlier library")
+	holder := holderFor(41)
+	x.alive[holder.PID] = true
+	if err := x.env.begin("user", []string{folder}, holder); err != nil {
+		t.Fatal(err)
+	}
+	if notes := moveFixtureUpgradeImagesAside(x.env, "user", []string{folder}, folder, []relatedProduct{{location: folder}}); len(notes) != 0 {
+		t.Fatalf("stage the exact library: %q", notes)
+	}
+	// Windows Installer's rollback has put the same earlier bytes back.
+	writeAsideFile(t, installed, "earlier library")
+	if notes, _, err := settleUpgradeAsideBeforeRelease(t.Context(), x.env, "user", true, holder, true, nil, nil); len(notes) != 0 || err != nil {
+		t.Fatalf("restored duplicate refused the rollback release: %q, %v", notes, err)
+	}
+	if remaining, _, err := x.env.load("user"); err != nil || remaining != nil {
+		t.Fatalf("rollback kept the exclusion: %+v, %v", remaining, err)
+	}
+	if readAsideFile(t, installed) != "earlier library" {
+		t.Fatal("rollback changed the restored library")
+	}
+}
+
+func TestUpgradeAsideUserScopeNeverSchedulesARestartRemoval(t *testing.T) {
+	system, err := windows.GetSystemDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(filepath.Join(system, "version.dll"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := newUpgradeLibraryExclusion(t)
+	folder := t.TempDir()
+	name := upgradeAsideLibraries[0]
+	installed := filepath.Join(folder, "tools", name)
+	if err := os.MkdirAll(filepath.Dir(installed), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(installed, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	module, err := windows.LoadLibraryEx(installed, 0, windows.LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = windows.FreeLibrary(module) })
+	holder := holderFor(42)
+	x.alive[holder.PID] = true
+	if err := x.env.begin("user", []string{folder}, holder); err != nil {
+		t.Fatal(err)
+	}
+	if notes := moveFixtureUpgradeImagesAside(x.env, "user", []string{folder}, folder, []relatedProduct{{location: folder}}); len(notes) != 0 {
+		t.Fatalf("stage the mapped library: %q", notes)
+	}
+	writeAsideFile(t, installed, "new")
+	var scheduled, later []string
+	removeAtRestart, noteLater := removeUpgradeLibraryAtRestart, noteUpgradeLibraryLater
+	t.Cleanup(func() { removeUpgradeLibraryAtRestart, noteUpgradeLibraryLater = removeAtRestart, noteLater })
+	removeUpgradeLibraryAtRestart = func(path string) error { scheduled = append(scheduled, path); return nil }
+	noteUpgradeLibraryLater = func(_, note string) { later = append(later, note) }
+	// The per-user folder is writable by the person, so a path-based removal
+	// in the boot session could be redirected by a link placed before restart.
+	if notes := settleUpgradeAside(x.env, "user", false); len(notes) != 0 {
+		t.Fatalf("user commit while mapped refused: %q", notes)
+	}
+	if len(scheduled) != 0 || len(later) != 1 || !strings.Contains(later[0], "next upgrade") {
+		t.Fatalf("user-scope mapped predecessor: scheduled %q, notes %q", scheduled, later)
+	}
+	if readAsideFile(t, installed) != "new" {
+		t.Fatal("user commit changed the replacement library")
 	}
 }

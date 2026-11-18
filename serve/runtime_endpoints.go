@@ -59,7 +59,7 @@ func runtimeAppEndpoints(options runtimeFlags) ([]string, error) {
 		}
 	}
 	if runtime.GOOS == "windows" {
-		if err := add(runtimeOpenCodeMessagesEndpoint(options)); err != nil {
+		if err := add(runtimeBoxChatsEndpoint(options)); err != nil {
 			return nil, err
 		}
 	}

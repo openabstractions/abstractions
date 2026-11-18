@@ -57,7 +57,7 @@ func TestMessagesReplyViewFencesBroaderBackendAndLateHostTools(t *testing.T) {
 		}
 	}
 	sort.Strings(names)
-	if !reflect.DeepEqual(names, []string{ToolMessagesReply, ToolMessagesWait}) {
+	if !reflect.DeepEqual(names, []string{ToolMessagesRead, ToolMessagesReply, ToolMessagesWait}) {
 		t.Fatal(names)
 	}
 	for _, name := range []string{ToolMessagesInboxOpen, ToolMessagesInboxesList, ToolMessagesPrepare, ToolMessagesSend, ToolComplete, ToolApplications, "oa_asks_answer", "oa_claude_session_start", "unknown"} {

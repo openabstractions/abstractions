@@ -54,7 +54,9 @@ func startedWith(args ...string) *wire.ApplicationActivationRecipe {
 // A program that registered under a name keeps it: the same path holding a
 // different image, registering again with new start arguments, is another
 // identity. It meets conflict and the entry, its arguments and its pin stay
-// as they were, on applications@2 and applications@3 alike.
+// as they were. On applications@3 the other identity is another publisher at
+// the same path. An unsigned image rebuilt at the same path re-pins the name
+// with one Activity line, which TestUnsignedRegisterPinsWithoutReview covers.
 func TestASamePathDifferentImageReregisterConflictsAndLeavesTheEntry(t *testing.T) {
 	ctx := context.Background()
 	program := identityProgram(t, "app.exe")
@@ -76,18 +78,13 @@ func TestASamePathDifferentImageReregisterConflictsAndLeavesTheEntry(t *testing.
 
 	v3 := registration1459Directory(t, t.TempDir())
 	native := registration1459Program("native.exe")
-	unsigned := func(title, digit string) (wire.ApplicationDescriptor, applicationV3ManifestFile) {
-		v, f := registration1459File(t, "native", native, title)
-		f.Source.Code, f.Source.Proof = identity.Code{}, identity.ProofUnsigned
-		f.Image, f.ImageSize = unsignedPin(native, digit).Image, 1024
-		return v, f
-	}
-	v, f := unsigned("Native", "a")
+	v, f := registration1459File(t, "native", native, "Native")
 	if out := v3.publishApplicationV3(ctx, v, f, "self", ""); out.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatal(out)
 	}
 	first := v3.v3.entries["native"]
-	v, f = unsigned("Native with new arguments", "b")
+	v, f = registration1459File(t, "native", native, "Native with new arguments")
+	f.Source.Code.Issuer = "Other CA"
 	if out := v3.publishApplicationV3(ctx, v, f, "self", ""); out.Outcome != wire.ApplicationOutcomeConflict || out.Reason != "identity" {
 		t.Fatal("a different image rewrote the @3 entry:", out)
 	}

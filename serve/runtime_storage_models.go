@@ -13,8 +13,8 @@ import (
 	"strconv"
 	"time"
 
-	modelpack "github.com/openabstractions/abstraction-provider-kit/go/modelpack"
 	storage "github.com/openabstractions/abstraction-storage/go"
+	modelpack "github.com/openabstractions/abstraction-storage/go/modelpack"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
 )
 

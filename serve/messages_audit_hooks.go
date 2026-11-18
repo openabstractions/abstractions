@@ -19,7 +19,7 @@ func (r *messagesReceiver) recordMessageDiscovery(operation string, outcome msg.
 		return
 	}
 	switch reason {
-	case "", "receiver", "context_title", "kind", "text", "lifetime", "not_found", "ambiguous_receiver", "receiver_unavailable", "receiver_lapsed", "receiver_withdrawn", "bound:access_target", "request", "discovery_incomplete", "peer_unavailable", "unreachable", "queued", messageNoReachableChat, messagePrepareWakeUnconfirmed:
+	case "", "receiver", "context_title", "kind", "text", "lifetime", "not_found", "ambiguous_receiver", "receiver_unavailable", "receiver_lapsed", "receiver_withdrawn", "bound:access_target", "request", "discovery_incomplete", "peer_unavailable", "unreachable", "queued", messageNoReachableChat, "wake_unconfirmed":
 	default:
 		if strings.HasPrefix(reason, "access:") {
 			reason = "access_required"
@@ -120,6 +120,9 @@ func (s *messageStore) auditProjection(ctx context.Context, key string, r *messa
 		entry.DeliveryState = r.Delivery.State.String()
 		entry.UndeliveredReason = string(r.Delivery.Reason)
 		entry.DeliveryAt = r.Delivery.At
+		if r.Delivery.Refusal != nil {
+			entry.RefusalDecision, entry.RefusalCause = r.Delivery.Refusal.Decision, r.Delivery.Refusal.Cause
+		}
 	}
 	if r.Profile == "messages-expired@1" || r.Forward != nil {
 		return &entry, nil

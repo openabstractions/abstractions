@@ -76,3 +76,23 @@ func (d *applicationDirectory) setPresenceLapsed(record func(program, applicatio
 	defer d.unlock()
 	d.presenceLapsed = record
 }
+
+// messageReceiverLive reports whether a live inbox holds this receiver
+// context and, when none does, the reason a sender reads:
+// receiver_lapsed, receiver_withdrawn or receiver_not_connected.
+func (d *applicationDirectory) messageReceiverLive(ctx context.Context, application, contextName string) (bool, string) {
+	if !d.lockRead(ctx) {
+		return false, "receiver_not_connected"
+	}
+	defer d.mu.RUnlock()
+	if d.messageContextLiveLocked(application, contextName) {
+		return true, ""
+	}
+	switch d.presenceEnds[application+"\x00"+contextName].Kind {
+	case applicationPresenceLapsed:
+		return false, "receiver_lapsed"
+	case applicationPresenceWithdrawn:
+		return false, "receiver_withdrawn"
+	}
+	return false, "receiver_not_connected"
+}

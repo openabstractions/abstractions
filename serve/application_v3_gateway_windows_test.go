@@ -334,7 +334,13 @@ func TestApplicationsNativeCloseDrainsAcceptedDescribe(t *testing.T) {
 		t.Fatalf("Close returned with an accepted Describe still running: %v", err)
 	default:
 	}
-	if _, err := f.c.Describe(query); err == nil {
+	// The accepted Describe keeps its pipe instance open, so the endpoint
+	// answers busy until it ends; a dial waits on busy as long as its caller
+	// allows. This caller allows a short slice of the test's own wait.
+	closedCtx, closedCancel := context.WithTimeout(ctx, openTestWait(t)/30)
+	_, err := f.leaving(closedCtx).Describe(query)
+	closedCancel()
+	if err == nil {
 		t.Fatal("the closed transport admitted another Describe")
 	}
 	releaseHandler()
@@ -802,15 +808,7 @@ func TestApplicationV3GatewayNativeAgentClassRecheckedForReplay(t *testing.T) {
 	f.g.consent = f.g.bundleConsent
 	run := &selfRegisteredRun{f: permission, d: f.g.directory, ctx: t.Context()}
 	run.k = permission.a.keepSelfRegistered(t.Context(), f.g.directory)
-	if got := f.g.directory.askConfirmation(t.Context(), permission.panel, "fixture"); got.Outcome != legacy.ApplicationOutcomeApplied {
-		t.Fatal(got)
-	}
-	registrationQuestion := selfRegisteredQuestion(t, permission, f.g.directory, "fixture")
-	answer(t, permission, registrationQuestion.ID, "keep")
-	waitDirectory(t, f.g.directory, func() bool {
-		registered, unconfirmed := unconfirmedNow(f.g.directory, "fixture")
-		return registered && !unconfirmed
-	})
+	keepIfWaiting(t, permission, f.g.directory, "fixture")
 	agent1478Attach(t, run)
 	f.g.directory.agentImage = nil // actual native image/FileID owner, no fake class
 	pending := agent1478Set(t, run, "fixture", "", true)
@@ -952,7 +950,10 @@ func TestApplicationV3GatewayNativeDiscoveryLeavesNoCallRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	hidden, err := f.c.Describe(appmodel.ApplicationsQuery{})
-	if err != nil || hidden.Answer == nil || len(hidden.Answer.Applications) != 0 {
+	// Without command.read the application is listed by name and state
+	// alone.
+	if err != nil || hidden.Answer == nil || len(hidden.Answer.Applications) != 1 || len(hidden.Answer.Applications[0].Instances) != 0 ||
+		len(hidden.Answer.States) != 1 || hidden.Answer.States[0].State != appmodel.ListedApplicationStateNotPermitted {
 		t.Fatalf("hidden discovery: %+v %v", hidden, err)
 	}
 	f.mu.Lock()

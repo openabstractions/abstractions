@@ -13,12 +13,9 @@ import (
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
-// The question names the program the platform proved for the registering
-// caller, never the descriptor's own spelling of it: a descriptor that names
-// the program by another hard link still shows the bound path, and Remove
-// blocks that bound program. A spelling through a junction is another
-// program (decisions/RULING-2026-12-06-program-key-links.md), so the caller
-// cannot register it as its own.
+// A descriptor may name the caller's program by another hard link and keeps
+// its own spelling. A spelling through a junction is another program, so
+// the caller cannot register it as its own.
 func TestSelfRegistrationQuestionShowsTheBoundProgram(t *testing.T) {
 	run := newSelfRegisteredRun(t)
 	f := run.f
@@ -49,18 +46,10 @@ func TestSelfRegistrationQuestionShowsTheBoundProgram(t *testing.T) {
 	if r := run.d.register(run.ctx, caller, editor); r.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatal("registering through a hard link", r)
 	}
-	v, _, ok := run.d.selfEntry("editor")
+	run.d.mu.Lock()
+	v, ok := run.d.descriptors["editor"]
+	run.d.mu.Unlock()
 	if !ok || !strings.Contains(v.Program, `\alias\`) {
 		t.Fatalf("the descriptor keeps its own spelling: %+v", v)
-	}
-	q := selfRegisteredQuestion(t, f, run.d, "editor")
-	if q.About != selfRegisteredSlot(caller.Program) || q.Text != "Let Editor work with OpenAbstractions?" {
-		t.Fatalf("the question names %q, not the bound program %q", q.About, caller.Program)
-	}
-	answer(t, f, q.ID, "remove")
-	waitDirectory(t, run.d, func() bool { registered, _ := unconfirmedNow(run.d, "editor"); return !registered })
-	read := f.a.rights.policy.ReadRule(caller, ActionApplicationRegisterSelf, "account")
-	if read.Record == nil || read.Record.Rule.Permit || read.Record.Rule.Subject.Program != caller.Program {
-		t.Fatalf("the Block is not on the bound program: %+v", read)
 	}
 }

@@ -30,6 +30,34 @@ type messageProgressChanges struct {
 	// Pending delivery or task-state work with no event slot can resume
 	// only when its actor's event page actually drops an entry.
 	blocked map[string]map[messageExpiryIdentity]struct{}
+	// attempts holds the records an expiry attempt is working on. An unblock
+	// during the attempt marks its record, and the attempt then stays due
+	// instead of parking behind a block that may be stale.
+	attempts map[messageExpiryIdentity]bool
+}
+
+func (c *messageProgressChanges) beginAttempt(id messageExpiryIdentity) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.attempts == nil {
+		c.attempts = make(map[messageExpiryIdentity]bool)
+	}
+	c.attempts[id] = false
+}
+
+// endAttempt reports whether the record was unblocked during its attempt.
+func (c *messageProgressChanges) endAttempt(id messageExpiryIdentity) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	unblocked := c.attempts[id]
+	delete(c.attempts, id)
+	return unblocked
+}
+
+func (c *messageProgressChanges) markAttemptLocked(id messageExpiryIdentity) {
+	if _, ok := c.attempts[id]; ok {
+		c.attempts[id] = true
+	}
 }
 
 func (c *messageProgressChanges) publish(all, loops bool, ids ...messageExpiryIdentity) {
@@ -97,9 +125,36 @@ func (c *messageProgressChanges) unblockEvent(eventDir string, id messageExpiryI
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.blocked[eventDir], id)
+	c.markAttemptLocked(id)
 	if len(c.blocked[eventDir]) == 0 {
 		delete(c.blocked, eventDir)
 	}
+}
+
+// unblockRecord forgets every full-log wait of one record.
+func (c *messageProgressChanges) unblockRecord(id messageExpiryIdentity) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.markAttemptLocked(id)
+	for dir, waiting := range c.blocked {
+		delete(waiting, id)
+		if len(waiting) == 0 {
+			delete(c.blocked, dir)
+		}
+	}
+}
+
+// blockedOn names the event log directory whose full log holds this record's
+// work, or "" when none does.
+func (c *messageProgressChanges) blockedOn(id messageExpiryIdentity) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for dir, waiting := range c.blocked {
+		if _, ok := waiting[id]; ok {
+			return dir
+		}
+	}
+	return ""
 }
 
 func (c *messageProgressChanges) deliveryCapacity(eventDir string) {
@@ -114,6 +169,7 @@ func (c *messageProgressChanges) deliveryCapacity(eventDir string) {
 	}
 	for id := range waiting {
 		c.records[id] = struct{}{}
+		c.markAttemptLocked(id)
 	}
 	delete(c.blocked, eventDir)
 	c.signalLocked()

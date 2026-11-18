@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"io"
 	"os"
 	"os/exec"
@@ -34,8 +35,8 @@ import (
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	rightspolicy "github.com/openabstractions/abstraction-rights/go"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/startprofile"
-	"github.com/openabstractions/abstractions/mcp-gateway/startprofile/startprofiletest"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/startprofile"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/startprofile/startprofiletest"
 )
 
 // This fixture owns no model or vendor settings. Its only child is the actual
@@ -195,16 +196,16 @@ func messageStartGatewayRun(t *testing.T, attach bool, coldMode ...bool) {
 	if err := run.d.attachApplicationV3(run.ctx, registration1459Decoder); err != nil {
 		t.Fatal(err)
 	}
-	root, err := filepath.Abs("..")
-	if err != nil {
-		t.Fatal(err)
-	}
 	folder := t.TempDir()
 	helper := filepath.Join(folder, "oa-claude-integration.exe")
-	build := exec.Command("go", "test", "-c", "-o", helper, ".")
-	build.Dir = filepath.Join(root, "mcp-gateway")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build actual gateway source fixture: %v\n%s", err, output)
+	writeMessagesGatewayFixture(t, helper)
+	// Setup publishes the helper with its manifest beside it.
+	manifest, ok := integrations.Manifest("claude")
+	if !ok {
+		t.Fatal("claude integration manifest missing")
+	}
+	if err := os.WriteFile(filepath.Join(folder, integrations.ManifestFile("oa-claude-integration")), manifest, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	vendor := ""
 	if len(coldMode) == 0 || dispatchCold {

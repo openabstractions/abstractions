@@ -125,6 +125,13 @@ const OpenHandleStateRefused
 func OpenHandleStateValues() []OpenHandleState
 func (OpenHandleState) IsKnown() bool
 func (OpenHandleState) Known() bool
+type ListedApplicationState string
+const ListedApplicationStateDisabled
+const ListedApplicationStateNotPermitted
+const ListedApplicationStateUnavailable
+func ListedApplicationStateValues() []ListedApplicationState
+func (ListedApplicationState) IsKnown() bool
+func (ListedApplicationState) Known() bool
 var Versions
 var Extensions
 var BindingTools
@@ -283,12 +290,16 @@ type OpenHandle struct
   State OpenHandleState
   Instance string
   Reason string
+type ListedState struct
+  Application string
+  State ListedApplicationState
 type ApplicationListing struct
   Outcome ReadingOutcome
   Applications []ListedApplication
   Reason string
   OpenVerbs []ApplicationOpenVerbs
   Open *OpenHandle
+  States []ListedState
 type CommandsQuery struct
   Application string
   Instance string
@@ -478,6 +489,10 @@ func DecodeOpenHandleAt(in []byte, depth, limit int) (*OpenHandle, int, error)
 func EncodeOpenHandleAt(v *OpenHandle, depth int) []byte
 func EncodeOpenHandle(v *OpenHandle) []byte
 func DecodeOpenHandle(in []byte) (*OpenHandle, error)
+func DecodeListedStateAt(in []byte, depth, limit int) (*ListedState, int, error)
+func EncodeListedStateAt(v *ListedState, depth int) []byte
+func EncodeListedState(v *ListedState) []byte
+func DecodeListedState(in []byte) (*ListedState, error)
 func DecodeApplicationListingAt(in []byte, depth, limit int) (*ApplicationListing, int, error)
 func EncodeApplicationListingAt(v *ApplicationListing, depth int) []byte
 func EncodeApplicationListing(v *ApplicationListing) []byte

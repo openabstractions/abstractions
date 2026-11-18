@@ -47,7 +47,8 @@ func TestPairingApprovedDirectionalCopy(t *testing.T) {
 	comfy.Received, comfy.Given = comfy.Given, comfy.Received
 	comfy.Received.Host = "comfyui"
 	comfySlots := pairingQuestionSlots(comfy, "local", "later")
-	if got, want := comfySlots["receivedreplacement"], "If this ComfyUI host is updated by the same publisher, this agreement stays. If it's replaced by something else, you'll be asked again."; got != want || comfySlots["givenreplacement"] != "" {
+	// Core names no adopter: a ComfyUI host reads the model server wording.
+	if got, want := comfySlots["receivedreplacement"], "If this model server is updated by the same publisher, this agreement stays. If it's replaced by something else, you'll be asked again."; got != want || comfySlots["givenreplacement"] != "" {
 		t.Fatalf("ComfyUI replacement wording: %q, want %q; empty offer: %q", got, want, comfySlots["givenreplacement"])
 	}
 	if yes, ok := q.Option("once"); !ok || !yes.Yes || yes.Kept {

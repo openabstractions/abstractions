@@ -19,7 +19,7 @@ import (
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	identity "github.com/openabstractions/abstraction-identity"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 )
 
 // Inert holds at the native proof seam only. Both persistence owners, the
@@ -193,7 +193,7 @@ func TestOpenCodeLegacyDeclarationKeptAcrossRestart(t *testing.T) {
 		t.Fatal("final ordinary index changed format or Keep replay advanced again")
 	}
 	if !bytes.Equal(choiceBefore, readOpenCodeJoinFixture(t, appBoxPath(state), appBoxFileLimit)) ||
-		!reflect.DeepEqual(d.descriptors[connector.Name], connector) || nativecli.AgentDeclarationName(connector.Name) != legacy.Name {
+		!reflect.DeepEqual(d.descriptors[connector.Name], connector) || integrations.NameOf(connector.Name) != legacy.Name {
 		t.Fatal("person's choice or connector route changed")
 	}
 	if current, ok := identity.BoxProfile(got.Name, workspace); !ok || current != profile {
@@ -243,7 +243,7 @@ func TestOpenCodeLegacyDeclarationRefusesChangedPredecessorAndConnectorName(t *t
 	if err != nil || !reflect.DeepEqual(after[legacy.Name], legacy) || d.v3.entries[legacy.Name].State != "pending" {
 		t.Fatal("changed predecessor did not retain existing authority", after, err)
 	}
-	if nativecli.AgentDeclarationName(strings.ToUpper(connector.Name)) != "" {
+	if integrations.NameOf(strings.ToUpper(connector.Name)) != "" {
 		t.Fatal("declaration mapping accepted a non-roster spelling")
 	}
 }
@@ -306,7 +306,7 @@ func TestOpenCodeLegacyConnectorNamedDeclarationIsManagementOnly(t *testing.T) {
 		t.Fatal("old declaration reserved the existing connector", reserved, err)
 	}
 	d.mu.Lock()
-	removed := d.changeApplicationV3Locked(ctx, connector.Name, revision, "", "", "remove", false)
+	removed := d.changeApplicationV3Locked(ctx, connector.Name, revision, "", "", "remove", "", false)
 	d.mu.Unlock()
 	if !removed || calls != 0 || !reflect.DeepEqual(d.descriptors[connector.Name], connector) {
 		t.Fatal("management removal touched the existing connector")
@@ -508,9 +508,9 @@ func TestOpenCodeFreshDeclarationRequiresExactSelfAndDesktopProof(t *testing.T) 
 		t.Fatal("refused fresh declarations reached the ordinary index")
 	}
 	out := d.publishApplicationV3WithJoin(ctx, candidate, manifest, "self", "", false, proof)
-	if out.Outcome != wire.ApplicationOutcomeApplied || d.v3.entries[openCodeBoxApplication].State != "pending" ||
+	if out.Outcome != wire.ApplicationOutcomeApplied || d.v3.entries[openCodeBoxApplication].State != "enabled" ||
 		d.v3.entries[openCodeBoxApplication].LegacyJoin.Predecessor != "" {
-		t.Fatal("fresh exact declaration did not use the normal pending publication", out)
+		t.Fatal("fresh exact declaration did not use the normal publication", out)
 	}
 }
 

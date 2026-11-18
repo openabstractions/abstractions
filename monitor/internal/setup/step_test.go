@@ -815,7 +815,7 @@ func TestStepRefusesAPickWithoutItsReviewedPlan(t *testing.T) {
 // The shipped coding plan is the catalogue's rung 1 file.
 func TestCodingModelPlanIsTheCatalogueRungOne(t *testing.T) {
 	plan := CodingModelPlan()
-	pick := StepPick{Digest: "sha256:55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1", DownloadBytes: 22853663008}
+	pick := StepPick{Digest: "sha256:f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b", DownloadBytes: 36078191840}
 	if !planDownloads(plan, pick) {
 		t.Fatalf("CodingModelPlan %+v is not the catalogue's rung 1", plan.Assets)
 	}

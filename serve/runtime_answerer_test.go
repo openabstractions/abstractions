@@ -123,7 +123,7 @@ func (f *answererFixture) enroll(t *testing.T, program rwire.Subject) rwire.Poli
 	t.Helper()
 	permit := true
 	edit, err := f.a.rights.policy.ChangeRule(f.revision(t), program, asks.AnswerAction, rights.MetaScopeApps,
-		rights.RuleEdit{Permit: &permit, By: f.panel, TTL: rights.MetaRuleLapse, Why: "Let opencode.exe answer OpenAbstractions questions for you", Exact: true}, func() error { return nil })
+		rights.RuleEdit{Permit: &permit, By: f.panel, TTL: 0, Why: "Let opencode.exe answer OpenAbstractions questions for you", Exact: true}, func() error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,23 +368,18 @@ func TestThePersonCanAnswerWhileTheResponderIsRefused(t *testing.T) {
 	}
 }
 
-func TestEnrollmentStopAndLapseStillEndAnsweringEnrollment(t *testing.T) {
-	for _, end := range []string{"Stop", "lapse"} {
-		t.Run(end, func(t *testing.T) {
-			f := newAnswererFixture(t)
-			f.enroll(t, f.answerer)
-			if enrolled, _, err := f.a.answererGate(t.Context(), f.me()); err != nil || !enrolled {
-				t.Fatal("the current answering enrollment was refused", err)
-			}
-			if end == "Stop" {
-				f.stop(t)
-			} else {
-				f.advance(rights.MetaRuleLapse + time.Second)
-			}
-			if enrolled, _, err := f.a.answererGate(t.Context(), f.me()); err != nil || enrolled {
-				t.Fatal("answering enrollment survived its end", err)
-			}
-		})
+// The answering enrollment persists past
+// the former 30-day lapse, and Stop ends it.
+func TestAnsweringEnrollmentPersistsUntilStop(t *testing.T) {
+	f := newAnswererFixture(t)
+	f.enroll(t, f.answerer)
+	f.advance(31 * 24 * time.Hour)
+	if enrolled, _, err := f.a.answererGate(t.Context(), f.me()); err != nil || !enrolled {
+		t.Fatal("the enrollment lapsed", err)
+	}
+	f.stop(t)
+	if enrolled, _, err := f.a.answererGate(t.Context(), f.me()); err != nil || enrolled {
+		t.Fatal("answering enrollment survived Stop", err)
 	}
 }
 

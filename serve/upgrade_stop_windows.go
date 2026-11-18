@@ -20,7 +20,7 @@ import (
 // helpers and predecessor supervisor names. A basename only narrows
 // inspection; file identity admits a process. Copies outside the installed
 // folders are not admitted by name.
-var upgradeProcessNames = append(oaProgramFiles(oaProgramStems), upgradeHelperNames...)
+var upgradeProcessNames = append(oaProgramFiles(append(oaProgramStems, oaWindowlessStem)), upgradeHelperNames...)
 
 var upgradeHelperNames = []string{
 	"inventoryd.exe", "modelhostd.exe", "lemonaded.exe", "openabstractions-mcp.exe", "modelpack.exe",
@@ -86,10 +86,12 @@ func stopUpgradeProcesses(ctx context.Context, folders []string, census func([]s
 				if err == nil {
 					exited, err = process.wait(upgradeWait(ctx, 5*time.Second))
 				} else if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-					// Windows can refuse termination after the process has exited.
-					// Require an immediate exit signal on this same retained handle.
+					// Windows refuses termination of a process that is already
+					// exiting. A process with open pipes to agents can take seconds
+					// to finish its exit, so await the exit signal on this same
+					// retained handle within the termination budget.
 					var waitErr error
-					exited, waitErr = process.wait(0)
+					exited, waitErr = process.wait(upgradeWait(ctx, 5*time.Second))
 					if exited && waitErr == nil {
 						err = nil
 					} else {

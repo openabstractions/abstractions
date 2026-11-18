@@ -44,7 +44,7 @@ type activityEvent struct {
 	// like Program (a Memory line names the asker and the holder).
 	Also   string `json:"also,omitempty"`
 	What   string `json:"what"`
-	Result string `json:"result"`
+	Result string `json:"outcome"`
 	// Answer audit evidence, separate from the timeline's display words.
 	QuestionID string `json:"questionId,omitempty"`
 	AnsweredBy string `json:"answeredBy,omitempty"`

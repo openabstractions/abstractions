@@ -494,6 +494,9 @@ func TestMessagePermissionUnchangedPartyDeadlineRefusesWithoutProjection(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
+	parent, cancel := runtimeTestContext(t, ctx)
+	defer cancel()
+	deadline := newArmedDeadline(parent)
 	read := f.run.d.agentImage
 	// Preserve the native meta-holder refresh. Delay only the subsequent
 	// captured-party preflight whose closed diagnostic this case exercises.
@@ -510,13 +513,13 @@ func TestMessagePermissionUnchangedPartyDeadlineRefusesWithoutProjection(t *test
 	}
 	f.run.d.agentImage = func(call context.Context, program, binding string) (applicationAgentImage, error) {
 		if refreshed.Load() && program == f.otherProgram {
+			deadline.expire()
 			<-call.Done()
 			return applicationAgentImage{}, call.Err()
 		}
 		return read(call, program, binding)
 	}
-	call, cancel := context.WithTimeout(ctx, decisionBudget)
-	defer cancel()
+	call := context.Context(deadline)
 	edit, err := a.applyPermissionAllow(call, f.run.f.panel, revision, out.Answer.ID, func() error { return nil })
 	f.run.d.agentImage = read
 	a.rights.policy.RefreshMetaHolder = refresh

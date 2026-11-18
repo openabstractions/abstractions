@@ -185,7 +185,9 @@ func TestMessageLoopSettingsAndCorruptCounterFailOpen(t *testing.T) {
 }
 
 func TestMessageLoopCanonicalAcceptanceRecoversProvisionalOnce(t *testing.T) {
-	ctx := t.Context()
+	// The reply-loop counter takes its budget from the caller's deadline.
+	ctx, cancel := runtimeTestContext(t, t.Context())
+	defer cancel()
 	s, _, _, request := messagesStoreFixture(t)
 	setMessageLoopFixtureLimit(t, s, 6)
 	f := newMessageLoopFixture(t, s, request, "first")

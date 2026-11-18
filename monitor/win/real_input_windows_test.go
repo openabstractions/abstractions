@@ -776,6 +776,9 @@ func comMethod(object uintptr, n int) comProc {
 // IUIAutomation.ElementFromHandle, then the element's Invoke pattern. It
 // runs on the calling thread, which is on the prompt's desktop.
 func uiaInvoke(button uintptr) error {
+	// The apartment is entered and left on one thread.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	if hr, _, _ := uiaCoInitialize.Call(0, 0); int32(hr) < 0 { // COINIT_MULTITHREADED: no window on this desktop thread
 		return syscall.Errno(hr)
 	}

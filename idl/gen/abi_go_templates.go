@@ -915,7 +915,9 @@ func resolvePresence(ctx context.Context, machine *facade.Machine) (presenceCall
 		announce: func(ctx context.Context, key string, p wire.ApplicationPresence) (wire.ApplicationChange, error) {
 			return applications.NewApplicationsClient(binding.Transport().WithContext(ctx)).Announce(key, p)
 		},
-		hold: binding.HoldPresence,
+		hold: func(ctx context.Context, presence wire.ApplicationPresence) (time.Time, wire.ApplicationChange, error) {
+			return facade.HoldPresence(ctx, binding, presence)
+		},
 		withdraw: func(ctx context.Context, app, instance string) error {
 			v, e := applications.NewApplicationsClient(binding.Transport().WithContext(ctx)).Withdraw(app, instance)
 			if e != nil {

@@ -2,10 +2,10 @@
   {
     "name": "bf16/pictures-false",
     "facts": {
-      "code": "{\"title\":\"Qwen3.6 35B\",\"license\":\"Apache-2.0\",\"state\":\"download\",\"untrusted\":false,\"download_bytes\":22853663008,\"peak_bytes\":25001146656}",
-      "code_plan": "66bd7252ddae9808c545e9458b8edb7f856f37c9db4f7f09c13613059f1df472",
-      "code_ref": "{\"family\":\"qwen3.6-35b-a3b\",\"digest\":\"sha256:55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1\"}",
-      "code_source": "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+      "code": "{\"title\":\"Qwen4 35B\",\"license\":\"Apache-2.0\",\"state\":\"download\",\"untrusted\":false,\"download_bytes\":36078191840,\"peak_bytes\":38225675488}",
+      "code_plan": "678865df96616504052636db39d95b3e8e2819ab39f55ce9ba192824e5fe238b",
+      "code_ref": "{\"family\":\"qwen4-35b-a3b\",\"digest\":\"sha256:f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b\"}",
+      "code_source": "https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF",
       "occurrence": "",
       "picture": "",
       "picture_bytes": "",
@@ -33,16 +33,16 @@
       "version": "1"
     },
     "title": "Set up the account's default chat model?",
-    "instruction": "About 22 GB to download.",
-    "details": "24 GB free needed. Licence: Apache-2.0. Source: https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF. OpenAbstractions downloads the model, runs it with its local engine and makes it the default chat model for apps on this account."
+    "instruction": "About 34 GB to download.",
+    "details": "36 GB free needed. Licence: Apache-2.0. Source: https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF. OpenAbstractions downloads the model, runs it with its local engine and makes it the default chat model for apps on this account."
   },
   {
     "name": "bf16/pictures-true",
     "facts": {
-      "code": "{\"title\":\"Qwen3.6 35B\",\"license\":\"Apache-2.0\",\"state\":\"download\",\"untrusted\":false,\"download_bytes\":22853663008,\"peak_bytes\":25001146656}",
-      "code_plan": "66bd7252ddae9808c545e9458b8edb7f856f37c9db4f7f09c13613059f1df472",
-      "code_ref": "{\"family\":\"qwen3.6-35b-a3b\",\"digest\":\"sha256:55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1\"}",
-      "code_source": "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+      "code": "{\"title\":\"Qwen4 35B\",\"license\":\"Apache-2.0\",\"state\":\"download\",\"untrusted\":false,\"download_bytes\":36078191840,\"peak_bytes\":38225675488}",
+      "code_plan": "678865df96616504052636db39d95b3e8e2819ab39f55ce9ba192824e5fe238b",
+      "code_ref": "{\"family\":\"qwen4-35b-a3b\",\"digest\":\"sha256:f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b\"}",
+      "code_source": "https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF",
       "occurrence": "",
       "picture": "{\"title\":\"FLUX.2 Klein 4B\",\"configured\":false,\"elevation\":false,\"fallback\":\"\"}",
       "picture_bytes": "[16171164282,18432770815,0,0]",
@@ -70,16 +70,16 @@
       "version": "1"
     },
     "title": "Set up the account's default chat and picture models?",
-    "instruction": "About 37 GB to download.",
-    "details": "FLUX.2 Klein 4B becomes the default picture model on this account. 41 GB free needed. Licence: Apache-2.0. Source: https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF. OpenAbstractions downloads the model, runs it with its local engine and makes it the default chat model for apps on this account. Pictures: FLUX.2 Klein 4B, made on this computer. Licences: Apache-2.0, MIT."
+    "instruction": "About 49 GB to download.",
+    "details": "FLUX.2 Klein 4B becomes the default picture model on this account. 53 GB free needed. Licence: Apache-2.0. Source: https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF. OpenAbstractions downloads the model, runs it with its local engine and makes it the default chat model for apps on this account. Pictures: FLUX.2 Klein 4B, made on this computer. Licences: Apache-2.0, MIT."
   },
   {
     "name": "pytorch/pictures-true",
     "facts": {
-      "code": "{\"title\":\"Qwen3.6 35B\",\"license\":\"Apache-2.0\",\"state\":\"download\",\"untrusted\":false,\"download_bytes\":22853663008,\"peak_bytes\":25001146656}",
-      "code_plan": "66bd7252ddae9808c545e9458b8edb7f856f37c9db4f7f09c13613059f1df472",
-      "code_ref": "{\"family\":\"qwen3.6-35b-a3b\",\"digest\":\"sha256:55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1\"}",
-      "code_source": "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+      "code": "{\"title\":\"Qwen4 35B\",\"license\":\"Apache-2.0\",\"state\":\"download\",\"untrusted\":false,\"download_bytes\":36078191840,\"peak_bytes\":38225675488}",
+      "code_plan": "678865df96616504052636db39d95b3e8e2819ab39f55ce9ba192824e5fe238b",
+      "code_ref": "{\"family\":\"qwen4-35b-a3b\",\"digest\":\"sha256:f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b\"}",
+      "code_source": "https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF",
       "occurrence": "",
       "picture": "{\"title\":\"FLUX.2 Klein 4B\",\"configured\":false,\"elevation\":false,\"fallback\":\"\"}",
       "picture_bytes": "[8270932042,10418415690,0,0]",
@@ -107,16 +107,16 @@
       "version": "1"
     },
     "title": "Set up the account's default chat and picture models?",
-    "instruction": "About 29 GB to download.",
-    "details": "FLUX.2 Klein 4B becomes the default picture model on this account. 33 GB free needed. Licence: Apache-2.0. Source: https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF. OpenAbstractions downloads the model, runs it with its local engine and makes it the default chat model for apps on this account. Pictures: FLUX.2 Klein 4B, made on this computer. Licences: Apache-2.0."
+    "instruction": "About 42 GB to download.",
+    "details": "FLUX.2 Klein 4B becomes the default picture model on this account. 46 GB free needed. Licence: Apache-2.0. Source: https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF. OpenAbstractions downloads the model, runs it with its local engine and makes it the default chat model for apps on this account. Pictures: FLUX.2 Klein 4B, made on this computer. Licences: Apache-2.0."
   },
   {
     "name": "alternative/pictures-true",
     "facts": {
-      "code": "{\"title\":\"Qwen3.6 35B\",\"license\":\"Apache-2.0\",\"state\":\"download\",\"untrusted\":false,\"download_bytes\":22853663008,\"peak_bytes\":25001146656}",
-      "code_plan": "66bd7252ddae9808c545e9458b8edb7f856f37c9db4f7f09c13613059f1df472",
-      "code_ref": "{\"family\":\"qwen3.6-35b-a3b\",\"digest\":\"sha256:55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1\"}",
-      "code_source": "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+      "code": "{\"title\":\"Qwen4 35B\",\"license\":\"Apache-2.0\",\"state\":\"download\",\"untrusted\":false,\"download_bytes\":36078191840,\"peak_bytes\":38225675488}",
+      "code_plan": "678865df96616504052636db39d95b3e8e2819ab39f55ce9ba192824e5fe238b",
+      "code_ref": "{\"family\":\"qwen4-35b-a3b\",\"digest\":\"sha256:f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b\"}",
+      "code_source": "https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF",
       "occurrence": "",
       "picture": "{\"title\":\"FLUX.2 Klein 4B\",\"configured\":false,\"elevation\":false,\"fallback\":\"\"}",
       "picture_bytes": "[16132299052,18279782700,0,0]",
@@ -144,16 +144,16 @@
       "version": "1"
     },
     "title": "Set up the account's default chat and picture models?",
-    "instruction": "About 37 GB to download.",
-    "details": "FLUX.2 Klein 4B becomes the default picture model on this account. 41 GB free needed. Licence: Apache-2.0. Source: https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF. OpenAbstractions downloads the model, runs it with its local engine and makes it the default chat model for apps on this account. Pictures: FLUX.2 Klein 4B, made on this computer. Licences: Apache-2.0."
+    "instruction": "About 49 GB to download.",
+    "details": "FLUX.2 Klein 4B becomes the default picture model on this account. 53 GB free needed. Licence: Apache-2.0. Source: https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF. OpenAbstractions downloads the model, runs it with its local engine and makes it the default chat model for apps on this account. Pictures: FLUX.2 Klein 4B, made on this computer. Licences: Apache-2.0."
   },
   {
     "name": "request/code",
     "facts": {
-      "code": "{\"title\":\"Qwen3.6 35B\",\"license\":\"Apache-2.0\",\"state\":\"download\",\"untrusted\":false,\"download_bytes\":22853663008,\"peak_bytes\":25001146656}",
-      "code_plan": "66bd7252ddae9808c545e9458b8edb7f856f37c9db4f7f09c13613059f1df472",
-      "code_ref": "{\"family\":\"qwen3.6-35b-a3b\",\"digest\":\"sha256:55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1\"}",
-      "code_source": "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+      "code": "{\"title\":\"Qwen4 35B\",\"license\":\"Apache-2.0\",\"state\":\"download\",\"untrusted\":false,\"download_bytes\":36078191840,\"peak_bytes\":38225675488}",
+      "code_plan": "678865df96616504052636db39d95b3e8e2819ab39f55ce9ba192824e5fe238b",
+      "code_ref": "{\"family\":\"qwen4-35b-a3b\",\"digest\":\"sha256:f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b\"}",
+      "code_source": "https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF",
       "occurrence": "",
       "picture": "",
       "picture_bytes": "",
@@ -180,9 +180,9 @@
       "target_16": "",
       "version": "1"
     },
-    "title": "Set up the account's default chat model?",
-    "instruction": "About 22 GB to download.",
-    "details": "Quill Editor asked for this setup. Quill Editor can use this model. 24 GB free needed. Licence: Apache-2.0. Source: https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF. OpenAbstractions downloads the model, runs it with its local engine and makes it the default chat model for apps on this account."
+    "title": "Quill Editor wants to set up a chat model for this account. Set it up?",
+    "instruction": "About 34 GB to download.",
+    "details": "Quill Editor can use this model. 36 GB free needed. Licence: Apache-2.0. Source: https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF. OpenAbstractions downloads the model, runs it with its local engine and makes it the default chat model for apps on this account."
   },
   {
     "name": "request/image",
@@ -217,8 +217,8 @@
       "target_16": "",
       "version": "1"
     },
-    "title": "Set up the account's default picture model?",
+    "title": "Easel Studio wants to set up a picture model for this account. Set it up?",
     "instruction": "About 16 GB to download.",
-    "details": "Easel Studio asked for this setup. FLUX.2 Klein 4B becomes the default picture model on this account. 18 GB free needed. Pictures: FLUX.2 Klein 4B, made on this computer. Licences: Apache-2.0, MIT."
+    "details": "FLUX.2 Klein 4B becomes the default picture model on this account. 18 GB free needed. Pictures: FLUX.2 Klein 4B, made on this computer. Licences: Apache-2.0, MIT."
   }
 ]

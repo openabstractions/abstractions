@@ -29,7 +29,6 @@ import (
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
 	watch "github.com/openabstractions/abstraction-watch/go"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 const machineControlContract = "abstraction.facade/machines@1"
@@ -142,6 +141,7 @@ func composeRuntimePairing(ctx context.Context, options runtimeFlags, a *runtime
 		}
 	}
 	services.providers.setPairedHostsWithContext(p.pairedHosts, p.pairedHostsContext)
+	services.providers.setPairedReach(p.pairedReach)
 	services.providers.mu.Lock()
 	services.providers.pairedNameAdmission = p.bindingNameAdmission
 	services.providers.mu.Unlock()
@@ -571,7 +571,6 @@ func (p *runtimePairing) show(op *pairingOperation, view remote.PairView) error 
 // frozen agreement. Splitting the approved prose changes no effect or digest.
 func pairingQuestionSlots(preview mwire.MachineAgreement, binding, until string) map[string]string {
 	slots := map[string]string{"peer": preview.PeerKey, "check": preview.Check, "binding": binding, "code": preview.Transcript[:16], "until": until}
-	engineTitles, _ := product.ModelTitles()
 	for _, entry := range []struct {
 		name      string
 		direction mwire.MachineDirection
@@ -583,12 +582,11 @@ func pairingQuestionSlots(preview mwire.MachineAgreement, binding, until string)
 		slots[name+"source"] = "No selected model server"
 		if direction.Kind != mwire.MachineScopeKindNone {
 			slots[name] = "Completion and embedding requests through selected model server " + direction.Host + "."
-			slots[name+"more"] = "Names/details of ALL model servers registered for that user account; OA connections needed for those operations."
-			host := "model server"
-			if engineTitles[direction.Host] == "ComfyUI" {
-				host = "ComfyUI host"
+			if name == "received" {
+				slots[name] = "Run models for this computer. " + slots[name]
 			}
-			slots[name+"replacement"] = "If this " + host + " is updated by the same publisher, this agreement stays. If it's replaced by something else, you'll be asked again."
+			slots[name+"more"] = "Names/details of ALL model servers registered for that user account; OA connections needed for those operations."
+			slots[name+"replacement"] = "If this model server is updated by the same publisher, this agreement stays. If it's replaced by something else, you'll be asked again."
 			slots[name+"source"] = direction.Host + " at " + direction.ServiceAddress
 		}
 	}
@@ -1180,6 +1178,11 @@ func (p *runtimePairing) pairedHostsView(ctx context.Context, read func() ([]pro
 	for _, key := range keys {
 		peer := peers[key]
 		if peer.State != "active" || peer.Consent == nil || peer.PeerServiceAddress == "" {
+			continue
+		}
+		// The person's Don't Allow to running models there means that
+		// machine serves no request from here, hosted-allowed@1 included.
+		if peer.RunModels == pairingRunModelsRefused {
 			continue
 		}
 		for _, file := range files {

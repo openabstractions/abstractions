@@ -59,7 +59,7 @@ func testGroupedKeepPublicationRestart(t *testing.T, resolverOnly bool) {
 	}
 	closeCredentials := sync.OnceFunc(credentials.close)
 	t.Cleanup(closeCredentials)
-	inferred, err := composeInference(options, credentials, nil, report)
+	inferred, err := composeInference(t.Context(), options, credentials, nil, report)
 	if err != nil {
 		t.Fatal(err)
 	}

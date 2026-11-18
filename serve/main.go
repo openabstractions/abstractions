@@ -1,3 +1,5 @@
+//go:build !oasetup
+
 // openabstractions is the common host command. Runtime composition and platform
 // activation are independent of the capability API; legacy single-capability
 // commands remain available during migration.
@@ -6,12 +8,11 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
+	clicommand "github.com/openabstractions/abstractions/serve/command"
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	config "github.com/openabstractions/abstraction-config/go/service"
@@ -70,14 +71,6 @@ func wrapCapabilityUsage(serve func([]string) error, usageErr error) func([]stri
 		}
 		return err
 	}
-}
-
-// complain writes a last diagnostic ahead of an exit status that already
-// reports the failure; it is where a failed diagnostic write ends. Inside a
-// runtime whose store is open it is a WARN record of the runtime
-// (runtime_diagnostics.go); otherwise a host log line on standard error.
-func complain(v ...any) {
-	runtimeWarning(strings.TrimSuffix(fmt.Sprintln(v...), "\n"))
 }
 
 func main() {
@@ -141,10 +134,6 @@ func main() {
 		exitOnFailure(engineCommand(os.Args[2:], os.Stdout, os.Stderr))
 		return
 	}
-	if len(os.Args) >= 2 && os.Args[1] == "opencode" {
-		exitOnFailure(opencodeCommand(os.Args[2:], os.Stdout, os.Stderr))
-		return
-	}
 	if len(os.Args) >= 2 && os.Args[1] == "run" {
 		exitOnFailure(runCommand(os.Args[2:], os.Stdout, os.Stderr))
 		return
@@ -184,7 +173,7 @@ func main() {
 		exitOnFailure(hostCommand(os.Args[2:], os.Stdout, os.Stderr))
 		return
 	}
-	if len(os.Args) >= 2 && os.Args[1] == "service" {
+	if len(os.Args) >= 2 && os.Args[1] == clicommand.Service {
 		exitOnFailure(serviceCommand(os.Args[2:], os.Stdout, os.Stderr))
 		return
 	}
@@ -231,20 +220,6 @@ func probeClient(arg0 string) bool {
 	// A fixed file name, compared as the file system compares names.
 	name := filepath.Base(arg0)
 	return identity.SamePathName(name, probeClientName) || identity.SamePathName(name, probeClientName+".exe")
-}
-
-// exitOnFailure ends the process with the status a failed command carries.
-// A command that already printed its own complete message (reported) gets
-// no second, redundant "openabstractions: <err>" line; every other command's
-// error still gets that one line, the only place it appears.
-func exitOnFailure(err error) {
-	if err == nil || errors.Is(err, flag.ErrHelp) {
-		return
-	}
-	if !reported(err) {
-		complain("openabstractions:", err)
-	}
-	os.Exit(exitStatus(err))
 }
 
 // usageGroups lists every command by what a person does with it. usage and

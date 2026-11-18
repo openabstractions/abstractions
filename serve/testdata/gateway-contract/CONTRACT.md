@@ -100,6 +100,7 @@ release it left.
 | I | image edits ([Image edits](#image-edits)) |
 | MP | the encoding units of a model pack and its proof ([Model packs](#model-packs)) |
 | VE | the video encoding of an engine's raw frames ([Video encoding](#video-encoding)) |
+| SP | how fast each model runs ([Speeds](#speeds)) |
 
 `E` (error and outcome) and `X` (extension) are the reserved letters of
 `research/vocabulary/DECISION.md` S12; this page declares no rule under
@@ -175,8 +176,15 @@ server in `unavailable_hosts`. This records the verification refusal and
 grants no fallback or permission to send an upstream request.
 
 **[INF-A3] Guarantees select model servers.** A request without
-`abstraction.inference/hosted-allowed@1` is served only by model servers on
-the receiving machine. A request with it may also be served by a hosted
+guarantees is served by model servers on the receiving machine and, after
+them, by the person's paired runtimes (router `ROUTE-D2`). A paired runtime
+serves it only after this machine's person agreed to run models there: the
+pairing's "Run models for this computer" line, or, for a pairing made
+before that line existed, one question at the first request that would go
+there, whose answer is recorded on the pairing. A request with
+`abstraction.inference/local-only@1` is served only by model servers on the
+receiving machine. A request with
+`abstraction.inference/hosted-allowed@1` may also be served by a hosted
 model server whose credential name equals `Request.credential`, ranked
 after every resident and would-load local server (router `Pick`). A native
 caller's request on an endpoint that may reach hosted servers and names no
@@ -248,7 +256,7 @@ own refusal words (`abstraction-provider-modelhost` CONTRACT.md MODELHOST-H2).
 
 **[INF-A6] Admitted work lives only while its rules do.** INF-A2 decides
 `abstraction.inference/complete` and the credential's use once, at `Start`.
-From before its last decision until it is accepted or refused, each `Start`
+From before its last outcome until it is accepted or refused, each `Start`
 is covered by the check on a committed rights change; a `Start` that check
 refuses is never accepted and sends nothing.
 A running operation of every profile and a running durable job MUST be
@@ -447,6 +455,9 @@ admitted host using the same local, hosted or remote classification as
 journal as `Audit`, under the receiving account's `audit.read` authority. Its
 open `RequestEntry` wraps the unchanged published `AuditEntry` and optionally
 carries `preferred_model`, `unavailable_hosts`, `selection` and `placement`.
+For an explicit model request, `preferred_model` is the model the caller asked
+for and `selection` is `explicit_model`; the entry's `model` is the alias that
+served it.
 The unavailable hosts are the recorded comma-separated preferred hosts when
 the selection reason is `preferred_route_unavailable`; a successful preferred
 host is not an unavailable host. The page shares Audit's sequence, cursor,
@@ -1072,7 +1083,9 @@ hosted server, `abstraction.credentials/apply` decide it — with consumer
 `/v1/messages`, `embed@1` for `POST /v1/embeddings`, and `live@1` for `GET
 /v1/realtime` (inference-facade review finding 8). A key issued with a
 credential name adds `hosted-allowed@1` and that name to every request; a
-minted key without one adds `local-only@1`. Any other key adds
+minted key without one adds no guarantee to chat, messages and embed
+requests, which reach this machine and the person's paired runtimes
+(INF-A3), and adds `local-only@1` to its other routes. Any other key adds
 `hosted-allowed@1` to chat and messages requests, which then reach a hosted
 model server under the credential that server's registration names; the
 admission, its audit record and INF-C2's budget carry that name, and
@@ -1097,10 +1110,10 @@ epoch; a closed history window is `unavailable` with reason
 `history:<outcome>`. `Start` refusals map to HTTP statuses: `invalid`,
 `unsupported` and `unsupported_feature` 400, `not_permitted` and
 `forbidden` 403, `no_host` 404, `budget_exceeded` and `exhausted` 429,
-`refused` 502, others 503. A chat@3 result that ends `failed` is 502, and
+`refused` 502, others 503. A chat@3 outcome that ends `failed` is 502, and
 503 with `Retry-After` when it carries `retry_after_ms`. The error body
 carries `type`, and `error` with `type`, `message` and `code` (the outcome
-word), readable by both wires. A failed result or `refused` reply whose
+word), readable by both wires. A failed outcome or `refused` reply whose
 reason is a context overflow (INF-Q7) is the client's invalid request:
 status 400, `error.type` `invalid_request_error` and `code`
 `context_length_exceeded`. Its message names the window and the input when
@@ -1148,9 +1161,9 @@ request carries the chat@3 progress of its model's preparation (`queued`,
 provider's numbers when it reported them, on the OpenAI wire, and a `ping`
 event on the Anthropic wire. Until the first output, the last progress is
 repeated after every silent wait of at most 10 seconds. SSE parsers skip
-comments, and Anthropic clients ignore `ping`. Quiet generation remains
+comments, and Anthropic clients ignore `ping`. Quiet token production remains
 active under the caller's lifetime and observation lease. The transport's
-terminal event, a transport failure or cancellation ends generation.
+terminal event, a transport failure or cancellation ends token production.
 
 **[INF-W13] Image input.** A chat or messages request carries its images
 inline: an OpenAI `image_url` whose URL is a base64 `data:` URL, and an
@@ -1298,7 +1311,7 @@ The wait budget is INF-Q3's `idle_ms`, reported by the pre-upgrade
 decision: a connection that sends no client event for that long is closed
 and its session cancelled. Disconnect, a lost binding, a revoked key and
 gateway shutdown each cancel the session. A revoked key cancels it before
-the revoke returns: each change to a local key and each committed rights
+the revoke returns: each change to a gateway key and each committed rights
 change runs `Window.Recheck`, which returns once every session that lost its
 authority has sent its `forbidden` error and closed. The session checks its
 connection binding at each inbound and outbound message.
@@ -1562,6 +1575,59 @@ Cancelling an uncertain submission reports `ended` with `reply_outcome`
 `unavailable`, preserving its uncertain outcome rather than claiming that the
 remote execution was cancelled.
 
+## Engine types
+
+Each engine type is the engine-facing side of one app contract, in
+[engine-types.thrift](engine-types.thrift) (architect ruling 2026-12-12,
+engine interface, rulings 1, 3 and 5). The app contracts are unchanged;
+modelhost maps each to its engine type once. The provider kit's base carries
+the lifecycle and memory (provider kit KIT-EI1..EI4).
+
+## [INF-ET1] chat-engine@1
+
+`abstraction.inference/chat-engine@1` is the engine side of `chat@3`, the
+`ChatEngine` handlers. `generate` takes a `Generate` naming a loaded model,
+the tools, and the request's tricks as typed fields: sampling in thousandths,
+a grammar, stop sequences, the cache key with the calling app's salt, a draft
+model, adapters and a priority. The conversation arrives on two input
+streams, so no prompt is bounded by a frame: `messages` carries one `Message`
+record per chunk, oldest first, and `texts` carries each tool's description
+and parameters, then each message's text and reasoning, each as many bytes as
+its record names. The engine applies the model's own chat template and
+tokenizer. Images and audio arrive as read-only views, which `Media` names by
+index. The answer leaves through the `text` stream and reasoning through
+`reasoning`, each flush one event and at most one per engine step;
+`TokenIds` carry the flushed text's ids; the handler returns `Generated` with
+the finish, usage, prefill time, cached tokens and the tool calls it parsed.
+A cancelled or failed request ends with the SDK's `Done`. `max_tokens` 0
+fills the cache and generates nothing, which is `preload@1`. `save_cache`
+writes a KV cache to an output stream and `restore_cache` reads one from a
+view.
+
+## [INF-ET2] The cache key and salt
+
+An engine reuses a cached prefix only for the same `CacheKey.key` and
+`CacheKey.salt`. The provider sets the salt per calling app, so one app's
+cache never answers another's.
+
+## [INF-ET3] Additive types
+
+A new engine type is a new service in `engine-types.thrift`, and a new
+handler or field is additive.
+
+## [INF-ET4] chat@3 on chat-engine@1
+
+Modelhost's `ChatEngineTurn` maps one chat@3 turn: text and tool results
+become each message's text, tool calls its calls, images its media views,
+and the options the output cap, temperature, stop sequences and JSON Schema
+grammar. A stop sequence past 256 bytes, more than 16 tool calls in a message
+or tool arguments past 32 KiB refuse before anything reaches the engine. The
+engine's text and reasoning flushes become chat@3 parts of one block each,
+never split inside a character; the parsed tool calls become tool-call
+blocks; `Generated` becomes the usage and end events, and the SDK's `Done`
+becomes a cancelled or failed end whose cause is the engine's cleaned
+sentence. Held by modelhost's `TestChatEngineTurn`.
+
 ## Engine files
 
 The requirements are owned by the [canonical owner](https://github.com/openabstractions/abstraction-facade/blob/main/CONTRACT.md#authenticated-program-files).
@@ -1814,7 +1880,7 @@ another or missing recorded adapter fails as `host:replaced` or `host:gone`
 and is never sent again. A record written before binding support keeps
 waiting as `host:unbound`. A local provider that was not stopped when its
 declaration changed may still run the first attempt as local compute. The
-job delivers the result of the second attempt.
+job delivers the output of the second attempt.
 The two resend flags are independent. If a saved job has either flag and an
 empty phase, its next send uses only a local native server, even when an
 earlier version cleared the record.
@@ -2014,3 +2080,31 @@ them.
 - The runtime's declaration of a video provider (`openabstractions models
 host` writes chat and embed profiles only). The modelhost provider serves
 `video@1` with `sd-server` behind it (INF-SD4..INF-SD8).
+
+## Speeds
+
+`abstraction.inference/speeds@1` (`speeds.thrift`) reads how fast each model
+ran on the requests this runtime served, per setup.
+
+**[INF-SP1] The serving runtime measures.** For every request it serves, the
+service times queue, load, the engine call and the first output with its own
+monotonic clock, and records engine-reported phase times with `clock: engine`.
+It records only phases it observed.
+
+**[INF-SP2] One setup, one speed.** A speed is keyed by modality, model digest
+(or server and model name when the digest is unknown), server, engine and
+engine version, engine settings digest, machine, resources, shape and power.
+The service keeps the newest 20 requests per speed and at most 512 speeds,
+dropping the least recently updated first.
+
+**[INF-SP3] Speeds fail open.** A request never fails, slows or waits because
+its timing could not be recorded. A missing amount or time leaves that rate
+out, and the service writes one log line per server, model, modality and
+missing fact per runtime start.
+
+**[INF-SP4] Speeds carry no content.** A speed carries no prompt, output, file
+name or calling program.
+
+**[INF-SP5] Who reads.** speeds@1 admits the callers
+`abstraction.inference/operator@1` admits, and answers `forbidden` with the
+refusal record otherwise.

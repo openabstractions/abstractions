@@ -129,7 +129,7 @@ func (p *servicePanel) modelHostDeclare(ctx context.Context, args ...string) err
 
 // modelHostPlanNames are the only names a model host plan may write: the
 // Panel lends its declarer standing to nothing else.
-var modelHostPlanNames = []string{product.ModelHost, product.DiffusersModelsHost, product.Residency}
+var modelHostPlanNames = []string{product.ModelHost, product.DiffusersModelsHost, product.Residency, product.ModelHostMedia}
 
 // modelHostPlanFolder is the folder of this Panel's own programs; a test
 // replaces it.
@@ -167,7 +167,7 @@ func applyModelHostPlan(ctx context.Context, registry modelHostRegistry, plan mo
 				return fmt.Errorf("the model host's plan names an unreadable declaration: %w", decodeErr)
 			}
 			if !slices.Contains(modelHostPlanNames, d.Declaration.Name) {
-				return fmt.Errorf("the model host's plan names another provider, %q", d.Declaration.Name)
+				return fmt.Errorf("the model host's plan names another engine, %q", d.Declaration.Name)
 			}
 			if !modelHostPlanProgram(d.Declaration.Program, d.Declaration.Name) {
 				return fmt.Errorf("the model host's plan names a program outside this Panel's folder for %q", d.Declaration.Name)
@@ -179,7 +179,7 @@ func applyModelHostPlan(ctx context.Context, registry modelHostRegistry, plan mo
 			}
 		case "withdraw":
 			if !slices.Contains(modelHostPlanNames, step.Name) {
-				return fmt.Errorf("the model host's plan names another provider, %q", step.Name)
+				return fmt.Errorf("the model host's plan names another engine, %q", step.Name)
 			}
 			change, err = registry.Withdraw(ctx, revision, step.Name)
 		case "register", "replace_registration":
@@ -189,7 +189,7 @@ func applyModelHostPlan(ctx context.Context, registry modelHostRegistry, plan mo
 			}
 			if len(spec.Providers) == 0 || slices.ContainsFunc(spec.Providers, func(f registration.ProviderFacet) bool { return !slices.Contains(modelHostPlanNames, f.Name) }) ||
 				len(spec.Servers)+len(spec.Remotes)+len(spec.Applications) != 0 {
-				return errors.New("the model host's plan registers another provider")
+				return errors.New("the model host's plan registers another engine")
 			}
 			for _, facet := range spec.Providers {
 				if !modelHostPlanProgram(spec.Program, facet.Name) {

@@ -33,7 +33,9 @@ func runMessages(ctx context.Context, e *env, o *options, r *result) {
 		return
 	}
 	defer receiver.Close()
-	_, text, _, err := receiver.call(ctx, "oa_claude_session_start", map[string]any{"chat_title": "Journey review"})
+	_, text, started, err := receiver.call(ctx, "oa_claude_session_start", map[string]any{"chat_title": "Journey review"})
+	// A send names its chat: the agent sends to this context.
+	receiverChat, _ := started["context"].(string)
 	r.check("receiver chat bound", err == nil && !strings.Contains(text, "unavailable"), "%s", clip(firstNonEmpty(text, errString(err)), 300))
 	// The chat's presence is admitted shortly after the session starts; an
 	// unavailable answer says to try again.
@@ -71,10 +73,10 @@ func runMessages(ctx context.Context, e *env, o *options, r *result) {
 	send := sender.tools["oa_messages_send"]
 	oneCall := send != nil && schemaHas(send, "receiver")
 	r.check("send takes receiver and body", oneCall, "oa_messages_send properties: %s", schemaProperties(send))
-	sendArgs := map[string]any{"receiver": "Claude", "body": body}
+	sendArgs := map[string]any{"receiver": "Claude", "context": receiverChat, "body": body}
 	if !oneCall {
 		// The agent prepares, then sends the prepared arguments.
-		_, ptext, prepared, perr := sender.call(ctx, "oa_messages_prepare", map[string]any{"receiver": "Claude", "body": body})
+		_, ptext, prepared, perr := sender.call(ctx, "oa_messages_prepare", map[string]any{"receiver": "Claude", "context": receiverChat, "body": body})
 		if !r.check("prepare answered", perr == nil, "%v", perr) {
 			return
 		}
@@ -130,7 +132,7 @@ func runMessages(ctx context.Context, e *env, o *options, r *result) {
 				_, _, _, _ = sender.call(ctx, "oa_messages_request_access", map[string]any{"receiver": "app:oa-claude-integration", "idempotency_key": accessKey})
 			}
 			if !oneCall {
-				_, _, prepared, _ := sender.call(ctx, "oa_messages_prepare", map[string]any{"receiver": "Claude", "body": body})
+				_, _, prepared, _ := sender.call(ctx, "oa_messages_prepare", map[string]any{"receiver": "Claude", "context": receiverChat, "body": body})
 				if sa, ok := prepared["send_arguments"].(map[string]any); ok {
 					sendArgs = sa
 				}
@@ -232,7 +234,7 @@ func checkMessagesRestart(ctx context.Context, e *env, r *result, sender, receiv
 		var found bool
 		var last string
 		for recovery.Err() == nil {
-			res, text, out, err := route.from.call(recovery, "oa_messages_prepare", map[string]any{"receiver": route.to, "body": "restart discovery check"})
+			res, text, out, err := route.from.call(recovery, "oa_messages_prepare", map[string]any{"receiver": route.to, "context": route.want, "body": "restart discovery check"})
 			last = firstNonEmpty(text, errString(err))
 			if err == nil && !res.IsError && out["outcome"] == "prepared" {
 				found = out["context"] == route.want

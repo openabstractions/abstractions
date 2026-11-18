@@ -223,10 +223,26 @@ func agentEnrollmentResult(out applications.Outcome, reason string) applications
 }
 
 func (d *applicationDirectory) agentOperator(ctx context.Context, s rights.Subject) wire.ApplicationOutcome {
-	if s.Account != d.owner || d.operator == nil || !d.operator(s.Program) {
-		return wire.ApplicationOutcomeForbidden
+	out, _ := d.agentOperatorWhy(ctx, s)
+	return out
+}
+
+// agentOperatorWhy is agentOperator with the reason a refusal carries back
+// to the caller: "account" (another account), "operator_program" (the
+// program is not this account's operator) or "rights" (the rules refused
+// application.manage on the account).
+func (d *applicationDirectory) agentOperatorWhy(ctx context.Context, s rights.Subject) (wire.ApplicationOutcome, string) {
+	if s.Account != d.owner {
+		return wire.ApplicationOutcomeForbidden, "account"
 	}
-	return d.authorized(ctx, s, ActionApplicationManage, "account")
+	if d.operator == nil || !d.operator(s.Program) {
+		return wire.ApplicationOutcomeForbidden, "operator_program"
+	}
+	out := d.authorized(ctx, s, ActionApplicationManage, "account")
+	if out != wire.ApplicationOutcomeApplied {
+		return out, "rights"
+	}
+	return out, ""
 }
 
 func agentEnrollmentView(name, program, binding, account string, m selfMark) applications.AgentEnrollment {
@@ -268,7 +284,7 @@ func (d *applicationDirectory) readAgentEnrollment(ctx context.Context, s rights
 	}
 	if out := d.authorized(ctx, s, ActionApplicationRead, "app:"+name); out != wire.ApplicationOutcomeApplied {
 		parsed, _ := applications.ParseOutcome(out.String())
-		return agentEnrollmentResult(parsed, "")
+		return agentEnrollmentResult(parsed, "rights")
 	}
 	if result.Enrollment != nil {
 		view := *result.Enrollment
@@ -855,6 +871,11 @@ func (d *applicationDirectory) withApplicationAgentAdmissionLock(ctx context.Con
 	}
 	if subject.Account != d.owner {
 		return false, nil
+	}
+	// A moved-aside helper is admitted as the program whose kept image it
+	// runs.
+	if standing, kept := d.movedConnectorStanding(ctx, rights.Subject{Account: subject.Account, Program: subject.Program}); kept {
+		subject.Program = standing.Program
 	}
 	if d.agentQuestions == nil {
 		return false, errors.New("agent enrollment: person-answer owner unavailable")

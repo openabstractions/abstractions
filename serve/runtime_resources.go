@@ -150,7 +150,7 @@ func composeResources(state string, r *router.Router, rights *runtimeRights, log
 		composed.log = slog.New(&recordHandler{sink: logs, report: func(err error) { report(fmt.Errorf("runtime resources: record: %w", err)) }})
 	}
 	removeLegacyLeaseAudits(composed.path, report)
-	book, err := resourceservice.OpenBook(leaseBookOptions(composed, r, rights, job.PlatformGPU, job.Platform))
+	book, err := resourceservice.OpenBook(leaseBookOptions(composed, r, rights, job.Platform))
 	if err != nil {
 		report(fmt.Errorf("runtime resources: %w", err))
 		return composed
@@ -162,24 +162,17 @@ func composeResources(state string, r *router.Router, rights *runtimeRights, log
 
 // leaseBookOptions is the lease book composeResources opens: the table, the
 // runtime's log, the book file under the runtime's state, the
-// rights decisions, and wake, the platform's idle-sleep inhibitor an
-// acquired wake lease keeps (resource CONTRACT.md RES-A1). GPU work alone
-// takes the wake lease (RES-G5), so the runtime passes job.PlatformGPU,
-// which also keeps the display on: on a Modern Standby machine the display
-// turning off is the standby entry. Tests pass a stand-in.
-func leaseBookOptions(composed *runtimeResources, r *router.Router, rights *runtimeRights, wake job.Holder, system ...job.Holder) resourceservice.BookOptions {
-	systemWake := wake
-	if len(system) > 0 {
-		systemWake = system[0]
-	}
+// rights decisions, and wake, the platform's system-required request every
+// live wake lease keeps (resource CONTRACT.md RES-A1). The display follows
+// the person's settings. Tests pass a stand-in.
+func leaseBookOptions(composed *runtimeResources, r *router.Router, rights *runtimeRights, wake job.Holder) resourceservice.BookOptions {
 	return resourceservice.BookOptions{
 		Table:           composed.table,
 		Log:             composed.log,
 		Path:            filepath.Join(composed.path, leaseBookFile),
 		Hold:            holdPolicy(rights),
 		Yield:           yieldPolicy(rights),
-		KeepAwake:       keepAwake(wake),
-		KeepSystemAwake: keepAwake(systemWake),
+		KeepSystemAwake: keepAwake(wake),
 		Standing:        standingPolicy(rights),
 	}
 }
@@ -298,7 +291,7 @@ func recheckLeasesOnChange(rights *runtimeRights, book *resourceservice.Book) fu
 	return recheckRightsOnChange(rights, book.RecheckChecked)
 }
 
-// keepAwake adapts a job.Holder to the lease book's KeepAwake: one platform
+// keepAwake adapts a job.Holder to the lease book's KeepSystemAwake: one platform
 // request, released by the book when the last acquired wake lease ends.
 func keepAwake(holder job.Holder) func(why string) (func(), error) {
 	return func(why string) (func(), error) {

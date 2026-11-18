@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	"github.com/openabstractions/abstraction-facade/go/grants"
 	identity "github.com/openabstractions/abstraction-identity"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
@@ -41,6 +42,8 @@ type installMove struct {
 	folders []string
 	// shipped reports product standing of a program in tools.
 	shipped func(string) bool
+	// shippedHeld is shipped for program's file the caller holds open.
+	shippedHeld func(string, *os.File) bool
 }
 
 // installMove is the repair rule of this runtime, false when the runtime
@@ -60,6 +63,8 @@ func (p *runtimeProviders) installMove() (installMove, bool) {
 	}
 	return installMove{tools: tools, folders: folders, shipped: func(program string) bool {
 		return product.Shipped(program, protected, []string{tools}, standingSameSigner)
+	}, shippedHeld: func(program string, f *os.File) bool {
+		return product.Shipped(program, protected, []string{tools}, func(string) bool { return standingSameSignerHeld(f) })
 	}}, true
 }
 
@@ -163,6 +168,9 @@ func (p *runtimeProviders) repairMovedInstall(ctx context.Context) {
 	}
 	p.repairMovedDeclarations(ctx, m)
 	p.repairMovedRegistrations(ctx, m)
+	if p.registrationDirectory != nil {
+		p.registrationDirectory().repairMovedEnrollments(ctx, m, p.report)
+	}
 }
 
 // repairMovedDeclarations rewrites each version 2 declaration file in the
@@ -345,17 +353,34 @@ const installMovedWhy = "installation moved"
 // until this copy. A target that already has a rule keeps it, and a rule with
 // an expiry is left to lapse. The old rule stays: it names a file that is
 // gone and decides nothing. One log line is written per carried rule.
-func (r *runtimeRights) repairMovedInstall(m installMove, report func(error)) {
+func (r *runtimeRights) repairMovedInstall(ctx context.Context, m installMove, report func(error)) {
 	if r == nil || r.policy == nil {
 		return
 	}
 	r.carryMovedReceipts(m)
+	r.repairMovedRules(ctx, m, report)
+}
+
+// repairMovedRules is the rule half of repairMovedInstall. A start runs it
+// beside readiness, after the receipts moved.
+func (r *runtimeRights) repairMovedRules(ctx context.Context, m installMove, report func(error)) {
+	if r == nil || r.policy == nil {
+		return
+	}
 	r.reportAutomaticReceiptFailure()
 	snapshot, err := r.policy.OperatorSnapshot()
 	if err != nil {
 		report(fmt.Errorf("rights: installation moved; the rules were not read: %w", err))
 		return
 	}
+	// One read decides every moved rule, and one edit per reason writes them,
+	// whatever the number of rules: a start reads the state a fixed number of
+	// times. Each edit is one atomic write that keeps a target's existing
+	// rule, so a start that stops between edits leaves rules the next start
+	// carries.
+	type carry struct{ source, target rwire.Subject }
+	var carries []carry
+	var queries []rwire.PolicyRule
 	for _, rule := range snapshot.Rules {
 		if rule.Subject.Account != r.owner {
 			continue
@@ -365,22 +390,204 @@ func (r *runtimeRights) repairMovedInstall(m installMove, report func(error)) {
 			continue
 		}
 		target := rwire.Subject{Account: r.owner, Program: program}
-		written, err := r.setMovedRule(rule.Subject, target, rule.Action, rule.Resource)
-		if err != nil {
-			report(err)
-			continue
-		}
-		if !written {
-			continue
-		}
-		report(fmt.Errorf("rights: installation moved; carried %s on %s from %s to %s", rule.Action, rule.Resource, rule.Subject.Program, program))
+		carries = append(carries, carry{rule.Subject, target})
+		queries = append(queries,
+			rwire.PolicyRule{Subject: rule.Subject, Action: rule.Action, Resource: rule.Resource},
+			rwire.PolicyRule{Subject: target, Action: rule.Action, Resource: rule.Resource})
 	}
+	if len(carries) == 0 {
+		// Typed rules carry on their own, Blocks first.
+		r.carryMovedSelectors(ctx, m, false, report)
+		r.carryMovedSelectors(ctx, m, true, report)
+		return
+	}
+	reads, restorable := r.policy.ReadRulesForRestore(ctx, queries)
+	// Blocks land before Allows: two moved programs can name one target, and
+	// a start that stops between edits leaves extra Blocks, never an Allow
+	// whose Block was dropped.
+	type batch struct {
+		permit bool
+		why    string
+	}
+	byBatch, sources := map[batch][]rwire.PolicyRule{}, map[batch][]rwire.PolicyRule{}
+	var batches []batch
+	var hosts []int
+	connectMoves := map[string][]rwire.PolicyRule{}
+	for i, c := range carries {
+		q, previous, existing := queries[2*i], reads[2*i], reads[2*i+1]
+		if previous.Outcome == rwire.RuleReadOutcomeUnavailable {
+			report(fmt.Errorf("rights: installation moved; %s on %s for %s: source read unavailable", q.Action, q.Resource, c.source.Program))
+			continue
+		}
+		if previous.Record == nil || previous.Record.Expires != "" {
+			continue
+		}
+		host := strings.HasPrefix(q.Resource, "host:")
+		connectHost := !restorable[2*i] && host && previous.Record.Rule.Permit && previous.Record.Why == "connect"
+		if !restorable[2*i] && !connectHost {
+			continue
+		}
+		switch existing.Outcome {
+		case rwire.RuleReadOutcomeFound, rwire.RuleReadOutcomeExpired:
+			continue
+		case rwire.RuleReadOutcomeUnknown:
+		default:
+			report(fmt.Errorf("rights: installation moved; %s on %s for %s: read %s", q.Action, q.Resource, c.target.Program, existing.Outcome))
+			continue
+		}
+		if host && !connectHost || rights.IsMetaRule(q.Action, q.Resource) {
+			// A batch edit binds a host permit to the current host; a moved
+			// unbound permit stays unbound, one edit each. A batch edit
+			// refuses an answering right (RIGHTS-R16); the move carries the
+			// person's existing one as a single edit.
+			hosts = append(hosts, i)
+			continue
+		}
+		// An explicit person's rule keeps its recorded reason.
+		why := installMovedWhy
+		if w := previous.Record.Why; w != "" && !runtimeWrittenWhy(w) {
+			why = w
+		}
+		b := batch{previous.Record.Rule.Permit, why}
+		if _, ok := byBatch[b]; !ok {
+			batches = append(batches, b)
+		}
+		byBatch[b] = append(byBatch[b], rwire.PolicyRule{Subject: c.target, Action: q.Action, Resource: q.Resource, Permit: b.permit})
+		sources[b] = append(sources[b], rwire.PolicyRule{Subject: c.source, Action: q.Action, Resource: q.Resource, Permit: b.permit})
+	}
+	for _, permit := range []bool{false, true} {
+		r.carryMovedSelectors(ctx, m, permit, report)
+		for _, b := range batches {
+			if b.permit != permit {
+				continue
+			}
+			rules := byBatch[b]
+			// Each rule is written only while its source still holds it in the
+			// state this edit changes: a rule the person removed since the read
+			// above stays removed.
+			edit, settle := r.policy.DeferOnChange(ctx)
+			done, moved, err := r.policy.EnsureRulesFromMove(edit, sources[b], rules,
+				rights.RuleEdit{By: r.self(), Why: b.why}, ctx.Err)
+			for _, row := range moved {
+				connectMoves[row.Origin] = append(connectMoves[row.Origin], row.Rule)
+			}
+			if err := errors.Join(err, settle()); err != nil {
+				report(fmt.Errorf("rights: installation moved: %w", err))
+			}
+			for i, rule := range rules {
+				if done[i] {
+					report(fmt.Errorf("rights: installation moved; carried %s on %s to %s", rule.Action, rule.Resource, rule.Subject.Program))
+				}
+			}
+		}
+		for _, i := range hosts {
+			c, q := carries[i], queries[2*i]
+			if reads[2*i].Record.Rule.Permit != permit {
+				continue
+			}
+			written, err := r.setMovedRule(c.source, c.target, q.Action, q.Resource)
+			if err != nil {
+				report(err)
+			} else if written {
+				report(fmt.Errorf("rights: installation moved; carried %s on %s to %s", q.Action, q.Resource, c.target.Program))
+			}
+		}
+	}
+	for origin, rules := range connectMoves {
+		for batch := range slices.Chunk(rules, rights.MaxConnectRules) {
+			r.writeActivity(grants.ConnectActivityMoveEvent, "Carried Connect permissions to the moved installation", map[string]string{
+				grants.ConnectActivityOrigin: origin,
+				grants.ConnectActivityDigest: r.writeConnectActivityKeys(origin, batch),
+			})
+		}
+	}
+}
+
+// carryMovedSelectors carries each permanent typed rule with the given permit
+// whose program is an OA tool that moved, as repairMovedRules carries rules.
+// A target that holds the same selection keeps its rule. A typed permit that
+// came from a bundle stays with its origin; the bundle applies again.
+func (r *runtimeRights) carryMovedSelectors(ctx context.Context, m installMove, permit bool, report func(error)) {
+	_, records, err := r.policy.SelectorSnapshotContext(ctx)
+	if err != nil {
+		report(fmt.Errorf("rights: installation moved; the typed rules were not read: %w", err))
+		return
+	}
+	for _, record := range records {
+		rule := record.Rule
+		if rule.Permit != permit || rule.Subject.Account != r.owner || record.Expires != "" || permit && record.BundleOrigin != nil {
+			continue
+		}
+		program, ok := m.path(rule.Subject.Program)
+		if !ok {
+			continue
+		}
+		target := rwire.Subject{Account: r.owner, Program: program}
+		written, err := r.setMovedSelector(ctx, rule.Subject, target, rule.Selection, permit)
+		if err != nil {
+			report(fmt.Errorf("rights: installation moved; typed %s for %s: %w", rule.Selection.Permission.Action, program, err))
+		} else if written {
+			report(fmt.Errorf("rights: installation moved; carried typed %s to %s", rule.Selection.Permission.Action, program))
+		}
+	}
+}
+
+// setMovedSelector writes source's typed rule at target when target holds
+// none. Source and target are read at one revision and the write is
+// conditional on it, so a rule the person changed or removed since the
+// snapshot is never written back.
+func (r *runtimeRights) setMovedSelector(ctx context.Context, source, target rwire.Subject, selection rwire.PermissionSelection, permit bool) (bool, error) {
+	for attempt := 0; attempt < installationAttempts; attempt++ {
+		previous := r.policy.ReadSelectorRuleContext(ctx, source, selection)
+		switch previous.Outcome {
+		case rwire.RuleReadOutcomeFound:
+		case rwire.RuleReadOutcomeUnknown, rwire.RuleReadOutcomeExpired:
+			return false, nil
+		default:
+			return false, fmt.Errorf("source read %s", previous.Outcome)
+		}
+		record := previous.Record
+		if record == nil || record.Rule.Permit != permit || record.Expires != "" || permit && record.BundleOrigin != nil {
+			return false, nil
+		}
+		existing := r.policy.ReadSelectorRuleContext(ctx, target, selection)
+		switch existing.Outcome {
+		case rwire.RuleReadOutcomeFound, rwire.RuleReadOutcomeExpired:
+			return false, nil
+		case rwire.RuleReadOutcomeUnknown:
+		default:
+			return false, fmt.Errorf("read %s", existing.Outcome)
+		}
+		if existing.Revision != previous.Revision {
+			continue
+		}
+		why := installMovedWhy
+		if w := record.Why; w != "" && !runtimeWrittenWhy(w) {
+			why = w
+		}
+		edit, err := r.policy.SetSelectorRuleContext(ctx, existing.Revision, rwire.SelectorRule{Subject: target, Selection: selection, Permit: permit},
+			rights.RuleEdit{By: r.self(), Why: why}, func() error { return nil })
+		if err != nil {
+			return false, err
+		}
+		switch edit.Outcome {
+		case rwire.PolicyEditOutcomeApplied:
+			return true, nil
+		case rwire.PolicyEditOutcomeConflict:
+			continue
+		}
+		return false, fmt.Errorf("%s", edit.Outcome)
+	}
+	return false, errors.New("policy kept changing")
 }
 
 // carryMovedReceipts copies the prior program's one-time targets before any
 // existing rule is carried. A failed copy stops subsequent automatic grants
 // at the affected destination while the existing rule transfer proceeds.
 func (r *runtimeRights) carryMovedReceipts(m installMove) {
+	if r == nil || r.policy == nil {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), rights.DecisionReadBudget)
 	defer cancel()
 	pending := r.automaticReceipts.pending.Load()

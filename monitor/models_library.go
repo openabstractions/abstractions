@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -120,6 +121,8 @@ type libraryModel struct {
 	// there are several, PreferredOffer identifies the main button, if any.
 	Offers         []libraryOffer `json:"offers,omitempty"`
 	PreferredOffer *libraryOffer  `json:"preferred_offer,omitempty"`
+	// Speeds are the model's speed lines from speeds@1, newest setup first.
+	Speeds []librarySpeedLine `json:"speeds,omitempty"`
 }
 
 type libraryComponent struct {
@@ -251,8 +254,19 @@ func (p *servicePanel) inferenceLibrary(w http.ResponseWriter, r *http.Request) 
 		offers <- readLibraryOffers(ctx)
 	}()
 	ctx, cancel := context.WithTimeout(r.Context(), libraryInventoryWait)
+	defer cancel()
+	speeds := make(chan map[string][]librarySpeedLine, 1)
+	go func() {
+		// The speeds share the inventory's deadline, so the page never waits
+		// longer for them than for its files.
+		list, err := readSpeeds(ctx)
+		if err != nil {
+			//unchecked: the Models page shows no speeds when this note is also lost
+			_ = p.log.record(ctx, slog.LevelInfo, "model speeds unread", map[string]string{"panel.action": "models.speeds_unread", "error": err.Error()})
+		}
+		speeds <- speedLines(list)
+	}()
 	files, filesErr := readLibraryFiles(ctx)
-	cancel()
 	<-catalogDone
 	files.Hosted = hosted
 	if r.Context().Err() != nil {
@@ -275,6 +289,7 @@ func (p *servicePanel) inferenceLibrary(w http.ResponseWriter, r *http.Request) 
 	}
 	view.Models, view.Running = projectLibrary(catalog, files)
 	view.Models = attachLibraryOffers(view.Models, <-offers)
+	attachLibrarySpeeds(view.Models, <-speeds)
 	p.preferLibraryDownloads(view.Models)
 	attachLibraryContexts(view.Models, card)
 	for i := range view.Running {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	clicommand "github.com/openabstractions/abstractions/serve/command"
 	"io"
 	"os"
 	"path/filepath"
@@ -213,8 +214,8 @@ func serviceArguments(args []string) (serviceRequest, error) {
 	if len(args) == 2 && args[0] == "start" && args[1] == "--machine" {
 		return serviceRequest{command: "start", scope: "machine"}, nil
 	}
-	if len(args) == 1 && args[0] == "upgrade-check" {
-		return serviceRequest{command: "upgrade-check"}, nil
+	if len(args) == 1 && args[0] == clicommand.UpgradeCheck {
+		return serviceRequest{command: clicommand.UpgradeCheck}, nil
 	}
 	if len(args) == 1 && args[0] == "remove-sandboxes" {
 		return serviceRequest{command: "remove-sandboxes", scope: "user"}, nil
@@ -284,7 +285,7 @@ func serviceCommand(args []string, output, diagnostics io.Writer) error {
 		} else {
 			err = serviceStartUser(ctx, request, output)
 		}
-	case "upgrade-check":
+	case clicommand.UpgradeCheck:
 		err = refuseDuringUpgrade()
 		if err == nil {
 			err = printLine(output, "no upgrade of this installation is in progress")
@@ -377,6 +378,9 @@ func serviceBeginExclusion(request serviceRequest, output io.Writer) error {
 			recordEarlyUpgradeStop(installerActionsPath, "no-related-product", earlyUpgradeStop{guard: "unchecked"}, time.Now())
 		}
 		return printLine(output, "no installed core product; no upgrade exclusion written")
+	}
+	if request.command == "begin-upgrade" {
+		recordRestorablePrograms(scope, folders)
 	}
 	holder, err := installerIdentity()
 	if err != nil {

@@ -61,6 +61,11 @@ func (a *EnrolledAgentImage) Check(ctx context.Context) error {
 // connection was removed. It also matches os.ErrNotExist.
 var ErrAgentNotConnected = errors.New("agent is not connected")
 
+// ErrAgentNotEnrolled is a hold that found the helper file in its owned
+// folder while its native enrollment is not active, as after a Disconnect
+// that kept the file. Connect enrolls it again.
+var ErrAgentNotEnrolled = errors.New("agent helper is not enrolled")
+
 // HoldEnrolledAgentImage never creates/adopts a file. The sealed production
 // reader is the existing verified native operator Applications@3 interface.
 func HoldEnrolledAgentImage(ctx context.Context, machine *client.Machine, party AgentParty) (*EnrolledAgentImage, error) {
@@ -167,7 +172,7 @@ func (a *EnrolledAgentImage) current(ctx context.Context) (applications.AgentEnr
 		return view, errors.New("integration identity is waiting for your answer")
 	}
 	if view.State != applications.AgentEnrollmentStateEnrolled || view.Application != a.application || view.Revision == "" {
-		return view, errors.New("integration identity is not currently enrolled")
+		return view, fmt.Errorf("%w: integration identity is not currently enrolled", ErrAgentNotEnrolled)
 	}
 	named, err := fileid.Open(ctx, fileid.Self, view.Program, fileid.Options{Links: fileid.RefuseLinks})
 	if err != nil {

@@ -200,6 +200,7 @@ func (p *runtimeProviders) finishRetirement(name string, old, next *providerSupe
 		delete(p.retiring, name)
 		next = p.supervisors[name]
 		p.mu.Unlock()
+		p.forgetRetiredReading(old, next)
 		p.requestProgramReview()
 	}
 	p.startCurrentSupervisor(name, next)

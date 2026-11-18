@@ -92,13 +92,15 @@ func TestHostRegistrationWithoutAdministratorIsRefusedAndRecorded(t *testing.T) 
 	}
 }
 
-func TestHostRegistrationRefusesAMissingTwinBeforeTheSCM(t *testing.T) {
+// The template names the console image beside this program; without one,
+// nothing reaches the SCM.
+func TestHostRegistrationRefusesAMissingConsoleImageBeforeTheSCM(t *testing.T) {
 	var out bytes.Buffer
 	registrar := systemHostRegistrar(&out)
 	registrar.name = testTemplateName()
-	registrar.manager = func(uint32) (windows.Handle, error) { t.Fatal("SCM opened without a windowless image"); return 0, nil }
-	if err := registrar.register(); err == nil || !strings.Contains(err.Error(), windowlessName) {
-		t.Fatalf("missing twin: %v", err)
+	registrar.manager = func(uint32) (windows.Handle, error) { t.Fatal("SCM opened without a console image"); return 0, nil }
+	if err := registrar.register(); err == nil || !strings.Contains(err.Error(), upgradeConsoleProgram) {
+		t.Fatalf("missing console image: %v", err)
 	}
 }
 
@@ -114,6 +116,37 @@ func TestHostUnregisterOfAnUnknownNameRemovesNothing(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "no "+registrar.name+" registration was present") {
 		t.Fatalf("output %q", out.String())
+	}
+}
+
+// An instance a 0.9.0 template cloned still names the windowless stub after
+// the upgrade; register --folder gives it the template's command, leaves a
+// current instance alone and reports one it cannot change after trying the rest.
+func TestRegisterRewritesExistingPerSessionInstances(t *testing.T) {
+	command := hostServiceCommand(`C:\OA\tools\openabstractions.exe`)
+	old := `"C:\OA\tools\openabstractionsw.exe" serve supervisor --service`
+	configs := map[string]string{"S_1": old, "S_2": command, "S_3": old, "S_4": old}
+	changed := map[string]string{}
+	err := rewriteServiceCommands(command,
+		func() ([]string, error) { return []string{"S_1", "S_2", "S_3", "S_4"}, nil },
+		func(name string) (string, error) {
+			if name == "S_4" {
+				return "", windows.ERROR_ACCESS_DENIED
+			}
+			return configs[name], nil
+		},
+		func(name, binary string) error {
+			if name == "S_3" {
+				return windows.ERROR_ACCESS_DENIED
+			}
+			changed[name] = binary
+			return nil
+		})
+	if err == nil || !strings.Contains(err.Error(), "S_3") || strings.Contains(err.Error(), "S_1") {
+		t.Fatalf("rewrite error = %v, want only S_3 reported", err)
+	}
+	if want := map[string]string{"S_1": command, "S_4": command}; fmt.Sprint(changed) != fmt.Sprint(want) {
+		t.Fatalf("rewritten = %v, want %v", changed, want)
 	}
 }
 

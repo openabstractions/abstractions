@@ -12,7 +12,7 @@ import (
 // seams stand in for the Windows-only native steps.
 func codexPanelFixture(t *testing.T) *codexPanelConnections {
 	t.Helper()
-	return &codexPanelConnections{revision: 1, platform: func() bool { return true }, cli: func(context.Context) (claudePanelCLI, error) { return &claudePanelFixtureCLI{}, nil }, manager: func(context.Context) (claudePanelImage, error) {
+	return &codexPanelConnections{title: codexConnectionTitle, revision: 1, platform: func() bool { return true }, cli: func(context.Context) (claudePanelCLI, error) { return &claudePanelFixtureCLI{}, nil }, manager: func(context.Context) (claudePanelImage, error) {
 		return &claudePanelFixtureImage{program: "manager", key: "manager-key"}, nil
 	}, prepare: func(context.Context) (claudePanelImage, error) {
 		return &claudePanelFixtureImage{program: "codex-agent", key: "agent-key"}, nil

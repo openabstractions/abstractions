@@ -83,6 +83,27 @@ dataclass Family
   offered: list[ModelEngine]
 dataclass HostAllowance
   hosts: list[str]
+dataclass HostKind
+  kind: str
+  title: str
+  wire: str
+  default_base: str
+  paths: dict[str, str]
+  speech_formats: list[str]
+  probes: list[HostProbe]
+  models_wire: str
+dataclass HostKinds
+  kinds: list[HostKind]
+dataclass HostProbe
+  os: str
+  path: str
+  json_pointer: str
+  env: str
+  port_pointer: str
+  host_pointer: str
+  when_pointer: str
+  when_equals: str
+  requires: str
 dataclass HostState
   host: str
   base: str
@@ -115,6 +136,7 @@ dataclass HostsSnapshot
   hosts: list[HostState]
   doubled: list[str]
   asked: list[Ask]
+const MODELS_WIRES
 enum ModalityOutcome
   PAGE = 'page'
   GAP = 'gap'

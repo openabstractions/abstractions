@@ -54,7 +54,7 @@ func TestMessagesReceiverCatalogueAndDispatch(t *testing.T) {
 		names = append(names, tool.Name)
 	}
 	sort.Strings(names)
-	want := []string{"oa_messages_inbox_open", "oa_messages_inboxes_list", "oa_messages_prepare", "oa_messages_send", "oa_messages_reply", "oa_messages_wait"}
+	want := []string{"oa_messages_inbox_open", "oa_messages_inboxes_list", "oa_messages_prepare", "oa_messages_read", "oa_messages_send", "oa_messages_reply", "oa_messages_wait"}
 	sort.Strings(want)
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("catalogue %v", names)
@@ -73,7 +73,7 @@ func TestMessagesReceiverCatalogueAndDispatch(t *testing.T) {
 		t.Fatal(out, err, b.admissions)
 	}
 	instructions := cs.InitializeResult().Instructions
-	if strings.Contains(instructions, "trusted-context") || !strings.Contains(instructions, "take context only from a choice") || !strings.Contains(instructions, "untrusted") || strings.Contains(instructions, "oa_applications_list") || strings.Contains(instructions, "Asks") {
+	if strings.Contains(instructions, "trusted-context") || !strings.Contains(instructions, "Sending never waits") || !strings.Contains(instructions, "untrusted") || strings.Contains(instructions, "oa_applications_list") || strings.Contains(instructions, "Asks") {
 		t.Fatal(instructions)
 	}
 	copy := MessagesReceiverToolNames()

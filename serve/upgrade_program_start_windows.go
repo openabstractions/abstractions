@@ -9,13 +9,15 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 	"unsafe"
 
+	corebootstrap "github.com/openabstractions/abstraction-facade/go-core/bootstrap"
 	"github.com/openabstractions/abstraction-facade/go/bootstrap"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"golang.org/x/sys/windows"
+
+	identity "github.com/openabstractions/abstraction-identity"
 )
 
 type preparedUpgradeStart struct {
@@ -31,7 +33,7 @@ func startAfterUpgradeRollback(ctx context.Context, request serviceRequest, outp
 	}
 	env := systemExclusionEnv()
 	if holder.Created <= 0 {
-		notes, releaseNotes, err := releaseUnprovedUpgradeRollback(ctx, env, request.scope, holder)
+		notes, releaseNotes, err := releaseUnprovedUpgradeRollback(ctx, env, request.scope, holder, activateRestoredRuntime)
 		reportUpgradeAside(output, request.scope, "service start --"+request.scope, notes)
 		for _, note := range releaseNotes {
 			if err := printPresenterStatus(output, note); err != nil {
@@ -50,21 +52,17 @@ func startAfterUpgradeRollback(ctx context.Context, request serviceRequest, outp
 		if err != nil {
 			return err
 		}
-		start, err = prepare(record, programs, earlier)
+		start, err = prepare(record, programs, withRestorablePrograms(request.scope, earlier))
 		return err
 	}
-	notes, releaseNotes, err := settleUpgradeAsideBeforeRelease(ctx, env, request.scope, true, holder, true, nil, prepareHeld)
+	proved, err := startProvedUpgradeRollback(ctx, env, request.scope, holder, output, prepareHeld, activateRestoredRuntime)
 	if start.release != nil {
 		defer start.release()
 	}
-	reportUpgradeAside(output, request.scope, "service start --"+request.scope, notes)
-	for _, note := range releaseNotes {
-		_ = printPresenterStatus(output, note)
+	if err != nil || !proved {
+		return err
 	}
-	if err != nil {
-		return fmt.Errorf("OpenAbstractions was not started: %w", err)
-	}
-	if start.run == nil || len(releaseNotes) != 0 {
+	if start.run == nil {
 		return printPresenterStatus(output, "OpenAbstractions was not started. No upgrade exclusion remains.")
 	}
 	if !env.proveLive(holder) {
@@ -73,22 +71,72 @@ func startAfterUpgradeRollback(ctx context.Context, request serviceRequest, outp
 	return start.run(ctx)
 }
 
-// upgradeRollbackUnprovedStart is the installer-actions note of a rollback whose
-// Windows Installer parent this account may not open. A standard user's
-// per-user rollback runs under the elevated Windows Installer service.
-const upgradeRollbackUnprovedStart = "OpenAbstractions was not started: this account cannot verify the installer occurrence. " +
-	"No upgrade exclusion remains; the Startup activation starts OpenAbstractions at the next sign-in."
+// startProvedUpgradeRollback settles a proved rollback before its start. When
+// the proved start refuses, Windows Installer has already restored the earlier
+// files: the hold is released and activate starts the restored runtime. proved
+// reports whether the caller still runs its prepared start.
+func startProvedUpgradeRollback(ctx context.Context, env exclusionEnv, scope string, holder processIdentity, output io.Writer,
+	prepareHeld func(*upgradeExclusion) error, activate func(context.Context) error) (proved bool, err error) {
+	notes, releaseNotes, err := settleUpgradeAsideBeforeRelease(ctx, env, scope, true, holder, true, nil, prepareHeld)
+	reportRollbackNotes(output, scope, "service start --"+scope, notes)
+	for _, note := range releaseNotes {
+		_ = printPresenterStatus(output, note)
+	}
+	if err != nil {
+		log.Printf("service start --%s: proved rollback start refused: %v", scope, err)
+		return false, startRestoredAfterRefusedRollback(ctx, env, scope, holder, output, activate)
+	}
+	if len(releaseNotes) != 0 {
+		return false, printPresenterStatus(output, "OpenAbstractions was not started. No upgrade exclusion remains.")
+	}
+	return true, nil
+}
+
+var reportRollbackNotes = reportUpgradeAside
+
+// upgradeRollbackRestarted and upgradeRollbackNotRestarted are the
+// installer-actions notes of a rollback whose Windows Installer parent this
+// account may not open. A standard user's per-user rollback runs under the
+// elevated Windows Installer service.
+const (
+	upgradeRollbackRestarted    = "OpenAbstractions was started again after the failed upgrade."
+	upgradeRollbackNotRestarted = "OpenAbstractions was not started after the failed upgrade: %v. No upgrade exclusion remains."
+)
+
+// activateRestoredRuntime starts this account's installed runtime through the
+// ordinary activation, which refuses an elevated caller and any held upgrade
+// exclusion. A selection from the environment or of another account starts
+// nothing.
+var activateRestoredRuntime = func(ctx context.Context) error {
+	selection, err := bootstrap.SelectInstalled(ctx)
+	if err != nil {
+		return err
+	}
+	u, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return err
+	}
+	if selection.EndpointFromEnvironment || selection.Server.Principal.Kind != "windows" || selection.Server.Principal.SID != u.User.Sid.String() {
+		return errors.New("the installed selection is an endpoint override or another account's installation")
+	}
+	return corebootstrap.ActivateInstalled(ctx, selection)
+}
 
 // releaseUnprovedUpgradeRollback releases the exclusion of a rollback whose
 // installer has no creation time, with the same admitted-installer match that
-// end-upgrade uses for that installer at commit. Starting held programs needs
-// a live installer proof, so nothing starts here.
-func releaseUnprovedUpgradeRollback(ctx context.Context, env exclusionEnv, scope string, holder processIdentity) (notes, releaseNotes []string, err error) {
+// end-upgrade uses for that installer at commit. After the release, activate
+// starts the restored installation's runtime; a failed release starts nothing.
+func releaseUnprovedUpgradeRollback(ctx context.Context, env exclusionEnv, scope string, holder processIdentity,
+	activate func(context.Context) error) (notes, releaseNotes []string, err error) {
 	notes, releaseNotes, err = settleUpgradeAsideBeforeRelease(ctx, env, scope, true, holder, true, nil, nil)
 	if err != nil {
 		return notes, releaseNotes, fmt.Errorf("OpenAbstractions was not started: %w", err)
 	}
-	return append(notes, upgradeRollbackUnprovedStart), releaseNotes, nil
+	if err := activate(ctx); err != nil {
+		log.Printf("service start --%s: activation after the failed upgrade: %v", scope, err)
+		return append(notes, fmt.Sprintf(upgradeRollbackNotRestarted, err)), releaseNotes, nil
+	}
+	return append(notes, upgradeRollbackRestarted), releaseNotes, nil
 }
 
 func upgradeRollbackFolders(request serviceRequest, record *upgradeExclusion) ([]string, error) {
@@ -335,7 +383,7 @@ func (p heldUpgradeProgram) waitForNewChild(ctx context.Context, parent uint32, 
 			return 0, 0, errors.New("the installed program's child could not be observed")
 		}
 		for _, row := range rows {
-			if row.parent != parent || !strings.EqualFold(row.Name, name) {
+			if row.parent != parent || !identity.SamePathName(row.Name, name) {
 				continue
 			}
 			if handle, err := p.pinNewProcess(ctx, row.PID, startBoundary); err == nil {
@@ -345,4 +393,19 @@ func (p heldUpgradeProgram) waitForNewChild(ctx context.Context, parent uint32, 
 		sleepContext(ctx, censusInterval)
 	}
 	return 0, 0, fmt.Errorf("%s did not prove a running child during the update", name)
+}
+
+// startRestoredAfterRefusedRollback runs after Windows Installer has restored
+// the earlier files and the proved start refused. It releases the hold as an
+// unproved rollback does, then starts the restored runtime through activate.
+func startRestoredAfterRefusedRollback(ctx context.Context, env exclusionEnv, scope string, holder processIdentity, output io.Writer,
+	activate func(context.Context) error) error {
+	notes, releaseNotes, err := releaseUnprovedUpgradeRollback(ctx, env, scope, holder, activate)
+	reportRollbackNotes(output, scope, "service start --"+scope, notes)
+	for _, note := range releaseNotes {
+		if err := printPresenterStatus(output, note); err != nil {
+			log.Printf("service start --%s: rollback note not shown: %v", scope, err)
+		}
+	}
+	return err
 }

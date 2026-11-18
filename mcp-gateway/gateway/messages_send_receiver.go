@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"strconv"
 	"strings"
@@ -12,7 +14,7 @@ import (
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 )
 
-// Owner, R20c 2026-11-10: OpenCode called oa_messages_prepare twice and never
+// Owner, R20c 2026-11-10: an agent called oa_messages_prepare twice and never
 // sent; told to continue, it copied send_arguments without answer_by_unix_ms.
 // The one-call form runs the same native Prepare and passes its exact request
 // to Send, on this connection and under this tool call's admission. Prepare's
@@ -24,16 +26,17 @@ import (
 // idempotency key answers with the original outcome; it never prepares a
 // second request with a new key.
 type messagesSendPending struct {
-	mu   sync.Mutex
-	rows map[string]MessagesSendInput
+	mu    sync.Mutex
+	names AgentNames
+	rows  map[string]MessagesSendInput
 }
 
-func newMessagesSendPending() *messagesSendPending {
-	return &messagesSendPending{rows: map[string]MessagesSendInput{}}
+func newMessagesSendPending(names AgentNames) *messagesSendPending {
+	return &messagesSendPending{names: names, rows: map[string]MessagesSendInput{}}
 }
 
 func (p *messagesSendPending) key(in MessagesSendInput) string {
-	key, _ := json.Marshal([]string{MessageReceiverName(in.Receiver), in.Context, in.Kind, in.Subject, in.Body})
+	key, _ := json.Marshal([]string{ReceiverName(p.names, in.Receiver), in.Context, in.Kind, in.Subject, in.Body})
 	return string(key)
 }
 
@@ -101,11 +104,11 @@ func receiverLifetimeRefusal() *mcp.CallToolResult {
 const messagesSendLifetime = 7 * 24 * time.Hour
 
 // receiverWithdraw builds the withdrawal of an earlier question by receiver
-// and context (2026-11-22: withdraw with receiver app:oa-codex-integration and
-// context answered receiver_form). The native service checks that this chat
+// and context (2026-11-22: withdraw with receiver app:<name> and context
+// answered receiver_form). The native service checks that this chat
 // sent that question to that receiver and chat. A retry with the same
 // arguments reuses the same idempotency key.
-func receiverWithdraw(in MessagesSendInput, now time.Time) MessagesSendInput {
+func receiverWithdraw(names AgentNames, in MessagesSendInput, now time.Time) MessagesSendInput {
 	key := in.IdempotencyKey
 	if key == "" || len(key) > 128 {
 		key = "withdraw:" + in.Withdraw
@@ -117,18 +120,18 @@ func receiverWithdraw(in MessagesSendInput, now time.Time) MessagesSendInput {
 	if expires <= now.UnixMilli() {
 		expires = now.Add(time.Hour).UnixMilli()
 	}
-	return MessagesSendInput{To: "app:" + strings.TrimPrefix(MessageReceiverName(in.Receiver), "app:"), Context: in.Context, Kind: "note", Subject: in.Subject, Body: in.Body, IdempotencyKey: key, ExpiresUnixMs: expires, Withdraw: in.Withdraw, NotifyDelivered: in.NotifyDelivered}
+	return MessagesSendInput{To: ReceiverResource(names, in.Receiver), Context: in.Context, Kind: "note", Subject: in.Subject, Body: in.Body, IdempotencyKey: key, ExpiresUnixMs: expires, Withdraw: in.Withdraw, NotifyDelivered: in.NotifyDelivered}
 }
 
 // receiverNamesSame reports a to field that names the receiver the
 // one-call form prepared: its receiver name or the prepared app:<name>.
-func receiverNamesSame(to, receiver, prepared string) bool {
-	name := func(label string) string { return strings.TrimPrefix(MessageReceiverName(label), "app:") }
+func receiverNamesSame(names AgentNames, to, receiver, prepared string) bool {
+	name := func(label string) string { return strings.TrimPrefix(ReceiverName(names, label), "app:") }
 	return to == "" || strings.EqualFold(name(to), name(receiver)) || strings.EqualFold(name(to), name(prepared))
 }
 
 // adoptCallerFields keeps the prepared-form fields a model fills in beside
-// receiver (2026-11-19: "Codex" and "app:oa-codex-integration" were refused
+// receiver (2026-11-19: an agent's title and its app:<name> were refused
 // with receiver_form). The caller's idempotency key makes a retry of the
 // same message idempotent. The caller's expiry, 1 second to 7 days ahead,
 // replaces the prepared one, longer or shorter (architect ruling 2026-11-28,
@@ -163,6 +166,7 @@ func keylessPreparedForm(in MessagesSendInput) bool {
 }
 
 func sendByReceiver(ctx context.Context, b MessagesBackend, in MessagesSendInput, pending *messagesSendPending) (*mcp.CallToolResult, error) {
+	names := pending.names
 	switch {
 	case in.ReplyTo != "":
 		return receiverFormRefusal("reply_to", receiverFormReply), nil
@@ -176,15 +180,15 @@ func sendByReceiver(ctx context.Context, b MessagesBackend, in MessagesSendInput
 		return receiverFormRefusal("withdraw_reference", receiverFormPaired), nil
 	case in.Withdraw != "" && in.Context == "":
 		return receiverFormRefusal("context", receiverFormWithdraw), nil
-	case in.Withdraw != "" && !receiverNamesSame(in.To, in.Receiver, ""):
+	case in.Withdraw != "" && !receiverNamesSame(names, in.To, in.Receiver, ""):
 		return receiverFormRefusal("to", receiverFormTo), nil
 	case in.Withdraw != "":
-		args := receiverWithdraw(in, time.Now())
+		args := receiverWithdraw(names, in, time.Now())
 		out, err := b.MessagesSend(ctx, args)
 		if err != nil {
 			return nil, err
 		}
-		return sendResultContent(out, args), nil
+		return sendResultContent(names, out, args), nil
 	}
 	now := time.Now()
 	args, reconcile := pending.take(in, now)
@@ -203,9 +207,20 @@ func sendByReceiver(ctx context.Context, b MessagesBackend, in MessagesSendInput
 		if err != nil {
 			return nil, err
 		}
+		if held, ok := heldSendArguments(in, prepared, now); ok {
+			if !receiverNamesSame(names, in.To, in.Receiver, held.To) {
+				return receiverFormRefusal("to", receiverFormTo), nil
+			}
+			out, err := b.MessagesSend(ctx, held)
+			if err != nil {
+				return nil, err
+			}
+			pending.settle(in, held, out)
+			return sendResultContent(names, out, held), nil
+		}
 		if prepared.Outcome != "prepared" || prepared.SendArguments == nil {
 			prepared.Next = "Nothing was sent. Follow guidance; when it is resolved, call oa_messages_send again with the same receiver and body, and the same idempotency_key if you passed one."
-			if prepared.Outcome == "ambiguous_receiver" && len(prepared.Choices) != 0 {
+			if (prepared.Outcome == "ambiguous_receiver" || prepared.Outcome == "chat_required") && len(prepared.Choices) != 0 {
 				prepared.Next = "Nothing was sent. Call oa_messages_send again with the same receiver, body and kind plus the chosen choice's context."
 			}
 			raw, err := json.Marshal(prepared)
@@ -216,7 +231,7 @@ func sendByReceiver(ctx context.Context, b MessagesBackend, in MessagesSendInput
 		}
 		args = *prepared.SendArguments
 		args.NotifyDelivered = in.NotifyDelivered
-		if !receiverNamesSame(in.To, in.Receiver, args.To) {
+		if !receiverNamesSame(names, in.To, in.Receiver, args.To) {
 			return receiverFormRefusal("to", receiverFormTo), nil
 		}
 		adoptCallerFields(&args, in, now)
@@ -226,11 +241,40 @@ func sendByReceiver(ctx context.Context, b MessagesBackend, in MessagesSendInput
 		return nil, err
 	}
 	pending.settle(in, args, out)
-	r := sendResultContent(out, args)
-	if out.Outcome == wire.OutcomeSent && prepared.Tell != "" {
-		r.Content = append(r.Content, assistantText(prepared.Tell))
+	return sendResultContent(names, out, args), nil
+}
+
+// heldSendArguments is the request a send to a named chat makes while the
+// person has not allowed messaging its program. The runtime holds the
+// message, asks the person, and tells this chat when it is delivered or not.
+// The receiver is the program Prepare resolved. A send that names no chat
+// keeps Prepare's answer.
+func heldSendArguments(in MessagesSendInput, prepared MessagesPrepareOutput, now time.Time) (MessagesSendInput, bool) {
+	program, ok := strings.CutPrefix(prepared.Reason, "access:")
+	if prepared.Outcome != "forbidden" || !ok || program == "" || in.Context == "" {
+		return MessagesSendInput{}, false
 	}
-	return r, nil
+	kind := in.Kind
+	if kind == "" {
+		kind = "question"
+	}
+	if kind != "question" && kind != "note" {
+		return MessagesSendInput{}, false
+	}
+	key := in.IdempotencyKey
+	if key == "" || len(key) > 128 {
+		raw := make([]byte, 16)
+		if _, err := rand.Read(raw); err != nil {
+			return MessagesSendInput{}, false
+		}
+		key = hex.EncodeToString(raw)
+	}
+	args := MessagesSendInput{To: "app:" + program, Context: in.Context, Kind: kind, Subject: in.Subject, Body: in.Body, IdempotencyKey: key, ExpiresUnixMs: now.Add(24 * time.Hour).UnixMilli(), NotifyDelivered: in.NotifyDelivered}
+	if kind == "question" {
+		args.AnswerByUnixMs = args.ExpiresUnixMs
+	}
+	adoptCallerFields(&args, in, now)
+	return args, true
 }
 
 // SendUncertainLead opens the step sendResultContent adds to exactly the Send
@@ -241,8 +285,28 @@ const SendUncertainLead = "The send may or may not have been accepted"
 // sendResultContent is the generated Send result, with one plain next step
 // when its outcome is uncertain: the same arguments again on this connection,
 // unless OpenAbstractions reconnected or the connection closed since.
-func sendResultContent(out wire.SendResult, args MessagesSendInput) *mcp.CallToolResult {
+func sendResultContent(names AgentNames, out wire.SendResult, args MessagesSendInput) *mcp.CallToolResult {
+	title, _ := names.AgentTitle(strings.TrimPrefix(ReceiverName(names, args.To), "app:"))
 	r := messageReceiptContent(out)
+	if out.Outcome == wire.OutcomeSent {
+		if out.ChatTitle != "" {
+			title = strconv.Quote(out.ChatTitle)
+		}
+		switch {
+		case out.AwaitingPermission:
+			r.Content = append(r.Content, assistantText(heldText(names, args.To)))
+		case out.WakeBlocked != nil:
+			r.Content = append(r.Content, assistantText(nextTurnText(title)+" "+WakeBlockedSentence(*out.WakeBlocked, integrationTitle(names, ReceiverName(names, args.To)))))
+		default:
+			r.Content = append(r.Content, assistantText(sentText(title)))
+		}
+		if text := notLiveText(title, out.Reason); text != "" {
+			r.Content = append(r.Content, assistantText(text+" OA tells you if it expires unread."))
+		}
+	}
+	if out.Outcome == wire.OutcomeForbidden && out.Reason != "loop" && out.Refusal == nil {
+		r.Content = append(r.Content, assistantText(MessageForbiddenGuidance(title, out.Reason)))
+	}
 	if out.Outcome == wire.OutcomeInvalid && out.Reason != "" {
 		r.Content = append(r.Content, assistantText("Nothing was sent. Correct the field the reason names and call oa_messages_send again, or call it with receiver, body and any context you chose."))
 	}
@@ -269,28 +333,63 @@ func messageReceiptContent(out wire.SendResult) *mcp.CallToolResult {
 		}
 		r.Content = append(r.Content, assistantText("This conversation has gone "+count+" replies without a question. Send a new message if there is new work."))
 	}
-	if out.Outcome == wire.OutcomeSent {
-		switch out.Reason {
-		case CodexClosedReason:
-			r.Content = append(r.Content, assistantText(CodexClosedText))
-		case "opencode_closed":
-			r.Content = append(r.Content, assistantText("OpenCode is closed; messages wait until it opens."))
-		}
-	}
 	if out.Outcome == wire.OutcomeSent && out.ChatTitle != "" {
 		r.Content = append(r.Content, assistantText("Tell the person the chat title the result names: "+strconv.Quote(out.ChatTitle)+"."))
 	}
 	return r
 }
 
-// A sent message to a closed Codex chat that OA will not wake carries
-// CodexClosedReason; the result says CodexClosedText (architect ruling 1,
-// 2026-11-22).
-const (
-	CodexClosedReason = "codex_closed"
-	CodexClosedText   = "Codex is closed; messages wait until it opens."
-)
+// nextTurnText tells the sender when the message is read. Every known chat
+// sees it at its next turn, open or closed, so no receipt reason changes this sentence.
+func nextTurnText(receiver string) string {
+	if receiver == "" {
+		receiver = "The receiving chat"
+	}
+	return receiver + " sees it at its next turn."
+}
+
+// sentText tells the sender to carry on: the reply arrives by itself.
+func sentText(receiver string) string {
+	if receiver == "" {
+		receiver = "the receiving chat"
+	}
+	return "Sent to " + receiver + ". Continue; its reply comes to this chat by itself."
+}
+
+// heldText tells the sender its message waits for the person's answer.
+func heldText(names AgentNames, to string) string {
+	program := AgentTitle(names, to)
+	return "Held until the person allows messaging " + program + "; OA asked in a popup. Continue; OA tells this chat when it is delivered or not. Tell the person to answer the OpenAbstractions popup."
+}
 
 func assistantText(text string) *mcp.TextContent {
 	return &mcp.TextContent{Text: text, Annotations: &mcp.Annotations{Audience: []mcp.Role{"assistant"}}}
+}
+
+// notLiveText tells the sender, in plain words, that no connector of the
+// receiving chat runs now, so nothing wakes it before the person opens it.
+func notLiveText(receiver, reason string) string {
+	if receiver == "" {
+		receiver = "The receiving chat"
+	}
+	switch reason {
+	case "receiver_lapsed":
+		return receiver + "'s connection to OpenAbstractions stopped, so nothing wakes it now. Tell the person it reads the message when they next use that chat."
+	case "receiver_withdrawn":
+		return receiver + " closed its connection to OpenAbstractions, so nothing wakes it now. Tell the person it reads the message when they next use that chat."
+	case "receiver_not_connected":
+		return receiver + " has no connection to OpenAbstractions now, so nothing wakes it. Tell the person it reads the message when they next use that chat."
+	}
+	return ""
+}
+
+// integrationTitle names the integration behind a receiving app as the
+// person knows it, "<agent title> integration" for a titled agent, otherwise the
+// app's own name.
+func integrationTitle(names AgentNames, app string) string {
+	app = strings.TrimPrefix(app, "app:")
+	if title, ok := names.AgentTitle(app); ok {
+		return title + " integration"
+	}
+	return app
 }

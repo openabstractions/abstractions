@@ -385,7 +385,7 @@ func TestWindowsPermissionStyleComesFromTypedRecordAndKeepsPairedScope(t *testin
 	// statement itself moves to Details (009c6163fe).
 	generic := trayQuestionViewForPermission(record, trayPublisher{Trusted: true}, nil)
 	if generic.PermissionPrompt || generic.Level != promptLevelBlue ||
-		generic.Instruction != "Allow abstraction-runtime to use an OpenAbstractions service?" ||
+		generic.Instruction != "Allow abstraction-runtime to use OpenAbstractions?" ||
 		!strings.Contains(generic.Details, record.Text) || generic.Content != "" || generic.Warning != "" {
 		t.Fatalf("untyped text must retain the neutral projection: %+v", generic)
 	}

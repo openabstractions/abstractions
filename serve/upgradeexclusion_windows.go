@@ -637,7 +637,16 @@ type identityOps struct {
 	// inspect opens pid and returns its creation time and full image path. An
 	// OpenProcess failure is returned as *openProcessError.
 	inspect func(pid uint32) (int64, string, error)
+	// installerService reports whether pid, created at created, is the
+	// running Windows Installer service process at the system msiexec.exe.
+	installerService func(pid uint32, created int64) bool
+	// note records a line in the installer actions log.
+	note func(string)
 }
+
+// installerClockStep bounds how much younger than this action the Windows
+// Installer service may appear after the wall clock stepped back.
+const installerClockStep = 120 * time.Second
 
 type openProcessError struct {
 	pid uint32
@@ -651,11 +660,52 @@ func (e *openProcessError) Unwrap() error { return e.err }
 
 func systemIdentityOps() identityOps {
 	return identityOps{
-		self:    func() uint32 { return uint32(os.Getpid()) },
-		parent:  parentProcess,
-		created: func() (int64, error) { return handleCreated(windows.CurrentProcess()) },
-		inspect: inspectProcess,
+		self:             func() uint32 { return uint32(os.Getpid()) },
+		parent:           parentProcess,
+		created:          func() (int64, error) { return handleCreated(windows.CurrentProcess()) },
+		inspect:          inspectProcess,
+		installerService: windowsInstallerService,
+		note: func(line string) {
+			recordInstallerNote(installerActionsPath, "machine", "installer identity", line, time.Now())
+		},
 	}
+}
+
+// windowsInstallerService reports whether pid runs the msiserver service from
+// the system msiexec.exe. It holds a handle to pid while it compares the
+// creation time, reads the image and asks the service manager for the service
+// process, so the PID cannot name another process between those reads.
+func windowsInstallerService(pid uint32, created int64) bool {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(h)
+	if at, err := handleCreated(h); err != nil || at != created {
+		return false
+	}
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	size := uint32(len(buf))
+	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &size); err != nil {
+		return false
+	}
+	system, err := windows.GetSystemDirectory()
+	if err != nil || !identity.SamePathName(filepath.Clean(windows.UTF16ToString(buf[:size])), filepath.Join(system, "msiexec.exe")) {
+		return false
+	}
+	manager, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseServiceHandle(manager)
+	name, _ := windows.UTF16PtrFromString("msiserver")
+	service, err := windows.OpenService(manager, name, windows.SERVICE_QUERY_STATUS)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseServiceHandle(service)
+	status, err := upgradeServiceProcess(service)
+	return err == nil && status.CurrentState == windows.SERVICE_RUNNING && status.ProcessId == pid
 }
 
 func installerIdentity() (processIdentity, error) {
@@ -664,7 +714,10 @@ func installerIdentity() (processIdentity, error) {
 
 // installerIdentityWith is this custom action's parent: the Windows Installer
 // process running the transaction script. A parent created after this process
-// means its PID was reused, and is refused. A parent this account may not open
+// means its PID was reused, and is refused, unless the parent is the running
+// Windows Installer service process at the system msiexec.exe and is younger by
+// at most installerClockStep: creation times follow the wall clock, which a time
+// sync can step back between the service start and this action's start. A parent this account may not open
 // is named by its snapshot PID and image with creation time 0.
 func installerIdentityWith(ops identityOps) (processIdentity, error) {
 	parent, name, err := ops.parent(ops.self())
@@ -687,7 +740,13 @@ func installerIdentityWith(ops identityOps) (processIdentity, error) {
 		return processIdentity{}, fmt.Errorf("parent process %d reported no creation time", parent)
 	}
 	if created > own {
-		return processIdentity{}, fmt.Errorf("parent process %d was created after this process; its PID was reused", parent)
+		step := time.Duration(created - own)
+		if step > installerClockStep || ops.installerService == nil || !ops.installerService(parent, created) {
+			return processIdentity{}, fmt.Errorf("parent process %d was created after this process; its PID was reused", parent)
+		}
+		if ops.note != nil {
+			ops.note(fmt.Sprintf("installer parent %d is %s younger than this process; accepted as a clock step back", parent, step))
+		}
 	}
 	return processIdentity{PID: parent, Created: created, Image: image}, nil
 }

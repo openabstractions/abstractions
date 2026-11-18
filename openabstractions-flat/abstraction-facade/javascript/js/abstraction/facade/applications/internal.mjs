@@ -150,6 +150,15 @@ export const BoxSource = Object.freeze({
   Person: "person",
 });
 
+export const ConnectOutcome = Object.freeze({
+  Applied: "applied",
+  Unchanged: "unchanged",
+  Conflict: "conflict",
+  Invalid: "invalid",
+  Forbidden: "forbidden",
+  Unavailable: "unavailable",
+});
+
 export const AgentEnrollmentState = Object.freeze({
   None: "none",
   Pending: "pending",
@@ -528,6 +537,35 @@ function writeChangeRequest(out, v, depth) {
   esc(out, "expected_revision");
   out.ascii(": ");
   esc(out, v.expectedRevision);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeConnectResult(out, v, depth) {
+  { const n = ENC.encode(v.revision).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.revision)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.reason).length; if (n > 4096) throw new Refusal("bad_value",0); }
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "applied" && v.outcome !== "unchanged" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "revision");
+  out.ascii(": ");
+  esc(out, v.revision);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "reason");
+  out.ascii(": ");
+  esc(out, v.reason);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1550,6 +1588,10 @@ function writeLocalHostDeclaration(out, v, depth) {
   if (v.job !== undefined && v.job !== null) {
   if (v.job < 1n || v.job > 9223372036854775807n) throw new Refusal("bad_value",0);
   }
+  { const n = ENC.encode(v.wire).length; if (n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.wire)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.modelsWire).length; if (n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.modelsWire)) throw new Refusal("bad_value",0);
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -1569,6 +1611,22 @@ function writeLocalHostDeclaration(out, v, depth) {
     esc(out, "job");
     out.ascii(": ");
     num(out, v.job);
+  }
+  if (v.wire !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "wire");
+    out.ascii(": ");
+    esc(out, v.wire);
+  }
+  if (v.modelsWire !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "models_wire");
+    out.ascii(": ");
+    esc(out, v.modelsWire);
   }
   out.byte(0x0a);
   pad(out, depth);
@@ -1592,6 +1650,203 @@ function writeDeclareLocalHostResult(out, v, depth) {
   esc(out, "reason");
   out.ascii(": ");
   esc(out, v.reason);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeLocalHost(out, v, depth) {
+  { const n = ENC.encode(v.base).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.base)) throw new Refusal("bad_value",0);
+  { const n = v.profiles.length; if (n < 1 || n > 16) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.profiles)) { for (const oaElement of v.profiles) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  } } }
+  if (Array.isArray(v.profiles)) { for (const oaElement of v.profiles) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw new Refusal("bad_value",0);
+  } } }
+  { const n = ENC.encode(v.wire).length; if (n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.wire)) throw new Refusal("bad_value",0);
+  if (v.pid < 1n || v.pid > 9223372036854775807n) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "base");
+  out.ascii(": ");
+  esc(out, v.base);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "profiles");
+  out.ascii(": ");
+  strs(out, v.profiles, depth + 1);
+  if (v.wire !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "wire");
+    out.ascii(": ");
+    esc(out, v.wire);
+  }
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "pid");
+  out.ascii(": ");
+  num(out, v.pid);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeLocalHostObservation(out, v, depth) {
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.reason).length; if (n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.reason)) throw new Refusal("bad_value",0);
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "cursor");
+  out.ascii(": ");
+  esc(out, v.cursor);
+  if (v.host !== undefined && v.host !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "host");
+    out.ascii(": ");
+    writeLocalHost(out, v.host, depth + 1);
+  }
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "reason");
+  out.ascii(": ");
+  esc(out, v.reason);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeIntegration(out, v, depth) {
+  { const n = ENC.encode(v.name).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.title).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.title)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.signer).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.signer)) throw new Refusal("bad_value",0);
+  { const n = Object.keys(v.helperImages).length; if (n < 1 || n > 8) throw new Refusal("bad_value",0); }
+  if (v.helperImages && typeof v.helperImages === "object" && !Array.isArray(v.helperImages)) { for (const oaElement of Object.keys(v.helperImages)) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 16) throw new Refusal("bad_value",0); }
+  } } }
+  if (v.helperImages && typeof v.helperImages === "object" && !Array.isArray(v.helperImages)) { for (const oaElement of Object.keys(v.helperImages)) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw new Refusal("bad_value",0);
+  } } }
+  if (v.helperImages && typeof v.helperImages === "object" && !Array.isArray(v.helperImages)) { for (const oaElement of Object.values(v.helperImages)) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  } } }
+  if (v.helperImages && typeof v.helperImages === "object" && !Array.isArray(v.helperImages)) { for (const oaElement of Object.values(v.helperImages)) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw new Refusal("bad_value",0);
+  } } }
+  { const n = ENC.encode(v.download).length; if (n > 512) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.download)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.coreMin).length; if (n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.coreMin)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.coreBelow).length; if (n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.coreBelow)) throw new Refusal("bad_value",0);
+  { const n = v.labels.length; if (n > 8) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.labels)) { for (const oaElement of v.labels) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  } } }
+  if (Array.isArray(v.labels)) { for (const oaElement of v.labels) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw new Refusal("bad_value",0);
+  } } }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "name");
+  out.ascii(": ");
+  esc(out, v.name);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "title");
+  out.ascii(": ");
+  esc(out, v.title);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "signer");
+  out.ascii(": ");
+  esc(out, v.signer);
+  if (v.selfRegisters) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "self_registers");
+    out.ascii(": ");
+    out.ascii(v.selfRegisters ? "true" : "false");
+  }
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "helper_images");
+  out.ascii(": ");
+  strmap(out, v.helperImages, depth + 1);
+  if (v.download !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "download");
+    out.ascii(": ");
+    esc(out, v.download);
+  }
+  if (v.coreMin !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "core_min");
+    out.ascii(": ");
+    esc(out, v.coreMin);
+  }
+  if (v.coreBelow !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "core_below");
+    out.ascii(": ");
+    esc(out, v.coreBelow);
+  }
+  if (v.labels.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "labels");
+    out.ascii(": ");
+    strs(out, v.labels, depth + 1);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeIntegrations(out, v, depth) {
+  { const n = v.integrations.length; if (n > 64) throw new Refusal("bad_value",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "integrations");
+  out.ascii(": ");
+  writeList(out, v.integrations, depth + 1, writeIntegration);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1690,6 +1945,96 @@ function writeModelOfferRow(out, v, depth) {
   esc(out, "total_size");
   out.ascii(": ");
   num(out, v.totalSize);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeRemoval(out, v, depth) {
+  { const n = ENC.encode(v.application).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.title).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.title)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.program).length; if (n > 4096) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.program)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.revision).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.revision)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.removedAt).length; if (n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.removedAt)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.publisher).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.publisher)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "application");
+  out.ascii(": ");
+  esc(out, v.application);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "title");
+  out.ascii(": ");
+  esc(out, v.title);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "program");
+  out.ascii(": ");
+  esc(out, v.program);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "revision");
+  out.ascii(": ");
+  esc(out, v.revision);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "removed_at");
+  out.ascii(": ");
+  esc(out, v.removedAt);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "publisher");
+  out.ascii(": ");
+  esc(out, v.publisher);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeRemovalPage(out, v, depth) {
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw new Refusal("bad_value",0);
+  { const n = v.removals.length; if (n > 64) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.reason).length; if (n > 4096) throw new Refusal("bad_value",0); }
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "cursor");
+  out.ascii(": ");
+  esc(out, v.cursor);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "removals");
+  out.ascii(": ");
+  writeList(out, v.removals, depth + 1, writeRemoval);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "reason");
+  out.ascii(": ");
+  esc(out, v.reason);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -2148,6 +2493,35 @@ function writeOAApplicationsDeclareLocalHostArguments(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOAApplicationsObserveLocalHostArguments(out, v, depth) {
+  { const n = ENC.encode(v.application).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw new Refusal("bad_value",0);
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "application");
+  out.ascii(": ");
+  esc(out, v.application);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "cursor");
+  out.ascii(": ");
+  esc(out, v.cursor);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "wait_ms");
+  out.ascii(": ");
+  num(out, v.waitMs);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAApplicationsOperatorListModelOffersArguments(out, v, depth) {
   { const n = ENC.encode(v.cursor).length; if (n > 256) throw new Refusal("bad_value",0); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw new Refusal("bad_value",0);
@@ -2221,6 +2595,44 @@ function writeOAApplicationsOperatorExpectConnectArguments(out, v, depth) {
   esc(out, "expectation");
   out.ascii(": ");
   writeConnectExpectation(out, v.expectation, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsOperatorConnectArguments(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "request");
+  out.ascii(": ");
+  writeChangeRequest(out, v.request, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsOperatorRemoveForPersonArguments(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "request");
+  out.ascii(": ");
+  writeChangeRequest(out, v.request, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsOperatorRemovalsForPersonArguments(out, v, depth) {
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "cursor");
+  out.ascii(": ");
+  esc(out, v.cursor);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -2754,6 +3166,18 @@ function writeOAApplicationsDeclareLocalHostResult(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOAApplicationsObserveLocalHostResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeLocalHostObservation(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAApplicationsOperatorListModelOffersResult(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
@@ -2797,6 +3221,42 @@ function writeOAApplicationsOperatorExpectConnectResult(out, v, depth) {
   esc(out, "value");
   out.ascii(": ");
   writeOAImported8(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsOperatorConnectResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeConnectResult(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsOperatorRemoveForPersonResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeChange(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsOperatorRemovalsForPersonResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeRemovalPage(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -3233,9 +3693,9 @@ export function newRegisterRequest() {
   return { program: "", expectedRevision: "" };
 }
 
-// The Panel's Connect click for one app (architect ruling 2026-11-11): the app
-// name, its program path and the lowercase SHA-256 of the exact image the Panel
-// installed. The runtime keeps it ten minutes, for one use.
+// Setup's pin for one app: the name, program path and lowercase SHA-256 of the
+// exact installed image. The runtime keeps it for ten minutes and one use. The
+// pin grants no requested permissions.
 export function newConnectExpectation() {
   return { application: "", program: "", sha256: "" };
 }
@@ -3285,6 +3745,10 @@ export function newPanelReading() {
 
 export function newChangeRequest() {
   return { application: "", expectedRevision: "" };
+}
+
+export function newConnectResult() {
+  return { outcome: "", revision: "", reason: "" };
 }
 
 // Operator-only conditional enrollment intent for an existing native directory
@@ -3373,9 +3837,9 @@ export function newSignInStartResult() {
 
 // asked: the person is asked in OpenAbstractions' own setup question, or
 // already is; the answer is the person's and is never reported here.
-// already_set_up: this computer serves the use's pick and the account's chat
+// already_set_up: this machine serves the use's pick and the account's chat
 // default selects it. cannot_run: no catalogue entry for the use fits or is
-// served on this computer, and reason states the figures; or no presenter
+// served on this machine, and reason states the figures; or no presenter
 // watches, and reason says OpenAbstractions' popup host is not running. No
 // outcome reports a download decision.
 export function newSetupResult() {
@@ -3560,15 +4024,62 @@ export function newActivationConfiguration() {
 // A kept app's loopback HTTP listener and profiles. job is a handle value in
 // the exact calling process. The receiver can duplicate it with query access
 // alone. Owner, generation and epoch come from the native binding and its kept
-// registration.
+// registration. wire names the protocol the listener speaks. Empty means the
+// protocol of the server kind named after the calling app. models_wire names
+// the protocol its model list and loaded models are read through, one of
+// abstraction.router models_wires; empty means that kind's, or the wire's own
+// model list. job is a Windows job handle; elsewhere omit it.
 export function newLocalHostDeclaration() {
-  return { base: "", profiles: [], job: undefined };
+  return { base: "", profiles: [], job: undefined, wire: "", modelsWire: "" };
 }
 
 // Applied means the runtime verified the listener and retained a declaration
 // for the calling connection and kept epoch.
 export function newDeclareLocalHostResult() {
   return { outcome: "", reason: "" };
+}
+
+// An app's running server as the runtime verified it: its loopback address, the
+// kinds of work it serves, the protocol it declared and the process that
+// listens. Empty wire means the protocol of the server kind named after the
+// app. Before each connection a reader checks that the listener on base still
+// belongs to pid; OA's provider kit does this check.
+export function newLocalHost() {
+  return { base: "", profiles: [], wire: "", pid: 0n };
+}
+
+// page is the current state: host is present while the app has a verified
+// server and absent while it has none. stale: the cursor came from an earlier
+// runtime; read again with an empty cursor. unknown: no registered app of that
+// name. forbidden: the caller is not one of the app's programs and lacks
+// application.read on app:<name>. invalid: a malformed argument. unavailable:
+// the runtime cannot read the record now. Only page carries a host.
+export function newLocalHostObservation() {
+  return { outcome: "", cursor: "", host: null, reason: "" };
+}
+
+// One integration OpenAbstractions knows (ruling 2026-12-13 agent-roster 4).
+// name is the app name its declaration registers. title names the agent to the
+// person. signer is the helper image's signer: openabstractions-release for the
+// current OA release signer, or authenticode-dn-sha256: followed by 64
+// lowercase hex digits. self_registers lets the entry's own helper image,
+// carrying signer, register the name; otherwise only the operator path with the
+// person's Keep registers it. helper_images maps an operating system (windows,
+// darwin, linux) to the helper image's file name. download is the publisher's
+// page. core_min and core_below bound the runtime versions the integration
+// supports. labels are further words a person may use for the agent; they
+// translate a receiver label only. An entry protects its name and grants no
+// right, enrollment or Keep.
+export function newIntegration() {
+  return { name: "", title: "", signer: "", selfRegisters: false, helperImages: {}, download: "", coreMin: "", coreBelow: "", labels: [] };
+}
+
+// The signed integration catalogue integrations.json, shipped from
+// installer/integrations/ (ruling 2026-12-13 agent-roster 4). Setup offers and
+// installs its entries; the runtime protects their names. Names are unique. A
+// catalogue grants no right, enrollment or Keep.
+export function newIntegrations() {
+  return { integrations: [] };
 }
 
 // A native Panel read of one current offer. Only page carries the selected
@@ -3585,6 +4096,25 @@ export function newModelOfferDownloadPlan() {
 // positive file size. A row carries no file, source, plan token or readiness.
 export function newModelOfferRow() {
   return { provider: "", model: "", engine: "", title: "", totalSize: 0n };
+}
+
+// One app the person removed: its name, the title, program and publisher its
+// registration had, when the person removed it as an RFC 3339 time, and the
+// revision Connect takes to bring it back. The removal covers that name and
+// that program under any name. Title, program and publisher are display data
+// and carry no authority; publisher is empty for an unsigned program.
+export function newRemoval() {
+  return { application: "", title: "", program: "", revision: "", removedAt: "", publisher: "" };
+}
+
+// A page of the apps the person removed, ordered by name. Only page carries
+// removals and cursor; an empty cursor on page marks the last page. A foreign
+// or changed cursor answers stale with no removals, and the Panel starts again
+// from an empty cursor. Damaged removal records answer unavailable with reason
+// damaged; the person's Connect of any name then rewrites them empty. Every
+// other outcome carries no removals, an empty cursor and a reason.
+export function newRemovalPage() {
+  return { outcome: "", cursor: "", removals: [], reason: "" };
 }
 
 // A page of the Panel's Download rows, ordered bytewise by provider, model and
@@ -3708,6 +4238,10 @@ function newOAApplicationsDeclareLocalHostArguments() {
   return { host: newLocalHostDeclaration() };
 }
 
+function newOAApplicationsObserveLocalHostArguments() {
+  return { application: "", cursor: "", waitMs: 0n };
+}
+
 function newOAApplicationsOperatorListModelOffersArguments() {
   return { cursor: "" };
 }
@@ -3722,6 +4256,18 @@ function newOAApplicationsOperatorReserveOfferDownloadArguments() {
 
 function newOAApplicationsOperatorExpectConnectArguments() {
   return { expectation: newConnectExpectation() };
+}
+
+function newOAApplicationsOperatorConnectArguments() {
+  return { request: newChangeRequest() };
+}
+
+function newOAApplicationsOperatorRemoveForPersonArguments() {
+  return { request: newChangeRequest() };
+}
+
+function newOAApplicationsOperatorRemovalsForPersonArguments() {
+  return { cursor: "" };
 }
 
 function newOAApplicationsOperatorReadBoxArguments() {
@@ -3868,6 +4414,10 @@ function newOAApplicationsDeclareLocalHostResult() {
   return { value: newDeclareLocalHostResult() };
 }
 
+function newOAApplicationsObserveLocalHostResult() {
+  return { value: newLocalHostObservation() };
+}
+
 function newOAApplicationsOperatorListModelOffersResult() {
   return { value: newModelOfferPage() };
 }
@@ -3882,6 +4432,18 @@ function newOAApplicationsOperatorReserveOfferDownloadResult() {
 
 function newOAApplicationsOperatorExpectConnectResult() {
   return { value: newOAImported8() };
+}
+
+function newOAApplicationsOperatorConnectResult() {
+  return { value: newConnectResult() };
+}
+
+function newOAApplicationsOperatorRemoveForPersonResult() {
+  return { value: newChange() };
+}
+
+function newOAApplicationsOperatorRemovalsForPersonResult() {
+  return { value: newRemovalPage() };
 }
 
 function newOAApplicationsOperatorReadBoxResult() {
@@ -4476,6 +5038,53 @@ function readChangeRequest(r) {
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw r.refuse("bad_value");
   { const n = ENC.encode(v.expectedRevision).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.expectedRevision)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readConnectResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newConnectResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "revision") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.revision = r.string();
+      } else if (key === "reason") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.reason = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.revision).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.revision)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.reason).length; if (n > 4096) throw r.refuse("bad_value"); }
+    if (v.outcome !== "applied" && v.outcome !== "unchanged" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
   return v;
 }
 
@@ -5973,6 +6582,14 @@ function readLocalHostDeclaration(r) {
         if (seen & 4) throw r.refuse("duplicate_field");
         seen |= 4;
         v.job = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "wire") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.wire = r.string();
+      } else if (key === "models_wire") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.modelsWire = r.string();
       } else {
         throw r.refuse("unknown_field");
       }
@@ -5997,6 +6614,10 @@ function readLocalHostDeclaration(r) {
   if (v.job !== undefined && v.job !== null) {
   if (v.job < 1n || v.job > 9223372036854775807n) throw r.refuse("bad_value");
   }
+  { const n = ENC.encode(v.wire).length; if (n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.wire)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.modelsWire).length; if (n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.modelsWire)) throw r.refuse("bad_value");
   return v;
 }
 
@@ -6039,6 +6660,264 @@ function readDeclareLocalHostResult(r) {
   { const n = ENC.encode(v.reason).length; if (n > 128) throw r.refuse("bad_value"); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.reason)) throw r.refuse("bad_value");
     if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
+function readLocalHost(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newLocalHost();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "base") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.base = r.string();
+      } else if (key === "profiles") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.profiles = r.strList();
+      } else if (key === "wire") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.wire = r.string();
+      } else if (key === "pid") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.pid = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 11) >>> 0) !== 11) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.base).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.base)) throw r.refuse("bad_value");
+  { const n = v.profiles.length; if (n < 1 || n > 16) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.profiles)) { for (const oaElement of v.profiles) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  } } }
+  if (Array.isArray(v.profiles)) { for (const oaElement of v.profiles) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw r.refuse("bad_value");
+  } } }
+  { const n = ENC.encode(v.wire).length; if (n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.wire)) throw r.refuse("bad_value");
+  if (v.pid < 1n || v.pid > 9223372036854775807n) throw r.refuse("bad_value");
+  return v;
+}
+
+function readLocalHostObservation(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newLocalHostObservation();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "cursor") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.cursor = r.string();
+      } else if (key === "host") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.host = readLocalHost(r);
+      } else if (key === "reason") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.reason = r.string();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 11) >>> 0) !== 11) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.reason).length; if (n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.reason)) throw r.refuse("bad_value");
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
+function readIntegration(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newIntegration();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "name") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.name = r.string();
+      } else if (key === "title") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.title = r.string();
+      } else if (key === "signer") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.signer = r.string();
+      } else if (key === "self_registers") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.selfRegisters = r.boolean();
+      } else if (key === "helper_images") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.helperImages = strMap(r);
+      } else if (key === "download") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.download = r.string();
+      } else if (key === "core_min") {
+        if (seen & 64) throw r.refuse("duplicate_field");
+        seen |= 64;
+        v.coreMin = r.string();
+      } else if (key === "core_below") {
+        if (seen & 128) throw r.refuse("duplicate_field");
+        seen |= 128;
+        v.coreBelow = r.string();
+      } else if (key === "labels") {
+        if (seen & 256) throw r.refuse("duplicate_field");
+        seen |= 256;
+        v.labels = r.strList();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 23) >>> 0) !== 23) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.name).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.title).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.title)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.signer).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.signer)) throw r.refuse("bad_value");
+  { const n = Object.keys(v.helperImages).length; if (n < 1 || n > 8) throw r.refuse("bad_value"); }
+  if (v.helperImages && typeof v.helperImages === "object" && !Array.isArray(v.helperImages)) { for (const oaElement of Object.keys(v.helperImages)) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 16) throw r.refuse("bad_value"); }
+  } } }
+  if (v.helperImages && typeof v.helperImages === "object" && !Array.isArray(v.helperImages)) { for (const oaElement of Object.keys(v.helperImages)) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw r.refuse("bad_value");
+  } } }
+  if (v.helperImages && typeof v.helperImages === "object" && !Array.isArray(v.helperImages)) { for (const oaElement of Object.values(v.helperImages)) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  } } }
+  if (v.helperImages && typeof v.helperImages === "object" && !Array.isArray(v.helperImages)) { for (const oaElement of Object.values(v.helperImages)) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw r.refuse("bad_value");
+  } } }
+  { const n = ENC.encode(v.download).length; if (n > 512) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.download)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.coreMin).length; if (n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.coreMin)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.coreBelow).length; if (n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.coreBelow)) throw r.refuse("bad_value");
+  { const n = v.labels.length; if (n > 8) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.labels)) { for (const oaElement of v.labels) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  } } }
+  if (Array.isArray(v.labels)) { for (const oaElement of v.labels) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw r.refuse("bad_value");
+  } } }
+  return v;
+}
+
+function readIntegrations(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newIntegrations();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "integrations") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.integrations = readList(r, readIntegration);
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = v.integrations.length; if (n > 64) throw r.refuse("bad_value"); }
   return v;
 }
 
@@ -6158,6 +7037,128 @@ function readModelOfferRow(r) {
   { const n = ENC.encode(v.title).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.title)) throw r.refuse("bad_value");
   if (v.totalSize < 1n || v.totalSize > 9223372036854775807n) throw r.refuse("bad_value");
+  return v;
+}
+
+function readRemoval(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newRemoval();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "application") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.application = r.string();
+      } else if (key === "title") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.title = r.string();
+      } else if (key === "program") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.program = r.string();
+      } else if (key === "revision") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.revision = r.string();
+      } else if (key === "removed_at") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.removedAt = r.string();
+      } else if (key === "publisher") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.publisher = r.string();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 63) >>> 0) !== 63) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.application).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.title).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.title)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.program).length; if (n > 4096) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.program)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.revision).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.revision)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.removedAt).length; if (n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.removedAt)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.publisher).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.publisher)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readRemovalPage(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newRemovalPage();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "cursor") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.cursor = r.string();
+      } else if (key === "removals") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.removals = readList(r, readRemoval);
+      } else if (key === "reason") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.reason = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 15) >>> 0) !== 15) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw r.refuse("bad_value");
+  { const n = v.removals.length; if (n > 64) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.reason).length; if (n > 4096) throw r.refuse("bad_value"); }
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
   return v;
 }
 
@@ -7259,6 +8260,54 @@ function readOAApplicationsDeclareLocalHostArguments(r) {
   return v;
 }
 
+function readOAApplicationsObserveLocalHostArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsObserveLocalHostArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "application") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.application = r.string();
+      } else if (key === "cursor") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.cursor = r.string();
+      } else if (key === "wait_ms") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.waitMs = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.application).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw r.refuse("bad_value");
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw r.refuse("bad_value");
+  return v;
+}
+
 function readOAApplicationsOperatorListModelOffersArguments(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -7420,6 +8469,113 @@ function readOAApplicationsOperatorExpectConnectArguments(r) {
   r.pos++;
   r.depth--;
   if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAApplicationsOperatorConnectArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorConnectArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "request") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.request = readChangeRequest(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAApplicationsOperatorRemoveForPersonArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorRemoveForPersonArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "request") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.request = readChangeRequest(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAApplicationsOperatorRemovalsForPersonArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorRemovalsForPersonArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "cursor") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.cursor = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw r.refuse("bad_value");
   return v;
 }
 
@@ -8749,6 +9905,41 @@ function readOAApplicationsDeclareLocalHostResult(r) {
   return v;
 }
 
+function readOAApplicationsObserveLocalHostResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsObserveLocalHostResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readLocalHostObservation(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
 function readOAApplicationsOperatorListModelOffersResult(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -8874,6 +10065,111 @@ function readOAApplicationsOperatorExpectConnectResult(r) {
         if (seen & 1) throw r.refuse("duplicate_field");
         seen |= 1;
         v.value = readOAImported8(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAApplicationsOperatorConnectResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorConnectResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readConnectResult(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAApplicationsOperatorRemoveForPersonResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorRemoveForPersonResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readChange(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAApplicationsOperatorRemovalsForPersonResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorRemovalsForPersonResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readRemovalPage(r);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -9086,6 +10382,7 @@ const JSON_RECORDS = Object.freeze({
   BoxGrants: [writeBoxGrants, readBoxGrants],
   PanelReading: [writePanelReading, readPanelReading],
   ChangeRequest: [writeChangeRequest, readChangeRequest],
+  ConnectResult: [writeConnectResult, readConnectResult],
   AgentEnrollmentRequest: [writeAgentEnrollmentRequest, readAgentEnrollmentRequest],
   AgentEnrollment: [writeAgentEnrollment, readAgentEnrollment],
   AgentEnrollmentResult: [writeAgentEnrollmentResult, readAgentEnrollmentResult],
@@ -9117,8 +10414,14 @@ const JSON_RECORDS = Object.freeze({
   ActivationConfiguration: [writeActivationConfiguration, readActivationConfiguration],
   LocalHostDeclaration: [writeLocalHostDeclaration, readLocalHostDeclaration],
   DeclareLocalHostResult: [writeDeclareLocalHostResult, readDeclareLocalHostResult],
+  LocalHost: [writeLocalHost, readLocalHost],
+  LocalHostObservation: [writeLocalHostObservation, readLocalHostObservation],
+  Integration: [writeIntegration, readIntegration],
+  Integrations: [writeIntegrations, readIntegrations],
   ModelOfferDownloadPlan: [writeModelOfferDownloadPlan, readModelOfferDownloadPlan],
   ModelOfferRow: [writeModelOfferRow, readModelOfferRow],
+  Removal: [writeRemoval, readRemoval],
+  RemovalPage: [writeRemovalPage, readRemovalPage],
   ModelOfferPage: [writeModelOfferPage, readModelOfferPage],
 });
 
@@ -9219,6 +10522,7 @@ _serviceRecords["BoxWorkspace"] = [["workspace","string","never"],["grants","lis
 _serviceRecords["BoxGrants"] = [["outcome","string","never"],["application","string","never"],["workspaces","list<BoxWorkspace>","never"],["omitted","i64","never"],["reason","string","never"],];
 _serviceRecords["PanelReading"] = [["outcome","string","never"],["application","string","never"],["manifest","OAImported0","absent"],["digest","string","zero"],["reason","string","never"],];
 _serviceRecords["ChangeRequest"] = [["application","string","never"],["expectedRevision","string","never"],];
+_serviceRecords["ConnectResult"] = [["outcome","string","never"],["revision","string","never"],["reason","string","never"],];
 _serviceRecords["AgentEnrollmentRequest"] = [["application","string","never"],["expectedRevision","string","never"],["enabled","bool","never"],["bindCatalogueHost","bool","absent"],];
 _serviceRecords["AgentEnrollment"] = [["application","string","never"],["program","string","never"],["revision","string","never"],["state","string","never"],];
 _serviceRecords["AgentEnrollmentResult"] = [["outcome","string","never"],["enrollment","AgentEnrollment","absent"],["reason","string","never"],];
@@ -9248,10 +10552,16 @@ _serviceRecords["CommandsResult"] = [["outcome","string","never"],["answer","OAI
 _serviceRecords["CallResult"] = [["outcome","string","never"],["answer","OAImported4","absent"],["reason","string","never"],];
 _serviceRecords["CallWithDetailResult"] = [["outcome","string","never"],["answer","OAImported4","absent"],["reason","string","never"],["detail","string","zero"],];
 _serviceRecords["ActivationConfiguration"] = [["expected","OAImported5","never"],["activation","OAImported6","absent"],];
-_serviceRecords["LocalHostDeclaration"] = [["base","string","never"],["profiles","list<string>","never"],["job","i64","absent"],];
+_serviceRecords["LocalHostDeclaration"] = [["base","string","never"],["profiles","list<string>","never"],["job","i64","absent"],["wire","string","zero"],["modelsWire","string","zero"],];
 _serviceRecords["DeclareLocalHostResult"] = [["outcome","string","never"],["reason","string","never"],];
+_serviceRecords["LocalHost"] = [["base","string","never"],["profiles","list<string>","never"],["wire","string","zero"],["pid","i64","never"],];
+_serviceRecords["LocalHostObservation"] = [["outcome","string","never"],["cursor","string","never"],["host","LocalHost","absent"],["reason","string","never"],];
+_serviceRecords["Integration"] = [["name","string","never"],["title","string","never"],["signer","string","never"],["selfRegisters","bool","zero"],["helperImages","map<string,string>","never"],["download","string","zero"],["coreMin","string","zero"],["coreBelow","string","zero"],["labels","list<string>","zero"],];
+_serviceRecords["Integrations"] = [["integrations","list<Integration>","never"],];
 _serviceRecords["ModelOfferDownloadPlan"] = [["outcome","string","never"],["reason","string","never"],["offer","OAImported7","absent"],["totalSize","i64","absent"],["token","string","absent"],];
 _serviceRecords["ModelOfferRow"] = [["provider","string","never"],["model","string","never"],["engine","string","never"],["title","string","never"],["totalSize","i64","never"],];
+_serviceRecords["Removal"] = [["application","string","never"],["title","string","never"],["program","string","never"],["revision","string","never"],["removedAt","string","never"],["publisher","string","never"],];
+_serviceRecords["RemovalPage"] = [["outcome","string","never"],["cursor","string","never"],["removals","list<Removal>","never"],["reason","string","never"],];
 _serviceRecords["ModelOfferPage"] = [["outcome","string","never"],["reason","string","never"],["cursor","string","never"],["rows","list<ModelOfferRow>","never"],];
 _serviceRecords["OAApplicationsFindAgentUpdateArguments"] = [["request","AgentUpdateRequest","never"],];
 _serviceRecords["OAApplicationsPrepareAgentUpdateArguments"] = [["request","AgentUpdateRequest","never"],];
@@ -9281,10 +10591,14 @@ _serviceRecords["OAApplicationsRequestSetupArguments"] = [["use","string","never
 _serviceRecords["OAApplicationsReceiveSetupRequestArguments"] = [["after","string","never"],];
 _serviceRecords["OAApplicationsReportSetupStepArguments"] = [["receipt","SetupPresenterReceipt","never"],];
 _serviceRecords["OAApplicationsDeclareLocalHostArguments"] = [["host","LocalHostDeclaration","never"],];
+_serviceRecords["OAApplicationsObserveLocalHostArguments"] = [["application","string","never"],["cursor","string","never"],["waitMs","i64","never"],];
 _serviceRecords["OAApplicationsOperatorListModelOffersArguments"] = [["cursor","string","never"],];
 _serviceRecords["OAApplicationsOperatorReadModelOfferArguments"] = [["provider","string","never"],["model","string","never"],["engine","string","never"],];
 _serviceRecords["OAApplicationsOperatorReserveOfferDownloadArguments"] = [["plan","string","never"],["key","string","never"],];
 _serviceRecords["OAApplicationsOperatorExpectConnectArguments"] = [["expectation","ConnectExpectation","never"],];
+_serviceRecords["OAApplicationsOperatorConnectArguments"] = [["request","ChangeRequest","never"],];
+_serviceRecords["OAApplicationsOperatorRemoveForPersonArguments"] = [["request","ChangeRequest","never"],];
+_serviceRecords["OAApplicationsOperatorRemovalsForPersonArguments"] = [["cursor","string","never"],];
 _serviceRecords["OAApplicationsOperatorReadBoxArguments"] = [["application","string","never"],];
 _serviceRecords["OAApplicationsOperatorSetBoxArguments"] = [["application","string","never"],["boxed","bool","never"],];
 _serviceRecords["OAApplicationsOperatorReadPanelArguments"] = [["application","string","never"],];
@@ -9321,10 +10635,14 @@ _serviceRecords["OAApplicationsRequestSetupResult"] = [["value","SetupResult","n
 _serviceRecords["OAApplicationsReceiveSetupRequestResult"] = [["value","SetupRequestRead","never"],];
 _serviceRecords["OAApplicationsReportSetupStepResult"] = [["value","SetupStepReport","never"],];
 _serviceRecords["OAApplicationsDeclareLocalHostResult"] = [["value","DeclareLocalHostResult","never"],];
+_serviceRecords["OAApplicationsObserveLocalHostResult"] = [["value","LocalHostObservation","never"],];
 _serviceRecords["OAApplicationsOperatorListModelOffersResult"] = [["value","ModelOfferPage","never"],];
 _serviceRecords["OAApplicationsOperatorReadModelOfferResult"] = [["value","ModelOfferDownloadPlan","never"],];
 _serviceRecords["OAApplicationsOperatorReserveOfferDownloadResult"] = [["value","OAImported14","never"],];
 _serviceRecords["OAApplicationsOperatorExpectConnectResult"] = [["value","OAImported8","never"],];
+_serviceRecords["OAApplicationsOperatorConnectResult"] = [["value","ConnectResult","never"],];
+_serviceRecords["OAApplicationsOperatorRemoveForPersonResult"] = [["value","Change","never"],];
+_serviceRecords["OAApplicationsOperatorRemovalsForPersonResult"] = [["value","RemovalPage","never"],];
 _serviceRecords["OAApplicationsOperatorReadBoxResult"] = [["value","ApplicationBox","never"],];
 _serviceRecords["OAApplicationsOperatorSetBoxResult"] = [["value","ApplicationBox","never"],];
 _serviceRecords["OAApplicationsOperatorReadPanelResult"] = [["value","PanelReading","never"],];
@@ -9736,6 +11054,29 @@ export class ApplicationsClient {
     const _result = _serviceDecode(readOAApplicationsDeclareLocalHostResult, _reply, 1);
     return _result.value;
   }
+
+  async observeLocalHost(application, cursor, waitMs) {
+    const _args = newOAApplicationsObserveLocalHostArguments();
+    _args.application = application;
+    _args.cursor = cursor;
+    _args.waitMs = waitMs;
+    _serviceCheck("OAApplicationsObserveLocalHostArguments", _args);
+    const _payload = _serviceEncode(writeOAApplicationsObserveLocalHostArguments, _args, 1);
+    _serviceDecode(readOAApplicationsObserveLocalHostArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.facade/applications@3", "ObserveLocalHost", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "ObserveLocalHost", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "ObserveLocalHost");
+    const _result = _serviceDecode(readOAApplicationsObserveLocalHostResult, _reply, 1);
+    return _result.value;
+  }
+
+  observeLocalHostPages(application, cursor, waitMs) {
+    if (typeof waitMs!=="bigint" || waitMs < 0n || waitMs > 30000n) throw new RangeError("observe wait_ms is 0..30000");
+    const _observeClient=this; let _observeTail=Promise.resolve(), _observeClosed=false;
+    return { [Symbol.asyncIterator]() { return this; },
+      next() { const _observePending=_observeTail.then(async()=>{ if(_observeClosed)return {done:true,value:undefined}; const _observePage=await _observeClient.observeLocalHost(application, cursor, waitMs); cursor=_observePage["cursor"];return {done:false,value:_observePage}; }); _observeTail=_observePending.catch(()=>{});return _observePending; },
+      async return() { _observeClosed=true;return {done:true,value:undefined}; } };
+  }
 }
 export const ApplicationsService = Object.freeze({wireName:"abstraction.facade/applications@3",Client:ApplicationsClient});
 
@@ -9794,6 +11135,45 @@ export class ApplicationsOperatorClient {
     const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "ExpectConnect", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "ExpectConnect");
     const _result = _serviceDecode(readOAApplicationsOperatorExpectConnectResult, _reply, 1);
+    return _result.value;
+  }
+
+  async connect(request) {
+    const _args = newOAApplicationsOperatorConnectArguments();
+    _args.request = request;
+    _serviceCheck("OAApplicationsOperatorConnectArguments", _args);
+    const _payload = _serviceEncode(writeOAApplicationsOperatorConnectArguments, _args, 1);
+    _serviceDecode(readOAApplicationsOperatorConnectArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.applications/operator@1", "Connect", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "Connect", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "Connect");
+    const _result = _serviceDecode(readOAApplicationsOperatorConnectResult, _reply, 1);
+    return _result.value;
+  }
+
+  async removeForPerson(request) {
+    const _args = newOAApplicationsOperatorRemoveForPersonArguments();
+    _args.request = request;
+    _serviceCheck("OAApplicationsOperatorRemoveForPersonArguments", _args);
+    const _payload = _serviceEncode(writeOAApplicationsOperatorRemoveForPersonArguments, _args, 1);
+    _serviceDecode(readOAApplicationsOperatorRemoveForPersonArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.applications/operator@1", "RemoveForPerson", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "RemoveForPerson", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "RemoveForPerson");
+    const _result = _serviceDecode(readOAApplicationsOperatorRemoveForPersonResult, _reply, 1);
+    return _result.value;
+  }
+
+  async removalsForPerson(cursor) {
+    const _args = newOAApplicationsOperatorRemovalsForPersonArguments();
+    _args.cursor = cursor;
+    _serviceCheck("OAApplicationsOperatorRemovalsForPersonArguments", _args);
+    const _payload = _serviceEncode(writeOAApplicationsOperatorRemovalsForPersonArguments, _args, 1);
+    _serviceDecode(readOAApplicationsOperatorRemovalsForPersonArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.applications/operator@1", "RemovalsForPerson", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "RemovalsForPerson", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "RemovalsForPerson");
+    const _result = _serviceDecode(readOAApplicationsOperatorRemovalsForPersonResult, _reply, 1);
     return _result.value;
   }
 
@@ -10418,6 +11798,7 @@ _namedRecords["BoxWorkspace"] = [["workspace","string","never"],["grants","list<
 _namedRecords["BoxGrants"] = [["outcome","string","never"],["application","string","never"],["workspaces","list<BoxWorkspace>","never"],["omitted","i64","never"],["reason","string","never"],];
 _namedRecords["PanelReading"] = [["outcome","string","never"],["application","string","never"],["manifest","OAImported0","absent"],["digest","string","zero"],["reason","string","never"],];
 _namedRecords["ChangeRequest"] = [["application","string","never"],["expectedRevision","string","never"],];
+_namedRecords["ConnectResult"] = [["outcome","string","never"],["revision","string","never"],["reason","string","never"],];
 _namedRecords["AgentEnrollmentRequest"] = [["application","string","never"],["expectedRevision","string","never"],["enabled","bool","never"],["bindCatalogueHost","bool","absent"],];
 _namedRecords["AgentEnrollment"] = [["application","string","never"],["program","string","never"],["revision","string","never"],["state","string","never"],];
 _namedRecords["AgentEnrollmentResult"] = [["outcome","string","never"],["enrollment","AgentEnrollment","absent"],["reason","string","never"],];
@@ -10447,10 +11828,16 @@ _namedRecords["CommandsResult"] = [["outcome","string","never"],["answer","OAImp
 _namedRecords["CallResult"] = [["outcome","string","never"],["answer","OAImported4","absent"],["reason","string","never"],];
 _namedRecords["CallWithDetailResult"] = [["outcome","string","never"],["answer","OAImported4","absent"],["reason","string","never"],["detail","string","zero"],];
 _namedRecords["ActivationConfiguration"] = [["expected","OAImported5","never"],["activation","OAImported6","absent"],];
-_namedRecords["LocalHostDeclaration"] = [["base","string","never"],["profiles","list<string>","never"],["job","i64","absent"],];
+_namedRecords["LocalHostDeclaration"] = [["base","string","never"],["profiles","list<string>","never"],["job","i64","absent"],["wire","string","zero"],["modelsWire","string","zero"],];
 _namedRecords["DeclareLocalHostResult"] = [["outcome","string","never"],["reason","string","never"],];
+_namedRecords["LocalHost"] = [["base","string","never"],["profiles","list<string>","never"],["wire","string","zero"],["pid","i64","never"],];
+_namedRecords["LocalHostObservation"] = [["outcome","string","never"],["cursor","string","never"],["host","LocalHost","absent"],["reason","string","never"],];
+_namedRecords["Integration"] = [["name","string","never"],["title","string","never"],["signer","string","never"],["selfRegisters","bool","zero"],["helperImages","map<string,string>","never"],["download","string","zero"],["coreMin","string","zero"],["coreBelow","string","zero"],["labels","list<string>","zero"],];
+_namedRecords["Integrations"] = [["integrations","list<Integration>","never"],];
 _namedRecords["ModelOfferDownloadPlan"] = [["outcome","string","never"],["reason","string","never"],["offer","OAImported7","absent"],["totalSize","i64","absent"],["token","string","absent"],];
 _namedRecords["ModelOfferRow"] = [["provider","string","never"],["model","string","never"],["engine","string","never"],["title","string","never"],["totalSize","i64","never"],];
+_namedRecords["Removal"] = [["application","string","never"],["title","string","never"],["program","string","never"],["revision","string","never"],["removedAt","string","never"],["publisher","string","never"],];
+_namedRecords["RemovalPage"] = [["outcome","string","never"],["cursor","string","never"],["removals","list<Removal>","never"],["reason","string","never"],];
 _namedRecords["ModelOfferPage"] = [["outcome","string","never"],["reason","string","never"],["cursor","string","never"],["rows","list<ModelOfferRow>","never"],];
 function _namedCheck(kind, value, depth = 0, limit = DEPTH_LIMIT) {
   if (depth > limit) throw new Refusal("depth_exceeded", 0);
@@ -10537,6 +11924,10 @@ export function checkPanelReading(v, depth = 0, limit = DEPTH_LIMIT) {
 
 export function checkChangeRequest(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("ChangeRequest", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkConnectResult(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("ConnectResult", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function checkAgentEnrollmentRequest(v, depth = 0, limit = DEPTH_LIMIT) {
@@ -10663,12 +12054,36 @@ export function checkDeclareLocalHostResult(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("DeclareLocalHostResult", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
+export function checkLocalHost(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("LocalHost", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkLocalHostObservation(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("LocalHostObservation", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkIntegration(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("Integration", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkIntegrations(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("Integrations", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
 export function checkModelOfferDownloadPlan(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("ModelOfferDownloadPlan", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function checkModelOfferRow(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("ModelOfferRow", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkRemoval(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("Removal", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkRemovalPage(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("RemovalPage", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function checkModelOfferPage(v, depth = 0, limit = DEPTH_LIMIT) {
@@ -11112,6 +12527,43 @@ export function encodeChangeRequest(v) {
 
 export function decodeChangeRequest(data) {
   const [v, n] = decodeChangeRequestAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeConnectResultAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readConnectResult(r);
+  return [v, r.pos];
+}
+
+export function encodeConnectResultAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkConnectResult(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeConnectResult(out, v, depth);
+  const bytes = out.bytes();
+  decodeConnectResultAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeConnectResult(v) {
+  const bytes = encodeConnectResultAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeConnectResult(data) {
+  const [v, n] = decodeConnectResultAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();
@@ -12266,6 +13718,154 @@ export function decodeDeclareLocalHostResult(data) {
   return v;
 }
 
+export function decodeLocalHostAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readLocalHost(r);
+  return [v, r.pos];
+}
+
+export function encodeLocalHostAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkLocalHost(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeLocalHost(out, v, depth);
+  const bytes = out.bytes();
+  decodeLocalHostAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeLocalHost(v) {
+  const bytes = encodeLocalHostAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeLocalHost(data) {
+  const [v, n] = decodeLocalHostAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeLocalHostObservationAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readLocalHostObservation(r);
+  return [v, r.pos];
+}
+
+export function encodeLocalHostObservationAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkLocalHostObservation(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeLocalHostObservation(out, v, depth);
+  const bytes = out.bytes();
+  decodeLocalHostObservationAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeLocalHostObservation(v) {
+  const bytes = encodeLocalHostObservationAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeLocalHostObservation(data) {
+  const [v, n] = decodeLocalHostObservationAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeIntegrationAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readIntegration(r);
+  return [v, r.pos];
+}
+
+export function encodeIntegrationAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkIntegration(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeIntegration(out, v, depth);
+  const bytes = out.bytes();
+  decodeIntegrationAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeIntegration(v) {
+  const bytes = encodeIntegrationAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeIntegration(data) {
+  const [v, n] = decodeIntegrationAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeIntegrationsAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readIntegrations(r);
+  return [v, r.pos];
+}
+
+export function encodeIntegrationsAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkIntegrations(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeIntegrations(out, v, depth);
+  const bytes = out.bytes();
+  decodeIntegrationsAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeIntegrations(v) {
+  const bytes = encodeIntegrationsAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeIntegrations(data) {
+  const [v, n] = decodeIntegrationsAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
 export function decodeModelOfferDownloadPlanAt(data, depth, limit) {
   const r = new Reader(data);
   if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
@@ -12333,6 +13933,80 @@ export function encodeModelOfferRow(v) {
 
 export function decodeModelOfferRow(data) {
   const [v, n] = decodeModelOfferRowAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeRemovalAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readRemoval(r);
+  return [v, r.pos];
+}
+
+export function encodeRemovalAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkRemoval(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeRemoval(out, v, depth);
+  const bytes = out.bytes();
+  decodeRemovalAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeRemoval(v) {
+  const bytes = encodeRemovalAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeRemoval(data) {
+  const [v, n] = decodeRemovalAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeRemovalPageAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readRemovalPage(r);
+  return [v, r.pos];
+}
+
+export function encodeRemovalPageAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkRemovalPage(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeRemovalPage(out, v, depth);
+  const bytes = out.bytes();
+  decodeRemovalPageAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeRemovalPage(v) {
+  const bytes = encodeRemovalPageAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeRemovalPage(data) {
+  const [v, n] = decodeRemovalPageAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();

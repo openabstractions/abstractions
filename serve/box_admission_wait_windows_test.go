@@ -50,7 +50,7 @@ func TestABoxStartRunsWhenItsRuntimeStopsOrItsBudgetEnds(t *testing.T) {
 			boxAdmissionBudget = time.Minute
 			if stage == "runtime stops" {
 				go func() {
-					time.Sleep(500 * time.Millisecond) // product wait: the runtime stops while the box start waits on its claim
+					time.Sleep(runtimeStopsAfter)
 					unlock()
 				}()
 			} else {
@@ -80,3 +80,7 @@ func TestABoxStartRunsWhenItsRuntimeStopsOrItsBudgetEnds(t *testing.T) {
 		})
 	}
 }
+
+// runtimeStopsAfter lets the box start reach its wait on the runtime claim
+// before the runtime stops. It is the case's input, not a limit.
+const runtimeStopsAfter = 500 * time.Millisecond

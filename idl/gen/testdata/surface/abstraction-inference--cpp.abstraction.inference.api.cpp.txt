@@ -610,6 +610,9 @@ struct ServedBy
   std::string place
   std::string server
   std::string machine
+  std::string engine
+  std::string engine_version
+  std::vector<std::string> resources
 struct ChatInputPart
   PartKind kind
   std::string text

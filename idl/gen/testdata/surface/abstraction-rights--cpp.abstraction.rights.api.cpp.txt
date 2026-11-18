@@ -447,6 +447,22 @@ struct SelectorEdit
   std::string revision
   std::vector<SelectorRuleRecord> current
   std::optional<BundleOrigin> bundle_origin
+struct SelectorRuleKey
+  Subject subject
+  PermissionSelection selection
+  std::string origin
+struct SelectorRulesEdit
+  std::string expected_revision
+  std::vector<SelectorRule> set
+  std::vector<SelectorRuleKey> remove
+  std::string why
+struct SelectorRulesResult
+  PolicyEditOutcome outcome
+  std::string revision
+  std::int64_t set
+  std::int64_t removed
+  std::int64_t kept
+  std::string origin
 struct LegacyOperationRequest
   std::string legacy_action
   std::string legacy_resource
@@ -581,6 +597,12 @@ inline std::string to_json(const SelectorRuleRead& v)
 inline SelectorRuleRead from_json<SelectorRuleRead>(std::string_view data)
 inline std::string to_json(const SelectorEdit& v)
 inline SelectorEdit from_json<SelectorEdit>(std::string_view data)
+inline std::string to_json(const SelectorRuleKey& v)
+inline SelectorRuleKey from_json<SelectorRuleKey>(std::string_view data)
+inline std::string to_json(const SelectorRulesEdit& v)
+inline SelectorRulesEdit from_json<SelectorRulesEdit>(std::string_view data)
+inline std::string to_json(const SelectorRulesResult& v)
+inline SelectorRulesResult from_json<SelectorRulesResult>(std::string_view data)
 inline std::string to_json(const LegacyOperationRequest& v)
 inline LegacyOperationRequest from_json<LegacyOperationRequest>(std::string_view data)
 inline std::string to_json(const EndpointRefusalDetail& v)
@@ -717,6 +739,7 @@ struct SelectorAuthorizationDispatcher : FrameWriter, FrameExchanger
   std::string exchange_frame(std::string_view frame) override
   std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
 struct SelectorAuthorizationOperator
+  virtual SelectorRulesResult edit_selector_rules(const SelectorRulesEdit& edit)
   virtual SelectorRulePage list_selector_rules(const std::string& cursor, const std::int64_t& limit)
   virtual SelectorRuleRead read_selector_rule(const Subject& subject, const PermissionSelection& selection)
   virtual SelectorEdit set_selector_rule(const std::string& expected_revision, const SelectorRule& rule, const std::int64_t& ttl_ms, const std::string& why)
@@ -727,6 +750,7 @@ struct SelectorAuthorizationOperator
   virtual SelectorEdit undo_permission_effect(const std::string& expected_revision, const std::string& question_id)
 template<class Transport>struct SelectorAuthorizationOperatorClient : SelectorAuthorizationOperator
   Transport& transport_
+  SelectorRulesResult edit_selector_rules(const SelectorRulesEdit& edit) override
   SelectorRulePage list_selector_rules(const std::string& cursor, const std::int64_t& limit) override
   SelectorRuleRead read_selector_rule(const Subject& subject, const PermissionSelection& selection) override
   SelectorEdit set_selector_rule(const std::string& expected_revision, const SelectorRule& rule, const std::int64_t& ttl_ms, const std::string& why) override
@@ -842,5 +866,11 @@ inline std::string encode_selector_rule_read(const SelectorRuleRead& v)
 inline SelectorRuleRead decode_selector_rule_read(std::string_view in)
 inline std::string encode_selector_edit(const SelectorEdit& v)
 inline SelectorEdit decode_selector_edit(std::string_view in)
+inline std::string encode_selector_rule_key(const SelectorRuleKey& v)
+inline SelectorRuleKey decode_selector_rule_key(std::string_view in)
+inline std::string encode_selector_rules_edit(const SelectorRulesEdit& v)
+inline SelectorRulesEdit decode_selector_rules_edit(std::string_view in)
+inline std::string encode_selector_rules_result(const SelectorRulesResult& v)
+inline SelectorRulesResult decode_selector_rules_result(std::string_view in)
 inline std::string encode_legacy_operation_request(const LegacyOperationRequest& v)
 inline LegacyOperationRequest decode_legacy_operation_request(std::string_view in)

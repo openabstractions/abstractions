@@ -113,7 +113,7 @@ func (p *servicePanel) loggingPackage(w http.ResponseWriter, r *http.Request) {
 					case <-time.After(time.Second):
 					}
 				} else if !started {
-					http.Error(w, "The logging service could not read the debug package.", http.StatusServiceUnavailable)
+					http.Error(w, "OpenAbstractions logging could not read the debug package.", http.StatusServiceUnavailable)
 					return
 				} else {
 					panic(http.ErrAbortHandler)
@@ -134,7 +134,7 @@ func (p *servicePanel) loggingPackage(w http.ResponseWriter, r *http.Request) {
 				panic(http.ErrAbortHandler)
 			}
 			log.Printf("debug package: read outcome %s", chunk.Outcome)
-			http.Error(w, "The logging service could not prepare the debug package.", http.StatusConflict)
+			http.Error(w, "OpenAbstractions logging could not prepare the debug package.", http.StatusConflict)
 			return
 		}
 		if !started {
@@ -171,7 +171,7 @@ func packageUnreachable(w http.ResponseWriter, err error) {
 		return
 	}
 	log.Printf("debug package: %v", err)
-	http.Error(w, "The logging service cannot prepare a debug package now.", http.StatusServiceUnavailable)
+	http.Error(w, "OpenAbstractions logging cannot prepare a debug package now.", http.StatusServiceUnavailable)
 }
 
 // packageSaveScript is the pages' Prepare debug package: it fetches
@@ -184,8 +184,8 @@ function oaSavePanelBlob(blob,name){
  document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),60e3);
 }
 async function oaSavePackage(status,params){oaSetStatus(status,'loading','Preparing the debug package…');
- let reply;try{reply=await fetch('/logging/package?'+params,{headers:{'X-Panel-Key':key}})}catch(e){oaSetStatus(status,'error','The Panel could not reach the logging service.');return}
- if(!reply.ok){let text='';try{text=(await reply.text()).trim().split(/\r?\n/)[0]}catch(e){}oaSetStatus(status,'error',text||'The logging service cannot prepare a debug package now.');return}
+ let reply;try{reply=await fetch('/logging/package?'+params,{headers:{'X-Panel-Key':key}})}catch(e){oaSetStatus(status,'error','The Panel could not reach OpenAbstractions logging.');return}
+ if(!reply.ok){let text='';try{text=(await reply.text()).trim().split(/\r?\n/)[0]}catch(e){}oaSetStatus(status,'error',text||'OpenAbstractions logging cannot prepare a debug package now.');return}
  const name=(/filename="([^"]+)"/.exec(reply.headers.get('Content-Disposition')||'')||[])[1]||'oa-debug-package.zip';
  let blob;try{blob=await reply.blob()}catch(e){oaSetStatus(status,'error','The download stopped before the package was complete.');return}
  oaSavePanelBlob(blob,name);
@@ -197,7 +197,7 @@ func packageRefusal(outcome wire.PackageOutcome) string {
 	case wire.PackageOutcomeBusy:
 		return "A debug package is already being prepared. Try again when it is saved."
 	case wire.PackageOutcomeInvalid:
-		return "The logging service refused this window: a package covers at most 7 days."
+		return "OpenAbstractions logging refused this window: a package covers at most 7 days."
 	}
-	return "The logging service cannot prepare a debug package now."
+	return "OpenAbstractions logging cannot prepare a debug package now."
 }

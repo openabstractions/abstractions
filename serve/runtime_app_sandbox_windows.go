@@ -14,15 +14,8 @@ import (
 	"github.com/openabstractions/abstraction-provider-kit/go/box"
 )
 
-// installedOpenCode is the official installation the launch named
-// (--program, --plugin, --config) with the program identity the session
-// checks on every call from the box.
-type installedOpenCode struct {
-	Program, ProgramID, Plugin, Config, Root string
-}
-
 // openCodeAuthorityDir held the fixed OpenCode profile's manifest and launch
-// records of earlier releases; the box launch reads only its manifest, to
+// records of earlier releases; the runtime start reads only its manifest, to
 // retire it (KIT-S7).
 func openCodeAuthorityDir(state string) string { return filepath.Join(state, "apps", "opencode") }
 
@@ -127,6 +120,17 @@ func admitRuntimeBoxes(options runtimeFlags, admission *listen.Admission) func()
 			if leases[b.SID] != nil {
 				continue
 			}
+			// A box this runtime could not admit is tried again on each pass
+			// with its server queries admitted first, so the endpoints admit
+			// it only together with a lease. Its earlier failure was logged.
+			var retried func() error
+			if failed[b.SID] {
+				restore, err := admitServerQueries(b.SID)
+				if err != nil {
+					continue
+				}
+				retried = restore
+			}
 			// A peer with the box's AppContainer SID is the box only as a
 			// member of the job its running session's launch created
 			// (ruling 40's second addendum, KIT-B8). The check is admitted
@@ -135,6 +139,12 @@ func admitRuntimeBoxes(options runtimeFlags, admission *listen.Admission) func()
 			members := identity.AdmitBoxMembers(b.SID, box.JobMembers(root, b))
 			if err := admission.Admit(b.SID); errors.Is(err, listen.ErrAdmissionFull) {
 				members()
+				if retried != nil {
+					if err := retried(); err != nil {
+						boxAdmissionLog("box admission: "+b.Subject+":", err)
+					}
+					delete(failed, b.SID)
+				}
 				if !full[b.SID] {
 					boxAdmissionLog("box admission: "+b.Subject+" cannot reach OA's services: the runtime admits at most 1024 boxes; remove boxes no longer used:", err)
 				}
@@ -145,7 +155,10 @@ func admitRuntimeBoxes(options runtimeFlags, admission *listen.Admission) func()
 			}
 			// The box's processes check this runtime's identity before
 			// they trust it, as every client does.
-			restore, err := admitServerQueries(b.SID)
+			restore, err := retried, error(nil)
+			if restore == nil {
+				restore, err = admitServerQueries(b.SID)
+			}
 			if err != nil {
 				boxAdmissionLog("box admission: "+b.Subject+":", err)
 				members()

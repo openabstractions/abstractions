@@ -198,7 +198,7 @@ func TestABoxIsAFirstUseTargetThePersonAnswers(t *testing.T) {
 		t.Fatal(err)
 	}
 	enroll := rightsclient.PolicyRule{Subject: rightsclient.Subject{Account: probeSelf().Account, Program: answerer}, Action: asks.AnswerAction, Resource: rights.MetaScopeApps, Permit: true}
-	if set, err := operator.SetRuleForContext(ctx, policy.Revision, enroll, rights.MetaRuleLapse, "Let the assistant answer OpenAbstractions questions for you"); err != nil || set.Outcome.String() != "applied" {
+	if set, err := operator.SetRuleForContext(ctx, policy.Revision, enroll, 0, "Let the assistant answer OpenAbstractions questions for you"); err != nil || set.Outcome.String() != "applied" {
 		t.Fatalf("enrolling the answerer %+v %v", set, err)
 	}
 	if page := respondAs(t, answerer, options, "list"); page.Outcome != "page" || listsQuestion(page, question.ID) {

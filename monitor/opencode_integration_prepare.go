@@ -14,7 +14,7 @@ import (
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-identity/fileid"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 )
 
 // Private installer/Panel process statuses. Keep in sync with
@@ -155,7 +155,7 @@ type installerIntegrationImage interface {
 
 func registerPreparedAgentIntegration(ctx context.Context, connection installedAgentConnection, receipt string, image installerIntegrationImage, native claudeEnrollmentClient, register func(context.Context, fwire.ApplicationDescriptor) (fwire.ApplicationChange, error), admit func(context.Context, claudePanelImage) (claudePanelImage, error), await bool) (state string, err error) {
 	state, err = agentConnectionSetup(ctx, image, native, register,
-		nativecli.AgentApplicationForParty(string(connection.party)), connection.title, await, nil)
+		integrations.HelperOf(string(connection.party)), connection.title, await, nil)
 	if err != nil || state != "enrolled" {
 		return state, err
 	}

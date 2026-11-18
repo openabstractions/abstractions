@@ -88,7 +88,7 @@ fails when either differs from this table.
 | `oa_inference_job_diagnose` | `abstraction.job/operations@1` | read | one opaque handle; state, classified failure and fixed guidance, without raw failure text or result content; a submit refused at once answers its refusal word and plain sentence | printed |
 | `oa_inference_job_cancel` | `abstraction.job/acceptance@1` | cancel | explicit cancellation intent for one handle | printed |
 | `oa_jobs_follow` | `abstraction.job/operations@1` FollowWork | read | native acceptance scope and request identity; opaque cursor at most 256 bytes; wait 0..30000ms; 1 MiB generated reply | printed |
-| `oa_logs_follow` | `abstraction.logging/reader@2` and `observer@2` | read | one registered application or this caller's requests; at most 64 records / 65,536 encoded bytes; at most 25 seconds | printed |
+| `oa_logs_follow` | `abstraction.logging/reader@2` and `observer@2` | read | one registered application, the runtime, or this caller's requests; with `limit`, the newest matching records through `abstraction.logging/view@1` `Read`; at most 64 records / 65,536 encoded bytes; at most 25 seconds | printed |
 | `oa_asks_request_answering` | composed `abstraction.asks/permission@1` Request/ObserveQuestion and `abstraction.asks/responder@1` RequestAnswering | effect | listed only while MCPG-A7 binds the answerer; empty input; this native program's enrollment only; person-only approval, with no caller identity input | printed |
 | `oa_asks_list_answerable` | `abstraction.asks/responder@1` ListAnswerable | read_open | caller-bound cursor at most 256 bytes; 1..64 currently answerable routine questions | printed |
 | `oa_asks_list_choices` | `abstraction.asks/responder@1` ListChoices | read_open | caller-bound cursor at most 256 bytes; 1..64 shared ordinary choices | printed |
@@ -131,7 +131,7 @@ carry video only. `oa_inference_job_submit` is never listed, joins no group
 and stays callable for advanced profiles; status, diagnose and cancel join
 the `inference` group.
 Held by:
-`mcp-gateway/tools_disclosure_process_test.go` (`TestToolDisclosureOnTheRealHelper`),
+`mcp-gateway/gateway/internal/agentconn/tools_disclosure_process_test.go` (`TestToolDisclosureOnTheRealHelper`),
 `mcp-gateway/gateway/server_test.go` (`TestProtocolMatrixAndCuratedToolList`),
 `mcp-gateway/gateway/image_test.go` (`TestToolVisibilityFollowsThePicturePolicy`,
 `TestToolsListWithNoRulesRaisesNoQuestion`),
@@ -349,7 +349,7 @@ passes it on the owned start channel (`oa_receiver_cold` with no launch facts).
 The registered `codex-v1` recipe runs `codex queue --thread <thread> --message
 <pointer> --resume` only while Codex Desktop runs; the queued turn runs the
 thread's hook, the thread's own helper binds that chat, and the turn reads its
-inbox. With Codex closed the start refuses (`codex_closed`) before any vendor
+inbox. With Codex closed the start refuses (`receiver_closed`) before any vendor
 call, and the message waits until the person opens the chat. This path never
 creates a thread and never runs one headless. Held by:
 `TestAgentStartRegisteredCodexRetainedChat`.
@@ -374,7 +374,7 @@ marks the turn reply-only. A ticketed read of an accepted pointer whose lease
 ran out still confirms it while no newer pointer replaced it. A sent result to a
 retained Codex chat with no open inbox reports `receiver_watching` true while
 the start's checks pass, without claiming, charging or asking; otherwise it
-carries reason `codex_closed` and the tool result adds "Codex is closed;
+carries reason `receiver_closed` and the tool result adds "Codex is closed;
 messages wait until it opens." Held by:
 `TestAgentStartRegisteredCodexRetainedChat`,
 `TestCodexAcceptedWakeHoldsTheSlotForItsLease`,
@@ -615,8 +615,8 @@ claim at the runtime (`ended`). When the successor ends, the moved helper ends
 its MCP connection; when the host closes stdio, the moved helper closes the
 successor's stdin and ends after it. A runtime restart, upgrade or lapsed
 lease needs no handover: the supervisor re-admits the same context, as above.
-Held by `mcp-gateway/agent_handover_test.go`,
-`mcp-gateway/agent_handover_process_windows_test.go` and
+Held by `mcp-gateway/gateway/internal/agentconn/agent_handover_test.go`,
+`mcp-gateway/gateway/internal/agentconn/agent_handover_process_windows_test.go` and
 `mcp-gateway/product/standing_test.go` (`TestSameSignerAsUsesTheReferenceFile`).
 
 The runtime's opaque ordered Page.wake owns eligibility. Adapters compare its
@@ -655,10 +655,10 @@ A pointer the vendor already accepted before ACK may cause one delayed empty
 turn; it says to check the inbox and stop when nothing is new.
 Hosts end helpers without closing stdin;
 another helper's next write marks such a row `gone`. Held by:
-`mcp-gateway/agent_connection_chaos_test.go`,
-`mcp-gateway/agent_helper_process_test.go`,
-`mcp-gateway/agent_presence_readmit_test.go` and
-`mcp-gateway/agent_codex_replay_test.go`.
+`mcp-gateway/gateway/internal/agentconn/agent_connection_chaos_test.go`,
+`mcp-gateway/gateway/internal/agentconn/agent_helper_process_test.go`,
+`mcp-gateway/gateway/internal/agentconn/agent_presence_readmit_test.go` and
+`mcp-gateway/gateway/internal/agentconn/agent_codex_replay_test.go`.
 
 Every gateway composition, the plain generic gateway included, recovers a
 panic in a request handler or middleware (`gateway.GuardServer`): a
@@ -681,8 +681,8 @@ supplies no uncertain-send receipt continuity. Unknown-send reconciliation throu
 an identical key/content also requires the original source context. A closed
 connection therefore requires explicit outcome review before any resend.
 Held by: `mcp-gateway/gateway/messages_test.go`,
-`mcp-gateway/agent_mcp_test.go`, `mcp-gateway/agent_presence_test.go` and
-`mcp-gateway/agent_presence_readmit_test.go`.
+`mcp-gateway/gateway/internal/agentconn/agent_mcp_test.go`, `mcp-gateway/gateway/internal/agentconn/agent_presence_test.go` and
+`mcp-gateway/gateway/internal/agentconn/agent_presence_readmit_test.go`.
 
 That same admitted native composition exposes `oa_asks_request_answering`,
 `oa_asks_list_answerable`, `oa_asks_list_choices`, `oa_asks_answer` and
@@ -711,7 +711,7 @@ list every tool of the shared generic `tools/list` and no other. The private
 native-agent composition's additional tools require the admitted lifetime above.
 Held by:
 `scripts/unit_contracts.py`, which reads the help's tool lines, and
-`mcp-gateway/main_test.go` (`TestHelpInventoriesToolsAndAuthorityBoundary`).
+`mcp-gateway/gateway/internal/agentconn/main_test.go` (`TestHelpInventoriesToolsAndAuthorityBoundary`).
 
 **[MCPG-T3] Tools only.** The gateway MUST advertise tools and nothing else:
 no roots, resources, prompts, sampling, elicitation, subscriptions, MCP Apps,
@@ -803,11 +803,11 @@ created before the helper. The private responder-wait read retains evidence
 for A-1. Other tools continue to follow their existing rules.
 Held by: `mcp-gateway/gateway/asks_test.go`
 (`TestAsksAnsweringUnlistedAndRefusedUntilBound`, `TestAsksAnswerToolHints`),
-`mcp-gateway/asks_answering_test.go`
+`mcp-gateway/gateway/internal/agentconn/asks_answering_test.go`
 (`TestHelperWithoutALauncherRefusesAsksAnswering`) for the Claude, Codex and
-OpenCode helpers, `mcp-gateway/asks_launcher_windows_test.go`
+OpenCode helpers, `mcp-gateway/gateway/internal/agentconn/asks_launcher_windows_test.go`
 (`TestLauncherHeldPinsTheProcessThatStartedIt`) and
-`mcp-gateway/asks_wake_test.go` (`TestMessagesWatchWakesNoUnboundAnswerer`).
+`mcp-gateway/gateway/internal/agentconn/asks_wake_test.go` (`TestMessagesWatchWakesNoUnboundAnswerer`).
 
 ## Reply-only turns (S5)
 
@@ -903,13 +903,13 @@ allows more, in the words of the architect ruling
   profile (`agent_cold_resume.go`): no built-in tools and only the Messages
   reply tools. The pair rule does not widen it in 0.8.1.
 
-Held by: `mcp-gateway/messages_reply_only_test.go`,
-`mcp-gateway/messages_reply_only_thread_test.go` (the thread rule for Codex,
+Held by: `mcp-gateway/gateway/internal/agentconn/messages_reply_only_test.go`,
+`mcp-gateway/gateway/internal/agentconn/messages_reply_only_thread_test.go` (the thread rule for Codex,
 Claude and OpenCode through the production server),
-`mcp-gateway/messages_reply_only_promotion_test.go`
+`mcp-gateway/gateway/internal/agentconn/messages_reply_only_promotion_test.go`
 (`TestReplyOnlyPromotionAllowsOneThreadFor24Hours`),
 `serve/messages_full_tools_test.go`, `serve/messages_full_tools_windows_test.go`,
-`mcp-gateway/claude-plugin/hooks/register.test.mjs` (S5 tests),
+`mcp-gateway/gateway/connector/claude-plugin/hooks/register.test.mjs` (S5 tests),
 `adopters/opencode/test/reply-only.test.mjs`,
 `monitor/rights_message_tools_test.go`,
 `serve/messages_full_tools_catalog_test.go` (the receiver-only decision with the runtime's real policy).
@@ -1038,7 +1038,7 @@ delegates personal setup for that project to the native Claude Code CLI's LOCAL
 plugin/marketplace modes. Its selected local settings and private ownership
 record must match before update or removal; shared project settings are preserved.
 This opt-in package lifecycle supplies no session, permission, message-delivery
-or wake proof. Held by: `mcp-gateway/claude_plugin_test.go`.
+or wake proof. Held by: `mcp-gateway/gateway/internal/agentconn/claude_plugin_test.go`.
 
 The Codex companion uses the selected native CLI's user-scoped MCP configuration,
 shared by desktop, CLI and IDE. `connect codex --state-dir ABS --codex ABS_EXE`,
@@ -1049,7 +1049,7 @@ removal; unknown, foreign or changed entries are preserved. Removal uses the
 installed management image and can name a revoked/deleted saved target without
 executing it. Vendor remove is name-based and cannot atomically exclude an
 external edit after preflight. Saved setup supplies no connection, permission or
-wake proof. Held by: `mcp-gateway/codex_setup_test.go`.
+wake proof. Held by: `mcp-gateway/gateway/internal/agentconn/codex_setup_test.go`.
 
 **[MCPG-C1] Explicit command modes.** The default `openabstractions-mcp`
 invocation serves stdio, with the existing `--state-dir ABSOLUTE_PATH` option.
@@ -1086,21 +1086,21 @@ Missing, changed, corrupt or over-bound ownership is unavailable, never a partia
 empty-success claim. It creates no state, runs no vendor command and scans no
 projects or agent profiles. It makes no host approval, live connection, permission
 or Messages claim. A complete page exits 0; unavailable exits 1 with no current
-connection claims. Held by: `mcp-gateway/claude_connections_test.go`.
+connection claims. Held by: `mcp-gateway/gateway/internal/agentconn/claude_connections_test.go`.
 
 An unavailable target image leaves its owned configuration visible with an empty
 program key. That row supplies configuration-removal provenance only; it supplies
 no native image identity, enrollment or execution authority. The installed
 management gateway performs the existing positive-marker removal without opening
-or executing that target. Held by: `mcp-gateway/claude_connections_test.go` and
-`mcp-gateway/claude_setup_management_test.go`.
+or executing that target. Held by: `mcp-gateway/gateway/internal/agentconn/claude_connections_test.go` and
+`mcp-gateway/gateway/internal/agentconn/claude_setup_management_test.go`.
 
 Unknown flags or arguments outside these explicit modes exit 2; recognized help
 exits 0. A state folder that cannot be created, failed server or failed setup
 operation exits 1. The default stdio form and existing state-directory behavior
-remain compatible. Held by: `mcp-gateway/main_test.go`
-(`TestHelpInventoriesToolsAndAuthorityBoundary`), `mcp-gateway/check_test.go`
-and `mcp-gateway/claude_setup_test.go`.
+remain compatible. Held by: `mcp-gateway/gateway/internal/agentconn/main_test.go`
+(`TestHelpInventoriesToolsAndAuthorityBoundary`), `mcp-gateway/gateway/internal/agentconn/check_test.go`
+and `mcp-gateway/gateway/internal/agentconn/claude_setup_test.go`.
 
 ## Divergences
 

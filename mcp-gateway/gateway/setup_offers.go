@@ -13,7 +13,6 @@ import (
 	"github.com/openabstractions/abstraction-provider-kit/go/gpufamily"
 	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
 	torch "github.com/openabstractions/abstraction-provider-pytorch/go/torch"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // setupOffer is one reviewed model OpenAbstractions Setup sets up for a use:
@@ -36,7 +35,7 @@ type PresetTime struct {
 
 // setupOffers are the reviewed sets Setup sets up beside the catalogue's
 // chat models: LTX-2.5 for video, on this platform's reviewed engine, and
-// Z-Image-Turbo for pictures.
+// the host's picture offer (EngineFacts.PictureSetupModel).
 func setupOffers() []setupOffer {
 	var offers []setupOffer
 	if _, engine := modelhost.PinnedVideoEngine(goruntime.GOOS, goruntime.GOARCH); engine {
@@ -48,12 +47,15 @@ func setupOffers() []setupOffer {
 		}
 		offers = append(offers, offer)
 	}
+	name, title, _, ok := engineFacts().PictureSetupModel()
+	if !ok {
+		return offers
+	}
 	z := torch.ZImageTurboTorch
 	var size int64
 	for _, f := range z.Files {
 		size += f.Size
 	}
-	name, title, _ := product.PictureSetupModel()
 	offers = append(offers, setupOffer{name: name, title: title, profile: "image", use: "image", download: size, need: z.Lease,
 		presets: torchPresetTimes(z.Timings, machineFamilies())})
 	return offers

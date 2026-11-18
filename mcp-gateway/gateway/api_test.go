@@ -51,7 +51,7 @@ func TestAPIReadDeadlineAllowsMaximumServiceWait(t *testing.T) {
 }
 
 func TestAPIProjectionMatchesGeneratedCatalogue(t *testing.T) {
-	raw, err := os.ReadFile("../projection.tsv")
+	raw, err := os.ReadFile("connector/projection.tsv")
 	if err != nil {
 		t.Fatal(err)
 	}

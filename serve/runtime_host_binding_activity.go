@@ -48,7 +48,7 @@ func (r *runtimeRights) captureHostPermitRemovals(ctx context.Context, removed [
 	}
 }
 
-const retiredHostActivity = "rights.host.retired"
+const retiredHostActivity = "rights.host.removed"
 
 func (r *runtimeRights) recordRetiredHostPermits(capture *hostPermitRemovals, report func(error)) {
 	r.elevated.mu.Lock()

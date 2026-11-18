@@ -10,15 +10,16 @@ import (
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
 	"github.com/openabstractions/abstraction-storage/go/layout"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 )
 
-var catalogueHostParty = product.InstalledAgentConnectionParty()
-var catalogueAgentApplication = nativecli.AgentApplicationForParty(catalogueHostParty)
+// catalogueHostParty is the catalogue integration whose helper registers
+// itself; empty when none does.
+var catalogueHostParty = selfRegisteringIntegration(integrations.All())
+var catalogueAgentApplication = integrations.HelperOf(catalogueHostParty)
 
 func catalogueDeclarationName() string {
-	return nativecli.AgentDeclarationName(catalogueAgentApplication)
+	return integrations.NameOf(catalogueAgentApplication)
 }
 
 type catalogueBindingHold struct {

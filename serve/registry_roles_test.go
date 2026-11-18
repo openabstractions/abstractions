@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -75,8 +76,8 @@ func placeInstallationDeclarations(t *testing.T, names ...string) string {
 		if os.IsNotExist(err) {
 			// These tests explicitly install fixture host declarations to exercise
 			// precedence and withdrawal. The OA package supplies none of them.
-			bases := map[string]string{"lemonade": router.LemonadeDefaultBase, "lmstudio": router.LMStudioDefaultBase,
-				"ollama": router.OllamaDefaultBase, "comfyui": router.ComfyUIDefaultBase}
+			bases := map[string]string{"lemonade": "http://127.0.0.1:13305", "lmstudio": "http://127.0.0.1:1234",
+				"ollama": "http://127.0.0.1:11434", "comfyui": "http://127.0.0.1:8188"}
 			base, ok := bases[name]
 			if !ok {
 				t.Fatalf("no fixture declaration named %q", name)
@@ -201,8 +202,8 @@ func TestFreshAndResetRegistriesHaveNoAssumedThirdPartyHosts(t *testing.T) {
 	}
 	p := open()
 	checkEmpty(p)
-	for name, base := range map[string]string{"comfyui": router.ComfyUIDefaultBase, "lemonade": router.LemonadeDefaultBase,
-		"lmstudio": router.LMStudioDefaultBase, "ollama": router.OllamaDefaultBase} {
+	for name, base := range map[string]string{"lemonade": "http://127.0.0.1:13305",
+		"lmstudio": "http://127.0.0.1:1234", "ollama": "http://127.0.0.1:11434"} {
 		_, revision, err := p.read()
 		if err != nil {
 			t.Fatal(err)
@@ -217,7 +218,7 @@ func TestFreshAndResetRegistriesHaveNoAssumedThirdPartyHosts(t *testing.T) {
 			t.Fatalf("offline configuration changed: %+v", host)
 		}
 	}
-	if len(p.hostFiles()) != 4 {
+	if len(p.hostFiles()) != 3 {
 		t.Fatal("explicit offline hosts were removed without a reset")
 	}
 	if err := p.Close(); err != nil {
@@ -314,7 +315,8 @@ func absoluteFixtureProgram() string {
 // A state directory whose hosts.json carries the operator's local and hosted
 // entries starts on this build: each becomes a declaration of role host with
 // its declared_by kept, hosts.json keeps no entry, and a second start
-// rewrites nothing.
+// rewrites nothing. The router builds no ComfyUI host, so that declaration
+// stays and routes nothing, with one log line.
 func TestHostsJSONEntriesBecomeHostDeclarationsOnce(t *testing.T) {
 	state := t.TempDir()
 	hostsPath := filepath.Join(state, "inference", inferenceHostsFile)
@@ -335,7 +337,14 @@ func TestHostsJSONEntriesBecomeHostDeclarationsOnce(t *testing.T) {
 	if err := migrateProviderState(state, report); err != nil {
 		t.Fatal(err)
 	}
-	p, err := openFixtureProviders(t, state, false, report)
+	var unbuilt []error
+	p, err := openFixtureProviders(t, state, false, func(err error) {
+		if errors.Is(err, router.ErrUnknownLocalKind) {
+			unbuilt = append(unbuilt, err)
+			return
+		}
+		report(err)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,14 +377,14 @@ func TestHostsJSONEntriesBecomeHostDeclarationsOnce(t *testing.T) {
 	if config.Ceilings["lab-key"].TokensPerDay != 1000 {
 		t.Fatalf("the ceilings left hosts.json: %+v", config.Ceilings)
 	}
-	// The router reaches exactly the three declared hosts.
+	// The router reaches the two hosts it builds.
 	var names []string
 	for _, h := range p.hostRouterHosts() {
 		names = append(names, h.Name+"/"+h.DeclaredBy)
 	}
 	slices.Sort(names)
-	if strings.Join(names, " ") != "comfyui/operator lab/operator ollama/ollama" {
-		t.Fatalf("router hosts %v", names)
+	if strings.Join(names, " ") != "lab/operator ollama/ollama" || len(unbuilt) != 1 {
+		t.Fatalf("router hosts %v, unbuilt %v", names, unbuilt)
 	}
 	// A second start rewrites nothing.
 	before := map[string][]byte{}
@@ -411,7 +420,7 @@ func TestHostsJSONEntriesBecomeHostDeclarationsOnce(t *testing.T) {
 // by the installation, disables one an operator withdraws rather than
 // removing it, and a reinstall that writes the file again leaves it disabled.
 func TestAnInstallationDeclarationIsDisabledAndNotResurrected(t *testing.T) {
-	dir := placeInstallationDeclarations(t, "lemonade", "ollama", "comfyui")
+	dir := placeInstallationDeclarations(t, "lemonade", "ollama", "lmstudio")
 	state := t.TempDir()
 	report := func(err error) { t.Errorf("providers reported %v", err) }
 	p, err := openFixtureProviders(t, state, false, report)
@@ -433,7 +442,7 @@ func TestAnInstallationDeclarationIsDisabledAndNotResurrected(t *testing.T) {
 	if len(states) != 3 {
 		t.Fatalf("the installation declared %d: %+v", len(states), states)
 	}
-	for _, name := range []string{"lemonade", "ollama", "comfyui"} {
+	for _, name := range []string{"lemonade", "ollama", "lmstudio"} {
 		s := states[name]
 		if s.DeclaredBy != declaredByInstallation || s.Role != wire.DeclarationRoleHost {
 			t.Fatalf("%s %+v", name, s)

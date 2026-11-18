@@ -26,3 +26,11 @@ func (DesktopIntegration) Running() (bool, error) {
 func (DesktopIntegration) publishStaged(context.Context, string, string) error {
 	return errors.New("This integration requires Windows x64.")
 }
+
+func (DesktopIntegration) ApplyIntegrationUpdate(context.Context, Transfer) error {
+	return errors.New("This integration requires Windows x64.")
+}
+
+func (DesktopIntegration) waitClosed(context.Context) error { return nil }
+
+func installedIntegrationPackage(string) (string, string, bool, error) { return "", "", false, nil }

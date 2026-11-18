@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/openabstractions/abstractions/mcp-gateway/fixture"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/connector/fixture"
 )
 
 const openCodeProviderFixtureArg = fixture.OpenCodeProviderFixtureArg
@@ -45,9 +45,6 @@ func stageOpenCodeProviderFrom(t *testing.T, root string) string {
 }
 func stageOpenCodeProvider(t *testing.T) string {
 	return stageOpenCodeProviderFrom(t, filepath.Clean(".."))
-}
-func isolatedOpenCodeEnvironment(t *testing.T, root, addon, library string) []string {
-	return fixture.IsolatedOpenCodeEnvironment(t, root, addon, library)
 }
 func environmentWithout(environment []string, names ...string) []string {
 	return fixture.EnvironmentWithout(environment, names...)

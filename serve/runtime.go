@@ -77,6 +77,9 @@ type runtimeFlags struct {
 	// composedRights is a test seam called with the composed rights before
 	// anything serves; no flag or configuration sets it.
 	composedRights func(*runtimeRights)
+	// resetRoaming is a test seam: the roaming folder a private runtime's
+	// startup reset checks read. No flag or configuration sets it.
+	resetRoaming string
 	// Router fixtures shorten the host reading bound before composition starts.
 	routerReadingEvery time.Duration
 
@@ -618,6 +621,7 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 	// these deferred closes still run.
 	defer credentials.close()
 	own.rights.Store(credentials.runtimeRights)
+	downloadPanels.Store(credentials.runtimeRights)
 	executor = credentials.executor(executor)
 	hostOptions := host.Options{Endpoint: options.endpoint, LogEndpoint: options.logEndpoint, ConfigEndpoint: options.configEndpoint, Sink: sink,
 		ModelRegistry: registry, ModelEndpoint: options.modelEndpoint,
@@ -685,7 +689,7 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 		rightsState.policy.Logger = slog.Default()
 	}
 	deliverRuntimeCrashReport(selfLogs, crashReport, report)
-	inference, err := composeInference(options, credentials, callerLogs, report)
+	inference, err := composeInference(ctx, options, credentials, callerLogs, report)
 	if inference != nil && inference.providers != nil {
 		inference.providers.useCrashRecords(providerCrashRecorder(sink, report))
 		inference.providers.useOutputRecords(providerOutputRecorder(sink, report))
@@ -703,6 +707,9 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 		// and the router lists what OA's model store holds as packages
 		// (provider kit INF-MP16).
 		hostOptions.JobResultLinked = packing.resultLinked
+		// A result the catalogue holds as a model's plain file stays
+		// while the catalogue names it.
+		hostOptions.JobResultHeld = packing.resultHeld
 		if inference != nil && inference.provenance != nil {
 			inference.provenance.packing = packing
 		}
@@ -790,13 +797,13 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 		if err := rightsState.configureBoxOwn(ctx, applications.directory); err != nil {
 			return err
 		}
-		closeOpenCode, err := listenRuntimeOpenCodeMessages(ctx, options, applications)
-		if err := composeCollision("runtime OpenCode messages:", err); err != nil {
+		closeBoxChats, err := listenRuntimeBoxChats(ctx, options, applications)
+		if err := composeCollision("runtime box chats:", err); err != nil {
 			return err
 		}
 		defer func() {
-			if err := closeOpenCode(); err != nil {
-				complain("runtime OpenCode messages cleanup:", err)
+			if err := closeBoxChats(); err != nil {
+				complain("runtime box chats cleanup:", err)
 			}
 		}()
 		if runtime.GOOS == "windows" && applications.messages != nil {
@@ -822,8 +829,6 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 		}
 		registrationQuestions = questions.keepSelfRegisteredWithProgramReview(ctx, applications.directory, review, true)
 		defer review.stop()
-		// The person's Set up answer keeps the apps Setup's question named.
-		applications.setup.resumeSetupKeep(ctx, applications.directory, report)
 		if inference != nil && inference.providers != nil && applications.v3 != nil {
 			inference.providers.followReturnedProviderImages(ctx)
 			inference.providers.readyRegistrationDirectory.Store(applications.directory)
@@ -839,7 +844,12 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 	composedActions := runtimeComposedActions(hostOptions)
 	gateByRights(&hostOptions, rightsState.decider())
 	hostOptions.LogApplicationHistoryPolicy.Person = rightsState.panelLogReads(hostOptions.LogHistoryPolicy)
-	hostOptions.LogApplicationHistoryPolicy.PersonTargets = runtimeLogTargets(runtimeLogEmitter, report)
+	hostOptions.LogApplicationHistoryPolicy.RuntimeTargets = runtimeLogTargets(runtimeLogEmitter, report)
+	var agentDirectory *applicationDirectory
+	if applications != nil {
+		agentDirectory = applications.directory
+	}
+	hostOptions.LogApplicationHistoryPolicy.Runtime = runtimeLogReads(agentDirectory, host.RuntimeLogReadFromRights(rightsState.decider()))
 	hostOptions.LogKeepInfoMilestone = runtimeSetupMilestones(rightsState, signedSetupPanel)
 	if err := composeServingLog(&hostOptions, report); err != nil {
 		return err
@@ -899,6 +909,10 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 		if err := xpcHostEndpoints(&hostOptions, options.defaultEndpoint); err != nil {
 			return err
 		}
+	}
+	applicationSet := applicationEnvironment(options, hostOptions)
+	if applications != nil && applications.directory != nil {
+		applications.directory.ownedApplicationSet.Store(&applicationSet)
 	}
 	if inference != nil && inference.providers != nil {
 		inference.providers.setChildEnvironment(providerEnvironment(options, hostOptions))
@@ -996,9 +1010,10 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 	// where Go's timers can run late (rights RIGHTS-R23).
 	waitResume := followResume(retentionCtx, credentials.runtimeRights.expireDue)
 	defer waitResume()
-	// Finished downloads' temporary files are collected daily: expired
-	// results with no other name, and the partials of failed or cancelled
-	// work. The host closes after this pass loop has stopped.
+	// Finished downloads' files are collected at start and after work ends:
+	// expired linked results with no other name left, the partials of
+	// failed or cancelled work, and then the journals of finished work. The
+	// host closes after this pass loop has stopped.
 	waitTmp := serveRuntimeJobTmp(retentionCtx, options, runtime, sink, report)
 	defer waitTmp()
 	// Expired message records, their lock files and killed writers' staged

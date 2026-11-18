@@ -60,7 +60,7 @@ func TestSetupOverviewOffersPinnedRowsAndOpenCodeFacts(t *testing.T) {
 	if overview.Version == "" || overview.DesktopIntegration.App != setup.OpenCode || !overview.DesktopIntegration.Coding || overview.DesktopIntegration.Installed || overview.DesktopIntegration.Action != "" {
 		t.Fatalf("version or OpenCode facts: %+v", overview)
 	}
-	if overview.CodingModel.Title != "Qwen3.6 35B" || overview.CodingModel.Installed {
+	if overview.CodingModel.Title != "Qwen4 35B" || overview.CodingModel.Installed {
 		t.Fatalf("coding model facts: %+v", overview.CodingModel)
 	}
 	desktopProgramPresent = func(setup.OfficialProgram) bool { return true }
@@ -76,7 +76,7 @@ func TestSetupOverviewCodingModelFollowsTheSetupStep(t *testing.T) {
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
 	p := &servicePanel{setupJournal: &journal}
 	var step setup.StepState
-	if err := json.Unmarshal([]byte(`{"phase":"ready","title":"Another title","family":"qwen3.6-35b-a3b"}`), &step); err != nil {
+	if err := json.Unmarshal([]byte(`{"phase":"ready","title":"Another title","family":"qwen4-35b-a3b"}`), &step); err != nil {
 		t.Fatal(err)
 	}
 	if !step.Ready() {
@@ -97,6 +97,21 @@ func TestSetupOverviewCodingModelFollowsTheSetupStep(t *testing.T) {
 	step.RemovedFromOA = true
 	if got := readOverview(t, p).CodingModel; got.Installed {
 		t.Fatalf("a model removed from OA still reads installed: %+v", got)
+	}
+	// A machine set up by 0.9.0 approved the Qwen3.6 plan; until Qwen4
+	// replaces it, the overview names Qwen3.6 as its installed coding model.
+	// 66bd7252... is the coding plan ID 0.9.0 recorded in step.json.
+	earlier, ok := setup.CodingModelPlanByID("66bd7252ddae9808c545e9458b8edb7f856f37c9db4f7f09c13613059f1df472")
+	if !ok || earlier.Title != "Qwen3.6 35B" {
+		t.Fatalf("the 0.9.0 coding plan: %+v", earlier)
+	}
+	upgraded := setup.StepState{Progress: "ready", Family: "qwen3.6-35b-a3b", ModelPlanID: earlier.ID}
+	if !upgraded.Ready() {
+		t.Fatal("the upgraded fixture step is not ready")
+	}
+	setupOverviewStep = func(*servicePanel, context.Context) setup.StepState { return upgraded }
+	if got := readOverview(t, p).CodingModel; !got.Installed || got.Title != "Qwen3.6 35B" || got.ID != earlier.ID {
+		t.Fatalf("an upgraded machine's Qwen3.6 coding model: %+v", got)
 	}
 }
 

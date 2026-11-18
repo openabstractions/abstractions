@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 
@@ -16,6 +17,48 @@ import (
 // Call only outside native admission, Book and CAS callbacks.
 func (h *applicationsHost) reconcileMessageState(ctx context.Context, key string, record *messageRecord) (messageState, bool, error) {
 	return h.reconcileMessageStateIn(ctx, key, record, nil)
+}
+
+// releaseHeldMessages reconciles the receiving chat's held messages with the
+// person's current answer, so a read finds each message the person allowed
+// in the chat's queue.
+func (h *applicationsHost) releaseHeldMessages(ctx context.Context, account, receiver, contextName string, pass *messageProgressPass) error {
+	store := h.messages
+	refs, err := store.heldCandidates(ctx, account, receiver, contextName)
+	if err != nil {
+		return err
+	}
+	for _, ref := range refs {
+		if ref.Pending {
+			continue
+		}
+		record, err := store.readRecord(ctx, ref.Key)
+		if err != nil {
+			return err
+		}
+		if record == nil || record.Token != ref.Token {
+			continue
+		}
+		if _, _, err := h.reconcileMessageStateIn(ctx, ref.Key, record, pass); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// messageRefusalCheck names the check that refused a message.
+func messageRefusalCheck(refused, invalidReply, sourceCurrent, targetCurrent bool) string {
+	switch {
+	case refused:
+		return "refused_before"
+	case invalidReply:
+		return "invalid_reply"
+	case !sourceCurrent:
+		return "sender_not_enrolled"
+	case !targetCurrent:
+		return "receiver_not_enrolled"
+	}
+	return "rights"
 }
 
 // messageProgressPass is one bounded progress pass's observation of agent
@@ -134,9 +177,10 @@ func (h *applicationsHost) reconcileMessageStateIn(ctx context.Context, key stri
 			invalidReply = !authorized && (intent == "cancel" || (messageTerminal(qstate.TaskState) && qstate.TaskState != msg.TaskStateCompleted) || qrequest.AnswerByUnixMs <= store.now().UnixMilli())
 		}
 	}
-	operation := ""
+	operation, cause := "", ""
 	if record.Refused || invalidReply || !current || decision.Outcome == rights.DecisionOutcomeDenied || (!state.Held && decision.Outcome == rights.DecisionOutcomeNotGranted) {
 		operation = "refuse"
+		cause = messageRefusalCheck(record.Refused, invalidReply, sourceCurrent, targetCurrent)
 		if invalidReply {
 			permitted = false
 		}
@@ -154,7 +198,8 @@ func (h *applicationsHost) reconcileMessageStateIn(ctx context.Context, key stri
 					return state, false, err
 				}
 			}
-			if err = store.finishDelivery(ctx, key, record.Token, msg.DeliveryUndelivered, reason); err != nil {
+			refusal := messageRefusalCause{Decision: decision.Outcome.String(), Cause: cause}
+			if err = store.finishRefusedDelivery(ctx, key, record.Token, reason, refusal); err != nil {
 				return state, false, err
 			}
 		}
@@ -165,9 +210,20 @@ func (h *applicationsHost) reconcileMessageStateIn(ctx context.Context, key stri
 			}
 			return state, false, err
 		}
+		if operation == "release" {
+			if err := store.publishReleaseReport(ctx, key, record, request); err != nil && h.report != nil {
+				h.report(fmt.Errorf("messages: release notice: %w", err))
+			}
+		}
 		state, err = store.currentState(ctx, key, record)
 		if err != nil {
 			return state, false, err
+		}
+	}
+	// A message the person allowed joins its receiving chat's queue.
+	if record.Held && !state.Held && !state.Refused && !record.Alias && !record.Control {
+		if err := store.moveReleasedQueue(ctx, key, record, request); err != nil && h.report != nil {
+			h.report(fmt.Errorf("messages: released message queue: %w", err))
 		}
 	}
 	if request.Kind == msg.KindQuestion && !messageTerminal(state.TaskState) {

@@ -19,7 +19,7 @@ func TestMessagesNativeReceiptReplaysCurrentHoldAndWatching(t *testing.T) {
 			instance, sender := messagesStateOpen(t, f, f.reader, "native-agent", "source")
 			request := messagesStateRequest(f, "receipt", msg.KindNote)
 			first, err := sender.Send(instance, "source", request)
-			if err != nil || first.Outcome != msg.OutcomeSent || !first.AwaitingPermission || first.ReceiverWatching {
+			if err != nil || first.Outcome != msg.OutcomeSent || !first.AwaitingPermission || !first.ReceiverWatching {
 				t.Fatal(first, err)
 			}
 			alias := request
@@ -48,11 +48,6 @@ func TestMessagesNativeReceiptReplaysCurrentHoldAndWatching(t *testing.T) {
 			if err != nil || live.Outcome != msg.OutcomeSent || !live.ReceiverWatching || !live.AwaitingPermission {
 				t.Fatal("live replay flags", live, err)
 			}
-			queuePath := f.store.queuePath(f.self.Account, f.otherProgram, "target")
-			queueBefore, err := cas.ReadLimitContext(f.run.ctx, queuePath, 64<<10)
-			if err != nil {
-				t.Fatal(err)
-			}
 			history, _, err := f.run.f.a.book.ApplicationHistory()
 			if err != nil {
 				t.Fatal(err)
@@ -76,9 +71,17 @@ func TestMessagesNativeReceiptReplaysCurrentHoldAndWatching(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// The receiving chat's read moves an allowed message from its held
+			// file into its queue; the replays below write neither.
+			f.other.headersWait("target", "", 0)
+			queuePath := f.store.queuePath(f.self.Account, f.otherProgram, "target")
+			queueBefore, err := cas.ReadLimitContext(f.run.ctx, queuePath, 64<<10)
+			if err != nil {
+				t.Fatal(err)
+			}
 			for _, same := range []msg.SendRequest{request, alias} {
 				replay, err := sender.Send(instance, "source", same)
-				if err != nil || replay.Outcome != msg.OutcomeSent || replay.MessageID != first.MessageID || replay.ContextID != first.ContextID || replay.AwaitingPermission || replay.ReceiverWatching {
+				if err != nil || replay.Outcome != msg.OutcomeSent || replay.MessageID != first.MessageID || replay.ContextID != first.ContextID || replay.AwaitingPermission || !replay.ReceiverWatching {
 					t.Fatal("current canonical receipt", replay, err)
 				}
 			}

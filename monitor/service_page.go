@@ -40,7 +40,7 @@ var servicePage = pageOwnsReady(oaPageHead("status", "Apps", "Apps that use Open
 	`<div id="apps-health" hidden><div class="oa-row"><div class="oa-row-text"><span class="oa-row-label" id="apps-health-label"></span><span class="oa-row-caption" id="apps-health-caption" hidden></span></div>` +
 	`<div class="oa-row-control"><button id="apps-health-retry">Check again</button></div>` +
 	`<p class="oa-status" id="apps-health-status" role="status" aria-live="polite" data-state="idle"></p></div></div>` +
-	oaGroup("service-check", "Your apps", "", strings.Replace(oaRowNav("Install apps", "Browse the Catalog", "/setup#setup-choices"), `<a `, `<a id="apps-setup" `, 1), runtimeEcho(oaStatus("apps-status")), `<div id="apps-desktop-reconnect" hidden><div class="oa-row"><div class="oa-row-text"><span id="apps-desktop-reconnect-title" class="oa-row-label"></span></div><div class="oa-row-control"><button id="apps-desktop-reconnect-button" type="button" data-status="apps-desktop-reconnect-status">Reconnect</button></div></div></div>`, oaStatusLine("apps-desktop-reconnect-status", false), `<div id="apps-integrations"></div><div id="apps"></div>`, oaStatusLine("apps-pending-status", false)) +
+	oaGroup("service-check", "Your apps", "", strings.Replace(oaRowNav("Install apps", "Browse the Catalog", "/setup#setup-choices"), `<a `, `<a id="apps-setup" `, 1), runtimeEcho(oaStatus("apps-status")), `<div id="apps-desktop-reconnect" hidden><div class="oa-row"><div class="oa-row-text"><span id="apps-desktop-reconnect-title" class="oa-row-label"></span></div><div class="oa-row-control"><button id="apps-desktop-reconnect-button" type="button" data-status="apps-desktop-reconnect-status">Reconnect</button></div></div></div>`, oaStatusLine("apps-desktop-reconnect-status", false), `<div id="apps-integrations"></div><div id="apps"></div><div id="apps-removed"></div>`, oaStatusLine("apps-pending-status", false)) +
 	oaGroup("apps-services", "Services", "Running in the background for your apps.", runtimeEcho(oaStatus("apps-providers-status")), `<div id="apps-providers"></div>`, strings.Replace(oaRowNav("Manage services", "", "/registry#providers-section"), `<a `, `<a id="apps-manage-providers" `, 1)) +
 	`<script>` + serviceCommonScript + appsPageScript + `</script>`
 
@@ -135,7 +135,7 @@ if(desktopReconnectButton)desktopReconnectButton.onclick=async()=>{
 const appsState={entries:null,cursor:'',failure:'',runtime:''};var appsRun=null;let appsRecovered=false;
 const appsProviders={entries:null,cursor:'',failure:''};
 // The server titles each entry (appEntryTitle): a reserved title reads as the
-// program's stem, and an entry that added itself says so until it is kept.
+// program's stem.
 function appsTitle(e){const d=e.application&&e.application.Descriptor;return e.title||d&&d.Title||e.name}
 function appsAnnounced(e){return !!(e.application&&e.application.Instances&&e.application.Instances.length)}
 function appsRunning(e){return appsAnnounced(e)||e.process_status==='running'}
@@ -212,6 +212,29 @@ async function appsConnect(row){
 }
 async function appsPendingRead(signal){
  try{const v=await call('/apps/pending',undefined,signal);if(v.outcome==='page')appsPending.entries=v.entries||[]}catch(e){}
+ try{const v=await call('/apps/removed',undefined,signal);appsRemoved.entries=v.entries||[];appsRemoved.damaged=!!v.damaged;renderAppsRemoved()}catch(e){}
+}
+// Apps the person removed stay out until Connect here. Damaged removal
+// records show one line with Clear.
+const appsRemoved={entries:[],damaged:false};
+function appsRemovedRow(label,caption,button,action){
+ const row=document.createElement('div');row.className='oa-row';
+ const text=document.createElement('div');text.className='oa-row-text';
+ const l=document.createElement('span');l.className='oa-row-label';l.textContent=label;
+ const c=document.createElement('span');c.className='oa-row-caption';c.textContent=caption;text.append(l,c);
+ const control=document.createElement('div');control.className='oa-row-control';
+ const b=document.createElement('button');b.textContent=button;control.append(b);
+ row.append(text,control);
+ b.onclick=async()=>{b.disabled=true;try{const v=await action();oaSetStatus('apps-pending-status','ok',v.message)}catch(err){oaSetStatus('apps-pending-status','error',oaPlain(err&&err.message||String(err)).line)}await appsPendingRead();b.disabled=false};
+ return row;
+}
+function renderAppsRemoved(){
+ const out=el('apps-removed');if(!out)return;out.replaceChildren();
+ const rows=[];
+ if(appsRemoved.damaged)rows.push(appsRemovedRow('Removed apps','The list of removed apps could not be read.','Clear',()=>call('/apps/removed/clear',{})));
+ for(const e of appsRemoved.entries.filter(e=>e&&e.name))rows.push(appsRemovedRow(e.title||e.name,'Removed','Connect',()=>call('/apps/removed/connect',{name:e.name,revision:e.revision})));
+ if(!rows.length)return;
+ const h=document.createElement('h3');h.textContent='Removed';out.append(h,...rows);
 }
 function renderApps(){
  const out=el('apps');if(appsState.entries===null)return;
@@ -223,7 +246,7 @@ function renderApps(){
   const open=appsCanOpen(e),running=appsRunning(e),kept=appsRows.get(e.name),row=kept&&!!kept.openable===open?kept:open?appsOpenRow():appsRow();
   if(open){row.link.href=appsHref(e.name);row.open.hidden=running;row.open.setAttribute('aria-label','Open '+appsTitle(e))}else row.href=appsHref(e.name);
   row.label.textContent=appsTitle(e);
-  row.caption.textContent=(e.self_registered?'Review needed · ':'')+(running?'Running':e.process_status==='stopped'?'Not running':'Status unknown');
+  row.caption.textContent=(running?'Running':e.process_status==='stopped'?'Not running':'Status unknown');
   appsConnection(row,running&&!appsAnnounced(e));
   next.set(e.name,row);return row;
  }));

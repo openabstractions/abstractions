@@ -136,6 +136,9 @@ func (s *messageStore) recordForPointer(ctx context.Context, ref messagePointer)
 		audit.DeliveryState = delivery.State.String()
 		audit.UndeliveredReason = string(delivery.Reason)
 		audit.DeliveryAt = delivery.At
+		if delivery.Refusal != nil {
+			audit.RefusalDecision, audit.RefusalCause = delivery.Refusal.Decision, delivery.Refusal.Cause
+		}
 	}
 	tombstone := messageExpiredRecord{Profile: "messages-expired@1", Pair: route.Pair, Token: route.Token, ID: route.ID, ContextID: route.ContextID, AcceptedAt: route.AcceptedAt, ExpiresUnixMs: route.ExpiresUnixMs, Actor: route.Actor, Lost: true, LostDigest: route.Digest, Delivery: delivery, Audit: audit}
 	tombstone.SenderRemoved = state.SenderRemoved

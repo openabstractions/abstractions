@@ -4,6 +4,7 @@ package win
 
 import (
 	"context"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
@@ -183,6 +184,9 @@ func indexOfID(order []uintptr, id int) int {
 // uiaNames reads IUIAutomationElement.CurrentName for each window, as a
 // screen reader does.
 func uiaNames(handles []uintptr) ([]string, error) {
+	// The apartment is entered and left on one thread.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	if hr, _, _ := uiaCoInitialize.Call(0, 0); int32(hr) < 0 {
 		return nil, syscall.Errno(hr)
 	}

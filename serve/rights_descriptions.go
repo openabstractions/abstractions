@@ -117,28 +117,45 @@ func readActionDescriptionFile(path string) (wire.ActionDescription, error) {
 	}
 	return rightspolicy.NormalizeActionDescription(d)
 }
+
+// rightsChosenRevisionAttempts bounds how often a command that chose the
+// policy revision itself reads it again after a conflict.
+const rightsChosenRevisionAttempts = 3
+
 func rightsPublishDescription(machine *client.Machine, source endpointSource, call func() (context.Context, context.CancelFunc), command string, d wire.ActionDescription, revision string, asJSON bool, output io.Writer) error {
 	op, err := resolveOperator(machine, source, call, command)
 	if err != nil {
 		return err
 	}
-	if revision == "" {
+	// Without --revision the command reads the current revision itself, and
+	// a conflict reads it again: another edit, such as an unsigned program's
+	// image pin, may land between the read and the publication.
+	// A revision the person named stays theirs to reconcile.
+	chosen := revision == ""
+	var edit wire.DescriptionEdit
+	for attempt := 0; ; attempt++ {
+		if chosen {
+			ctx, cancel := call()
+			page, err := op.ListPolicyContext(ctx, "", 1)
+			cancel()
+			if err != nil {
+				return notResolved(command, source, err)
+			}
+			if page.Outcome != wire.PolicyPageOutcomePage {
+				return rightsPrint(output, asJSON, rightsReply{Command: command, Outcome: page.Outcome.String()}, rightsOperatorRefusal(command, page.Outcome.String(), "listing the policy revision"))
+			}
+			revision = page.Revision
+		}
 		ctx, cancel := call()
-		page, err := op.ListPolicyContext(ctx, "", 1)
+		var err error
+		edit, err = op.RegisterDescribedActionContext(ctx, revision, d)
 		cancel()
 		if err != nil {
-			return notResolved(command, source, err)
+			return &exitError{exitNotResolved, fmt.Errorf("%s: description publication unconfirmed; read the catalogue before another edit: %w", command, err)}
 		}
-		if page.Outcome != wire.PolicyPageOutcomePage {
-			return rightsPrint(output, asJSON, rightsReply{Command: command, Outcome: page.Outcome.String()}, rightsOperatorRefusal(command, page.Outcome.String(), "listing the policy revision"))
+		if !chosen || edit.Outcome != wire.ActionEditOutcomeConflict || attempt == rightsChosenRevisionAttempts-1 {
+			break
 		}
-		revision = page.Revision
-	}
-	ctx, cancel := call()
-	edit, err := op.RegisterDescribedActionContext(ctx, revision, d)
-	cancel()
-	if err != nil {
-		return &exitError{exitNotResolved, fmt.Errorf("%s: description publication unconfirmed; read the catalogue before another edit: %w", command, err)}
 	}
 	reply := rightsReply{Command: command, Outcome: edit.Outcome.String(), Revision: edit.Revision, Action: d.Action, Description: descriptionJSON(edit.Current)}
 	var failure error

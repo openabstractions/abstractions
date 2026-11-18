@@ -11,6 +11,7 @@ import (
 	asks "github.com/openabstractions/abstraction-asks/go"
 	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	"io"
+	"io/fs"
 	"log"
 	"maps"
 	"os"
@@ -26,6 +27,7 @@ import (
 	cas "github.com/openabstractions/abstraction-cas/go"
 	store "github.com/openabstractions/abstraction-cas/go/api"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-facade/go/manifest"
 	identity "github.com/openabstractions/abstraction-identity"
@@ -53,17 +55,17 @@ const applicationV3IndexLimit = registrationIndexLimit
 // by a random revision and checked against their exact encoded digest. An
 // interrupted pre-publication file has no authority and can be reclaimed later.
 type applicationV3Registration struct {
-	Revision     string               `json:"revision"`
-	FileRevision string               `json:"file_revision"`
-	FileHash     string               `json:"file_hash"`
-	Source       string               `json:"source"`
-	State        string               `json:"state"`
-	Question     string               `json:"question,omitempty"`
-	KeepReceipt  installerKeepReceipt `json:"keep_receipt,omitzero"`
-	KeepIdentity string               `json:"keep_identity,omitempty"`
-	KeepPending  installerKeepPending `json:"keep_pending,omitzero"`
-	OwnKeep      ownRegistrationKeep  `json:"own_keep,omitzero"`
-	LegacyJoin   declarationLegacyJoin   `json:"-"` // adjacent staging projection only
+	Revision     string                `json:"revision"`
+	FileRevision string                `json:"file_revision"`
+	FileHash     string                `json:"file_hash"`
+	Source       string                `json:"source"`
+	State        string                `json:"state"`
+	Question     string                `json:"question,omitempty"`
+	KeepReceipt  installerKeepReceipt  `json:"keep_receipt,omitzero"`
+	KeepIdentity string                `json:"keep_identity,omitempty"`
+	KeepPending  installerKeepPending  `json:"keep_pending,omitzero"`
+	OwnKeep      ownRegistrationKeep   `json:"own_keep,omitzero"`
+	LegacyJoin   declarationLegacyJoin `json:"-"` // adjacent staging projection only
 }
 
 type applicationV3Source struct {
@@ -127,9 +129,9 @@ type applicationV3Registrations struct {
 	indexRaw               []byte
 	// stageRaw and stageInvalid are each roster declaration's join stage
 	// bytes and whether they read invalid.
-	stageRaw     map[string][]byte
-	stageInvalid map[string]bool
-	programApprovals       map[string]registrationProgramApproval
+	stageRaw         map[string][]byte
+	stageInvalid     map[string]bool
+	programApprovals map[string]registrationProgramApproval
 	// readStamp is the registrations directory listing a read-only
 	// transaction's readLocked observed, or "" when the in-memory state may
 	// differ from the files (registry_v3_read_stamp.go).
@@ -699,6 +701,9 @@ func (d *applicationDirectory) withRegistrationLegacyEditLocked(ctx context.Cont
 			return err
 		}
 		provider.recordDirectHostWrite(ctx)
+		// The write withdrew the host binding view. Once it ends, committed
+		// or not, the view is read and published again.
+		defer provider.republishHostBindings()
 		// A writing transaction, committed or not, can alter an agent
 		// admission; the bump lands inside the caller's directory lock.
 		defer d.agentAdmissionChanged()
@@ -962,11 +967,75 @@ func (d *applicationDirectory) attachApplicationV3(ctx context.Context, decode a
 	s.note, s.restorePending = d.setAside.note, true
 	s.loadHoldsLocked()
 	d.v3 = s
-	err := d.withRegistrationStorageLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error { return d.projectApplicationV3Locked(legacy) })
+	err := d.withRegistrationStorageLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
+		if err := d.registerWaitingApplicationsV3Locked(ctx); err != nil {
+			return err
+		}
+		return d.projectApplicationV3Locked(legacy)
+	})
 	if err != nil {
 		d.v3 = nil
 	}
 	return err
+}
+
+// registerWaitingApplicationsV3Locked repairs the entries an earlier version
+// left waiting for the person's Keep: each one an app registered itself,
+// signed or unsigned, becomes registered with the image it pinned, with its rules unchanged, and its open question is
+// retired when the asks service starts (retireKeepQuestions). A declaration
+// joining a legacy entry keeps its own stage. An entry whose name or title
+// claims a catalogue app its program does not prove (catalogueClaim) stays
+// waiting. The repair writes no rule.
+func (d *applicationDirectory) registerWaitingApplicationsV3Locked(ctx context.Context) error {
+	next := maps.Clone(d.v3.entries)
+	var names, refused []string
+	for name, e := range next {
+		if e.State != "pending" || e.Source != "self" || !e.servesApplication(name) {
+			continue
+		}
+		if !rosterDeclarationName(name) && !d.applicationV3CatalogueClear(name) {
+			refused = append(refused, name)
+			continue
+		}
+		if e.Question != "" {
+			d.keepRetired = append(d.keepRetired, e.Question)
+		}
+		if e.KeepIdentity == "" {
+			e.KeepIdentity = e.FileRevision
+		}
+		e.State, e.Question = "enabled", ""
+		next[name] = e
+		names = append(names, name)
+	}
+	if len(refused) != 0 {
+		slices.Sort(refused)
+		log.Printf("applications@3: %s still wait: the name or title reads as a catalogue app whose publisher the program does not prove", strings.Join(refused, ", "))
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	if err := d.v3.persistLocked(ctx, next); err != nil {
+		return err
+	}
+	slices.Sort(names)
+	log.Printf("applications@3: registered %s, which waited for a Keep before 0.9.1", strings.Join(names, ", "))
+	return nil
+}
+
+// applicationV3CatalogueClear reports a stored entry whose name and title
+// pass catalogueClaim with the program its file recorded. An unreadable file
+// reads as not clear.
+func (d *applicationDirectory) applicationV3CatalogueClear(name string) bool {
+	f, ok := d.v3.files[name]
+	if !ok || d.v3.decode == nil {
+		return false
+	}
+	v, _, err := d.v3.decode(f.Raw, f.Source.Program, nil)
+	if err != nil {
+		return false
+	}
+	outcome, _ := catalogueClaim(name, v.Title, f.Source.Code, f.Source.Proof)
+	return outcome == wire.ApplicationOutcomeApplied
 }
 
 func (d *applicationDirectory) projectApplicationV3Locked(legacy map[string]wire.ApplicationDescriptor) error {
@@ -1024,6 +1093,9 @@ func (d *applicationDirectory) registerApplicationV3Held(ctx context.Context, su
 		return applicationV3Change(wire.ApplicationOutcomeForbidden, "script_host"), nil
 	}
 	v, digest, err := d.v3.decode(held.Bytes, program, held)
+	if errors.Is(err, errManifestRequestLooser) {
+		return applicationV3Change(wire.ApplicationOutcomeInvalid, "manifest:request:looser"), nil
+	}
 	if err != nil || len(held.Bytes) > manifest.MaxApplicationManifestBytes || len(digest) != 64 || !validApplicationDescriptor(v) || v.Program != program {
 		return applicationV3Change(wire.ApplicationOutcomeInvalid, "manifest"), nil
 	}
@@ -1085,9 +1157,7 @@ func (d *applicationDirectory) registerApplicationV3Held(ctx context.Context, su
 	if rosterSignedSelf(v.Name) {
 		return out, nil // A signed declaration waits for the person's Apps Keep.
 	}
-	if out.Outcome != wire.ApplicationOutcomeApplied || out.Reason == applicationV3MovePending {
-		// A pending move waits for the person's own question; no Connect
-		// click or installer pin keeps it.
+	if out.Outcome != wire.ApplicationOutcomeApplied {
 		return out, nil
 	}
 	name, revision, sha256, fileKey := v.Name, out.Revision, held.ImageSHA256, f.Source.FileKey
@@ -1149,9 +1219,6 @@ func (d *applicationDirectory) publishApplicationV3WithJoin(ctx context.Context,
 			entry.KeepPending = installerKeepPending{}
 		}
 		entry.State, entry.Question = "enabled", ""
-		if source == "self" {
-			entry.State = "pending"
-		}
 		revision, err := applicationToken()
 		if err != nil {
 			return err
@@ -1210,18 +1277,24 @@ func applicationV3StoredSource(source string, f applicationV3ManifestFile) strin
 	return source
 }
 
-func (d *applicationDirectory) publishApplicationV3Candidate(ctx context.Context, v wire.ApplicationDescriptor, f applicationV3ManifestFile, source, expected string, panel bool, join *declarationJoinProof) applicationV3RegistrationChange {
+func (d *applicationDirectory) publishApplicationV3Candidate(ctx context.Context, v wire.ApplicationDescriptor, f applicationV3ManifestFile, source, expected string, panel bool, join *declarationJoinProof) (out applicationV3RegistrationChange) {
 	repin, stored := applicationV3Repin(source, f), applicationV3StoredSource(source, f)
 	if !f.valid() || len(f.Raw) == 0 || len(f.Raw) > manifest.MaxApplicationManifestBytes || !validApplicationDescriptor(v) || appservice.ReservedApplicationTitle(v.Title) || (source != "self" && source != "operator") || repin && expected == "" {
 		return applicationV3Change(wire.ApplicationOutcomeInvalid, "manifest")
 	}
-	if connectorEntryName(v.Name) || source == "self" && connectorApplicationName(v.Name) {
+	if connectorEntryName(v.Name) || source == "self" && (connectorApplicationName(v.Name) || !catalogueReadable()) {
 		return applicationV3Change(wire.ApplicationOutcomeInvalid, "name")
 	}
 	// Only the operator registers a roster agent's declaration until that
 	// agent's own signed connector image declares it (batch-2 7(a)).
 	if source == "self" && rosterDeclarationName(v.Name) && !rosterSignedSelf(v.Name) {
 		return applicationV3Change(wire.ApplicationOutcomeInvalid, "name")
+	}
+	// A roster declaration's own rule above governs its exact name.
+	if source == "self" && !rosterDeclarationName(v.Name) {
+		if outcome, reason := catalogueClaim(v.Name, v.Title, f.Source.Code, f.Source.Proof); outcome != wire.ApplicationOutcomeApplied {
+			return applicationV3Change(outcome, reason)
+		}
 	}
 	if d.v3 == nil || d.v3.decode == nil {
 		return applicationV3Change(wire.ApplicationOutcomeUnavailable, "manifest_owner")
@@ -1239,11 +1312,12 @@ func (d *applicationDirectory) publishApplicationV3Candidate(ctx context.Context
 	}
 	applied, published, obsolete := false, false, ""
 	reservedPublish := false
-	move, ask, retire := false, false, ""
+	repinned := false
 	defer func() {
 		d.unlock()
-		if ask && d.askMove != nil {
-			d.askMove(v.Name, retire)
+		if repinned && out.Outcome == wire.ApplicationOutcomeApplied && d.activity != nil {
+			d.activity("application.repinned", v.Title+" changed; OpenAbstractions now runs the new file at the same place.",
+				map[string]string{"app": v.Name, "program": f.Source.Program, "image": f.Image})
 		}
 		if published {
 			if obsolete != "" && d.v3Changed != nil {
@@ -1259,13 +1333,17 @@ func (d *applicationDirectory) publishApplicationV3Candidate(ctx context.Context
 	if d.v3 == nil {
 		return applicationV3Change(wire.ApplicationOutcomeUnavailable, "manifest_owner")
 	}
-	out := applicationV3Change(wire.ApplicationOutcomeUnavailable, "persistence")
+	out = applicationV3Change(wire.ApplicationOutcomeUnavailable, "persistence")
 	err = d.withRegistrationStorageLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
 		if d.v3.stageInvalid[v.Name] {
 			return errors.New("applications: declaration stage unavailable")
 		}
 		old, exists := d.v3.entries[v.Name]
-		move = false
+		repinned = false
+		if !exists && d.refuseRemovedLocked(ctx, v.Name, v.Title, f) {
+			out = applicationV3Change(wire.ApplicationOutcomeForbidden, "removed")
+			return nil
+		}
 		if exists {
 			obsolete = old.Revision
 		}
@@ -1286,20 +1364,17 @@ func (d *applicationDirectory) publishApplicationV3Candidate(ctx context.Context
 			out = applicationV3Change(wire.ApplicationOutcomeConflict, "name")
 			return nil
 		}
-		// Another program registering an entry's name itself asks to move
-		// the registration to that program. Only a kept self entry moves, at
-		// its revision, to a copy applicationV3MoveAdmissible admits; the
-		// entry keeps serving its current program until the person answers.
-		// Every other case reads forbidden "program" alike, so the answer
-		// tells the caller nothing about the entry's state.
-		if exists && source == "self" && !d.v3.files[v.Name].Source.sameProgram(f.Source) {
-			if old.Source != "self" || old.State != "enabled" || (expected != "" && expected != old.Revision) ||
-				!applicationV3MoveAdmissible(d.v3.files[v.Name], f, d.descriptors[v.Name].Title, v.Title) {
-				out = applicationV3Change(wire.ApplicationOutcomeForbidden, "program")
-				return nil
-			}
-			out = applicationV3Change(wire.ApplicationOutcomeApplied, applicationV3MovePending)
-			out.Revision, obsolete, move = old.Revision, "", true
+		// OA's own tool that OA's installer moved continues its entry
+		// (ruling R5.1): the install-move rule proves the old file is gone
+		// and the new one has product standing in the running tools folder.
+		moved := exists && source == "self" && d.installMovedSource(d.v3.files[v.Name].Source, f.Source)
+		sameProgram := exists && (d.v3.files[v.Name].Source.sameProgram(f.Source) || moved)
+		// Another program registering an entry's name itself reads
+		// conflict "program" whatever the entry's source, state or revision,
+		// so the answer tells the caller nothing about the entry. A move to
+		// another copy waits for its install-root check and Undo.
+		if exists && source == "self" && !sameProgram {
+			out = applicationV3Change(wire.ApplicationOutcomeConflict, "program")
 			return nil
 		}
 		if exists && old.State == "removing" {
@@ -1322,24 +1397,33 @@ func (d *applicationDirectory) publishApplicationV3Candidate(ctx context.Context
 			return nil
 		}
 		// Register is create-only. The same program registering its name
-		// again from the same source updates it silently, keeping the
-		// person's kept state, only when it carries the recorded signer or
-		// unsigned image pin. The same path holding another identity is a
-		// different program: conflict, and the entry stays as it is. Any
-		// other program meets conflict below.
+		// again from the same source updates it silently, keeping the entry's
+		// state, when it carries the recorded signer or unsigned image pin.
+		// An unsigned image at the same path re-pins the name with one
+		// Activity line. Any other identity
+		// at the same path is a different program: conflict, and the entry
+		// stays as it is.
 		current, silent := expected, false
-		if exists && expected == "" && old.Source == source && d.v3.files[v.Name].Source.sameProgram(f.Source) {
-			if !sameApplicationV3Continuity(d.v3.files[v.Name], f) {
+		if exists && expected == "" && old.Source == source && sameProgram {
+			repinned = !d.v3.files[v.Name].Source.signed() && !f.Source.signed() && !sameApplicationV3Continuity(d.v3.files[v.Name], f)
+			if !repinned && !sameApplicationV3Continuity(d.v3.files[v.Name], f) {
 				out = applicationV3Change(wire.ApplicationOutcomeConflict, "identity")
 				return nil
 			}
-			if starterDeclarationsDropped(d.v3.files[v.Name].Raw, f.Raw) {
+			if commandRestrictionsDropped(d.v3.files[v.Name].Raw, f.Raw) {
 				// Dropping a starter-only declaration widens who may call
 				// that command; the person keeps such a revision.
 				out = applicationV3Change(wire.ApplicationOutcomeConflict, "declaration")
 				return nil
 			}
 			current, silent = old.Revision, true
+			if (old.State == "enabled" || old.State == "disabled") && sameApplicationV3Candidate(d.v3.files[v.Name], f) {
+				// The same image registering again applies without a write: the entry
+				// keeps its revision, so enrollments bound to it hold.
+				out = applicationV3Change(wire.ApplicationOutcomeApplied, "")
+				out.Revision = old.Revision
+				return nil
+			}
 		}
 		if exists && current != old.Revision {
 			out = applicationV3Change(wire.ApplicationOutcomeConflict, "revision")
@@ -1357,10 +1441,6 @@ func (d *applicationDirectory) publishApplicationV3Candidate(ctx context.Context
 		}
 		if exists && source == "self" && old.Source != "self" {
 			out = applicationV3Change(wire.ApplicationOutcomeForbidden, "source")
-			return nil
-		}
-		if exists && source == "self" && !d.v3.files[v.Name].Source.sameProgram(f.Source) {
-			out = applicationV3Change(wire.ApplicationOutcomeForbidden, "program")
 			return nil
 		}
 		if !exists && (len(d.v3.entries) >= 64 ||
@@ -1402,7 +1482,9 @@ func (d *applicationDirectory) publishApplicationV3Candidate(ctx context.Context
 		var installerLineage string
 		var expectation connectExpectation
 		var installerAt time.Time
-		if panel && repin {
+		// An installer's re-pin records OA's integration image only for an
+		// entry the person connected, or kept before 0.9.1.
+		if panel && repin && (old.OwnKeep.Question != "" || d.connectRecordedLocked(ctx, v.Name)) {
 			d.connects.mu.Lock()
 			defer d.connects.mu.Unlock()
 			expectation = d.connects.pending[v.Name]
@@ -1439,21 +1521,26 @@ func (d *applicationDirectory) publishApplicationV3Candidate(ctx context.Context
 		}
 		state := "enabled"
 		question := ""
-		if source == "self" {
-			state = "pending"
-		}
 		if silent && (old.State == "enabled" || old.State == "disabled") {
 			state = old.State
 		}
-		reservedPublish = legacyJoin.Predecessor == "" && d.messageBlock != nil && (!exists || !d.v3.files[v.Name].Source.sameProgram(f.Source))
+		reservedPublish = legacyJoin.Predecessor == "" && d.messageBlock != nil && !sameProgram
 		if reservedPublish {
 			state, question = "removing", messageRemovalQuestion+expected
+		}
+		var before movedAgentEntry
+		if moved && silent {
+			before = d.movedAgentEntryLocked(legacy, v.Name)
 		}
 		next := maps.Clone(d.v3.entries)
 		entry := applicationV3Registration{Revision: revision, FileRevision: revision, FileHash: applicationV3Hash(b), Source: stored, State: state, Question: question}
 		if silent && sameApplicationV3Candidate(d.v3.files[v.Name], f) {
 			entry.KeepIdentity = old.KeepIdentity
 			entry.KeepReceipt = old.KeepReceipt
+		}
+		if source == "self" && state == "enabled" && entry.KeepIdentity == "" {
+			// A registered entry starts its own lineage.
+			entry.KeepIdentity = revision
 		}
 		if installerExpectation != "" {
 			if reservedPublish {
@@ -1472,6 +1559,9 @@ func (d *applicationDirectory) publishApplicationV3Candidate(ctx context.Context
 		if err := d.projectApplicationV3Locked(legacy); err != nil {
 			return err
 		}
+		if before.ok {
+			d.followMovedEnrollmentLocked(ctx, legacy, v.Name, before)
+		}
 		if exists && entry.KeepPending.FileRevision == "" {
 			// Publication is durable. A failed cleanup leaves inert unindexed
 			// provenance; it cannot restore the old revision's authority.
@@ -1489,10 +1579,6 @@ func (d *applicationDirectory) publishApplicationV3Candidate(ctx context.Context
 	}
 	if err != nil {
 		return applicationV3Change(wire.ApplicationOutcomeUnavailable, "persistence")
-	}
-	if move {
-		ask, retire = d.pendMoveLocked(v.Name, out.Revision, v.Title, f)
-		return out
 	}
 	applied = out.Outcome == wire.ApplicationOutcomeApplied
 	return out
@@ -1613,17 +1699,38 @@ func (d *applicationDirectory) setQuestionForRevision(ctx context.Context, name,
 
 // changeApplicationV3Locked requires the current revision and an actual owner
 // decision. Its callback fences mediation ownership; it never kills a process.
-func (d *applicationDirectory) changeApplicationV3Locked(ctx context.Context, name, revision, program, question, state string, messageReserved bool) bool {
+func (d *applicationDirectory) changeApplicationV3Locked(ctx context.Context, name, revision, program, question, state, removal string, messageReserved bool) bool {
 	programKey := identity.ProgramKey(program)
 	changed := false
+	recorded, indexWritten := false, false
 	err := d.withRegistrationStorageLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
 		e, ok := d.v3.entries[name]
 		if !ok || e.Revision != revision || e.State == "removing" && !messageReserved && !connectorEntryName(name) ||
-			!e.servesApplication(name) && state != "remove" || e.LegacyJoin.Commit != "" {
+			!e.servesApplication(name) && state != "remove" && state != "remove_person" || e.LegacyJoin.Commit != "" {
 			return nil
 		}
 		if question != "" && (e.State != "pending" || e.Question != question || !applicationRegistrationPrograms(d.v3.files[name].Source.Program, program, d.v3.files[name].Source.FileKey, programKey)) {
 			return nil
+		}
+		person := state == "remove_person"
+		if person {
+			state = "remove"
+			if err := d.v3.recordRemoval(ctx, d.v3.removalFor(name, removal, d.now())); err != nil {
+				return err
+			}
+			recorded = true
+		}
+		if state == "remove" && d.connectRules != nil {
+			// Revoke while this revision still owns the entry. If the
+			// subsequent registry write fails, retrying revocation is safe.
+			if err := d.connectRules.retireAppConnectRules(ctx, name, d.v3.files[name].Source.Program); err != nil {
+				return err
+			}
+		}
+		if state == "remove" && d.forgetUpgradeConnect != nil {
+			if err := d.forgetUpgradeConnect(ctx, name); err != nil {
+				return err
+			}
 		}
 		if state == "remove" && e.LegacyJoin.Predecessor != "" {
 			if err := d.writeDeclarationStageLocked(ctx, name, nil); err != nil {
@@ -1649,8 +1756,15 @@ func (d *applicationDirectory) changeApplicationV3Locked(ctx context.Context, na
 			e.Revision = revision
 			next[name] = e
 		}
-		if err := d.v3.persistLocked(ctx, next); err != nil {
+		written, err := d.v3.persistWithIndexReceiptLocked(ctx, next)
+		indexWritten = written
+		if err != nil {
 			return err
+		}
+		if state == "remove" && !person {
+			if _, err := d.v3.dropRemoval(ctx, name, ""); err != nil {
+				log.Printf("applications: stale removal of %s stays: %v", name, err)
+			}
 		}
 		if state == "remove" {
 			delete(d.v3.files, name)
@@ -1660,6 +1774,14 @@ func (d *applicationDirectory) changeApplicationV3Locked(ctx context.Context, na
 		return d.projectApplicationV3Locked(legacy)
 	})
 	if err != nil {
+		// The entry stays when its index write failed, and the person's
+		// Remove then keeps no record: the record would refuse the entry's
+		// program under every other name.
+		if recorded && !indexWritten {
+			if _, dropErr := d.v3.dropRemoval(ctx, name, removal); dropErr != nil {
+				log.Printf("applications: removal of %s failed and its record stays: %v", name, dropErr)
+			}
+		}
 		return false
 	}
 	if changed {
@@ -1670,9 +1792,18 @@ func (d *applicationDirectory) changeApplicationV3Locked(ctx context.Context, na
 }
 
 func (d *applicationDirectory) changeApplicationV3(ctx context.Context, subject rights.Subject, name, revision, state string) applicationV3RegistrationChange {
-	if state != "enabled" && state != "disabled" && state != "remove" {
+	if state != "enabled" && state != "disabled" && state != "remove" && state != "remove_person" {
 		return applicationV3Change(wire.ApplicationOutcomeInvalid, "state")
 	}
+	removal := ""
+	if state == "remove_person" {
+		token, err := applicationToken()
+		if err != nil {
+			return applicationV3Change(wire.ApplicationOutcomeUnavailable, "")
+		}
+		removal = token
+	}
+	remove := state == "remove" || state == "remove_person"
 	if out := d.authorized(ctx, subject, ActionApplicationManage, "account"); out != wire.ApplicationOutcomeApplied {
 		return applicationV3Change(out, "")
 	}
@@ -1680,12 +1811,21 @@ func (d *applicationDirectory) changeApplicationV3(ctx context.Context, subject 
 		return applicationV3Change(wire.ApplicationOutcomeForbidden, "source")
 	}
 	messageReserved := false
-	if state == "remove" && d.messageBlock != nil {
+	if remove && d.messageBlock != nil {
 		var err error
 		messageReserved, err = d.reserveMessageV3(ctx, name, revision, "", nil)
 		if err != nil {
 			return applicationV3Change(wire.ApplicationOutcomeUnavailable, "message_binding")
 		}
+	}
+	if remove && d.connectRules != nil {
+		var report func() error
+		ctx, report = d.connectRules.policy.DeferOnChange(ctx)
+		defer func() {
+			if err := report(); err != nil && d.connectReport != nil {
+				d.connectReport(err)
+			}
+		}()
 	}
 	if !d.lock(ctx) {
 		return applicationV3Change(wire.ApplicationOutcomeUnavailable, "")
@@ -1700,9 +1840,14 @@ func (d *applicationDirectory) changeApplicationV3(ctx context.Context, subject 
 	if d.v3 == nil {
 		return applicationV3Change(wire.ApplicationOutcomeUnavailable, "manifest_owner")
 	}
-	if d.changeApplicationV3Locked(ctx, name, revision, "", "", state, messageReserved) {
+	if d.changeApplicationV3Locked(ctx, name, revision, "", "", state, removal, messageReserved) {
 		changed = true
 		out := applicationV3Change(wire.ApplicationOutcomeApplied, "")
+		if removal != "" {
+			out.Revision = removal
+			d.connects.drop(name)
+			return out
+		}
 		if entry, ok := d.v3.entries[name]; ok {
 			out.Revision = entry.Revision
 		}
@@ -1729,6 +1874,9 @@ func (d *applicationDirectory) revalidateApplicationV3(ctx context.Context, peer
 	}
 	held, err := openSignedApplicationManifest(ctx, peer, f.Source.Program)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, helperBlocked(msg.WakeBlockedHelperMissing, err)
+		}
 		return nil, err
 	}
 	if identity.ScriptHostProgram(f.Source.Program, held.Code) {
@@ -1737,18 +1885,16 @@ func (d *applicationDirectory) revalidateApplicationV3(ctx context.Context, peer
 	}
 	if f.Source.signed() {
 		if !heldSigned(held) || applicationV3HeldKey(held) != f.Source.FileKey || !bytes.Equal(held.Bytes, f.Raw) || !bytes.Equal(held.Panel, f.Panel) {
+			changed := fmt.Errorf("applications@3: signed source changed")
+			if lost := signedStandingLost(heldSigned(held), held.Code, f.Source.Code); lost != "" {
+				changed = helperBlocked(lost, changed)
+			}
 			held.Close()
-			return nil, fmt.Errorf("applications@3: signed source changed")
+			return nil, changed
 		}
 	} else {
-		// An unsigned program continues only with the exact image the person
-		// kept. Any other image waits for the person's review. The image
-		// already under review or answered Not now is refused by its file
-		// stamp, before the full read.
-		if d.unsignedHeldBack != nil && d.unsignedHeldBack(name, revision, applicationHeldStamp(held)) {
-			held.Close()
-			return nil, errApplicationV3ImageChanged
-		}
+		// An unsigned program starts only as the image its Register pinned.
+		// Its next Register from a new image at the same path re-pins it.
 		image, size, err := d.heldPin(ctx, held)
 		if err != nil {
 			held.Close()
@@ -1756,9 +1902,6 @@ func (d *applicationDirectory) revalidateApplicationV3(ctx context.Context, peer
 		}
 		if image != f.Image || size != f.ImageSize || !bytes.Equal(held.Bytes, f.Raw) || !bytes.Equal(held.Panel, f.Panel) {
 			held.Close()
-			if d.reviewUnsigned != nil {
-				d.reviewUnsigned(name, revision)
-			}
 			return nil, errApplicationV3ImageChanged
 		}
 		held.Pinned = true
@@ -1779,6 +1922,20 @@ func (d *applicationDirectory) revalidateApplicationV3(ctx context.Context, peer
 		return nil, errors.New("applications@3: registration changed during revalidation")
 	}
 	return held, nil
+}
+
+// signedStandingLost says which standing a signed registration's image lost,
+// from the held image's own signature read: no trusted signature, or another
+// signer (subject, issuer and team, as sameApplicationV3Continuity compares
+// them). Empty means it kept its signer.
+func signedStandingLost(signed bool, held, kept identity.Code) msg.WakeBlocked {
+	switch {
+	case !signed:
+		return msg.WakeBlockedHelperUnsigned
+	case held.Subject != kept.Subject || held.Issuer != kept.Issuer || held.TeamID != kept.TeamID:
+		return msg.WakeBlockedHelperOtherPublisher
+	}
+	return ""
 }
 
 func legacyApplicationRemovalRevision(v wire.ApplicationDescriptor, m selfMark) (string, error) {

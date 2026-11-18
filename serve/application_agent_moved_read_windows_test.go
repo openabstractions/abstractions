@@ -89,12 +89,11 @@ func TestMovedConnectorReadsOnlyItsKeptApplicationEnrollment(t *testing.T) {
 	if readsEnrolled(t, run, caller, codex) {
 		t.Fatal("the kept image read another application's enrollment")
 	}
-	// Every other call stays denied.
-	if out := run.d.authorized(run.ctx, caller, ActionApplicationRead, "app:"+claude); out != wire.ApplicationOutcomeForbidden {
-		t.Fatal("a moved connector was authorized", out)
-	}
-	if got := run.d.announce(run.ctx, caller, wire.ApplicationPresence{Application: claude, LeaseMs: 30000, Contexts: []wire.ApplicationContext{{Name: "native-moved"}}}); got.Outcome == wire.ApplicationOutcomeApplied {
-		t.Fatal("a moved connector announced", got)
+	// The kept image keeps its program's standing, so
+	// its rights decide as the registered program's do.
+	registered := rights.Subject{Account: caller.Account, Program: run.d.currentAgentEnrollment(run.ctx, claude).Enrollment.Program}
+	if got, want := run.d.authorized(run.ctx, caller, ActionApplicationRead, "app:"+claude), run.d.authorized(run.ctx, registered, ActionApplicationRead, "app:"+claude); got != want {
+		t.Fatal("a kept moved image decided other than its program", got, want)
 	}
 	current := run.d.currentAgentEnrollment(run.ctx, claude)
 	if got := run.d.setAgentEnrollment(run.ctx, caller, applications.AgentEnrollmentRequest{Application: claude, ExpectedRevision: current.Enrollment.Revision, Enabled: false}); got.Outcome == applications.OutcomeApplied {
@@ -130,8 +129,15 @@ func TestMovedConnectorReadsOnlyItsKeptApplicationEnrollment(t *testing.T) {
 	if err := os.WriteFile(other, []byte("never kept"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if stranger := movedCaller(t, run, other, 1); readsEnrolled(t, run, stranger, claude) {
+	stranger := movedCaller(t, run, other, 1)
+	if readsEnrolled(t, run, stranger, claude) {
 		t.Fatal("an image with another key read the enrollment")
+	}
+	if out := run.d.authorized(run.ctx, stranger, ActionApplicationRead, "app:"+claude); out != wire.ApplicationOutcomeForbidden {
+		t.Fatal("a moved image matching no pin was authorized", out)
+	}
+	if got := run.d.announce(run.ctx, stranger, wire.ApplicationPresence{Application: claude, LeaseMs: 30000, Contexts: []wire.ApplicationContext{{Name: "native-moved"}}}); got.Outcome == wire.ApplicationOutcomeApplied {
+		t.Fatal("a moved image matching no pin announced", got)
 	}
 
 	// A second commit replaces the kept key with the image it replaced.

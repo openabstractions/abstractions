@@ -411,7 +411,10 @@ func (p *runtimeProviders) reconcileModelHost(ctx context.Context, composed stor
 		return "", err
 	}
 	i := slices.IndexFunc(files, func(f providerFile) bool { return f.Declaration.Name == modelHostName })
-	if i < 0 || files[i].Disabled || files[i].Source != declarationSourceOperator {
+	if i < 0 {
+		return p.declareStandingModelHost(ctx, files, revision, composed)
+	}
+	if files[i].Disabled || files[i].Source != declarationSourceOperator {
 		return "", nil
 	}
 	existing := files[i]
@@ -441,6 +444,7 @@ func (p *runtimeProviders) reconcileModelHost(ctx context.Context, composed stor
 	if err != nil {
 		return "", err
 	}
+	p.ensureStandingEngine(ctx, settings.program, settings.engine, settings.state)
 	settings.configs = hostStoreConfigs(list, settings.configs, next)
 	d := declarationOf(modelHostDeclaration(settings, next, programs))
 	d.SupportedExtensions = existing.Declaration.SupportedExtensions

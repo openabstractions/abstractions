@@ -1,0 +1,11 @@
+{
+  "name": "codex",
+  "panel": {"sections": [
+    {"id": "assistant", "title": "Assistant", "kind": "agent"}
+  ]},
+  "agent_host": {
+    "program": "app/resources/codex.exe",
+    "signer": "authenticode-dn-sha256:b7fa28f4880d81a1fd50af824e0276056ab53c78afce339e46a39f665d3ffccb",
+    "package_family": "OpenAI.Codex_2p2nqsd0c76g0"
+  }
+}

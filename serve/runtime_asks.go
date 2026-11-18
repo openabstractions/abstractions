@@ -345,6 +345,7 @@ func (a *runtimeAsks) configure(o *host.Options) {
 	o.QuestionResponder = a.authorizeResponder
 	o.QuestionResponderWait = a.responderEnrolled
 	o.QuestionResponderAdmission = a.admitResponder
+	o.QuestionResponderRefusal = a.connectorCaller
 	o.QuestionChoiceResponder = a.authorizeChoiceAnswerer
 	o.QuestionAnsweringRequest = a.requestAnswering
 	o.QuestionPermissionPrepare = a.preparePermission
@@ -475,10 +476,10 @@ func (a *runtimeAsks) tryOperatorAllow(caller context.Context, by rwire.Subject,
 		permit := true
 		edit := rights.RuleEdit{Permit: &permit, By: by, Why: grants.FirstUseWhy, Exact: true}
 		if len(rules) == 1 && rights.IsMetaRule(rules[0].Action, rules[0].Resource) {
-			// The enrollment asked at first use is the one the operator UI
-			// writes: its lapse and its reason (ASK-R10, RIGHTS-R16).
+			// The enrollment asked at first use carries the operator UI's
+			// reason (ASK-R10, RIGHTS-R16).
 			program := rules[0].Subject.Program
-			edit.TTL, edit.Why = rights.MetaRuleLapse, grants.EnrollmentWhy(strings.TrimSuffix(filepath.Base(program), filepath.Ext(program)))
+			edit.Why = grants.EnrollmentWhy(strings.TrimSuffix(filepath.Base(program), filepath.Ext(program)))
 		}
 		var err error
 		attempted = true

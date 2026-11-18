@@ -314,6 +314,11 @@ func (r *runtimeRegistry) recordHosted(ctx context.Context, name string, before,
 	if err := r.providers.recordModelHostEdit(ctx, before, after); err != nil {
 		r.providers.report(fmt.Errorf("model host removals: %w", err))
 	}
+	// A withdrawal (after nil) keeps the runtime's standing model host out
+	// until a person or an app declares one again.
+	if err := r.providers.recordModelHostWithdrawn(ctx, after == nil); err != nil {
+		r.providers.report(fmt.Errorf("model host withdrawal: %w", err))
+	}
 }
 
 // Observe waits for the declarations or their readings to differ from cursor.

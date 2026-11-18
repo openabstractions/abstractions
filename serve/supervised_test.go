@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/trace"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -104,6 +105,12 @@ func TestSupervisedProcessHelper(t *testing.T) {
 	}
 	if role == "fixture-runtime" {
 		options, err := parseFixtureRuntime(args)
+		// OA_IDLE_TRACE names a file for an execution trace of this run.
+		if name := os.Getenv("OA_IDLE_TRACE"); name != "" {
+			if f, err := os.Create(name); err == nil && trace.Start(f) == nil {
+				defer f.Close()
+			}
+		}
 		if err == nil {
 			err = superviseRuntime(context.Background(), options, os.Stdin, os.Stdout)
 		}
@@ -112,6 +119,7 @@ func TestSupervisedProcessHelper(t *testing.T) {
 			os.Exit(1)
 		}
 		fmt.Println("EXIT")
+		trace.Stop()
 		os.Exit(0)
 	}
 	r, w, err := os.Pipe()

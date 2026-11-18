@@ -27,7 +27,7 @@ func (*suspendedNativeBackend) BeginNativeTool(ctx context.Context, _ string) (c
 func TestNativeAdmissionSuspendsEveryRegisteredTool(t *testing.T) {
 	_, session := connected(t, &suspendedNativeBackend{}, "fixture", "2026-07-28")
 	tools, err := listAllTools(context.Background(), session)
-	if err != nil || len(tools.Tools) != 19 {
+	if err != nil || len(tools.Tools) != 20 {
 		t.Fatal(tools, err)
 	}
 	for _, tool := range tools.Tools {

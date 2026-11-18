@@ -12,7 +12,7 @@ import (
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-rights/go/service/enforce"
-	"github.com/openabstractions/abstractions/mcp-gateway/startprofile"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/startprofile"
 )
 
 func TestMessageStartConfirmationRequiresExactNativeOccurrenceAndCurrentAdmission(t *testing.T) {
@@ -106,7 +106,7 @@ func TestMessageStartOwnedCarrierDispatchesOnePrivateVerbWithoutInstance(t *test
 			Meta      map[string]any  `json:"_meta"`
 		}
 		decodeErr := json.Unmarshal(request["params"], &parameters)
-		binding, bindingErr := startprofile.ParseCustodyMetadata(parameters.Meta)
+		binding, bindingErr := startprofile.ParseCustody(parameters.Meta)
 		if string(request["method"]) != `"tools/call"` || decodeErr != nil || parameters.Name != "receiver_start" || string(parameters.Arguments) != "{}" || bindingErr != nil || binding.Account != custody.Account || binding.ProgramKey != custody.ProgramKey || binding.EnrollmentRevision != custody.EnrollmentRevision || binding.RecipeDigest != custody.ProfileFingerprint {
 			t.Error("unexpected private dispatch", string(request["method"]), string(request["params"]))
 		}

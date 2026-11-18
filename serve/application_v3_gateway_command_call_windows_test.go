@@ -208,88 +208,35 @@ func TestApplicationV3GatewayCommandCallNamesTheField(t *testing.T) {
 	}
 }
 
-// Exercise the gateway with an already attached inert application.
-func TestApplicationV3GatewayHoldsHostConnect(t *testing.T) {
-	const (
-		hostInput   = `{"type":"object","properties":{"host":{"type":"string","minLength":1,"maxLength":64}},"required":["host"],"additionalProperties":false}`
-		folderInput = `{"type":"object","properties":{"folder":{"type":"string","minLength":1,"maxLength":1024}},"required":["folder"],"additionalProperties":false}`
-		emptyInput  = `{"type":"object","properties":{},"additionalProperties":false}`
-	)
-	addKind := func(f *applicationV3GatewayFixture, name string) {
-		f.description.Kinds = append(f.description.Kinds, appmodel.Kind{Name: name, Schema: `{}`, Fields: []appmodel.KindField{}})
-	}
-	addCommand := func(f *applicationV3GatewayFixture, name string, class appmodel.CommandClass, schema string, targets []string) {
-		f.manifest.Offers.Commands = append(f.manifest.Offers.Commands, appmodel.DeclaredCommand{Name: name, Class: class})
+// The gateway dispatches host.connect like any commit command: the core names
+// no app's command. The application's own by_person check decides; an
+// agent's call reaches it unmarked, and the person's call reaches it too.
+func TestApplicationV3GatewayDispatchesHostConnect(t *testing.T) {
+	const hostInput = `{"type":"object","properties":{"host":{"type":"string","minLength":1,"maxLength":64}},"required":["host"],"additionalProperties":false}`
+	addConnect := func(f *applicationV3GatewayFixture) {
+		f.description.Kinds = append(f.description.Kinds, appmodel.Kind{Name: "host", Schema: `{}`, Fields: []appmodel.KindField{}})
+		f.manifest.Offers.Commands = append(f.manifest.Offers.Commands, appmodel.DeclaredCommand{Name: "host.connect", Class: appmodel.CommandClassCommit})
 		f.description.Commands = append(f.description.Commands, appmodel.CommandSpec{
-			Name: name, Class: class, Title: name, InputSchema: schema, OutputSchema: `{}`, Targets: targets,
+			Name: "host.connect", Class: appmodel.CommandClassCommit, Title: "Connect", InputSchema: hostInput, OutputSchema: `{}`, Targets: []string{"host"},
 		})
-	}
-	checkRefusal := func(t *testing.T, got *appmodel.CommandResult, key string) {
-		t.Helper()
-		if got == nil || got.Outcome != appmodel.CommandOutcomeUnavailable || got.Reason != "owned_host" || got.IdempotencyKey != key {
-			t.Fatalf("host.connect: %+v", got)
-		}
-	}
-	checkAudit := func(t *testing.T, f *applicationV3GatewayFixture, key string) {
-		t.Helper()
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		for _, record := range f.records {
-			if record.Command == "host.connect" && record.IdempotencyKey == key &&
-				record.Outcome == "unavailable" && record.Reason == "owned_host" && record.RevisionAfter == "" {
-				return
-			}
-		}
-		t.Fatalf("no matching refusal in the gateway audit: %+v", f.records)
 	}
 	connect := appmodel.GatewayCall{Tool: "host.connect", Arguments: `{"host":"host-0123456789abcdef"}`, IdempotencyKey: "connect-first"}
 
 	t.Run("agent with Commit", func(t *testing.T) {
 		a := newCommandCallApp(t)
-		addKind(a.f, "host")
-		addKind(a.f, "integration")
-		addCommand(a.f, "host.connect", appmodel.CommandClassCommit, hostInput, []string{"host"})
-		addCommand(a.f, "host.use", appmodel.CommandClassCommit, hostInput, []string{"host"})
-		addCommand(a.f, "host.add", appmodel.CommandClassEdit, folderInput, []string{})
-		addCommand(a.f, "integration.undo", appmodel.CommandClassCommit, emptyInput, []string{})
-
-		key := receiptKey(820, time.Now())
-		checkRefusal(t, a.call(t, key, connect), connect.IdempotencyKey)
-		checkAudit(t, a.f, connect.IdempotencyKey)
-		checkRefusal(t, a.call(t, key, connect), connect.IdempotencyKey)
-		fresh := connect
-		fresh.IdempotencyKey = "connect-next"
-		checkRefusal(t, a.call(t, receiptKey(821, time.Now()), fresh), fresh.IdempotencyKey)
-		checkAudit(t, a.f, fresh.IdempotencyKey)
-		malformed := connect
-		malformed.IdempotencyKey, malformed.Arguments = "connect-invalid", `{}`
-		if got := a.call(t, receiptKey(822, time.Now()), malformed); got.Outcome != appmodel.CommandOutcomeInvalid || got.Reason != "field:host:missing" {
-			t.Fatalf("argument validation: %+v", got)
+		addConnect(a.f)
+		got := a.call(t, receiptKey(820, time.Now()), connect)
+		if got.Outcome != appmodel.CommandOutcomeApplied || got.IdempotencyKey != connect.IdempotencyKey {
+			t.Fatalf("host.connect: %+v", got)
 		}
-		if sent := a.sent(); len(sent) != 0 {
-			t.Fatalf("a refused command reached the application: %+v", sent)
-		}
-
-		for i, call := range []appmodel.GatewayCall{
-			{Tool: "host.use", Arguments: connect.Arguments},
-			{Tool: "host.add", Arguments: `{"folder":"C:\\fixture\\ComfyUI"}`, ExpectedRevision: "r1"},
-			{Tool: "integration.undo", Arguments: `{}`},
-			{Tool: "workflow.list", Arguments: `{"source":"saved"}`},
-		} {
-			got := a.call(t, receiptKey(823+i, time.Now()), call)
-			if got.Outcome != appmodel.CommandOutcomeApplied {
-				t.Fatalf("%s: %+v", call.Tool, got)
-			}
-			if sent := a.sent(); len(sent) != i+1 || sent[i].tool != call.Tool {
-				t.Fatalf("%s dispatch: %+v", call.Tool, sent)
-			}
+		if sent := a.sent(); len(sent) != 1 || sent[0].tool != "host.connect" {
+			t.Fatalf("host.connect did not reach the application: %+v", sent)
 		}
 	})
 
 	t.Run("person once", func(t *testing.T) {
 		f, a, book := personCallFixture(t)
-		addKind(f, "host")
-		addCommand(f, "host.connect", appmodel.CommandClassCommit, hostInput, []string{"host"})
+		addConnect(f)
 		call := connect
 		call.Application, call.Instance = "fixture", f.instance
 		caller := f.client(openTestWait(t))
@@ -298,18 +245,12 @@ func TestApplicationV3GatewayHoldsHostConnect(t *testing.T) {
 		go func() { result, err := caller.Call(key, call); done <- callReceived{result, err} }()
 		answerCall(t, a, pendingCallQuestion(t, book, done).ID, "once")
 		got := waitCall(t, done)
-		if got.err != nil || got.result.Outcome != applications.OutcomeApplied || got.result.Answer == nil {
+		if got.err != nil || got.result.Outcome != applications.OutcomeApplied || got.result.Answer == nil ||
+			got.result.Answer.Result == nil || got.result.Answer.Result.Outcome != appmodel.CommandOutcomeApplied {
 			t.Fatalf("person's call: %+v, %v", got.result, got.err)
 		}
-		checkRefusal(t, got.result.Answer.Result, connect.IdempotencyKey)
-		checkAudit(t, f, connect.IdempotencyKey)
-		again := retryCall(t, f, book, caller, key, call)
-		if again.Outcome != applications.OutcomeApplied || again.Answer == nil {
-			t.Fatalf("person's repeat: %+v", again)
-		}
-		checkRefusal(t, again.Answer.Result, connect.IdempotencyKey)
-		if f.effects.Load() != 0 {
-			t.Fatalf("a refused command reached the application: %d", f.effects.Load())
+		if f.effects.Load() == 0 {
+			t.Fatal("the person's host.connect did not reach the application")
 		}
 	})
 }

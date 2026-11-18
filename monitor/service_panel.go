@@ -445,6 +445,7 @@ func (p *servicePanel) routes(key string) *http.ServeMux {
 	mux.HandleFunc("/connect", guard(key, p.connectService))
 	mux.HandleFunc("/runtime", guard(key, serveReadiness))
 	p.applicationRoutes(mux, key)
+	p.appRemovedRoutes(mux, key)
 	mux.HandleFunc("/logging", apiOrPage(key, p.logging, "/settings"))
 	mux.HandleFunc("/logging/package", guard(key, p.loggingPackage))
 	mux.HandleFunc("/logs", panelHTMLPage(key, "logs", "OpenAbstractions logs", logsPage))

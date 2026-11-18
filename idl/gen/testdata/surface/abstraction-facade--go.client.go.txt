@@ -5,6 +5,7 @@ const ApplicationsV3Contract
 const ApplicationsOperatorContract
 const MachinesContract
 const MessagesContract
+const BoxChatsContract
 const RegistryV3Contract
 const AsksApplicationContract
 const AsksOperatorContract
@@ -82,10 +83,11 @@ func (Machine) ResolveRegistry(ctx context.Context, need Requirements) (*facadew
 func (Machine) ResolveRegistryV2(ctx context.Context, need Requirements) (*facadewire.RegistryV2Client, error)
 func (Machine) ResolveApplicationsV2(ctx context.Context, need Requirements) (*facadewire.ApplicationsClient, error)
 func (Machine) ResolveApplicationsV3(ctx context.Context, need Requirements) (*facadeapplicationswire.ApplicationsClient, error)
-func (Binding) HoldPresence(ctx context.Context, presence facadewire.ApplicationPresence) (time.Time, facadewire.ApplicationChange, error)
+func HoldPresence(ctx context.Context, b Binding, presence facadewire.ApplicationPresence) (time.Time, facadewire.ApplicationChange, error)
 func (Machine) ResolveApplicationsOperator(ctx context.Context, need Requirements) (*facadeapplicationswire.ApplicationsOperatorClient, error)
 func (Machine) ResolveMachines(ctx context.Context, need Requirements) (*facademachineswire.MachineControlClient, error)
 func (Machine) ResolveMessages(ctx context.Context, need Requirements) (*facademessageswire.MessagesClient, error)
+func (Machine) ResolveBoxChats(ctx context.Context, need Requirements) (*facademessageswire.BoxChatsClient, error)
 func (Machine) ResolveRegistryV3(ctx context.Context, need Requirements) (*facaderegistrationwire.RegistryV3Client, error)
 func (Machine) ResolveAsksApplication(ctx context.Context, need Requirements) (*asksclient.Client, error)
 func (Machine) ResolveAsksOperator(ctx context.Context, need Requirements) (*asksclient.Operator, error)

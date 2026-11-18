@@ -308,6 +308,12 @@ func loopbackName(host string) bool {
 	return host == "127.0.0.1" || host == "localhost" || host == "::1"
 }
 
+// localKindRouted reports whether the router builds a host of kind.
+func localKindRouted(kind string) bool {
+	_, err := router.NewLocal(kind, "http://127.0.0.1:1")
+	return err == nil
+}
+
 // validEntry returns the invalid field of an AddHost entry, or "".
 func validEntry(e iwire.HostEntry) string {
 	if !inferenceHostName.MatchString(e.Name) {
@@ -472,7 +478,9 @@ func (o *inferenceOperator) refreshHostsContext(ctx context.Context, survey bool
 	}
 	// No binding can answer from the previous route after SetHosts. Settle
 	// the new publication with its own registry read after releasing o.mu.
-	complete := err == nil && !evidence.incomplete
+	// Paired hosts are a separate listing. Their failed read withdraws only
+	// the peers, and the local hosts publish their bindings.
+	complete := (err == nil || errors.Is(err, errPairedDiscovery)) && !evidence.incomplete
 	// An incomplete read can still withdraw a route or change facts on a
 	// retained binding, including its engine description and context.
 	o.router.SetHosts(hosts...)
@@ -591,6 +599,11 @@ func (o *inferenceOperator) AddHost(ctx context.Context, caller inference.Subjec
 	}
 	if field := validEntry(entry); field != "" {
 		return iwire.HostChange{Outcome: iwire.EditOutcomeInvalid, Reason: field}
+	}
+	// A new local host needs a kind the router routes. Kept declarations of
+	// such a kind stay readable, so validEntry still accepts it.
+	if !entry.Hosted && !localKindRouted(entry.Kind) {
+		return iwire.HostChange{Outcome: iwire.EditOutcomeInvalid, Reason: "kind"}
 	}
 	if o.providers == nil {
 		return iwire.HostChange{Outcome: iwire.EditOutcomeUnavailable}

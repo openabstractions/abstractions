@@ -2,7 +2,7 @@ namespace * abstraction.resource
 include "../abstraction-rights/rights.thrift"
 
 // Who holds a scarce resource on this machine, and leases that are asked
-// back. The service holds resources, not models (VISION 2026-09-05); a model
+// back. The service holds resources, not models; a model
 // is one thing that occupies them. Proposal and measurement:
 // research/resources/PROPOSAL.md, research/resources/MEASUREMENT-2026-09-22.md.
 encoding json {
@@ -33,7 +33,7 @@ refusal {
 typedef string timestamp(write="rfc3339-micros",read="rfc3339-wide")
 
 // Resource names: card:<n> for an accelerator's memory, memory for system
-// memory, awake for the wake hold. On an APU card:<n> and memory report the
+// memory, awake for the wake lease. On an APU card:<n> and memory report the
 // same bytes; a reader never sums them.
 const list<string> known_resources = ["card:0","memory","awake"]
 
@@ -59,7 +59,7 @@ struct Holder {
  6: optional string grant(omit="zero")
  7: optional timestamp since(omit="zero")
  8: optional string detail(omit="zero")
-}(unknown_fields="refuse",doc="program and account are the subject as rights names it: an absolute image path or a package family, and a Windows SID or POSIX uid. amount is bytes. lease is set when the hold is a lease of lease@1; grant names the rights rule it sits under and is empty for a holder that never asked. detail is what the holder says it holds, such as a host's model name; it is a claim.")
+}(unknown_fields="refuse",doc="program and account are the subject as rights names it: an absolute image path or a package family, and a Windows SID or POSIX uid. amount is bytes. lease is set when the hold is a lease of lease@1; grant names the rights rule it sits under and is empty for a holder that never asked. detail is what the holder says it holds, such as a model server's model name; it is a claim.")
 struct ResourceState {
  1: required string resource
  2: required i64 capacity
@@ -195,7 +195,7 @@ struct GroupChangeResult {
 }(unknown_fields="refuse",doc="borrowers is the group's borrower count after the change; for YieldBorrowers, the number of borrowers asked.")
 service Leases {
  AcquireResult AcquireFor(1:rights.Subject subject,2:string resource(length="1..1024",pattern="no_control"),3:i64 amount(range="0..9223372036854775807"),4:i64 wait_ms(range="0..120000"))(idempotent="false",result_present="lease",result_when="outcome",result_is="acquired",doc="Acquire under the original authenticated job owner's existing rule. Only an explicitly designated native enforcer of the receiving account may assert subject; this record supplies no proof or authority. The service decides abstraction.resource/hold for that subject, records the lease under it, and permits the acquiring designated process to maintain it through Renew and Release. Ordinary callers, cross-account assertions and invalid native program subjects are refused. Existing Acquire remains bound to its direct caller.")
- AcquireResult Acquire(1:string resource,2:i64 amount,3:i64 wait_ms)(result_present="lease",result_when="outcome",result_is="acquired",doc="Ask to reserve amount bytes for admission of the bound caller, waiting up to wait_ms (0..120000) for holders to yield. The reservation is not a physical usage quota. Order: the rights decision for abstraction.resource/hold on resource (not_permitted, or unavailable when the decision point cannot answer), then the table (insufficient when capacity is known and amount exceeds it), then holders are asked in the service's order and the result is acquired or holders_refused. Nothing is killed.")
+ AcquireResult Acquire(1:string resource,2:i64 amount,3:i64 wait_ms)(result_present="lease",result_when="outcome",result_is="acquired",doc="Reserve amount bytes for admission of the bound caller, waiting up to wait_ms (0..120000) for holders to yield. The reservation is not a physical usage quota. Order: the rights decision for abstraction.resource/hold on resource (not_permitted, or unavailable when the decision point cannot answer), then the table (insufficient when capacity is known and amount exceeds it), then holders are asked in the service's order and the result is acquired or holders_refused. Nothing is killed.")
  AcquireResult AcquireRequest(1:string request(length="16..128",pattern="request_key"),2:string resource(length="1..1024",pattern="no_control"),3:i64 amount(range="0..9223372036854775807"),4:i64 wait_ms(range="0..120000"))(idempotent="false",result_present="lease",result_when="outcome",result_is="acquired",doc="Acquire under a caller-chosen request key, so ObservePending can follow the wait. Semantics and order are Acquire's. request is 16..128 characters from A-Z a-z 0-9 _ -, scoped to the bound caller; one pending request per key, and a duplicate answers invalid before the rights decision. The key grants nothing.")
  PendingAcquire ObservePending(1:string request(length="16..128",pattern="request_key"),2:i64 revision(range="0..9223372036854775807"),3:i64 wait_ms(range="0..30000"))(readonly="true",doc="The bound caller's own pending AcquireRequest. Revision 0 answers at once. With a later revision, a key that has not begun reads as unchanged until the caller's own AcquireRequest under it begins. Otherwise the call answers when the request's word or revision differs from revision, or when wait_ms ends with the unchanged reading. Event-driven: the book's own word changes wake it, with no polling interval.")
  AcquireFreeResult AcquireFree(1:string resource,2:i64 amount)(result_present="lease",result_when="outcome",result_is="acquired",doc="Reserve amount bytes for the bound caller only from what is free now, asking nobody: a request that can take nothing from another holder, such as speculative work (RES-L6). Order: the rights decision for abstraction.resource/hold on resource (not_permitted, or unavailable when the decision point cannot answer), then the table (insufficient when the pool is known and amount exceeds it), then one grant decision under the book's lock: acquired when amount fits what is free, or when the resource has no pool and nothing holds it, otherwise held. asked is always empty: no yield request is ever sent.")
@@ -208,4 +208,4 @@ service Leases {
  GroupChangeResult AddBorrower(1:string holding(length="1..128",pattern="no_control"),2:string borrower_lease(length="1..128",pattern="no_control"),3:string borrower_program(length="1..1024",pattern="no_control"))(idempotent="true",doc="Record that borrower_lease, a lease held by borrower_program as rights names it, uses memory the bound caller's own lease holding holds (RES-L11).")
  GroupChangeResult RemoveBorrower(1:string holding(length="1..128",pattern="no_control"),2:string borrower_lease(length="1..128",pattern="no_control"))(idempotent="true",doc="End that record. A lease that is no group member reads applied.")
  GroupChangeResult YieldBorrowers(1:string holding(length="1..128",pattern="no_control"),2:string reason(length="1..200",pattern="no_control"))(idempotent="false",doc="Ask every borrower of the caller's holding to yield its lease (RES-L3), with reason in the record.")
-}(wire_name="abstraction.resource/leases@1",error_codes="resource_error_codes",doc="[Leases](https://openabstractions.github.io/reference.html#concept-resource.leases) on a scarce resource, asked back on demand. An app running OA's integration holds leases; memory no lease covers is foreign, measured and never asked to yield. Every ask, yield and refusal is a record with the asker, the holder, the amount and the time. Version 1 kills nothing and boosts nothing.")
+}(wire_name="abstraction.resource/leases@1",error_codes="resource_error_codes",doc="[Leases](https://openabstractions.github.io/reference.html#concept-resource.leases) on a scarce resource, asked back on demand. An application running OA's integration holds leases; memory no lease covers is foreign, measured and never asked to yield. Every yield request, yield and refusal is a record with the asker, the holder, the amount and the time. Version 1 kills nothing and boosts nothing.")

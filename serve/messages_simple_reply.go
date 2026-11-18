@@ -212,27 +212,28 @@ func (r *messagesReceiver) replyToNote(actor messageActor, instance, sourceConte
 
 // noteReplyThread checks the parent of a reply that asks for no answer.
 // It must belong to this chat and return to its exact sender chat. It
-// returns the note's thread ID with sent, or the refusal outcome.
-func (r *messagesReceiver) noteReplyThread(actor messageActor, sourceContext string, request msg.SendRequest, receiver applicationAgentImage) (string, msg.Outcome) {
+// returns the note's thread ID and the note itself with sent, or the refusal
+// outcome.
+func (r *messagesReceiver) noteReplyThread(actor messageActor, sourceContext string, request msg.SendRequest, receiver applicationAgentImage) (string, messagePointer, msg.Outcome) {
 	if request.Kind != msg.KindNote {
-		return "", msg.OutcomeInvalid
+		return "", messagePointer{}, msg.OutcomeInvalid
 	}
-	note, _, err := r.host.messages.readByID(r.ctx, request.ReplyTo)
+	note, noteKey, err := r.host.messages.readByID(r.ctx, request.ReplyTo)
 	if err != nil {
-		return "", msg.OutcomeUnavailable
+		return "", messagePointer{}, msg.OutcomeUnavailable
 	}
 	if note == nil || note.Actor.Remote != nil || note.Actor.Account != actor.Account || !samePrograms(note.Receiver, actor.Program) {
-		return "", msg.OutcomeForbidden
+		return "", messagePointer{}, msg.OutcomeForbidden
 	}
 	original, err := decodeRetainedMessageRequest(note.Spec)
 	if err != nil {
-		return "", msg.OutcomeUnavailable
+		return "", messagePointer{}, msg.OutcomeUnavailable
 	}
 	if (original.Kind != msg.KindNote && original.Kind != msg.KindReply) || original.Context != sourceContext || request.To != "app:"+note.Actor.Application ||
 		request.Context != note.Actor.returnContext() || !samePrograms(receiver.Program, note.Actor.Program) {
-		return "", msg.OutcomeForbidden
+		return "", messagePointer{}, msg.OutcomeForbidden
 	}
-	return note.ContextID, msg.OutcomeSent
+	return note.ContextID, messagePointer{Key: noteKey, Token: note.Token}, msg.OutcomeSent
 }
 
 // messageNoteReplyExpiry keeps a reply to a note for the sender as a reply to

@@ -75,6 +75,9 @@ type Resources struct {
 	BodyLimit func(method, rawURL string) int
 	// BindVisible supplies a UI-thread checked window predicate to its owner.
 	BindVisible func(func(context.Context) bool)
+	// BindPainted supplies a barrier that returns once WebView2 has
+	// composited the current page and DWM has presented that frame.
+	BindPainted func(func(context.Context) error)
 	// BindDirectoryPicker supplies this window's ordinary native folder picker.
 	// Its selections are UI input only and carry no filesystem authority.
 	BindDirectoryPicker func(context.Context, func(context.Context) (string, error))

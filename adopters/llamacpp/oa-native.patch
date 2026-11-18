@@ -1,8 +1,43 @@
-diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index a04a6b27a8c11b8bbe35e20942bb8b9b7aa45a9f..0f49df84a490457e6528435deb4e24c2d0d2974c 100644
---- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-+++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-@@ -817,6 +817,9 @@ struct vk_device_struct {
+diff --git a/common/arg.cpp b/common/arg.cpp
+index 09650bff650efe69f6a0abd6c3a41b8fb11e984a..416a168ce9dd15ec8682cefef7782a3576dd3a4e 100644
+--- a/common/arg.cpp
++++ b/common/arg.cpp
+@@ -1703,6 +1703,18 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+             params.checkpoint_min_step = value;
+         }
+     ).set_env("LLAMA_ARG_CHECKPOINT_MIN_SPACING_NT").set_examples({LLAMA_EXAMPLE_SERVER}));
++    add_opt(common_arg(
++        {"--prefill-share"}, "N",
++        string_format("share the engine between slots: while another slot is busy, a prompt reads at most N "
++            "tokens per step, and after a step that also decoded a reply the replies get decode-only steps "
++            "for as long as that step took (default: %d, 0 = off)", params.n_prefill_share),
++        [](common_params & params, int value) {
++            if (value < 0) {
++                throw std::invalid_argument("prefill-share must be non-negative");
++            }
++            params.n_prefill_share = value;
++        }
++    ).set_env("LLAMA_ARG_PREFILL_SHARE").set_examples({LLAMA_EXAMPLE_SERVER}));
+     add_opt(common_arg(
+         {"-cram", "--cache-ram"}, "N",
+         string_format("set the maximum cache size in MiB (default: %d, 0 for decision models, -1 - no limit, 0 - disable)"
+diff --git a/common/common.h b/common/common.h
+index 1c2b6926e3a4429bfbf8930400e377612b8cb24b..fbf785421a290c2b17fbc8cceffad7bc4bdab716 100644
+--- a/common/common.h
++++ b/common/common.h
+@@ -667,6 +667,7 @@ struct common_params {
+     int32_t n_ctx_checkpoints   = 32;    // max number of context checkpoints per slot
+     int32_t kv_unified_per_slot = 0;     // max context per parallel slot; 0 = unset
+     int32_t checkpoint_min_step = 8192;  // minimum spacing between context checkpoints
++    int32_t n_prefill_share     = 0;     // prompt tokens per step while another slot is busy; 0 = off
+     int32_t cache_ram_mib       = 8192;  // -1 = no limit, 0 - disable, 1 = 1 MiB, etc.
+     bool    cache_ram_explicit  = false; // set by --cache-ram, decision models disable the cache otherwise
+ 
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index 14e8139ba6ebbff5646de6032294d4a8086bcd27..6b632b07ab6118738cb8dab0efa149093f8ea677 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -761,6 +761,9 @@ struct vk_device_struct {
      uint64_t suballocation_block_size;
      uint64_t min_imported_host_pointer_alignment;
      bool external_memory_host {};
@@ -12,7 +47,11 @@ index a04a6b27a8c11b8bbe35e20942bb8b9b7aa45a9f..0f49df84a490457e6528435deb4e24c2
      bool fp16;
      bool bf16;
      bool pipeline_robustness;
-@@ -6393,6 +6396,10 @@ static vk_device ggml_vk_get_device(size_t idx) {
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index c96af263a0267bc91353850a7ca93c0e361d5d66..764686f3ebccec3e2b3cb33e4cd02d7a4649a21f 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -5138,6 +5138,10 @@ vk_device ggml_vk_get_device(size_t idx) {
                  device->memory_priority = true;
              } else if (strcmp("VK_EXT_external_memory_host", properties.extensionName) == 0) {
                  device->external_memory_host = true;
@@ -23,7 +62,7 @@ index a04a6b27a8c11b8bbe35e20942bb8b9b7aa45a9f..0f49df84a490457e6528435deb4e24c2
  #if defined(VK_EXT_shader_64bit_indexing)
              } else if (strcmp("VK_EXT_shader_64bit_indexing", properties.extensionName) == 0) {
                  device->shader_64b_indexing = true;
-@@ -6619,6 +6626,10 @@ static vk_device ggml_vk_get_device(size_t idx) {
+@@ -5368,6 +5372,10 @@ vk_device ggml_vk_get_device(size_t idx) {
              device_extensions.push_back(VK_KHR_INTERNALLY_SYNCHRONIZED_QUEUES_EXTENSION_NAME);
          }
  
@@ -34,7 +73,7 @@ index a04a6b27a8c11b8bbe35e20942bb8b9b7aa45a9f..0f49df84a490457e6528435deb4e24c2
          VkPhysicalDevicePipelineRobustnessFeaturesEXT pl_robustness_features;
          pl_robustness_features.pNext = nullptr;
          pl_robustness_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_ROBUSTNESS_FEATURES_EXT;
-@@ -19400,11 +19411,97 @@ static ggml_backend_dev_t ggml_backend_vk_reg_get_device(ggml_backend_reg_t reg,
+@@ -18760,8 +18768,89 @@ static ggml_backend_dev_t ggml_backend_vk_reg_get_device(ggml_backend_reg_t reg,
      return devices[device];
  }
  
@@ -116,44 +155,36 @@ index a04a6b27a8c11b8bbe35e20942bb8b9b7aa45a9f..0f49df84a490457e6528435deb4e24c2
 +#endif
 +}
 +
-+static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
-+    GGML_UNUSED(reg);
+ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
+     UNUSED(reg);
 +    if (strcmp(name, "ggml_backend_vk_buffer_import_win32") == 0) {
 +        return (void *)ggml_backend_vk_buffer_import_win32;
 +    }
-+    return nullptr;
-+}
+ #if !defined(_WIN32)
+     if (strcmp(name, "ggml_backend_comm_init") == 0) {
+         return (void *) ggml_backend_vk_comm_init;
+diff --git a/include/llama.h b/include/llama.h
+index b4a6ee628e7ced63793a28911ad9ea01cb47c234..65a7e6e5ac22251cc6be3c0c18bd6ee73b910bf0 100644
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -1770,6 +1770,12 @@ extern "C" {
+             ggml_opt_epoch_callback   callback_train,
+             ggml_opt_epoch_callback   callback_eval);
+ 
++    // OpenAbstractions: llama_oa_view_set names a read-only GGUF region the
++    // caller already holds, such as a part of a model OA lent the engine. A
++    // model path "oa-view:<id>" then loads its weights from that region,
++    // which must stay mapped while any model loaded from it lives.
++    LLAMA_API void llama_oa_view_set(const char * name, const void * data, size_t size);
 +
- static const struct ggml_backend_reg_i ggml_backend_vk_reg_i = {
-     /* .get_name         = */ ggml_backend_vk_reg_get_name,
-     /* .get_device_count = */ ggml_backend_vk_reg_get_device_count,
-     /* .get_device       = */ ggml_backend_vk_reg_get_device,
--    /* .get_proc_address = */ NULL,
-+    /* .get_proc_address = */ ggml_backend_vk_reg_get_proc_address,
- };
- 
- ggml_backend_reg_t ggml_backend_vk_reg() {
-diff --git a/ggml/src/gguf.cpp b/ggml/src/gguf.cpp
-index 6c7b5817812b3246ecb9172e20b3dcf83dc216eb..aef17f9bca2217f4eb6f8237b44852d349f0ed8a 100644
---- a/ggml/src/gguf.cpp
-+++ b/ggml/src/gguf.cpp
-@@ -690,7 +690,10 @@ static struct gguf_context * gguf_init_from_reader(const struct gguf_reader & gr
- 
-             // check that the total number of elements is representable
-             // (a zero-element tensor is trivially representable; the guard also avoids a division by zero below)
--            if (ok && ggml_nelements(&info.t) > 0 &&
-+            // OA: a zero dimension, read before any product: the product of large
-+            // dimensions wraps, and a wrapped zero skipped this check.
-+            const bool zero_elements = info.t.ne[0] == 0 || info.t.ne[1] == 0 || info.t.ne[2] == 0 || info.t.ne[3] == 0;
-+            if (ok && !zero_elements &&
-                 ((INT64_MAX/info.t.ne[1] <= info.t.ne[0]) ||
-                  (INT64_MAX/info.t.ne[2] <= info.t.ne[0]*info.t.ne[1]) ||
-                  (INT64_MAX/info.t.ne[3] <= info.t.ne[0]*info.t.ne[1]*info.t.ne[2]))) {
+ #ifdef __cplusplus
+ }
+ #endif
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 221e14f7ff231af2ae9cba3cb60c94b03f3847fb..8e52cbb227feb9a06755ee0ceb2ac1b01ed3682c 100644
+index 426c487411eeead95e75076f936ab4c1e2518e2a..393da23b7c63a6c13a1290ddf6033f8d9f45e24f 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -65,3 +65,18 @@ if (BUILD_SHARED_LIBS)
+@@ -77,3 +77,18 @@ if (BUILD_SHARED_LIBS)
      target_compile_definitions(llama PRIVATE LLAMA_BUILD)
      target_compile_definitions(llama PUBLIC  LLAMA_SHARED)
  endif()
@@ -161,22 +192,22 @@ index 221e14f7ff231af2ae9cba3cb60c94b03f3847fb..8e52cbb227feb9a06755ee0ceb2ac1b0
 +# OpenAbstractions model loans (adopters/llamacpp): the model argument
 +# oa-loan:<N> names an inherited handle carrying one encoded storage Loan.
 +# LLAMA_OA_INCLUDE holds OA's generated receiver
-+# (abstraction/storage/loan/rec.h) and its handle primitives
++# (abstraction/storage/lend2/rec.h) and its handle primitives
 +# (oa_model_bytes.h).
 +set(LLAMA_OA_INCLUDE "" CACHE PATH "OpenAbstractions loan receiver headers; empty builds no loan support")
 +if (LLAMA_OA_INCLUDE)
-+    if (NOT EXISTS "${LLAMA_OA_INCLUDE}/abstraction/storage/loan/rec.h" OR NOT EXISTS "${LLAMA_OA_INCLUDE}/oa_model_bytes.h")
-+        message(FATAL_ERROR "LLAMA_OA_INCLUDE lacks abstraction/storage/loan/rec.h or oa_model_bytes.h")
++    if (NOT EXISTS "${LLAMA_OA_INCLUDE}/abstraction/storage/lend2/rec.h" OR NOT EXISTS "${LLAMA_OA_INCLUDE}/oa_model_bytes.h")
++        message(FATAL_ERROR "LLAMA_OA_INCLUDE lacks abstraction/storage/lend2/rec.h or oa_model_bytes.h")
 +    endif()
-+    target_sources(llama PRIVATE llama-oa-loan.cpp llama-oa-receiver.c)
++    target_sources(llama PRIVATE llama-oa-loan.cpp llama-oa-loan-handles.c)
 +    target_include_directories(llama PRIVATE "${LLAMA_OA_INCLUDE}")
 +    target_compile_definitions(llama PRIVATE LLAMA_OA_LOANS)
 +endif()
 diff --git a/src/llama-mmap.cpp b/src/llama-mmap.cpp
-index 4d183cbc9c453bc742305712cf47b2344e7dfe59..75f15e0f2ef67239474a3470d3e2513853961e1e 100644
+index 5f158b6af8c026509c4334411bfce415b8745336..c02112b3b7a8fe4733723faab785e4f78661aa05 100644
 --- a/src/llama-mmap.cpp
 +++ b/src/llama-mmap.cpp
-@@ -400,15 +400,25 @@ llama_file::llama_file(const char * fname, const char * mode, const bool use_dir
+@@ -644,17 +644,27 @@ llama_file::llama_file(const char * fname, const char * mode, const bool use_dir
  
  llama_file::llama_file(FILE * file) : pimpl(std::make_unique<impl>(file)) {}
  
@@ -199,6 +230,8 @@ index 4d183cbc9c453bc742305712cf47b2344e7dfe59..75f15e0f2ef67239474a3470d3e25138
 +size_t llama_file::read_alignment() const { return mem ? 1 : pimpl->read_alignment(); }
 +bool llama_file::has_direct_io() const { return mem ? false : pimpl->has_direct_io(); }
  
+ const char * llama_file::path() const { return pimpl->fname.c_str(); }
+ 
  int llama_file::file_id() const {
 +    if (mem) {
 +        return -1;
@@ -206,12 +239,13 @@ index 4d183cbc9c453bc742305712cf47b2344e7dfe59..75f15e0f2ef67239474a3470d3e25138
  #ifdef _WIN32
      return _fileno(pimpl->fp);
  #else
-@@ -423,18 +433,63 @@ int llama_file::file_id() const {
+@@ -669,14 +679,59 @@ int llama_file::file_id() const {
  #endif
  }
  
 -void llama_file::seek(size_t offset, int whence) const { pimpl->seek(offset, whence); }
 -void llama_file::read_raw(void * ptr, size_t len) { pimpl->read_raw(ptr, len); }
+-void llama_file::read_raw_unsafe(void * ptr, size_t len) { pimpl->read_raw_unsafe(ptr, len); }
 +void llama_file::seek(size_t offset, int whence) const {
 +    if (!mem) {
 +        pimpl->seek(offset, whence);
@@ -229,7 +263,8 @@ index 4d183cbc9c453bc742305712cf47b2344e7dfe59..75f15e0f2ef67239474a3470d3e25138
 +    }
 +    mem_pos = base + offset;
 +}
-+
+ 
+-uint32_t llama_file::read_u32() { return pimpl->read_u32(); }
 +void llama_file::read_raw(void * ptr, size_t len) {
 +    if (!mem) {
 +        pimpl->read_raw(ptr, len);
@@ -241,11 +276,6 @@ index 4d183cbc9c453bc742305712cf47b2344e7dfe59..75f15e0f2ef67239474a3470d3e25138
 +    std::memcpy(ptr, mem + mem_pos, len);
 +    mem_pos += len;
 +}
- #ifdef _WIN32
--void llama_file::read_raw_unsafe(void * ptr, size_t len) { pimpl->read_raw(ptr, len); }
-+void llama_file::read_raw_unsafe(void * ptr, size_t len) { read_raw(ptr, len); }
- #else
--void llama_file::read_raw_unsafe(void * ptr, size_t len) { pimpl->read_raw_unsafe(ptr, len); }
 +void llama_file::read_raw_unsafe(void * ptr, size_t len) {
 +    if (mem) {
 +        read_raw(ptr, len);
@@ -253,9 +283,9 @@ index 4d183cbc9c453bc742305712cf47b2344e7dfe59..75f15e0f2ef67239474a3470d3e25138
 +    }
 +    pimpl->read_raw_unsafe(ptr, len);
 +}
- #endif
  
--uint32_t llama_file::read_u32() { return pimpl->read_u32(); }
+-void llama_file::write_raw(const void * ptr, size_t len) const { pimpl->write_raw(ptr, len); }
+-void llama_file::write_u32(uint32_t val) const { pimpl->write_u32(val); }
 +uint32_t llama_file::read_u32() {
 +    if (!mem) {
 +        return pimpl->read_u32();
@@ -264,9 +294,7 @@ index 4d183cbc9c453bc742305712cf47b2344e7dfe59..75f15e0f2ef67239474a3470d3e25138
 +    read_raw(&ret, sizeof(ret));
 +    return ret;
 +}
- 
--void llama_file::write_raw(const void * ptr, size_t len) const { pimpl->write_raw(ptr, len); }
--void llama_file::write_u32(uint32_t val) const { pimpl->write_u32(val); }
++
 +void llama_file::write_raw(const void * ptr, size_t len) const {
 +    if (mem) {
 +        throw std::runtime_error("write error: a memory region is read-only");
@@ -277,7 +305,7 @@ index 4d183cbc9c453bc742305712cf47b2344e7dfe59..75f15e0f2ef67239474a3470d3e25138
  
  // llama_mmap
  
-@@ -663,13 +718,25 @@ struct llama_mmap::impl {
+@@ -905,13 +960,25 @@ struct llama_mmap::impl {
  };
  
  llama_mmap::llama_mmap(struct llama_file * file, size_t prefetch, bool numa,
@@ -308,10 +336,10 @@ index 4d183cbc9c453bc742305712cf47b2344e7dfe59..75f15e0f2ef67239474a3470d3e25138
  #if defined(_POSIX_MEMLOCK_RANGE) || defined(_WIN32)
  const bool llama_mmap::SUPPORTED  = true;
 diff --git a/src/llama-mmap.h b/src/llama-mmap.h
-index cc28c8a73fa5ca4b861d28b2ef5fe858389f0765..eca45d04a80638ef216e0597cd58230a018c372b 100644
+index 6f2645ead2f28fb1baf172fa85556f3dec369cf2..3024f2987fc201c13866c4bc133d75291e966b7d 100644
 --- a/src/llama-mmap.h
 +++ b/src/llama-mmap.h
-@@ -17,8 +17,14 @@ using llama_mlocks = std::vector<std::unique_ptr<llama_mlock>>;
+@@ -20,8 +20,14 @@ using llama_mlocks = std::vector<std::unique_ptr<llama_mlock>>;
  struct llama_file {
      llama_file(const char * fname, const char * mode, bool use_direct_io = false);
      llama_file(FILE * file);
@@ -326,7 +354,7 @@ index cc28c8a73fa5ca4b861d28b2ef5fe858389f0765..eca45d04a80638ef216e0597cd58230a
      size_t tell() const;
      size_t size() const;
  
-@@ -39,6 +45,9 @@ struct llama_file {
+@@ -43,6 +49,9 @@ struct llama_file {
  private:
      struct impl;
      std::unique_ptr<impl> pimpl;
@@ -336,7 +364,7 @@ index cc28c8a73fa5ca4b861d28b2ef5fe858389f0765..eca45d04a80638ef216e0597cd58230a
  };
  
  struct llama_mmap {
-@@ -60,6 +69,9 @@ struct llama_mmap {
+@@ -64,6 +73,9 @@ struct llama_mmap {
  private:
      struct impl;
      std::unique_ptr<impl> pimpl;
@@ -347,7 +375,7 @@ index cc28c8a73fa5ca4b861d28b2ef5fe858389f0765..eca45d04a80638ef216e0597cd58230a
  
  struct llama_mlock {
 diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
-index 91bb5e7cc8acae02233bd9fb2494063feee9e6fe..b9e04e35e8c6becafaea0a1ca5290012a469b84f 100644
+index ca75d5830c3c51d3a2145ea0ace9770abb5e698a..474878447e969e2de304fd505e395d3543266ae3 100644
 --- a/src/llama-model-loader.cpp
 +++ b/src/llama-model-loader.cpp
 @@ -4,6 +4,9 @@
@@ -360,7 +388,7 @@ index 91bb5e7cc8acae02233bd9fb2494063feee9e6fe..b9e04e35e8c6becafaea0a1ca5290012
  #include "llama.h"
  
  #include <algorithm>
-@@ -559,6 +562,50 @@ llama_model_loader::llama_model_loader(
+@@ -564,6 +567,50 @@ llama_model_loader::llama_model_loader(
      this->use_mmap      = load_mode == LLAMA_LOAD_MODE_MMAP || load_mode == LLAMA_LOAD_MODE_MMAP_MLOCK || load_mode == LLAMA_LOAD_MODE_AUTO;
      this->use_direct_io = load_mode == LLAMA_LOAD_MODE_DIRECT_IO;
  
@@ -411,7 +439,7 @@ index 91bb5e7cc8acae02233bd9fb2494063feee9e6fe..b9e04e35e8c6becafaea0a1ca5290012
      if (!fname.empty()) {
          // Load the main GGUF
          struct ggml_context * ctx = NULL;
-@@ -1622,6 +1669,12 @@ bool llama_model_loader::load_all_data(
+@@ -1871,6 +1918,12 @@ bool llama_model_loader::load_all_data(
              continue;
          }
  
@@ -425,7 +453,7 @@ index 91bb5e7cc8acae02233bd9fb2494063feee9e6fe..b9e04e35e8c6becafaea0a1ca5290012
              if (!progress_callback((float) size_done / size_data, progress_callback_user_data)) {
                  return false;
 diff --git a/src/llama-model-loader.h b/src/llama-model-loader.h
-index 9e51d0ce750503788d2236b4892b8fa3e409b478..806adb7a42d17599a344a557b89561db9b6c3315 100644
+index e2db7395bcf7db282b8b34d744a65b9ed9e1292d..e4db964d4ed546184fe70f270bd409c54b33f857 100644
 --- a/src/llama-model-loader.h
 +++ b/src/llama-model-loader.h
 @@ -15,6 +15,7 @@
@@ -434,9 +462,9 @@ index 9e51d0ce750503788d2236b4892b8fa3e409b478..806adb7a42d17599a344a557b89561db
  #include <unordered_map>
 +#include <unordered_set>
  
- using llama_buf_map = std::unordered_map<uint32_t, ggml_backend_buffer_t>;
- 
-@@ -80,6 +81,11 @@ struct llama_model_loader {
+ // lists of buffer types used for each layer
+ using buft_list_t = std::vector<std::pair<ggml_backend_dev_t, ggml_backend_buffer_type_t>>;
+@@ -79,6 +80,11 @@ struct llama_model_loader {
  
      bool use_mmap = false;
      bool use_direct_io = false;
@@ -449,7 +477,7 @@ index 9e51d0ce750503788d2236b4892b8fa3e409b478..806adb7a42d17599a344a557b89561db
      bool no_alloc;
      bool load_mtp;
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index b837e27654175218d3e6f88015e47cf9b2c2f888..69627994aa7a67e433a495f61c3c049f137f5335 100644
+index 992d0602b1d8e7143191529a3fe77baab4489f54..43de9fb1922a4738981a3bd416774e1583d11dcc 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
 @@ -7,6 +7,9 @@
@@ -462,7 +490,7 @@ index b837e27654175218d3e6f88015e47cf9b2c2f888..69627994aa7a67e433a495f61c3c049f
  
  #include "llama-kv-cache.h"
  #include "llama-kv-cache-iswa.h"
-@@ -40,6 +43,68 @@
+@@ -41,6 +44,68 @@
  #include <string>
  #include <vector>
  
@@ -531,7 +559,7 @@ index b837e27654175218d3e6f88015e47cf9b2c2f888..69627994aa7a67e433a495f61c3c049f
  static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params & params) {
      switch (arch) {
          case LLM_ARCH_CLIP:
-@@ -1752,26 +1817,47 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -2087,33 +2152,50 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
              }
          } else {
              ggml_backend_buffer_t buf;
@@ -561,49 +589,69 @@ index b837e27654175218d3e6f88015e47cf9b2c2f888..69627994aa7a67e433a495f61c3c049f
 +            if (buf == nullptr && !oa_all_placed) {
                  throw std::runtime_error(format("unable to allocate %s buffer", ggml_backend_buft_name(buft)));
              }
--            if (use_mlock && ggml_backend_buffer_is_host(buf)) {
--                pimpl->mlock_bufs.emplace_back(new llama_mlock);
--                auto & mlock_buf = pimpl->mlock_bufs.back();
--                mlock_buf->init   (ggml_backend_buffer_get_base(buf));
--                mlock_buf->grow_to(ggml_backend_buffer_get_size(buf));
--            }
--            bufs.emplace_back(buf);
--            for (uint32_t idx = 0; idx < ml.files.size(); idx++) {
--                buf_map.emplace(idx, buf);
-+            if (buf == nullptr) {
-+                // OA: the context's tensors all sit in the lent device memory.
-+                for (uint32_t idx = 0; idx < ml.files.size(); idx++) {
-+                    buf_map.emplace(idx, bufs.back().get());
-+                }
-+            } else {
-+                if (use_mlock && ggml_backend_buffer_is_host(buf)) {
-+                    pimpl->mlock_bufs.emplace_back(new llama_mlock);
-+                    auto & mlock_buf = pimpl->mlock_bufs.back();
-+                    mlock_buf->init   (ggml_backend_buffer_get_base(buf));
-+                    mlock_buf->grow_to(ggml_backend_buffer_get_size(buf));
-+                }
+-            // lock the buffers that hold the tensors: a multi_buffer has no base, and its parts are pageable memory when pinning fails
+-            if (use_mlock && !ml.no_alloc && ggml_backend_buffer_is_host(buf)) {
+-                std::vector<ggml_backend_buffer_t> lock_bufs;
+-                for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+-                    if (t->buffer != nullptr && std::find(lock_bufs.begin(), lock_bufs.end(), t->buffer) == lock_bufs.end()) {
+-                        lock_bufs.push_back(t->buffer);
++            // OA: buf is null when the context's tensors all sit in lent device memory.
++            if (buf != nullptr) {
++                // lock the buffers that hold the tensors: a multi_buffer has no base, and its parts are pageable memory when pinning fails
++                if (use_mlock && !ml.no_alloc && ggml_backend_buffer_is_host(buf)) {
++                    std::vector<ggml_backend_buffer_t> lock_bufs;
++                    for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
++                        if (t->buffer != nullptr && std::find(lock_bufs.begin(), lock_bufs.end(), t->buffer) == lock_bufs.end()) {
++                            lock_bufs.push_back(t->buffer);
++                        }
++                    }
++                    for (ggml_backend_buffer_t lock_buf : lock_bufs) {
++                        pimpl->mlock_bufs.emplace_back(new llama_mlock);
++                        auto & mlock_buf = pimpl->mlock_bufs.back();
++                        mlock_buf->init   (ggml_backend_buffer_get_base(lock_buf));
++                        mlock_buf->grow_to(ggml_backend_buffer_get_size(lock_buf));
+                     }
+                 }
+-                for (ggml_backend_buffer_t lock_buf : lock_bufs) {
+-                    pimpl->mlock_bufs.emplace_back(new llama_mlock);
+-                    auto & mlock_buf = pimpl->mlock_bufs.back();
+-                    mlock_buf->init   (ggml_backend_buffer_get_base(lock_buf));
+-                    mlock_buf->grow_to(ggml_backend_buffer_get_size(lock_buf));
+-                }
 +                bufs.emplace_back(buf);
-+                for (uint32_t idx = 0; idx < ml.files.size(); idx++) {
-+                    buf_map.emplace(idx, buf);
-+                }
              }
+-            bufs.emplace_back(buf);
          }
  
+         std::vector<ggml_backend_buffer_t> buf_ptrs;
+diff --git a/src/llama-oa-loan-handles.c b/src/llama-oa-loan-handles.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..1887f4be5a35dfae6e49b428e35932fa2a3f89e3
+--- /dev/null
++++ b/src/llama-oa-loan-handles.c
+@@ -0,0 +1,6 @@
++// The definitions of OpenAbstractions' generated loan receiver and its handle
++// primitives, compiled once as C (adopters/llamacpp; llama-oa-loan.cpp).
++#define OA_MODEL_BYTES_IMPLEMENTATION
++#include "oa_model_bytes.h"
++#define ABSTRACTION_STORAGE_LEND2_IMPLEMENTATION
++#include "abstraction/storage/lend2/rec.h"
 diff --git a/src/llama-oa-loan.cpp b/src/llama-oa-loan.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..cbcd0aeb33ef1a856d7feb83dac1be812c1253bb
+index 0000000000000000000000000000000000000000..96f70f46ac9f726bf7aa42c435812a4c73ce3815
 --- /dev/null
 +++ b/src/llama-oa-loan.cpp
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,177 @@
 +#include "llama-oa-loan.h"
 +
 +#include "llama-impl.h"
++#include "llama.h"
 +
-+// The generated receiver of OpenAbstractions' loan.thrift and the handle
++// The generated receiver of OpenAbstractions' lend2.thrift and the handle
 +// primitives it takes (idl/EXCEPTIONS.md, class E2). build_native.py places
 +// both from the OpenAbstractions checkout under LLAMA_OA_INCLUDE; their
-+// definitions compile in llama-oa-receiver.c.
-+#include "abstraction/storage/loan/rec.h"
++// definitions compile in llama-oa-loan-handles.c.
++#include "abstraction/storage/lend2/rec.h"
 +#include "oa_model_bytes.h"
 +
 +#include <cstdint>
@@ -613,9 +661,38 @@ index 0000000000000000000000000000000000000000..cbcd0aeb33ef1a856d7feb83dac1be81
 +#include <stdexcept>
 +
 +static const char oa_loan_prefix[] = "oa-loan:";
++static const char oa_view_prefix[] = "oa-view:";
++
++namespace {
++
++struct oa_view {
++    const void * data;
++    size_t size;
++};
++
++std::mutex & oa_view_mutex() {
++    static std::mutex m;
++    return m;
++}
++
++std::map<std::string, oa_view> & oa_views() {
++    static auto * views = new std::map<std::string, oa_view>();
++    return *views;
++}
++
++bool oa_view_named(const std::string & name) {
++    return name.compare(0, sizeof(oa_view_prefix) - 1, oa_view_prefix) == 0;
++}
++
++} // namespace
++
++void llama_oa_view_set(const char * name, const void * data, size_t size) {
++    std::lock_guard<std::mutex> lock(oa_view_mutex());
++    oa_views()[std::string(oa_view_prefix) + name] = { data, size };
++}
 +
 +bool llama_oa_loan_named(const std::string & name) {
-+    return name.compare(0, sizeof(oa_loan_prefix) - 1, oa_loan_prefix) == 0;
++    return name.compare(0, sizeof(oa_loan_prefix) - 1, oa_loan_prefix) == 0 || oa_view_named(name);
 +}
 +
 +namespace {
@@ -624,7 +701,7 @@ index 0000000000000000000000000000000000000000..cbcd0aeb33ef1a856d7feb83dac1be81
 +// once: the receiver closes its handle, so a second read would name whatever
 +// handle later reused the value.
 +struct oa_loan_entry {
-+    abstraction_storage_loan_received_loan received {};
++    abstraction_storage_lend2_received_loan received {};
 +    std::string refusal;
 +};
 +
@@ -664,16 +741,26 @@ index 0000000000000000000000000000000000000000..cbcd0aeb33ef1a856d7feb83dac1be81
 +}
 +
 +const char * oa_loan_word(int code) {
-+    if (code == ABSTRACTION_STORAGE_LOAN_ENOMEM) {
++    if (code == ABSTRACTION_STORAGE_LEND2_ENOMEM) {
 +        return "out of memory";
 +    }
-+    const char * word = abstraction_storage_loan_word(code);
++    const char * word = abstraction_storage_lend2_word(code);
 +    return word != nullptr ? word : "refused";
 +}
 +
 +} // namespace
 +
 +void llama_oa_loan_part(const std::string & name, const char * role, const void ** data, size_t * size) {
++    if (oa_view_named(name)) {
++        std::lock_guard<std::mutex> lock(oa_view_mutex());
++        const auto it = oa_views().find(name);
++        if (it == oa_views().end() || std::strcmp(role, "weights") != 0) {
++            throw std::runtime_error("no region is set for " + name);
++        }
++        *data = it->second.data;
++        *size = it->second.size;
++        return;
++    }
 +    int64_t handle = 0;
 +    if (!oa_loan_handle(name, &handle)) {
 +        throw std::runtime_error("the model argument is not oa-loan:<handle>");
@@ -682,14 +769,14 @@ index 0000000000000000000000000000000000000000..cbcd0aeb33ef1a856d7feb83dac1be81
 +    oa_loan_entry *& entry = oa_loans()[handle];
 +    if (entry == nullptr) {
 +        entry = new oa_loan_entry();
-+        const int rc = abstraction_storage_loan_receive_loan(handle, oa_handles_ops(), &entry->received);
++        const int rc = abstraction_storage_lend2_receive_loan(handle, oa_handles_ops(), &entry->received);
 +        if (rc != 0) {
 +            entry->refusal = oa_loan_word(rc);
 +            LLAMA_LOG_ERROR("%s: the model loan was refused: %s\n", __func__, entry->refusal.c_str());
 +        } else {
 +            const auto * doc = entry->received.document;
 +            LLAMA_LOG_INFO("%s: received loan %s of %s: %zu parts, proven %s\n", __func__,
-+                    doc->id.data, doc->model.data, doc->parts_count, doc->proven ? "yes" : "not yet");
++                    doc->id.data, doc->object.data, doc->parts_count, doc->proven ? "yes" : "not yet");
 +        }
 +    }
 +    if (!entry->refusal.empty()) {
@@ -697,7 +784,7 @@ index 0000000000000000000000000000000000000000..cbcd0aeb33ef1a856d7feb83dac1be81
 +    }
 +    const void * region = nullptr;
 +    uint64_t length = 0;
-+    if (!abstraction_storage_loan_received_loan_mapped(&entry->received, role, &region, &length) || length > SIZE_MAX) {
++    if (!abstraction_storage_lend2_received_loan_mapped(&entry->received, role, &region, &length) || length > SIZE_MAX) {
 +        throw std::runtime_error(std::string("the model loan carries no mapped ") + role + " part");
 +    }
 +    *data = region;
@@ -705,6 +792,9 @@ index 0000000000000000000000000000000000000000..cbcd0aeb33ef1a856d7feb83dac1be81
 +}
 +
 +std::vector<llama_oa_device_part> llama_oa_loan_device_parts(const std::string & name, const char * role) {
++    if (oa_view_named(name)) {
++        return {};
++    }
 +    const void * data = nullptr;
 +    size_t size = 0;
 +    // Receives the loan once, as the mapping read does, and refuses alike.
@@ -717,8 +807,8 @@ index 0000000000000000000000000000000000000000..cbcd0aeb33ef1a856d7feb83dac1be81
 +    std::vector<llama_oa_device_part> parts;
 +    for (size_t i = 0; i < doc->parts_count; i++) {
 +        const auto & p = doc->parts[i];
-+        if (p.delivery != ABSTRACTION_STORAGE_LOAN_DELIVERY_DEVICE || !p.has_device ||
-+                p.device != ABSTRACTION_STORAGE_LOAN_DEVICE_HANDLE_VK_NT ||
++        if (p.delivery != ABSTRACTION_STORAGE_LEND2_DELIVERY_DEVICE || !p.has_device ||
++                p.device != ABSTRACTION_STORAGE_LEND2_DEVICE_HANDLE_VK_NT ||
 +                p.role.length != n || std::memcmp(p.role.data, role, n) != 0) {
 +            continue;
 +        }
@@ -731,10 +821,10 @@ index 0000000000000000000000000000000000000000..cbcd0aeb33ef1a856d7feb83dac1be81
 +}
 diff --git a/src/llama-oa-loan.h b/src/llama-oa-loan.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..61eff1783876bcbcac3bc872adf44ab451e591db
+index 0000000000000000000000000000000000000000..b3056247658417121a485d6595cb72350fbcd6fe
 --- /dev/null
 +++ b/src/llama-oa-loan.h
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,39 @@
 +#pragma once
 +
 +// OpenAbstractions model loans (adopters/llamacpp in the OpenAbstractions
@@ -750,7 +840,8 @@ index 0000000000000000000000000000000000000000..61eff1783876bcbcac3bc872adf44ab4
 +#include <string>
 +#include <vector>
 +
-+// llama_oa_loan_named is true when name is an oa-loan argument.
++// llama_oa_loan_named is true when name is an oa-loan argument, or an
++// oa-view name llama_oa_view_set registered.
 +bool llama_oa_loan_named(const std::string & name);
 +
 +// llama_oa_loan_part answers the read-only region of role in the loan name
@@ -773,117 +864,129 @@ index 0000000000000000000000000000000000000000..61eff1783876bcbcac3bc872adf44ab4
 +// names lends for role, in ascending offset (the generated receiver checked
 +// their order and bounds). A loan with none answers an empty list.
 +std::vector<llama_oa_device_part> llama_oa_loan_device_parts(const std::string & name, const char * role);
-diff --git a/src/llama-oa-receiver.c b/src/llama-oa-receiver.c
-new file mode 100644
-index 0000000000000000000000000000000000000000..32cd4c8161495ec8c2667eb80c4c1c0da8adbe95
---- /dev/null
-+++ b/src/llama-oa-receiver.c
-@@ -0,0 +1,6 @@
-+// The definitions of OpenAbstractions' generated loan receiver and its handle
-+// primitives, compiled once as C (adopters/llamacpp; llama-oa-loan.cpp).
-+#define OA_MODEL_BYTES_IMPLEMENTATION
-+#include "oa_model_bytes.h"
-+#define ABSTRACTION_STORAGE_LOAN_IMPLEMENTATION
-+#include "abstraction/storage/loan/rec.h"
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index f78cfb36dd7dbeae8a144319d6d328ec5a1fda0f..27852da4917015abf6d69b42ae50cd1e3c5d38d7 100644
+index 65a1077ad64e4e2d937e196d2b5c245de29a8cb5..3ac12fe68c4f2ef913a926cea66531eef7eaadad 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -19,6 +19,7 @@
+@@ -3453,6 +3453,13 @@ private:
+         }
+     }
  
- #include <algorithm>
- #include <cstddef>
-+#include <cstdio>
- #include <cinttypes>
- #include <exception>
- #include <memory>
-@@ -2563,6 +2564,24 @@ private:
-                         break;
-                     }
- 
-+                    // OA (adopters/llamacpp): a slot with a draft context (MTP)
-+                    // saves the draft's sequence state beside the target's, in
-+                    // <file>.draft, so a restore never leaves the draft empty.
-+                    // A save without a draft context removes an older sidecar.
-+                    const std::string draftpath = filepath + ".draft";
-+                    size_t nwrite_dft = 0;
-+                    if (slot->ctx_dft) {
-+                        nwrite_dft = llama_state_seq_save_file(slot->ctx_dft, draftpath.c_str(), slot->id, nullptr, 0);
-+                        if (nwrite_dft == 0) {
-+                            std::remove(filepath.c_str());
-+                            std::remove(draftpath.c_str());
-+                            send_error(task, "Unable to save slot draft", ERROR_TYPE_SERVER);
-+                            break;
-+                        }
-+                    } else {
-+                        std::remove(draftpath.c_str());
-+                    }
++    // --prefill-share: share_step is a step that carries a generating slot, share_prompt
++    // one that also reads a prompt, and t_share_owed_us the decode-only time the
++    // generating slots are still owed for the last prompt step.
++    bool    share_step      = false;
++    bool    share_prompt    = false;
++    int64_t t_share_owed_us = 0;
 +
-                     const int64_t t_end = ggml_time_us();
-                     const double t_save_ms = (t_end - t_start) / 1000.0;
+     // @ngxson : for debugging only
+     int64_t t_pre_decode  = 0;
+     int64_t t_decode      = 0;
+@@ -3587,6 +3594,8 @@ private:
+             }
+         }
  
-@@ -2572,7 +2591,7 @@ private:
-                     res->filename = filename;
-                     res->is_save  = true;
-                     res->n_tokens = slot->prompt.tokens.size();
--                    res->n_bytes  = nwrite;
-+                    res->n_bytes  = nwrite + nwrite_dft;
-                     res->t_ms     = t_save_ms;
-                     queue_results.send(std::move(res));
-                 } break;
-@@ -2620,6 +2639,21 @@ private:
-                             throw std::runtime_error("Invalid tokens in slot save file");
-                         }
- 
-+                        // OA (adopters/llamacpp): a slot with a draft context
-+                        // restores the draft's state from <file>.draft. A missing
-+                        // or unreadable draft fails the whole restore, and the
-+                        // catch below clears both sequences.
-+                        if (slot->ctx_dft) {
-+                            const std::string draftpath = filepath + ".draft";
-+                            llama_token none = 0;
-+                            size_t n_none = 0;
-+                            const size_t nread_dft = llama_state_seq_load_file(slot->ctx_dft, draftpath.c_str(), slot->id, &none, 1, &n_none);
-+                            if (nread_dft == 0) {
-+                                throw std::runtime_error("No draft state for this slot save file");
-+                            }
-+                            nread += nread_dft;
-+                        }
++        const int64_t t_step_start_us = ggml_time_us();
 +
-                         slot->prompt.clear();
-                         slot->prompt.tokens = std::move(restored);
-                     } catch (const std::exception & err) {
+         try {
+             scoped_timer t(t_pre_decode, n_pre_decode);
+             pre_decode();
+@@ -3674,6 +3683,13 @@ private:
+                 break; // stop any further processing
+             }
+         }
++
++        if (share_step) {
++            const int64_t t_step_us = ggml_time_us() - t_step_start_us;
++            t_share_owed_us = share_prompt ? t_step_us : t_share_owed_us - t_step_us;
++        } else {
++            t_share_owed_us = 0;
++        }
+     }
+ 
+     // realtime conversations (SERVER_TASK_TYPE_REALTIME) drive their own decode loop, see server_realtime_slot
+@@ -3983,8 +3999,24 @@ private:
+         auto & alora_scale       = batch.alora_scale;
+         auto & alora_disabled_id = batch.alora_disabled_id;
+ 
++        // with --prefill-share, a prompt reads at most n_prefill_share tokens in a step
++        // while another slot is busy. After a step that also decoded a generating slot,
++        // the following steps decode only, until the replies had as much time as it.
++        int32_t n_prompt_cap = n_batch;
++        if (params_base.n_prefill_share > 0) {
++            int32_t n_busy = 0;
++            for (const auto & other : slots) {
++                n_busy += other.is_processing() ? 1 : 0;
++            }
++            if (n_busy > 1) {
++                n_prompt_cap = params_base.n_prefill_share;
++            }
++        }
++        share_step   = params_base.n_prefill_share > 0 && batch.size() > 0;
++        share_prompt = false;
++
+         // next, batch any pending prompts without exceeding n_batch
+-        if (params_base.cont_batching || batch.size() == 0) {
++        if ((params_base.cont_batching || batch.size() == 0) && !(share_step && t_share_owed_us > 0)) {
+             bool add_ok = true; // false means the batch is full, skip remaining slots
+ 
+             iterate(slots, [&](server_slot & slot) {
+@@ -4446,8 +4478,14 @@ private:
+ 
+                     const int32_t n_decision_first = slot.task->type == SERVER_TASK_TYPE_DECISION ? slot.task->decision.pos_first() : -1;
+ 
++                    // --prefill-share caps a prompt that can be split, and a decision's question
++                    // and options stay in one batch
++                    const int32_t n_slot_cap = slot.can_split() ? n_prompt_cap : n_batch;
++
+                     // add prompt tokens for processing in the current batch
+-                    while (slot.prompt.n_tokens() < slot.task->n_tokens() && batch.size() < n_batch) {
++                    while (slot.prompt.n_tokens() < slot.task->n_tokens() && batch.size() < n_batch &&
++                           (batch.size() - n_tokens_prev < n_slot_cap ||
++                            (n_decision_first >= 0 && slot.prompt.n_tokens() > n_decision_first))) {
+                         // get next token to process
+                         llama_token cur_tok = input_tokens[slot.prompt.n_tokens()];
+                         if (cur_tok == LLAMA_TOKEN_NULL) {
+@@ -4517,6 +4555,7 @@ private:
+ 
+                     // the number of tokens added to the batch for the current slot
+                     const auto n_tokens_cur = batch.size() - n_tokens_prev;
++                    share_prompt = share_prompt || (share_step && n_tokens_cur > 0);
+ 
+                     const auto n_tokens_start = slot.prompt.n_tokens() - n_tokens_cur;
+ 
 diff --git a/vendor/cpp-httplib/httplib.cpp b/vendor/cpp-httplib/httplib.cpp
-index 7fd10b3939bc7f79a82babf4db21db591c565082..2b880fa07c9dfc6373e95aeb20e7cad502f88ce6 100644
+index 75bde09aba08f0475829d52580be5e0c5aca3ce8..487fbb9c1842564bdfa17c5ce6644cc06ddceaee 100644
 --- a/vendor/cpp-httplib/httplib.cpp
 +++ b/vendor/cpp-httplib/httplib.cpp
-@@ -9075,18 +9075,17 @@ bool Server::listen_internal() {
-     std::unique_ptr<TaskQueue> task_queue(new_task_queue());
- 
-     while (svr_sock_ != INVALID_SOCKET) {
+@@ -10555,18 +10555,18 @@ bool Server::admit_accepted_socket(socket_t sock) const {
+ bool Server::accept_loop(TaskQueue &task_queue) {
+   auto ret = true;
+   while (svr_sock_ != INVALID_SOCKET) {
 -#ifndef _WIN32
-+      // With no idle interval the loop blocks in accept() until a connection
-+      // arrives. stop() closes the listening socket, which ends a blocked
-+      // accept() (WSAEINTR on Windows), and the loop sees svr_sock_ is gone.
-       if (idle_interval_sec_ > 0 || idle_interval_usec_ > 0) {
++    // OA: with no idle interval the loop blocks in accept() until a
++    // connection arrives. stop() closes the listening socket, which ends a
++    // blocked accept() (WSAEINTR on Windows), and the loop sees svr_sock_ is
++    // gone.
+     if (idle_interval_sec_ > 0 || idle_interval_usec_ > 0) {
 -#endif
-         auto val = detail::select_read(svr_sock_, idle_interval_sec_,
-                                        idle_interval_usec_);
-         if (val == 0) { // Timeout
-           task_queue->on_idle();
-           continue;
-         }
--#ifndef _WIN32
+       auto val = detail::select_read(svr_sock_, idle_interval_sec_,
+                                      idle_interval_usec_);
+       if (val == 0) { // Timeout
+         task_queue.on_idle();
+         continue;
        }
+-#ifndef _WIN32
+     }
 -#endif
  
- #if defined _WIN32
-       // sockets connected via WASAccept inherit flags NO_HANDLE_INHERIT,
+     auto sock = detail::accept_socket(svr_sock_);
+ 
 diff --git a/vendor/cpp-httplib/httplib.h b/vendor/cpp-httplib/httplib.h
-index ca7c96a41a38b7aedeab3e9ce70094ddf6d0b3ce..f4a959374cf3a05d20b041634bc712e39ae3eeeb 100644
+index 29051584115c5b906886127e0120b111317f70e3..2fafb461900e32f38f2c066372279a7704b0fd95 100644
 --- a/vendor/cpp-httplib/httplib.h
 +++ b/vendor/cpp-httplib/httplib.h
-@@ -99,12 +99,8 @@
+@@ -112,12 +112,8 @@
  #endif
  
  #ifndef CPPHTTPLIB_IDLE_INTERVAL_USECOND

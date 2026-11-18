@@ -134,3 +134,23 @@ func (p *runtimeProviders) setChildEnvironment(env []string) {
 	p.childEnv = append([]string(nil), env...)
 	p.mu.Unlock()
 }
+
+// applicationEnvironment names this runtime to the application instances
+// it starts when it does not listen where the installed runtime does, so an
+// isolated runtime's instance talks to that runtime.
+func applicationEnvironment(options runtimeFlags, o host.Options) []string {
+	if options.endpoint == "" || o.Endpoint == "" || (options.xpc && options.isolated == "") {
+		return nil
+	}
+	return []string{runtimeEndpointVar + "=" + o.Endpoint}
+}
+
+// ownedApplicationEnvironment is the environment of an application
+// instance this directory's runtime starts.
+func (d *applicationDirectory) ownedApplicationEnvironment() []string {
+	var set []string
+	if p := d.ownedApplicationSet.Load(); p != nil {
+		set = *p
+	}
+	return childEnvironment(os.Environ(), set)
+}

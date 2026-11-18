@@ -24,11 +24,11 @@ func (r *messagesReceiver) Prepare(instance, sourceContext string, in msg.Prepar
 		return msg.PrepareResult{Outcome: out, Reason: reason}, nil
 	}
 	if r.remote != nil || r.selectedPeer != "" {
-		return refuse(msg.OutcomeForbidden, "")
+		return refuse(msg.OutcomeForbidden, "remote_sender")
 	}
 	actor, subject, senderInfo, ok := r.owner(instance, sourceContext)
 	if !ok {
-		return refuse(msg.OutcomeForbidden, "")
+		return refuse(msg.OutcomeForbidden, "sender_not_connected")
 	}
 	if r.host.messages == nil || r.host.messageRights == nil {
 		return refuse(msg.OutcomeUnavailable, "")
@@ -82,7 +82,7 @@ func (r *messagesReceiver) Prepare(instance, sourceContext string, in msg.Prepar
 		return refuse(msg.OutcomeUnavailable, "receiver_unavailable")
 	}
 	if !messageSendTargetEligibleTo(actor, senderInfo, *target.Enrollment, receiver, in.Context) {
-		return refuse(msg.OutcomeForbidden, "")
+		return refuse(msg.OutcomeForbidden, messageIneligibleReason(*target.Enrollment, receiver))
 	}
 	r.host.messageRights.prepareAgentMessageClass(r.ctx)
 	decision := r.host.messageRights.decide(r.ctx, subject, ActionApplicationMessage, in.Receiver)
@@ -126,22 +126,19 @@ func (r *messagesReceiver) Prepare(instance, sourceContext string, in msg.Prepar
 	if choose && len(candidates) > 0 {
 		return ambiguous(messageAmbiguousChoices(candidates)), nil
 	}
-	// An explicit context or title keeps its own selection below. A name
-	// alone reaches its program's one live chat; with several, the sending
-	// agent chooses (architect ruling P3, 2026-11-22).
+	// A send names its chat. A program name
+	// alone sends nothing, with one chat or several: it lists the program's
+	// known, unretired chats, most recently exchanged with this chat first.
 	if in.Context == "" && in.ContextTitle == "" {
-		live, err := r.host.directory.liveReceivingCandidates(r.ctx, candidates)
-		if err != nil {
-			return refuse(msg.OutcomeUnavailable, "discovery_incomplete")
-		}
-		switch len(live) {
-		case 0:
+		known := messageKnownChats(candidates)
+		if len(known) == 0 {
 			return refuse(msg.OutcomeUnavailable, messageNoReachableChat)
-		case 1:
-			candidates = live
-		default:
-			return ambiguous(messageBoundedChoices(live)), nil
 		}
+		r.markExchanged(actor, mine, known)
+		sort.SliceStable(known, func(i, j int) bool { return known[i].LastExchangedUnixMs > known[j].LastExchangedUnixMs })
+		choices := messageBoundedChoices(known)
+		r.markChoiceHints(actor, mine, choices)
+		return msg.PrepareResult{Outcome: msg.OutcomeInvalid, Reason: messageChatRequired, Choices: choices}, nil
 	}
 	if len(candidates) > 1 {
 		return ambiguous(messageAmbiguousChoices(candidates)), nil
@@ -158,7 +155,7 @@ func (r *messagesReceiver) Prepare(instance, sourceContext string, in msg.Prepar
 	selected := candidates[0]
 	current, _, _, ok := r.owner(instance, sourceContext)
 	if !ok || current.Program != actor.Program || current.Application != actor.Application {
-		return refuse(msg.OutcomeForbidden, "")
+		return refuse(msg.OutcomeForbidden, "sender_not_connected")
 	}
 	key, err := applicationToken()
 	if err != nil {
@@ -178,22 +175,35 @@ func (r *messagesReceiver) Prepare(instance, sourceContext string, in msg.Prepar
 	}
 	// The result names the chat it prepared for (architect ruling 2026-11-12, (a)).
 	result = msg.PrepareResult{Outcome: msg.OutcomePage, SendRequest: &request, ChatTitle: selected.ChatTitle}
-	// A queued receiver accepts the message, which waits until its session
-	// next reads its inbox; the reason tells the sender so.
-	if selected.Reach != nil && *selected.Reach == msg.InboxReachQueued {
-		result.Reason = msg.InboxReachQueued.String()
-	}
-	// A Codex chat whose receiver reports an unconfirmed wake tells the
-	// sender why the message waits.
-	if messageWakeUnconfirmed(strings.TrimPrefix(selected.Program, "app:"), selected.Status) {
-		result.Reason = messagePrepareWakeUnconfirmed
-	}
 	return result, nil
 }
 
-// messageNoReachableChat answers a program-only send when none of the
-// program's chats has a live inbox. It names no chat.
+// messageNoReachableChat answers a program-only send when the program has no
+// known chat. It names no chat.
 const messageNoReachableChat = "no_reachable_chat"
+
+// messageChatRequired answers a send that names a program and no chat.
+const messageChatRequired = "chat_required"
+
+// messageKnownChats keeps the program's known, unretired chats, latest
+// activity first, using context order to break equal times. An open inbox
+// and a chat-* row with reach are known; an archived chat lists without
+// reach, and the registered recipe's start context is no chat.
+func messageKnownChats(candidates []msg.Inbox) []msg.Inbox {
+	var known []msg.Inbox
+	for _, c := range candidates {
+		if c.Reach != nil && (*c.Reach == msg.InboxReachOpen || messageCanonicalChatContext(c.Context)) {
+			known = append(known, c)
+		}
+	}
+	sort.SliceStable(known, func(i, j int) bool {
+		if known[i].LastSeenUnixMs != known[j].LastSeenUnixMs {
+			return known[i].LastSeenUnixMs > known[j].LastSeenUnixMs
+		}
+		return known[i].Context < known[j].Context
+	})
+	return known
+}
 
 // messageAmbiguousChoices bounds what a title's ambiguous_receiver discloses:
 // at most 8 chats, most recently seen first, titles cut to 60 characters.
@@ -292,33 +302,60 @@ func messageMineChats(page msg.InboxPage) []messageChat {
 	return mine
 }
 
-// markChoiceHints marks last_exchanged on the one choice the sending chat
-// last sent a message to or received one from. Prepare reaches this only
-// after the sender's message right to the program is permitted.
-func (r *messagesReceiver) markChoiceHints(actor messageActor, mine []messageChat, choices []msg.Inbox) {
-	if r.host.messages == nil || len(choices) == 0 {
-		return
+// messageExchanged reads when each chat last sent a message to, or received
+// one from, the calling chat or one of the caller's own rows. The times are
+// display data; a damaged index shows none.
+func (r *messagesReceiver) messageExchanged(account string, senders []messageChat) map[messageChat]int64 {
+	at := map[messageChat]int64{}
+	if r.host == nil || r.host.messages == nil {
+		return at
 	}
-	senders := append([]messageChat{{Program: "app:" + actor.Application, Context: actor.returnContext()}}, mine...)
 	read := map[messageChat]bool{}
-	best, at := -1, int64(0)
 	for _, sender := range senders {
 		if read[sender] {
 			continue
 		}
 		read[sender] = true
-		peers, err := r.host.messages.threads(r.ctx, actor.Account, sender)
+		peers, err := r.host.messages.threads(r.ctx, account, sender)
 		if err != nil {
-			// The hint is display data; a damaged index shows none.
 			r.reportMessageError("thread index read", err)
 			continue
 		}
 		for _, peer := range peers {
-			for i, choice := range choices {
-				if choice.Program == peer.Program && choice.Context == peer.Context && (best < 0 || peer.At > at) {
-					best, at = i, peer.At
-				}
+			chat := messageChat{Program: peer.Program, Context: peer.Context}
+			if peer.At > at[chat] {
+				at[chat] = peer.At
 			}
+		}
+	}
+	return at
+}
+
+func messageActorChats(actor messageActor, mine []messageChat) []messageChat {
+	return append([]messageChat{{Program: "app:" + actor.Application, Context: actor.returnContext()}}, mine...)
+}
+
+// markExchanged sets last_exchanged_unix_ms on each row that exchanged a
+// message with the sending chat.
+func (r *messagesReceiver) markExchanged(actor messageActor, mine []messageChat, rows []msg.Inbox) {
+	at := r.messageExchanged(actor.Account, messageActorChats(actor, mine))
+	for i := range rows {
+		rows[i].LastExchangedUnixMs = at[messageChat{Program: rows[i].Program, Context: rows[i].Context}]
+	}
+}
+
+// markChoiceHints marks last_exchanged on the one choice the sending chat
+// last sent a message to or received one from. Prepare reaches this only
+// after the sender's message right to the program is permitted.
+func (r *messagesReceiver) markChoiceHints(actor messageActor, mine []messageChat, choices []msg.Inbox) {
+	if len(choices) == 0 {
+		return
+	}
+	at := r.messageExchanged(actor.Account, messageActorChats(actor, mine))
+	best, latest := -1, int64(0)
+	for i, choice := range choices {
+		if t := at[messageChat{Program: choice.Program, Context: choice.Context}]; t > latest {
+			best, latest = i, t
 		}
 	}
 	if best >= 0 {

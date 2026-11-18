@@ -10,14 +10,19 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	"github.com/openabstractions/abstraction-facade/go/grants"
 	identity "github.com/openabstractions/abstraction-identity"
 	inference "github.com/openabstractions/abstraction-inference/go"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // movedInstall lays out a per-machine tools folder and a per-user one, both
@@ -50,13 +55,14 @@ func movedInstall(t *testing.T) (machine, user, record string) {
 			images[name] = hex.EncodeToString(digest[:])
 		}
 	}
-	savedMachine, savedUser, savedSigner := standingInstallFolders, standingUserInstallFolder, standingSameSigner
+	savedMachine, savedUser, savedSigner, savedHeld := standingInstallFolders, standingUserInstallFolder, standingSameSigner, standingSameSignerHeld
 	t.Cleanup(func() {
-		standingInstallFolders, standingUserInstallFolder, standingSameSigner = savedMachine, savedUser, savedSigner
+		standingInstallFolders, standingUserInstallFolder, standingSameSigner, standingSameSignerHeld = savedMachine, savedUser, savedSigner, savedHeld
 	})
 	standingInstallFolders = func() []string { return []string{machine} }
 	standingUserInstallFolder = func() string { return user }
 	standingSameSigner = func(program string) bool { return filepath.Dir(program) == user }
+	standingSameSignerHeld = func(f *os.File) bool { return product.SameFolder(filepath.Dir(f.Name()), user) }
 	return machine, user, shippedTestRecord(images)
 }
 
@@ -325,7 +331,7 @@ func TestInstallMoveCarriesRightsRules(t *testing.T) {
 		t.Fatal("no repair rule")
 	}
 	var logged []string
-	r.repairMovedInstall(m, func(err error) { logged = append(logged, err.Error()) })
+	r.repairMovedInstall(t.Context(), m, func(err error) { logged = append(logged, err.Error()) })
 	decide := func(s rwire.Subject, resource string) rwire.DecisionOutcome {
 		return r.policy.Decide(s, ActionInventoryProvide, resource).Outcome
 	}
@@ -343,7 +349,7 @@ func TestInstallMoveCarriesRightsRules(t *testing.T) {
 		t.Fatalf("want one line per carried rule: %q", logged)
 	}
 	logged = nil
-	r.repairMovedInstall(m, func(err error) { logged = append(logged, err.Error()) })
+	r.repairMovedInstall(t.Context(), m, func(err error) { logged = append(logged, err.Error()) })
 	for _, line := range logged {
 		if strings.Contains(line, "carried") {
 			t.Fatalf("repeat carried again: %q", logged)
@@ -380,7 +386,7 @@ func TestInstallMoveKeepsBoundHostPermitAtItsOriginalSubject(t *testing.T) {
 		t.Fatal("no repair rule")
 	}
 	var reports []string
-	r.repairMovedInstall(move, func(err error) { reports = append(reports, err.Error()) })
+	r.repairMovedInstall(t.Context(), move, func(err error) { reports = append(reports, err.Error()) })
 	if read, restorable := r.policy.ReadRuleForRestore(ctx, old, action, bound); read.Outcome != rwire.RuleReadOutcomeFound || restorable {
 		t.Fatalf("the old host binding was lost: %+v, restorable %t", read, restorable)
 	}
@@ -416,4 +422,181 @@ func registry3Programs(t *testing.T, d *applicationDirectory) []string {
 		out = append(out, row.Spec.Program)
 	}
 	return out
+}
+
+// A start over a store of 500 rules, 200 of them on a moved tool, carries
+// every moved rule well inside the runtime's 20-second readiness window, and
+// a second start carries nothing.
+func TestInstallMoveCarriesManyRulesQuickly(t *testing.T) {
+	ctx := t.Context()
+	machine, user, _ := movedInstall(t)
+	r := testRights(t, t.TempDir())
+	t.Cleanup(r.close)
+	if err := r.policy.RegisterAction(ActionInventoryProvide); err != nil {
+		t.Fatal(err)
+	}
+	old := rwire.Subject{Account: r.owner, Program: filepath.Join(machine, "inventory.exe")}
+	other := rwire.Subject{Account: r.owner, Program: filepath.Join(t.TempDir(), "tools", "inventory.exe")}
+	var seed []rwire.PolicyRule
+	for i := range 500 {
+		s := other
+		if i < 200 {
+			s = old
+		}
+		seed = append(seed, rwire.PolicyRule{Subject: s, Action: ActionInventoryProvide, Resource: "store:" + strconv.Itoa(i), Permit: i%7 != 0})
+	}
+	if _, err := r.policy.EnsureRules(ctx, seed, rights.RuleEdit{By: r.self(), Why: "fixture rules"}, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	removeInstall(t, machine)
+	m, ok := (&runtimeProviders{installation: filepath.Join(user, installationDeclarationsDir)}).installMove()
+	if !ok {
+		t.Fatal("no repair rule")
+	}
+	carried := func() int {
+		n := 0
+		r.repairMovedInstall(t.Context(), m, func(err error) {
+			if strings.Contains(err.Error(), "carried") {
+				n++
+			}
+		})
+		return n
+	}
+	start := time.Now()
+	if n := carried(); n != 200 {
+		t.Fatalf("carried %d rules, want 200", n)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("the repair took %s", took)
+	}
+	moved := rwire.Subject{Account: r.owner, Program: filepath.Join(user, "inventory.exe")}
+	if r.policy.Decide(moved, ActionInventoryProvide, "store:0").Outcome != rwire.DecisionOutcomeDenied ||
+		r.policy.Decide(moved, ActionInventoryProvide, "store:1").Outcome != rwire.DecisionOutcomePermitted {
+		t.Fatal("the moved rules lost their permit or deny")
+	}
+	if n := carried(); n != 0 {
+		t.Fatalf("a second start carried %d rules again", n)
+	}
+}
+
+// Two moved tools that name one target, one with an Allow and one with a
+// Block, leave the Block on the target, whichever rule the store lists first.
+func TestInstallMoveCarriesBlockOverAllowOnOneTarget(t *testing.T) {
+	ctx := t.Context()
+	machine, user, _ := movedInstall(t)
+	second := filepath.Join(t.TempDir(), "Program Files (x86)", "OpenAbstractions", "tools")
+	if err := os.MkdirAll(second, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(machine, "inventory.exe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(second, "inventory.exe"), data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	standingInstallFolders = func() []string { return []string{machine, second} }
+	r := testRights(t, t.TempDir())
+	t.Cleanup(r.close)
+	if err := r.policy.RegisterAction(ActionInventoryProvide); err != nil {
+		t.Fatal(err)
+	}
+	a := rwire.Subject{Account: r.owner, Program: filepath.Join(machine, "inventory.exe")}
+	b := rwire.Subject{Account: r.owner, Program: filepath.Join(second, "inventory.exe")}
+	seed := func(why string, rules ...rwire.PolicyRule) {
+		if _, err := r.policy.EnsureRules(ctx, rules, rights.RuleEdit{By: r.self(), Why: why}, func() error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The plain Allow on store:0 lists first, so its reason's edit would run
+	// first when edits followed the store's order.
+	seed("person allowed",
+		rwire.PolicyRule{Subject: a, Action: ActionInventoryProvide, Resource: "store:0", Permit: true},
+		rwire.PolicyRule{Subject: b, Action: ActionInventoryProvide, Resource: "store:0", Permit: true},
+		rwire.PolicyRule{Subject: a, Action: ActionInventoryProvide, Resource: "store:1", Permit: true},
+		rwire.PolicyRule{Subject: b, Action: ActionInventoryProvide, Resource: "store:2", Permit: true})
+	seed("person blocked",
+		rwire.PolicyRule{Subject: b, Action: ActionInventoryProvide, Resource: "store:1"},
+		rwire.PolicyRule{Subject: a, Action: ActionInventoryProvide, Resource: "store:2"})
+	removeInstall(t, machine)
+	removeInstall(t, second)
+	m, ok := (&runtimeProviders{installation: filepath.Join(user, installationDeclarationsDir)}).installMove()
+	if !ok {
+		t.Fatal("no repair rule")
+	}
+	r.repairMovedInstall(t.Context(), m, func(error) {})
+	moved := rwire.Subject{Account: r.owner, Program: filepath.Join(user, "inventory.exe")}
+	for resource, want := range map[string]rwire.DecisionOutcome{
+		"store:0": rwire.DecisionOutcomePermitted,
+		"store:1": rwire.DecisionOutcomeDenied,
+		"store:2": rwire.DecisionOutcomeDenied,
+	} {
+		if got := r.policy.Decide(moved, ActionInventoryProvide, resource).Outcome; got != want {
+			t.Errorf("%s decides %v, want %v", resource, got, want)
+		}
+	}
+}
+
+func TestInstallMoveCarriesBoundConnectWithItsOriginalHost(t *testing.T) {
+	ctx := t.Context()
+	machine, user, _ := movedInstall(t)
+	r := testRights(t, t.TempDir())
+	t.Cleanup(r.close)
+	if err := r.policy.ConfigureDefaults(r.owner, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.install([]string{inference.ActionComplete}, nil); err != nil {
+		t.Fatal(err)
+	}
+	current := "original-binding"
+	r.policy.CurrentHostBinding = func(string) (string, bool) { return current, true }
+	if err := r.policy.AdoptHostBindings(ctx, map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+	old := rwire.Subject{Account: r.owner, Program: filepath.Join(machine, "inventory.exe")}
+	moved := rwire.Subject{Account: r.owner, Program: filepath.Join(user, "inventory.exe")}
+	rule := rwire.PolicyRule{Subject: old, Action: inference.ActionComplete, Resource: inference.ResourceHost("binding"), Permit: true}
+	id := strings.Repeat("a", 48)
+	written, err := r.policy.WriteConnectRules(ctx, "editor", id, []rwire.PolicyRule{rule}, []rights.ConnectProgram{{Path: old.Program}}, r.self(), false, ctx.Err, nil)
+	if err != nil || len(written) != 1 {
+		t.Fatal(written, err)
+	}
+	logs, err := logstore.OpenRetainedFileSink(filepath.Join(t.TempDir(), "activity.jsonl"), logstore.LogsRetention{MaxUse: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = logs.Close() })
+	r.useLogs(logs)
+	removeInstall(t, machine)
+	move, ok := (&runtimeProviders{installation: filepath.Join(user, installationDeclarationsDir)}).installMove()
+	if !ok {
+		t.Fatal("no repair rule")
+	}
+	r.repairMovedInstall(ctx, move, func(err error) { t.Log(err) })
+	read, restorable := r.policy.ReadRuleForRestore(ctx, moved, rule.Action, rule.Resource)
+	if read.Outcome != rwire.RuleReadOutcomeFound || restorable || read.Record == nil || !read.Record.Rule.Permit {
+		t.Fatalf("moved Connect permit: %+v, restorable %t", read, restorable)
+	}
+	scan, err := logs.ScanApplicationHistory("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := make(grants.ConnectActivityIndex)
+	var digest string
+	origin := "editor/" + id
+	for _, row := range scan.Rows {
+		attrs := row.Record.Attrs
+		parts.Observe(attrs)
+		if attrs["oa_event"] == grants.ConnectActivityMoveEvent && attrs[grants.ConnectActivityOrigin] == origin {
+			digest = attrs[grants.ConnectActivityDigest]
+		}
+	}
+	keys, ok := parts.Keys(digest, origin)
+	if !ok || len(keys) != 1 || !identity.SameSubjectProgram(keys[0].Subject.Program, moved.Program) {
+		t.Fatalf("move Activity did not retain the exact destination: %+v", keys)
+	}
+	current = "changed-binding"
+	if decision := r.policy.Decide(moved, rule.Action, rule.Resource); decision.Outcome != rwire.DecisionOutcomeNotGranted {
+		t.Fatalf("moved Connect silently rebound to the new host: %+v", decision)
+	}
 }

@@ -260,22 +260,31 @@ pub struct PanelSection
   commands: ::std::vec::Vec<::std::string::String>
 pub struct PanelDeclaration
   sections: ::std::vec::Vec<PanelSection>
+pub struct TestedVersions
+  lowest: ::std::string::String
+  highest: ::std::string::String
 pub struct AgentHost
   program: ::std::string::String
   signer: ::std::string::String
   uninstall_key: ::std::string::String
+  tested: ::std::option::Option<TestedVersions>
+  package_family: ::std::string::String
+  bundle_id: ::std::string::String
 pub struct BoxWidening
   kind: ::std::string::String
   reason: ::std::string::String
 pub struct BoxDeclaration
   widenings: ::std::vec::Vec<BoxWidening>
   host: ::std::option::Option<AgentHost>
+pub struct AgentWake
+  limits_host_tools: bool
 pub struct PanelManifest
   name: ::std::string::String
   settings: ::std::vec::Vec<SettingDeclaration>
   panel: ::std::option::Option<PanelDeclaration>
   agent_host: ::std::option::Option<AgentHost>
   box_declaration: ::std::option::Option<BoxDeclaration>
+  wake: ::std::option::Option<AgentWake>
 pub struct Manifest
   version: ::std::string::String
   name: ::std::string::String
@@ -452,12 +461,16 @@ pub fn encode_panel_section_document(v: &PanelSection) -> ::std::result::Result<
 pub fn decode_panel_section_document(data: &[u8]) -> ::std::result::Result<PanelSection, Refusal>
 pub fn encode_panel_declaration_document(v: &PanelDeclaration) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_panel_declaration_document(data: &[u8]) -> ::std::result::Result<PanelDeclaration, Refusal>
+pub fn encode_tested_versions_document(v: &TestedVersions) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_tested_versions_document(data: &[u8]) -> ::std::result::Result<TestedVersions, Refusal>
 pub fn encode_agent_host_document(v: &AgentHost) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_agent_host_document(data: &[u8]) -> ::std::result::Result<AgentHost, Refusal>
 pub fn encode_box_widening_document(v: &BoxWidening) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_box_widening_document(data: &[u8]) -> ::std::result::Result<BoxWidening, Refusal>
 pub fn encode_box_declaration_document(v: &BoxDeclaration) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_box_declaration_document(data: &[u8]) -> ::std::result::Result<BoxDeclaration, Refusal>
+pub fn encode_agent_wake_document(v: &AgentWake) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_agent_wake_document(data: &[u8]) -> ::std::result::Result<AgentWake, Refusal>
 pub fn encode_panel_manifest_document(v: &PanelManifest) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_panel_manifest_document(data: &[u8]) -> ::std::result::Result<PanelManifest, Refusal>
 pub fn encode_manifest_document(v: &Manifest) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -570,6 +583,9 @@ pub mod internal
   pub fn decode_panel_declaration_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::PanelDeclaration, usize), super::Refusal>
   pub fn check_panel_declaration(v: &super::PanelDeclaration, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_panel_declaration_at(v: &super::PanelDeclaration, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_tested_versions_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::TestedVersions, usize), super::Refusal>
+  pub fn check_tested_versions(v: &super::TestedVersions, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_tested_versions_at(v: &super::TestedVersions, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_agent_host_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::AgentHost, usize), super::Refusal>
   pub fn check_agent_host(v: &super::AgentHost, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_agent_host_at(v: &super::AgentHost, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
@@ -579,6 +595,9 @@ pub mod internal
   pub fn decode_box_declaration_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::BoxDeclaration, usize), super::Refusal>
   pub fn check_box_declaration(v: &super::BoxDeclaration, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_box_declaration_at(v: &super::BoxDeclaration, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_agent_wake_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::AgentWake, usize), super::Refusal>
+  pub fn check_agent_wake(v: &super::AgentWake, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_agent_wake_at(v: &super::AgentWake, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_panel_manifest_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::PanelManifest, usize), super::Refusal>
   pub fn check_panel_manifest(v: &super::PanelManifest, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_panel_manifest_at(v: &super::PanelManifest, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

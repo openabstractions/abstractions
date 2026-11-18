@@ -26,7 +26,7 @@ func compiledArchiveModelPins() map[string]bool {
 	for _, pin := range modelservice.CatalogModelDigests() {
 		pins[pin] = true
 	}
-	for _, set := range modelhost.VideoModelSets {
+	for _, set := range modelhost.ModelSets {
 		for _, file := range set.Files {
 			pins["sha256:"+file.SHA256] = true
 			if source, ok := modelhost.Derived(file); ok {

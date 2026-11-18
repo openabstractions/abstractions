@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/openabstractions/abstractions/serve/internal/durabletemp"
+	"github.com/openabstractions/abstractions/serve/internal/knownfolders"
 	"github.com/openabstractions/abstractions/serve/internal/personfolders"
 )
 
@@ -28,7 +29,7 @@ func TestMain(m *testing.M) {
 	}
 	code := xpcMain(func() int {
 		setFixtureDeadline()
-		return withInstalledStoresPinned(func() int { return personfolders.Main(m) })
+		return withInstalledStoresPinned(func() int { return personfolders.Main(knownfolders.Pinned(m)) })
 	})
 	durabletemp.Leave(temp)
 	os.Exit(code)

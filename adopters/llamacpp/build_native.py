@@ -50,8 +50,8 @@ SHA = re.compile(r"[0-9a-f]{64}\Z")
 GIT_SHA = re.compile(r"[0-9a-f]{40}\Z")
 ZIP_TIME = (1980, 1, 1, 0, 0, 0)
 # The build ZIP, and the chat engine package the repin phase writes.
-BUILD_ZIP = "llama-b10825-oa.1-build-win-vulkan-x64.zip"
-PACKAGE_VERSION = "b10825-oa.1"
+BUILD_ZIP = "llama-b13171-oa.1-build-win-vulkan-x64.zip"
+PACKAGE_VERSION = "b13171-oa.1"
 MANIFEST = HERE.parent.parent / "openabstractions-flat" / "abstraction-provider-modelhost" / "go" / "host" / "packages" / "llama.cpp-vulkan" / "oa-engine.json"
 
 sys.path.insert(0, str(HERE))
@@ -107,13 +107,17 @@ def check_flags(flags) -> None:
 
 def check_engine(engine) -> None:
     """The oa_engine section: staged inputs by safe relative paths, the
-    program among the outputs, and per backend plain CMake flags, targets
-    and outputs."""
+    program among the outputs, the prompt check by plain names, and per
+    backend plain CMake flags, targets and outputs."""
     names = re.compile(r"[A-Za-z0-9._-]+")
     if (not isinstance(engine, dict) or not isinstance(engine.get("inputs"), list) or not engine["inputs"]
             or not isinstance(engine.get("backends"), dict) or not engine["backends"]
             or engine.get("program") not in engine.get("outputs", [])):
         raise Refused("native-inputs.json's oa_engine section is malformed")
+    check = engine.get("check")
+    if (not isinstance(check, dict) or not all(isinstance(check.get(k), str) and names.fullmatch(check[k]) for k in ("target", "program"))
+            or not isinstance(check.get("vocabulary"), str) or not safe_relative(check["vocabulary"])):
+        raise Refused("native-inputs.json's oa_engine check names no plain program and vocabulary")
     for entry in engine["inputs"]:
         if (not isinstance(entry, dict) or set(entry) != {"source", "dest"} or not safe_relative(entry["source"])
                 or not safe_relative(entry["dest"]) or not entry["dest"].startswith("oa-engine/")):
@@ -250,8 +254,9 @@ def materialize(archive: Path, work: Path, git: Path, checkout: Path, pin: dict)
            "GIT_CONFIG_GLOBAL": os.devnull, "HOME": str(work), "GIT_CEILING_DIRECTORIES": str(work)}
     subprocess.run([str(git), "apply", "--check", "-p1", "--whitespace=error-all", str(PATCH)], cwd=source, env=env, check=True)
     subprocess.run([str(git), "apply", "-p1", "--whitespace=error-all", str(PATCH)], cwd=source, env=env, check=True)
-    if git_tree(source, executable) != pin["oa_delta"]["expected_tree"]:
-        raise Refused("the patched source is not the expected tree " + pin["oa_delta"]["expected_tree"])
+    patched = git_tree(source, executable)
+    if patched != pin["oa_delta"]["expected_tree"]:
+        raise Refused("the patched source is the tree %s, not the expected tree %s" % (patched, pin["oa_delta"]["expected_tree"]))
     placed = stage(work, checkout, pin["oa_inputs"])
     receipt = {"schema": 1, "phase": "materialize", "archive": pin["upstream"]["source_archive"],
                "commit": pin["upstream"]["commit"], "tree": pin["upstream"]["tree"],
@@ -278,9 +283,20 @@ def stage(work: Path, checkout: Path, entries: list) -> list:
 
 # --- the build ------------------------------------------------------------
 
+def build_info(pin: dict) -> list:
+    """llama.cpp's build number and commit as the program reports them
+    (--version): the upstream release and OA's package version. Explicit,
+    so CMake never reads them from the git repository around the work
+    folder."""
+    release = pin["upstream"]["release"]
+    if not re.fullmatch(r"b[0-9]+", release):
+        raise Refused("the upstream release is not bNNNN: %r" % (release,))
+    return ["-DLLAMA_BUILD_NUMBER=" + release[1:], "-DLLAMA_BUILD_COMMIT=" + PACKAGE_VERSION]
+
+
 def cmake_arguments(work: Path, pin: dict) -> list:
     include = (Path(work) / "oa-include").as_posix()
-    return list(pin["build"]["cmake"]) + ["-DLLAMA_OA_INCLUDE=" + include]
+    return list(pin["build"]["cmake"]) + build_info(pin) + ["-DLLAMA_OA_INCLUDE=" + include]
 
 
 def build_script(work: Path, pin: dict, vcvars: Path, cmake: Path, vulkan_sdk: Path) -> str:
@@ -339,7 +355,7 @@ def engine_script(work: Path, pin: dict, backend: str, vcvars: Path, cmake: Path
         raise Refused("the Vulkan SDK is not the pinned " + pin["build"]["vulkan_sdk"])
     out = engine_build_dir(work, backend)
     base = [f for f in pin["build"]["cmake"] if not f.startswith("-DGGML_VULKAN=")]
-    flags = base + spec.get("cmake", []) + [
+    flags = base + spec.get("cmake", []) + build_info(pin) + [
         "-DLLAMA_SOURCE=" + (work / "src").as_posix(),
         "-DOA_ENGINE_INCLUDE=" + (work / "oa-engine" / "include").as_posix(),
         "-DLLAMA_OA_INCLUDE=" + (work / "oa-include").as_posix()]
@@ -349,8 +365,10 @@ def engine_script(work: Path, pin: dict, backend: str, vcvars: Path, cmake: Path
     lines = ["@echo off", 'cd /d "%s"' % work, 'call "%s" >nul || exit /b 1' % vcvars]
     if backend == "vulkan":
         lines += ['set "VULKAN_SDK=%s"' % vulkan_sdk, 'set "PATH=%s\\Bin;%%PATH%%"' % vulkan_sdk]
+    check = engine["check"]
     lines += [configure + " || exit /b 1",
-              '"%s" --build "%s" --target %s || exit /b 1' % (cmake, out, targets)]
+              '"%s" --build "%s" --target %s %s || exit /b 1' % (cmake, out, targets, check["target"]),
+              '"%s" "%s" || exit /b 1' % (out / "bin" / check["program"], work / "src" / check["vocabulary"])]
     if backend == "hip":
         hip = Path(hip_sdk)
         llvm = hip / "lib" / "llvm" / "bin"
@@ -506,7 +524,8 @@ def repin(work: Path, runtime: Path, manifest: Path = MANIFEST) -> dict:
     for part in value["parts"]:
         if part["role"] == "weights":
             part["loans"] = ["device:vk_nt", "mapping", "path"]
-    value.setdefault("profile", {})["slot_state"] = "target+draft"
+    value.setdefault("profile", {})["slot_state"] = "target+draft-inline"
+    value["profile"]["prefill_share"] = True
     Path(manifest).write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8", newline="\n")
     return identity
 

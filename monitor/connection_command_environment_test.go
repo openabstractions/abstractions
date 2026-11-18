@@ -42,11 +42,11 @@ func TestPanelConfigurationFailureExplainsStageWithoutVendorData(t *testing.T) {
 func TestPanelPluginDiagnosticRefusesUntrustedOrAmbiguousValues(t *testing.T) {
 	for _, tc := range []struct{ raw, operation, reason string }{
 		{"vendor output contains a secret\nOA_CLAUDE_PLUGIN_ERROR validate exit\nmore private output", "validate", "exit"},
-		{"OA_CLAUDE_PLUGIN_ERROR update timeout", "update", "timeout"},
+		{"OA_CLAUDE_PLUGIN_ERROR update deadline", "update", "deadline"},
 		{"OA_CLAUDE_PLUGIN_ERROR private/profile exit", "", ""},
 		{"OA_CLAUDE_PLUGIN_ERROR validate API_KEY=secret", "", ""},
 		{"OA_CLAUDE_PLUGIN_ERROR validate exit secret", "", ""},
-		{"OA_CLAUDE_PLUGIN_ERROR validate exit\nOA_CLAUDE_PLUGIN_ERROR update timeout", "", ""},
+		{"OA_CLAUDE_PLUGIN_ERROR validate exit\nOA_CLAUDE_PLUGIN_ERROR update deadline", "", ""},
 	} {
 		operation, reason := panelPluginDiagnostic([]byte(tc.raw))
 		if operation != tc.operation || reason != tc.reason {

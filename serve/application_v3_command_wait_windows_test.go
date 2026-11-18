@@ -165,18 +165,40 @@ func TestApplicationV3HungCommandRetiresTheSession(t *testing.T) {
 	applicationsCallBudget = 300 * time.Millisecond
 	t.Cleanup(func() { applicationsCallBudget = saved })
 	call := appmodel.GatewayCall{Application: "fixture", Instance: f.instance, Tool: "note.read", Arguments: `{}`}
-	for i, key := range []int{2, 3} {
-		if _, err := f.client(400*time.Millisecond).Call(receiptKey(key, time.Now()), call); err == nil {
-			t.Fatalf("caller %d of a hung command got an answer", i+1)
-		}
-		if i == 0 && !sessionOpen(f) {
-			t.Fatal("the first caller that stopped waiting retired the session")
-		}
+	if _, err := f.client(400*time.Millisecond).Call(receiptKey(2, time.Now()), call); err == nil {
+		t.Fatal("the first caller of a hung command got an answer")
 	}
+	// The host hands the session's turn back once it has left the first
+	// command draining. The caller's own end comes first and can reach the
+	// host later, so the test takes the turn: a later caller then waits on
+	// the drain, never behind the first caller's still-held turn.
 	select {
+	case <-f.s.turn:
 	case <-f.s.done:
+		t.Fatal("the first caller that stopped waiting retired the session")
 	case <-testWait(t):
-		t.Fatal("the second caller's ended wait left the hung session open")
+		t.Fatal("the first caller's command kept the session's turn")
+	}
+	draining := f.s.draining != nil
+	f.s.turn <- struct{}{}
+	if !draining {
+		t.Fatal("the first caller's command was not left draining")
+	}
+	// A later caller's ended wait retires the session. A caller whose wait
+	// ended before its call reached the host leaves the session as it was, and
+	// the next caller tries again.
+	for key := 3; sessionOpen(f); key++ {
+		if _, err := f.client(400*time.Millisecond).Call(receiptKey(key, time.Now()), call); err == nil {
+			t.Fatalf("caller %d of a hung command got an answer", key-1)
+		}
+		select {
+		case <-f.s.done:
+		case <-f.s.turn:
+			// The turn is free: this caller's host side has returned.
+			f.s.turn <- struct{}{}
+		case <-testWait(t):
+			t.Fatal("a later caller's ended wait left the hung session open")
+		}
 	}
 	if failure := f.s.failure.Load(); failure == nil || !strings.Contains(failure.err.Error(), "never answered") {
 		t.Fatalf("the retired session's reason: %v", failure.err)
@@ -185,7 +207,7 @@ func TestApplicationV3HungCommandRetiresTheSession(t *testing.T) {
 	// the exit. The next open reaches the start path for a fresh session.
 	_ = f.s.processExited()
 	var launches, starts atomic.Int32
-	f.g.directory.unsignedLaunch = func(string, bool) { launches.Add(1) }
+	f.g.directory.startAttempt = func(string, bool) { launches.Add(1) }
 	f.g.mu.Lock()
 	f.g.start = func(context.Context, ownedApplicationImage, ownedApplicationBinding, []string, func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error) {
 		starts.Add(1)

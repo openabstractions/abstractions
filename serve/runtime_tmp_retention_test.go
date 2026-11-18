@@ -76,6 +76,7 @@ type tmpPassFixture struct {
 	mu       sync.Mutex
 	calls    []time.Duration
 	removals []acceptanceprovider.TmpRemoval
+	ended    func()
 }
 
 func (f *tmpPassFixture) CollectJobTmp(_ context.Context, _ time.Time, age time.Duration) ([]acceptanceprovider.TmpRemoval, error) {
@@ -83,6 +84,21 @@ func (f *tmpPassFixture) CollectJobTmp(_ context.Context, _ time.Time, age time.
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, age)
 	return f.removals, nil
+}
+
+func (f *tmpPassFixture) OnJobEnded(ended func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ended = ended
+}
+
+func (f *tmpPassFixture) end() {
+	f.mu.Lock()
+	ended := f.ended
+	f.mu.Unlock()
+	if ended != nil {
+		ended()
+	}
 }
 
 func (f *tmpPassFixture) passes() int {
@@ -155,8 +171,8 @@ func TestRuntimeJobTmpMissingLogSinkNeverCallsCollector(t *testing.T) {
 	}
 }
 
-func TestRuntimeJobTmpReadsEveryPassAndLogsEachRemovalOnce(t *testing.T) {
-	collector := &tmpPassFixture{removals: []acceptanceprovider.TmpRemoval{{OperationID: "fixture", Name: "work/fixture"}, {OperationID: "done", Name: "results/done"}}}
+func TestRuntimeJobTmpReadsEveryPassAndLogsOneLinePerPass(t *testing.T) {
+	collector := &tmpPassFixture{removals: []acceptanceprovider.TmpRemoval{{OperationID: "fixture", Name: "work/fixture", Bytes: 5}, {OperationID: "done", Name: "results/done", Bytes: 7}, {OperationID: "done", Journal: true}}}
 	sink := &tmpLogFixture{}
 	reads := 0
 	read := func(_ context.Context, keys []string) (wire.ReadResult, error) {
@@ -179,11 +195,10 @@ func TestRuntimeJobTmpReadsEveryPassAndLogsEachRemovalOnce(t *testing.T) {
 		t.Fatal(collector.calls, reads, sink.records)
 	}
 	r := sink.records[0]
-	if r.Msg != "abstraction.storage/retention.removed" || r.Attrs["class"] != "tmp" || r.Attrs["key"] != "fixture" || r.Attrs["name"] != "work/fixture" || r.Attrs["level"] != "user" || r.Attrs["reason"] != "partial of failed or cancelled work" {
+	if r.Msg != "abstraction.storage/retention.pass" || r.Attrs["level"] != "user" || r.Attrs["bytes"] != "12" || r.Attrs["results"] != "1" || r.Attrs["partials"] != "1" || r.Attrs["journals"] != "1" || r.Attrs["names"] != "work/fixture results/done" || r.Attrs["grace"] != (36*time.Hour).String() {
 		t.Fatal(r)
 	}
-	r = sink.records[1]
-	if r.Msg != "abstraction.storage/retention.removed" || r.Attrs["key"] != "done" || r.Attrs["name"] != "results/done" || r.Attrs["reason"] != "delivered result past its retention with no other name" || r.Attrs["grace"] != (36*time.Hour).String() || r.Attrs["age"] != "" {
+	if r = sink.records[1]; r.Attrs["bytes"] != "0" || r.Attrs["names"] != "" {
 		t.Fatal(r)
 	}
 }
@@ -206,9 +221,10 @@ func TestRuntimeJobTmpAgeNeverBelowOneDay(t *testing.T) {
 	}
 }
 
-// The schedule runs a first pass after its delay, then one per interval,
-// reports a failed pass and keeps going, and stops with its context.
-func TestRuntimeJobTmpScheduleRunsPassesAndStops(t *testing.T) {
+// The schedule runs a pass at start and one after each ended operation,
+// reports a failed pass and keeps going, and stops with its context. It
+// runs no pass on a clock.
+func TestRuntimeJobTmpPassesAtStartAndWhenWorkEnds(t *testing.T) {
 	collector := &tmpPassFixture{}
 	var mu sync.Mutex
 	var reported []error
@@ -222,45 +238,41 @@ func TestRuntimeJobTmpScheduleRunsPassesAndStops(t *testing.T) {
 		}
 		return tmpConfigFixture(), nil
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	wait := scheduleRuntimeJobTmp(ctx, time.Millisecond, 5*time.Millisecond, time.Minute, time.Now, collector, &tmpLogFixture{}, read, func(err error) {
+	ctx, cancel := context.WithCancel(t.Context())
+	wait := scheduleRuntimeJobTmp(ctx, time.Now, collector, &tmpLogFixture{}, read, func(err error) {
 		mu.Lock()
 		defer mu.Unlock()
 		reported = append(reported, err)
 	})
-	deadline := time.Now().Add(10 * time.Second)
-	for collector.passes() < 3 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	waitReads := func(want int) {
+		for {
+			mu.Lock()
+			n := reads
+			mu.Unlock()
+			if n >= want {
+				return
+			}
+			select {
+			case <-t.Context().Done():
+				t.Fatal("pass did not run")
+			case <-time.After(time.Millisecond):
+			}
+		}
 	}
+	waitReads(1)
+	collector.end()
+	waitReads(2)
+	collector.end()
+	waitReads(3)
 	cancel()
 	wait()
-	after := collector.passes()
-	if after < 3 {
-		t.Fatalf("schedule ran %d passes", after)
-	}
 	mu.Lock()
-	if len(reported) != 1 {
-		t.Fatalf("reported %v", reported)
+	defer mu.Unlock()
+	if reads != 3 || collector.passes() != 2 || len(reported) != 1 {
+		t.Fatalf("reads %d passes %d reported %v", reads, collector.passes(), reported)
 	}
-	mu.Unlock()
-	time.Sleep(20 * time.Millisecond)
-	if collector.passes() != after {
-		t.Fatal("schedule ran after its context ended")
-	}
-}
-
-// Before its first delay the schedule removes nothing, and a context that
-// ends first runs no pass.
-func TestRuntimeJobTmpScheduleWaitsForFirstPass(t *testing.T) {
-	collector := &tmpPassFixture{}
-	ctx, cancel := context.WithCancel(context.Background())
-	wait := scheduleRuntimeJobTmp(ctx, time.Hour, time.Hour, time.Hour, time.Now, collector, &tmpLogFixture{}, func(context.Context, []string) (wire.ReadResult, error) {
-		return tmpConfigFixture(), nil
-	}, nil)
-	cancel()
-	wait()
-	if collector.passes() != 0 {
-		t.Fatal("pass ran before the first delay")
+	if collector.ended != nil {
+		t.Fatal("schedule left its ended function behind")
 	}
 }
 

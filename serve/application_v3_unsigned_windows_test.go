@@ -7,12 +7,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
-	asks "github.com/openabstractions/abstraction-asks/go"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
@@ -90,8 +89,8 @@ func (run *unsignedRun) register(t *testing.T) applicationV3Registration {
 		t.Fatalf("unsigned self-registration: %+v", out)
 	}
 	e, f, ok := run.entry()
-	if !ok || e.State != "pending" || f.Source.signed() {
-		t.Fatalf("unsigned registration is not pending and unsigned: %+v %+v", e, f.Source)
+	if !ok || e.State != "enabled" || f.Source.signed() {
+		t.Fatalf("unsigned registration is not registered and unsigned: %+v %+v", e, f.Source)
 	}
 	image, size := imagePin(t, run.program)
 	if f.Image != image || f.ImageSize != size {
@@ -100,39 +99,28 @@ func (run *unsignedRun) register(t *testing.T) applicationV3Registration {
 	return e
 }
 
+// keep writes the Keep a 0.9.0 runtime recorded when the person answered
+// its question: the state a 0.9.1 installer re-pin migrates. A 0.9.1
+// registration waits for nothing.
 func (run *unsignedRun) keep(t *testing.T) applicationV3Registration {
 	t.Helper()
-	q := selfRegisteredQuestion(t, run.f, run.d, run.application())
-	if q.PublisherTrusted {
-		t.Fatal("an unsigned registration recorded a trusted publisher")
+	name := run.application()
+	if !run.d.lock(run.ctx) {
+		t.Fatal(run.ctx.Err())
 	}
-	answer(t, run.f, q.ID, "keep")
-	waitDirectory(t, run.d, func() bool { e, _, _ := run.entry(); return e.State == "enabled" })
-	// The Keep holds the program's image, shared for reading only, until its
-	// commit returns; the entry reads enabled inside that commit. A test that
-	// rewrites the image waits for the answer's application to finish.
-	waitUnfollowed(t, run.k, q.ID)
-	e, _, _ := run.entry()
-	return e
-}
-
-func pendingReview(t *testing.T, f *answererFixture) asks.Record {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		entries, _, err := f.a.book.ApplicationHistoryScoped()
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, e := range entries {
-			if e.Record.Key == asks.ProgramReviewKey && e.Record.Pending() {
-				return e.Record
-			}
-		}
-		time.Sleep(10 * time.Millisecond)
+	defer run.d.unlock()
+	var kept applicationV3Registration
+	err := run.d.withRegistrationStorageLocked(run.ctx, func(map[string]wire.ApplicationDescriptor) error {
+		next := maps.Clone(run.d.v3.entries)
+		e := next[name]
+		e.OwnKeep = ownRegistrationKeep{Question: "0.9.0-keep", RequestedRevision: e.Revision, CommittedRevision: e.Revision}
+		next[name], kept = e, e
+		return run.d.v3.persistLocked(run.ctx, next)
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Fatal("no review question was asked")
-	return asks.Record{}
+	return kept
 }
 
 func TestUnsignedManifestReaderReturnsItsPin(t *testing.T) {
@@ -159,27 +147,90 @@ func TestUnsignedManifestReaderReturnsItsPin(t *testing.T) {
 	}
 }
 
-func TestUnsignedProgramRegistersPendingAndKeepAdmitsIt(t *testing.T) {
+func TestAppCommandStricterNeverLooser(t *testing.T) {
+	run := newSelfRegisteredRun(t)
+	gateway := starterRegistrationGateway(t)
+	if err := run.d.attachApplicationV3(run.ctx, gateway.decoder); err != nil {
+		t.Fatal(err)
+	}
+	m := starterManifest(starterRequest("abstraction.facade/command.destroy", `{"command":"models.delete"}`))
+	m.Offers.Commands = append(m.Offers.Commands, appmodel.DeclaredCommand{Name: "models.delete", Class: appmodel.CommandClassDestroy})
+	program := filepath.Join(t.TempDir(), "command-owner.exe")
+	subject := rwire.Subject{Account: run.f.answerer.Account, Program: identity.NormalizeSubjectProgram(program)}
+	write := func() {
+		t.Helper()
+		if err := os.WriteFile(program, manifestPE(registration.EncodeManifest(m), false), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write()
+	if result := run.d.registerApplicationV3(run.ctx, subject, fileid.Self, program, ""); result.Outcome != wire.ApplicationOutcomeApplied {
+		t.Fatal(result)
+	}
+	m.Requests[0].Action = "abstraction.facade/command.read"
+	write()
+	if result := run.d.registerApplicationV3(run.ctx, subject, fileid.Self, program, ""); result.Outcome != wire.ApplicationOutcomeInvalid || result.Reason != "manifest:request:looser" {
+		t.Fatal(result)
+	}
+}
+
+// An unsigned program registers at once with the image the platform proved,
+// and no question is asked. A rebuilt image at the same path does not start
+// until its own Register re-pins the name with one Activity line; a copy at
+// another path reads conflict.
+func TestUnsignedRegisterPinsWithoutReview(t *testing.T) {
 	run := newUnsignedRun(t, "ComfyUI")
-	pending := run.register(t)
-	if _, err := run.d.revalidateApplicationV3(run.ctx, fileid.Self, "comfyui", pending.Revision); err == nil {
-		t.Fatal("a pending unsigned program was admitted before the person kept it")
-	}
-	kept := run.keep(t)
-	held, err := run.d.revalidateApplicationV3(run.ctx, fileid.Self, "comfyui", kept.Revision)
+	var activity []string
+	run.d.activity = func(event, _ string, attrs map[string]string) { activity = append(activity, event+" "+attrs["app"]) }
+	registered := run.register(t)
+	held, err := run.d.revalidateApplicationV3(run.ctx, fileid.Self, "comfyui", registered.Revision)
 	if err != nil {
-		t.Fatal("the kept unsigned program was refused", err)
+		t.Fatal("the registered unsigned program was refused", err)
 	}
-	defer held.Close()
 	if !held.Pinned || held.Signed {
-		t.Fatal("the kept image was not admitted by its pin")
+		t.Fatal("the image was not admitted by its pin")
 	}
 	if err := held.ownedImage().admit(run.ctx); err != nil {
 		t.Fatal("the pinned image cannot start as its own host", err)
 	}
+	held.Close()
+	run.noQuestion(t)
+
+	writeUnsignedImage(t, run.program, "ComfyUI", true)
+	if _, err := run.d.revalidateApplicationV3(run.ctx, fileid.Self, "comfyui", registered.Revision); !errors.Is(err, errApplicationV3ImageChanged) {
+		t.Fatal("a rebuilt image started before its Register", err)
+	}
+	if out := run.d.registerApplicationV3(run.ctx, run.subject, fileid.Self, run.program, ""); out.Outcome != wire.ApplicationOutcomeApplied {
+		t.Fatal("the rebuilt image's Register:", out)
+	}
+	e, f, _ := run.entry()
+	image, size := imagePin(t, run.program)
+	if e.State != "enabled" || f.Image != image || f.ImageSize != size {
+		t.Fatalf("the rebuilt image was not pinned: %+v", e)
+	}
+	if len(activity) != 1 || activity[0] != "application.repinned comfyui" {
+		t.Fatal("the re-pin wrote no single Activity line", activity)
+	}
+	held, err = run.d.revalidateApplicationV3(run.ctx, fileid.Self, "comfyui", e.Revision)
+	if err != nil {
+		t.Fatal("the re-pinned image was refused", err)
+	}
+	held.Close()
+	run.noQuestion(t)
+
+	other := filepath.Join(t.TempDir(), "comfy-helper.exe")
+	writeUnsignedImage(t, other, "ComfyUI", false)
+	otherSubject := rwire.Subject{Account: run.subject.Account, Program: identity.NormalizeSubjectProgram(other)}
+	if out := run.d.registerApplicationV3(run.ctx, otherSubject, fileid.Self, other, ""); out.Outcome != wire.ApplicationOutcomeConflict {
+		t.Fatal("a copy at another path:", out)
+	}
+	if e2, f2, _ := run.entry(); e2 != e || f2.Source.Program != f.Source.Program {
+		t.Fatal("the copy at another path changed the entry")
+	}
+	run.noQuestion(t)
 }
 
-func TestApplicationObserveOwnKeepsExactReceiptWithoutReadGrant(t *testing.T) {
+func TestApplicationObserveOwnReadsTheRegistrationWithoutReadGrant(t *testing.T) {
 	run := newUnsignedRun(t, "ComfyUI")
 	change := run.d.registerApplicationV3(run.ctx, run.subject, fileid.Self, run.program, "")
 	if change.Outcome != wire.ApplicationOutcomeApplied || change.Reason != "" || change.Revision == "" {
@@ -209,15 +260,10 @@ func TestApplicationObserveOwnKeepsExactReceiptWithoutReadGrant(t *testing.T) {
 		}
 		return row
 	}
-	if pending := read(applications.OwnRegistrationStatePending, change.Revision); pending.Keep != nil {
-		t.Fatalf("pending registration carried a Keep: %+v", pending)
-	}
-	question := selfRegisteredQuestion(t, run.f, run.d, "comfyui")
-	current := run.keep(t)
-	kept := read(applications.OwnRegistrationStateKept, current.Revision)
-	if kept.Keep == nil || kept.Keep.RequestedRevision != change.Revision ||
-		kept.Keep.CommittedRevision != kept.Revision || kept.Keep.Question != question.ID || kept.Revision == change.Revision {
-		t.Fatalf("committed Keep receipt: %+v %+v", kept, kept.Keep)
+	// A registration is registered at once and carries no Keep receipt.
+	kept := read(applications.OwnRegistrationStateKept, change.Revision)
+	if kept.Keep != nil {
+		t.Fatalf("a registration carried a Keep receipt: %+v", kept.Keep)
 	}
 	enable := false
 	disabled := run.d.changeProgramFacet(run.ctx, kept.Revision, registration.FacetReference{Kind: registration.FacetKindApplication, Name: "comfyui"}, &enable)
@@ -264,7 +310,7 @@ func TestApplicationObserveOwnUsesBoundNativeCaller(t *testing.T) {
 	f.Source.Proof = identity.ProofUnsigned
 	f.Image, f.ImageSize = imagePin(t, program)
 	change := d.publishApplicationV3(ctx, v, f, "self", "")
-	if change.Outcome != wire.ApplicationOutcomeApplied || !d.setQuestionForRevision(ctx, "comfyui", program, "own-question", change.Revision) {
+	if change.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatalf("fixture entry: %+v", change)
 	}
 	foreign, foreignFile := registration1459File(t, "unrelated", registration1459Program("unrelated.exe"), "Unrelated")
@@ -275,19 +321,21 @@ func TestApplicationObserveOwnUsesBoundNativeCaller(t *testing.T) {
 	caller := applicationV3Caller{subject: rwire.Subject{Account: subject.Account, Program: program}, peer: peer, recheck: recheck}
 	first := gateway.observeOwn(ctx, caller, "", 0)
 	if first.Outcome != applications.OutcomePage || first.Cursor == "" || len(first.Registrations) != 1 ||
-		first.Registrations[0].Name != "comfyui" || first.Registrations[0].State != applications.OwnRegistrationStatePending {
-		t.Fatalf("caller-scoped pending snapshot: %+v", first)
+		first.Registrations[0].Name != "comfyui" || first.Registrations[0].State != applications.OwnRegistrationStateKept {
+		t.Fatalf("caller-scoped snapshot: %+v", first)
 	}
-	if !d.keepOwned(ctx, "comfyui", program, "own-question") {
-		t.Fatal("fixture Keep was not committed")
+	retitled, refile := registration1459File(t, "comfyui", program, "ComfyUI renamed")
+	refile.Source, refile.Image, refile.ImageSize = f.Source, f.Image, f.ImageSize
+	if again := d.publishApplicationV3(ctx, retitled, refile, "self", ""); again.Outcome != wire.ApplicationOutcomeApplied || again.Revision == change.Revision {
+		t.Fatalf("own republish: %+v", again)
 	}
 	if stale := gateway.observeOwn(ctx, caller, first.Cursor, 0); stale.Outcome != applications.OutcomeStale || len(stale.Registrations) != 0 {
 		t.Fatalf("old cursor: %+v", stale)
 	}
 	page := gateway.observeOwn(ctx, caller, "", 0)
 	if page.Outcome != applications.OutcomePage || len(page.Registrations) != 1 || page.Registrations[0].State != applications.OwnRegistrationStateKept ||
-		page.Registrations[0].Keep == nil || page.Registrations[0].Keep.RequestedRevision != change.Revision {
-		t.Fatalf("caller-scoped kept snapshot: %+v", page)
+		page.Registrations[0].Revision == change.Revision {
+		t.Fatalf("caller-scoped snapshot after the republish: %+v", page)
 	}
 	caller.subject.Program = foreign.Program
 	if denied := gateway.observeOwn(ctx, caller, "", 0); denied.Outcome != applications.OutcomeForbidden || len(denied.Registrations) != 0 {
@@ -295,83 +343,11 @@ func TestApplicationObserveOwnUsesBoundNativeCaller(t *testing.T) {
 	}
 }
 
-func TestUnsignedProgramRemoveDeletesIt(t *testing.T) {
-	run := newUnsignedRun(t, "ComfyUI")
-	run.register(t)
-	q := selfRegisteredQuestion(t, run.f, run.d, run.application())
-	answer(t, run.f, q.ID, "remove")
-	waitDirectory(t, run.d, func() bool { _, _, ok := run.entry(); return !ok })
-	read := run.f.a.rights.policy.ReadRule(run.subject, ActionApplicationRegisterSelf, "account")
-	if read.Record == nil || read.Record.Rule.Permit {
-		t.Fatalf("Remove did not block the program from registering itself again: %+v", read)
-	}
-}
-
-func TestUnsignedProgramChangedImageAsksForReview(t *testing.T) {
-	run := newUnsignedRun(t, "ComfyUI")
-	run.register(t)
-	kept := run.keep(t)
-	writeUnsignedImage(t, run.program, "ComfyUI", true)
-	if _, err := run.d.revalidateApplicationV3(run.ctx, fileid.Self, "comfyui", kept.Revision); !errors.Is(err, errApplicationV3ImageChanged) {
-		t.Fatal("a changed unsigned image was not paused", err)
-	}
-	review := pendingReview(t, run.f)
-	_, keptFile, _ := run.entry()
-	title, body, details, err := asks.ProgramReviewPresentation(review.Content.Slots)
-	changed, _ := imagePin(t, run.program)
-	if err != nil || title != "Use the changed program for ComfyUI?" || review.Text != body ||
-		body != "Allow OpenAbstractions to use this file if you updated the program yourself." || details != "Program: "+keptFile.Source.Program+"\nCurrent file SHA-256: "+changed {
-		t.Fatalf("review words: %q %q %q %v", title, body, details, err)
-	}
-	if len(review.Options) != 2 || review.Options[0] != "keep" || review.Options[1] != "not_now" {
-		t.Fatal("review options", review.Options)
-	}
-	if run.f.answerable(run.f.me(), review, "keep") {
-		t.Fatal("an assistant may answer the review")
-	}
-	answer(t, run.f, review.ID, "keep")
-	waitDirectory(t, run.d, func() bool { e, _, _ := run.entry(); return e.Revision != kept.Revision })
-	e, f, _ := run.entry()
-	image, size := imagePin(t, run.program)
-	if e.State != "enabled" || f.Image != image || f.ImageSize != size {
-		t.Fatalf("Keep did not pin the reviewed image: %+v", e)
-	}
-	held, err := run.d.revalidateApplicationV3(run.ctx, fileid.Self, "comfyui", e.Revision)
-	if err != nil {
-		t.Fatal("the reviewed image was refused", err)
-	}
-	held.Close()
-	// The new pin is the registration's durable record.
-	run.restart(t)
-	if _, f, _ := run.entry(); f.Image != image || f.ImageSize != size || f.Source.signed() {
-		t.Fatal("the reviewed pin did not survive a restart", f.Image, f.ImageSize)
-	}
-	held, err = run.d.revalidateApplicationV3(run.ctx, fileid.Self, "comfyui", e.Revision)
-	if err != nil {
-		t.Fatal("the reviewed image was refused after a restart", err)
-	}
-	held.Close()
-}
-
-// The review names the program by the title the person kept: an image that
-// declares another title is no continuation and is never kept through it.
-func TestUnsignedProgramChangedTitleIsNotReviewed(t *testing.T) {
-	run := newUnsignedRun(t, "ComfyUI")
-	run.register(t)
-	kept := run.keep(t)
-	writeUnsignedImage(t, run.program, "ComfyUI Renamed", true)
-	if _, err := run.d.revalidateApplicationV3(run.ctx, fileid.Self, "comfyui", kept.Revision); !errors.Is(err, errApplicationV3ImageChanged) {
-		t.Fatal("a changed unsigned image was not paused", err)
-	}
-	run.waitReviewClosed(t)
-	run.noPendingReview(t)
-	if e, f, _ := run.entry(); e.Revision != kept.Revision || f.Image == "" {
-		t.Fatal("a retitled image changed the registration")
-	}
-	target := asks.ProgramReviewTarget{Program: run.subject.Program, Revision: kept.Revision, Title: "ComfyUI"}
-	target.Image, _ = imagePin(t, run.program)
-	if err := run.d.keepUnsignedImage(run.ctx, "comfyui", target); err == nil {
-		t.Fatal("Keep adopted an image that declares another title")
+// noQuestion fails when the Book holds an open question.
+func (run *unsignedRun) noQuestion(t *testing.T) {
+	t.Helper()
+	if open := run.f.a.book.List(true); len(open) != 0 {
+		t.Fatalf("the Book holds %d open questions: %+v", len(open), open[0])
 	}
 }
 
@@ -383,93 +359,6 @@ func (run *unsignedRun) restart(t *testing.T) {
 	}
 }
 
-func (run *unsignedRun) waitReviewClosed(t *testing.T) {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		run.k.unsigned.mu.Lock()
-		open := run.k.unsigned.open["comfyui"]
-		run.k.unsigned.mu.Unlock()
-		if !open {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the review did not finish")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-func (run *unsignedRun) noPendingReview(t *testing.T) {
-	t.Helper()
-	entries, _, err := run.f.a.book.ApplicationHistoryScoped()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range entries {
-		if e.Record.Key == asks.ProgramReviewKey && e.Record.Pending() {
-			t.Fatal("a review question is pending", e.Record.Text)
-		}
-	}
-}
-
-func (run *unsignedRun) declineReview(t *testing.T, review asks.Record) {
-	t.Helper()
-	answer(t, run.f, review.ID, "not_now")
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		run.k.unsigned.mu.Lock()
-		declined, open := run.k.unsigned.declined["comfyui"], run.k.unsigned.open["comfyui"]
-		run.k.unsigned.mu.Unlock()
-		if declined != "" && !open {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("Not now was not applied")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-func TestUnsignedProgramNotNowStaysPaused(t *testing.T) {
-	run := newUnsignedRun(t, "ComfyUI")
-	run.register(t)
-	kept := run.keep(t)
-	writeUnsignedImage(t, run.program, "ComfyUI", true)
-	if _, err := run.d.revalidateApplicationV3(run.ctx, fileid.Self, "comfyui", kept.Revision); !errors.Is(err, errApplicationV3ImageChanged) {
-		t.Fatal("a changed unsigned image was not paused", err)
-	}
-	review := pendingReview(t, run.f)
-	run.declineReview(t, review)
-	if _, err := run.d.revalidateApplicationV3(run.ctx, fileid.Self, "comfyui", kept.Revision); !errors.Is(err, errApplicationV3ImageChanged) {
-		t.Fatal("Not now admitted the changed image", err)
-	}
-	run.waitReviewClosed(t)
-	run.noPendingReview(t)
-	if e, _, _ := run.entry(); e.Revision != kept.Revision {
-		t.Fatal("Not now changed the registration")
-	}
-	// The person starting the program is asked again.
-	run.d.unsignedLaunch("comfyui", true)
-	if _, err := run.d.revalidateApplicationV3(run.ctx, fileid.Self, "comfyui", kept.Revision); !errors.Is(err, errApplicationV3ImageChanged) {
-		t.Fatal("a start admitted the changed image", err)
-	}
-	again := pendingReview(t, run.f)
-	if again.ID == review.ID {
-		t.Fatal("the answered review was reused")
-	}
-	run.declineReview(t, again)
-	// A restart forgets Not now: the next use asks again.
-	run.restart(t)
-	if _, err := run.d.revalidateApplicationV3(run.ctx, fileid.Self, "comfyui", kept.Revision); !errors.Is(err, errApplicationV3ImageChanged) {
-		t.Fatal("a restart admitted the changed image", err)
-	}
-	if after := pendingReview(t, run.f); after.ID == again.ID || after.ID == review.ID {
-		t.Fatal("the restart reused an answered review")
-	}
-}
-
-// A failed unsigned read releases the reader's hold on the file.
 func TestUnsignedManifestReaderReleasesTheFileOnError(t *testing.T) {
 	program := filepath.Join(t.TempDir(), "unsigned.bin")
 	if err := os.WriteFile(program, []byte("not a program image"), 0o600); err != nil {
@@ -551,36 +440,19 @@ func TestSetupRepinsAnUnsignedUpdateAndTheAppRepublishesSilently(t *testing.T) {
 	if e, _, _ := run.entry(); e.State != "enabled" || e.Source != "self" {
 		t.Fatal("the republish asked again", e)
 	}
-	run.noPendingReview(t)
+	run.noQuestion(t)
 	held, err := run.d.revalidateApplicationV3(run.ctx, fileid.Self, "comfyui", func() string { e, _, _ := run.entry(); return e.Revision }())
 	if err != nil {
 		t.Fatal("the re-pinned image cannot start", err)
 	}
 	held.Close()
 
-	// Another image at the re-pinned path is another identity.
+	// Another image at the re-pinned path re-pins the name.
 	writeUnsignedImage(t, updated, "ComfyUI", false)
-	before, _, _ := run.entry()
-	if out := run.d.registerApplicationV3(run.ctx, self, fileid.Self, updated, ""); out.Outcome != wire.ApplicationOutcomeConflict || out.Reason != "identity" {
-		t.Fatal("an image Setup did not pin:", out)
+	if out := run.d.registerApplicationV3(run.ctx, self, fileid.Self, updated, ""); out.Outcome != wire.ApplicationOutcomeApplied {
+		t.Fatal("a rebuilt image at the re-pinned path:", out)
 	}
-	if e, _, _ := run.entry(); e != before {
-		t.Fatal("the identity conflict changed the entry")
-	}
-}
-
-// A pending entry is the person's to keep: an operator's re-pin of it meets
-// conflict "state" and the entry stays pending.
-func TestSetupRepinLeavesAPendingEntryToThePerson(t *testing.T) {
-	run := newUnsignedRun(t, "ComfyUI")
-	run.d.operator = func(program string) bool { return identity.SameSubjectProgram(program, run.f.panel.Program) }
-	pending := run.register(t)
-	updated := filepath.Join(t.TempDir(), "launch-helper.exe")
-	writeUnsignedImage(t, updated, "ComfyUI", true)
-	if out := run.d.registerApplicationV3(run.ctx, run.f.panel, fileid.Self, updated, pending.Revision); out.Outcome != wire.ApplicationOutcomeConflict || out.Reason != "state" {
-		t.Fatal("a re-pin of a pending entry:", out)
-	}
-	if e, _, _ := run.entry(); e != pending {
-		t.Fatal("the refused re-pin changed the pending entry")
+	if _, f, _ := run.entry(); f.Image != func() string { i, _ := imagePin(t, updated); return i }() {
+		t.Fatal("the rebuilt image was not pinned")
 	}
 }

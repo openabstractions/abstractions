@@ -642,6 +642,9 @@ func panelPage(r *http.Request, key, active, title, fragment string) string {
 		fragment = strings.Replace(fragment, desktopQuestionDetailsSlot,
 			oaExpander("Details", `<p>On Linux, OpenAbstractions verifies the account for an answer. Other programs on this account can act in its browser.</p>`), 1)
 	}
+	if active == "rights" && developerMachine() {
+		fragment = strings.Replace(fragment, developerMachineSlot, developerMachineRow(), 1)
+	}
 	fragment = injectSectionHelp(active, fragment)
 	if item, ok := navItemByID(active); ok {
 		title = item.Label
@@ -1169,7 +1172,7 @@ function oaHoldLabel(resource){
  if(resource==='memory')return 'Use memory';
  return 'Use '+oaResourceLabel(resource);
 }
-// A rule the monitor words from a shared definition carries its Label and
+// A rule the Panel words from a shared definition carries its Label and
 // Caption (rule_words.go). A duration shows only for a limited grant.
 function oaRuleWhen(r){return r.Stale?'Needs your answer':r.Expired?'Expired':r.Expires?'Until '+(typeof oaLocalTime==='function'?oaLocalTime(r.Expires):new Date(r.Expires).toLocaleString()):''}
 function oaRuleWords(phrase,rule){
@@ -1181,7 +1184,7 @@ function oaRuleWords(phrase,rule){
 }
 // oaRuleTargets is every stored rule a row stands for: the rule and the
 // rules folded into its row (Also).
-function oaRuleTargets(r){return [r].concat((r&&r.Also||[]).map(function(a){return {Subject:r.Subject,Action:a.Action,Resource:a.Resource}}))}
+function oaRuleTargets(r){return [r].concat((r&&r.Also||[]).map(function(a){return Object.assign({},r,{Action:a.Action,Resource:a.Resource,Also:[]})}))}
 // oaLocalTime reads a raw ISO 8601 timestamp (or an epoch millisecond
 // number) as a local, readable time: "today at 6:14 PM" for a moment on
 // today's date, a locale date ("9/20/2026") for an older one. The raw ISO
@@ -1325,7 +1328,7 @@ function oaRegisteredApps(){
 // never from running processes: fed from the graphics card's holders it
 // offered system processes such as csrss and dwm (SPEC §1, §7).
 // knownPrograms, optional, returns programs the page already names in a
-// saved rule (a rule's subject, an enrolled assistant), called fresh on
+// saved rule (a rule's app, an enrolled assistant), called fresh on
 // every rebuild.
 function oaProgramChooser(selectId,inputId,knownPrograms,nameOf){
  var select=document.getElementById(selectId),input=document.getElementById(inputId);

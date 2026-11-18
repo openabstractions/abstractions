@@ -10,8 +10,6 @@ import (
 	"errors"
 	"fmt"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
-	"image"
-	"image/png"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -45,7 +43,7 @@ import (
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rights "github.com/openabstractions/abstraction-rights/go/client"
 	router "github.com/openabstractions/abstraction-router/go"
-	mcpfixture "github.com/openabstractions/abstractions/mcp-gateway/fixture"
+	mcpfixture "github.com/openabstractions/abstractions/mcp-gateway/gateway/connector/fixture"
 )
 
 func TestRemoteInferenceLogDisplayProjection(t *testing.T) {
@@ -100,240 +98,6 @@ func TestInferenceTimingLogSeparatesRelayClockAndDelegatedClaims(t *testing.T) {
 		if _, present := attrs[key]; present {
 			t.Fatalf("delegated claim became local fact: %s", key)
 		}
-	}
-}
-
-// The fixture is byte-exact provider_data(distilled-bf16) from Python source
-// c7688d00f, SHA256 e71f5dc126d130c9f64c0c43cbef1d806c69634eec53ed8f8dc4f0431fb9fcbb.
-// Only this test contains product recipe data; runtime composition knows none.
-func TestRuntimeComfyRegisteredHostDiscoversRecipeAndRunsGenericImage(t *testing.T) {
-	raw, err := os.ReadFile("testdata/comfy_recipe_bf16.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fmt.Sprintf("%x", sha256.Sum256(raw)) != "e71f5dc126d130c9f64c0c43cbef1d806c69634eec53ed8f8dc4f0431fb9fcbb" {
-		t.Fatal("fixture changed")
-	}
-	var recipe map[string]any
-	if err := json.Unmarshal(raw, &recipe); err != nil {
-		t.Fatal(err)
-	}
-	assets := recipe["components"].([]any)
-	for _, asset := range assets {
-		asset.(map[string]any)["state"] = "ready"
-	}
-	manifest := map[string]any{"id": recipe["id"], "variant": recipe["variant"], "manifest_sha256": recipe["manifest_sha256"], "ready": true, "assets": assets}
-	var pngBytes bytes.Buffer
-	if err := png.Encode(&pngBytes, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
-		t.Fatal(err)
-	}
-	var posts atomic.Int64
-	var malformed atomic.Bool
-	var missing atomic.Bool
-	queued := make(chan string, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		switch request.URL.Path {
-		case "/ws":
-			serveComfyExecuted(w, request, queued)
-		case "/models":
-			fmt.Fprint(w, `["checkpoints","diffusion_models","text_encoders","vae"]`)
-		case "/models/checkpoints":
-			fmt.Fprint(w, `["stock.safetensors"]`)
-		case "/system_stats":
-			fmt.Fprint(w, `{"devices":[]}`)
-		case "/abstraction/recipes":
-			if missing.Load() {
-				http.NotFound(w, request)
-				return
-			}
-			if malformed.Load() {
-				fmt.Fprint(w, `{"schema":"unknown","recipes":[]}`)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"schema": "oa.comfy.recipes@1", "recipes": []any{map[string]any{"recipe": json.RawMessage(raw), "manifest_path": "/fixture-manifest"}}})
-		case "/fixture-manifest":
-			_ = json.NewEncoder(w).Encode(manifest)
-		case "/prompt":
-			posts.Add(1)
-			var body struct {
-				Prompt map[string]struct {
-					Class  string         `json:"class_type"`
-					Inputs map[string]any `json:"inputs"`
-				} `json:"prompt"`
-			}
-			if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
-				t.Error(err)
-			}
-			found := false
-			for _, node := range body.Prompt {
-				if node.Class == "CLIPTextEncode" && node.Inputs["text"] == "generic runtime caller" {
-					found = true
-				}
-			}
-			if !found {
-				t.Error("generic prompt did not reach the declared recipe slot")
-			}
-			fmt.Fprint(w, `{"prompt_id":"fixture"}`)
-			select {
-			case queued <- "fixture":
-			default:
-			}
-		case "/history/fixture":
-			_ = json.NewEncoder(w).Encode(map[string]any{"fixture": map[string]any{"status": map[string]any{"completed": true}, "outputs": map[string]any{recipe["output_node"].(string): map[string]any{"images": []any{map[string]any{"filename": "out.png"}}}}}})
-		case "/view":
-			_, _ = w.Write(pngBytes.Bytes())
-		default:
-			http.NotFound(w, request)
-		}
-	}))
-	defer server.Close()
-	rightsState := testRights(t, t.TempDir())
-	if err := rightsState.install([]string{ActionProviderManage, inference.ActionHostManage, inference.ActionComplete}, []installationRule{{inference.ActionHostManage, "account"}}); err != nil {
-		t.Fatal(err)
-	}
-	providers := &runtimeProviders{dir: t.TempDir(), disabledPath: filepath.Join(t.TempDir(), "disabled.json"), supervisors: map[string]*providerSupervisor{}, changes: make(chan struct{}), report: func(err error) { t.Errorf("providers: %v", err) }}
-	routes := router.New()
-	providers.hostBindings = &runtimeHostBindings{rights: rightsState, router: routes, startedView: make(chan struct{})}
-	rightsState.policy.CurrentHostBinding = providers.hostBindings.currentHostBinding
-	ceilings, err := inference.OpenCeilings(filepath.Join(t.TempDir(), "ceilings.json"), nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	operator := &inferenceOperator{credentials: &runtimeCredentials{runtimeRights: rightsState}, providers: providers, router: routes, ceilings: ceilings, report: func(err error) { t.Errorf("operator: %v", err) }}
-	fixtureHTTP := func(context.Context, *router.Host) (*http.Client, error) { return server.Client(), nil }
-	provider, err := inference.New(inference.Config{Router: routes, LocalHTTP: fixtureHTTP, ValidateHostBinding: providers.currentHostBinding, Decide: rightsState.decideInference,
-		Apply: func(context.Context, inference.Subject, string, string, string) (map[string]string, string) {
-			return nil, "applied"
-		},
-		PrepareContentWrite: func(context.Context, inference.Subject, string, string, int64) (inference.ContentCommitter, inference.ContentOutcome) {
-			return func(context.Context, string, []byte) inference.ContentOutcome { return inference.ContentResolved }, inference.ContentResolved
-		}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer provider.Close()
-	bindHostDiscovery(providers, provider)
-	providers.remotesChanged = operator.refreshHosts
-	ready, err := providers.adoptHostsBeforeReady(t.Context(), providers.report)
-	if err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-ready:
-	default:
-		t.Fatal("fixture Registry and Rights did not publish the initial checked view")
-	}
-	caller := inference.Subject{Account: rightsState.owner, Program: rightsState.operators[0]}
-	_, revision, err := providers.read()
-	if err != nil {
-		t.Fatal(err)
-	}
-	entry := iwire.HostEntry{Name: "comfyui", Kind: "comfyui", Base: server.URL}
-	change := operator.AddHost(context.Background(), caller, revision, entry)
-	if change.Outcome != iwire.EditOutcomeApplied || change.Reason != "" {
-		t.Fatalf("ordinary AddHost: %+v", change)
-	}
-	files := providers.hostFiles()
-	if len(files) != 1 {
-		t.Fatalf("files: %+v", files)
-	}
-	oldBinding := files[0].bindingID()
-	if current, known := rightsState.policy.CurrentHostBinding(entry.Name); !known || current == "" || current != oldBinding {
-		t.Fatal("the checked Rights binding must match the added Registry declaration")
-	}
-	request := iwire.ImageRequest{Model: recipe["model_alias"].(string), Mode: iwire.ImageModeGenerate, Prompt: "generic runtime caller", Size: "512x512", Count: 1, Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeLocalOnly}}
-	// The serving runtime asks in process for its own program.
-	admission := provider.StartImage(asServing(context.Background()), caller, request)
-	if admission.Outcome != iwire.StartOutcomeAccepted {
-		t.Fatalf("generic image: %+v", admission)
-	}
-	finished := false
-	for cursor, deadline := int64(0), time.Now().Add(5*time.Second); time.Now().Before(deadline) && !finished; {
-		page := provider.ObserveImage(context.Background(), caller, admission.Operation, cursor, 256, 65536, 100)
-		if page.Outcome != iwire.PageOutcomePage {
-			t.Fatalf("observe: %+v", page)
-		}
-		for _, delta := range page.Deltas {
-			cursor++
-			if delta.ImageEnd != nil {
-				if delta.ImageEnd.Outcome != iwire.ReplyOutcomeCompleted {
-					t.Fatalf("image end: %+v", delta.ImageEnd)
-				}
-				finished = true
-			}
-		}
-	}
-	if !finished || posts.Load() != 1 {
-		t.Fatalf("finished=%v posts=%d", finished, posts.Load())
-	}
-	malformed.Store(true)
-	operator.refreshHosts()
-	if next := provider.StartImage(context.Background(), caller, request); next.Outcome == iwire.StartOutcomeAccepted {
-		t.Fatal("malformed discovery reused old route")
-	}
-	if posts.Load() != 1 {
-		t.Fatal("malformed discovery posted")
-	}
-	malformed.Store(false)
-	missing.Store(true)
-	operator.refreshHosts()
-	if next := provider.StartImage(context.Background(), caller, request); next.Outcome == iwire.StartOutcomeAccepted {
-		t.Fatal("removed addon reused cached recipe alias")
-	}
-	if posts.Load() != 1 {
-		t.Fatal("removed addon posted cached recipe")
-	}
-	if decision, _ := routes.Route(router.Request{Model: "stock.safetensors", Profile: router.ProfileImage}); decision.Verdict != router.WouldLoad || decision.Host != "comfyui" {
-		t.Fatalf("absent optional addon hid stock checkpoint: %+v", decision)
-	}
-	missing.Store(false)
-	_, revision, err = providers.read()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if removed := operator.RemoveHost(context.Background(), caller, revision, "comfyui"); removed.Outcome != iwire.EditOutcomeApplied {
-		t.Fatalf("remove: %+v", removed)
-	}
-	if providers.currentHostBinding(context.Background(), oldBinding, "comfyui", server.URL) {
-		t.Fatal("removed binding retained")
-	}
-	_, revision, err = providers.read()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if next := operator.AddHost(context.Background(), caller, revision, entry); next.Outcome != iwire.EditOutcomeApplied {
-		t.Fatalf("redeclare: %+v", next)
-	}
-	if providers.currentHostBinding(context.Background(), oldBinding, "comfyui", server.URL) {
-		t.Fatal("redeclared URL retained old generation")
-	}
-	fresh := providers.hostFiles()[0].bindingID()
-	if !providers.currentHostBinding(context.Background(), fresh, "comfyui", server.URL) {
-		t.Fatal("new declaration not current")
-	}
-	// Re-open the same registry directory as a restart; no recipe settings file.
-	restarted := &runtimeProviders{dir: providers.dir, disabledPath: providers.disabledPath, report: providers.report}
-	if !restarted.currentHostBinding(context.Background(), fresh, "comfyui", server.URL) {
-		t.Fatal("restart lost existing registry binding")
-	}
-	restartRoutes := router.New()
-	restartProvider, err := inference.New(inference.Config{Router: restartRoutes, LocalHTTP: fixtureHTTP, ValidateHostBinding: restarted.currentHostBinding, Decide: rightsState.decideInference,
-		Apply: func(context.Context, inference.Subject, string, string, string) (map[string]string, string) {
-			return nil, "applied"
-		}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer restartProvider.Close()
-	bindHostDiscovery(restarted, restartProvider)
-	restartHosts, err := routerHosts(restarted)
-	if err != nil {
-		t.Fatal(err)
-	}
-	restartRoutes.SetHosts(restartHosts...)
-	restartRoutes.Survey()
-	if aliases, err := restartProvider.ReadyComfyRecipeAliases(context.Background(), fresh, server.URL); err != nil || len(aliases) != 1 || aliases[0] != request.Model {
-		t.Fatalf("restart did not rediscover recipe from ordinary registry: %v %v", aliases, err)
 	}
 }
 
@@ -434,7 +198,7 @@ func composeChat3FixtureWithLog(t *testing.T, legacy bool, productHome string, s
 	if err != nil {
 		t.Fatal(err)
 	}
-	inferred, err := composeInference(options, credentials, sink, report)
+	inferred, err := composeInference(t.Context(), options, credentials, sink, report)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -612,7 +376,7 @@ func checkChat3NativeInputSizeRecord(t *testing.T, attributed bool) {
 	}
 	f := composeChat3FixtureWithLog(t, false, engine.home, writer, report)
 	gatewayProductReady(t, f.options, engine)
-	if current, known := f.rights.policy.CurrentHostBinding(router.DeclaredByLMStudio); current == "" || !known {
+	if current, known := f.rights.policy.CurrentHostBinding("lmstudio"); current == "" || !known {
 		t.Fatal("native log fixture requires a checked host binding")
 	}
 	self, err := os.Executable()
@@ -620,7 +384,7 @@ func checkChat3NativeInputSizeRecord(t *testing.T, attributed bool) {
 		t.Fatal(err)
 	}
 	program := identity.NormalizeSubjectProgram(self)
-	setCompleteRule(t, f.options.endpoint, program, router.DeclaredByLMStudio, true)
+	setCompleteRule(t, f.options.endpoint, program, "lmstudio", true)
 	binding, resolved := f.chat(t, "abstraction.inference/chat@3", fwire.ScopeLocal)
 	if binding == nil {
 		t.Fatal(resolved)
@@ -769,7 +533,7 @@ func TestChat3ActualCompositionFirstUseAllowsOneEffectAndRefusesBeforeEffect(t *
 			engine := startGatewayEngine(t)
 			f := composeChat3Fixture(t, false, engine.home)
 			gatewayProductReady(t, f.options, engine)
-			if id, known := f.rights.policy.CurrentHostBinding(router.DeclaredByLMStudio); id == "" || !known {
+			if id, known := f.rights.policy.CurrentHostBinding("lmstudio"); id == "" || !known {
 				t.Fatal("first use requires a checked published host binding")
 			}
 			binding, resolved := f.chat(t, "abstraction.inference/chat@3", fwire.ScopeLocal)
@@ -801,7 +565,7 @@ func TestChat3ActualCompositionFirstUseAllowsOneEffectAndRefusesBeforeEffect(t *
 						continue
 					}
 					target := r.Permission.Targets[0]
-					if target.Action != inference.ActionComplete || target.Resource != inference.ResourceHost(router.DeclaredByLMStudio) {
+					if target.Action != inference.ActionComplete || target.Resource != inference.ResourceHost("lmstudio") {
 						continue
 					}
 					if id != "" || len(r.Permission.Targets) != 1 || target.Account != caller.Account || !identity.SameSubjectProgram(target.Program, caller.Program) {
@@ -1284,7 +1048,7 @@ func TestRuntimeInferenceDiagnosticSinkFailureDoesNotDuplicateWork(t *testing.T)
 	}
 	defer credentials.close()
 	sink := &failingInferenceDiagnosticSink{called: make(chan struct{}, 1)}
-	runtime, err := composeInference(options, credentials, sink, report)
+	runtime, err := composeInference(t.Context(), options, credentials, sink, report)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1357,14 +1121,22 @@ func setCompleteRule(t *testing.T, endpoint, program, host string, permit bool) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	page, err := operator.ListPolicyContext(ctx, "", 1)
-	if err != nil || page.Outcome.String() != "page" {
-		t.Fatalf("list policy: %+v %v", page, err)
-	}
 	rule := rights.PolicyRule{Subject: rights.Subject{Account: account.Uid, Program: program}, Action: inference.ActionComplete, Resource: inference.ResourceHost(host), Permit: permit}
-	edit, err := operator.SetRuleContext(ctx, page.Revision, rule)
-	if err != nil || edit.Outcome.String() != "applied" {
-		t.Fatalf("set rule: %+v %v", edit, err)
+	// The runtime may still write its own rules while it starts; a conflict
+	// rereads the revision and applies the edit to it.
+	for {
+		page, err := operator.ListPolicyContext(ctx, "", 1)
+		if err != nil || page.Outcome.String() != "page" {
+			t.Fatalf("list policy: %+v %v", page, err)
+		}
+		edit, err := operator.SetRuleContext(ctx, page.Revision, rule)
+		if err == nil && edit.Outcome.String() == "conflict" && ctx.Err() == nil {
+			continue
+		}
+		if err != nil || edit.Outcome.String() != "applied" {
+			t.Fatalf("set rule: %+v %v", edit, err)
+		}
+		return
 	}
 }
 

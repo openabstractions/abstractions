@@ -63,7 +63,8 @@ func (s *messageStore) eventPath(actor messageActor) string {
 func messageEventValid(ref messageEventRef) bool {
 	if ref.DeliveryReport != "" {
 		h, err := decodeRetainedMessageHeader([]byte(ref.DeliveryReport))
-		if err != nil || len(ref.DeliveryReport) > 4096 || h.Delivery == nil || *h.Delivery == msg.DeliveryQueued || h.Count == nil || *h.Count < 1 || ref.Change != "delivery-"+ref.Token {
+		released := ref.Change == messageReleaseChange(ref.Token)
+		if err != nil || len(ref.DeliveryReport) > 4096 || h.Delivery == nil || (*h.Delivery == msg.DeliveryQueued) != released || h.Count == nil || *h.Count < 1 || ref.Change != "delivery-"+ref.Token && !released {
 			return false
 		}
 	}
@@ -133,6 +134,7 @@ func (s *messageStore) changeEventPage(ctx context.Context, dir, page string, fn
 	})
 	if freed {
 		s.progress.deliveryCapacity(dir)
+		s.expiry.resumeBlocked(dir, s.now())
 	}
 	return err
 }
@@ -301,9 +303,13 @@ func (s *messageStore) reserveMessageEvent(ctx context.Context, actor messageAct
 	}
 	id := messageExpiryIdentity{ref.Key, ref.Token}
 	if errors.Is(err, errMessageEventsFull) {
+		if e := s.at("event_log_full"); e != nil {
+			return e
+		}
 		s.progress.blockEvent(dir, id)
 	} else if err == nil {
 		s.progress.unblockEvent(dir, id)
+		s.expiry.resumeRecord(id, s.now())
 	}
 	return err
 }

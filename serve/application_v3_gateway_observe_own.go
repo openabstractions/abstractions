@@ -181,14 +181,6 @@ func (d *applicationDirectory) ownRegistrationRows(ctx context.Context, held *he
 			}
 			add(name, entry.Revision, state, entry.OwnKeep)
 		}
-		for name, move := range d.moves {
-			// A move's offered revision is visible only to the same held
-			// candidate image that asked for it, never through the old copy.
-			entry := s.entries[name]
-			if !disclosed[name] && entry.State == "enabled" && entry.Revision == move.revision && ownsRegistrationImage(held, move.file) {
-				add(name, move.revision, applications.OwnRegistrationStatePending, ownRegistrationKeep{})
-			}
-		}
 		if len(rows) > 64 {
 			return errors.New("own registration page exceeds bound")
 		}

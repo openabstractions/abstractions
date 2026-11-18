@@ -1,11 +1,15 @@
 # OA's llama.cpp build
 
-OA builds llama-server from llama.cpp release b10825 with one patch, and signs
+OA builds llama-server from llama.cpp release b13171 with one patch, and signs
 it in the release build (architect rulings 2026-11-22, D: engines OA modifies
 are built from source and signed with OA's certificate). ModelHost's chat
-engine package (`llama.cpp-vulkan`, version `b10825-oa.1`) is this build:
-commit `9e0e220594af405a62835dc3a27495729fd8506b`, tree
-`ffc0e3ec249e6c8311eb3ada8703fe824e0af103`.
+engine package (`llama.cpp-vulkan`) moves to this build, version
+`b13171-oa.1`: commit `88405c1afe4557e6e90e078650d94d61a3a568aa`, tree
+`961e89b72077a359535d7dea44f357d213753e17`. b13171 (2026-12-11) follows
+b13122 (2026-12-09), the first release with Qwen4 (`qwen4exp`, ggml-org/llama.cpp#33626, b12969), the MTP
+draft fixes (#33702, #33778) and the Vulkan `hc_post` fusion for Qwen4
+again (#33710). Until the build runs, ModelHost's package manifest still
+pins the b10825-oa.1 build (`build_native.py repin` moves it).
 
 ## What the patch does
 
@@ -23,6 +27,11 @@ model file handle.
   (KIT-MB4). A second use of the same `oa-loan:<N>`, such as `--fit`'s
   trial load, reads the received loan again. A refused loan is an error
   naming the receiver's refusal word.
+- `include/llama.h` and `src/llama-oa-loan.cpp`: `llama_oa_view_set` names a
+  region the caller already holds, and the model path `oa-view:<id>` loads
+  its weights from it. The chat engine on OA's engine SDK passes the
+  `weights` part of the model `load` lent it this way; device parts reach
+  only the `oa-loan:<N>` path.
 - `src/llama-oa-receiver.c`: the definitions of the generated receiver and
   of its handle primitives (`oa_model_bytes.h`, idl/EXCEPTIONS.md class E2),
   compiled once as C.
@@ -32,7 +41,7 @@ model file handle.
 - `src/llama-model-loader.cpp`: an `oa-loan:` model reads its metadata with
   `gguf_init_from_buffer` from the `weights` region and loads its tensors
   from it. A loaned model is one GGUF; a split model is refused.
-- `ggml/src/ggml-vulkan/ggml-vulkan.cpp`: the device enables
+- `ggml/src/ggml-vulkan/ggml-vulkan.cpp` and `ggml-vulkan-types.h`: the device enables
   `VK_KHR_external_memory_win32` when it offers it, and the backend registry
   answers `ggml_backend_vk_buffer_import_win32`: a buffer over exportable
   device memory another process allocated, imported from its opaque NT
@@ -46,25 +55,29 @@ model file handle.
   there. Those tensors are not uploaded. Every other tensor, and every tensor
   of a part that does not import, loads from the mapping. Weights are only
   read by shaders, so the imported buffers need no device address.
-- `ggml/src/gguf.cpp`: a tensor with a zero dimension is checked before
-  any product of its dimensions. Upstream skipped the element-count guard
-  when that product wrapped to zero and accepted a 2^40 × 2^40 tensor of
-  zero bytes (found by the loan fuzzing of the 2026-11-24 security review).
-- `tools/server/server-context.cpp`: a slot save also writes the slot's
-  draft context (the `draft-mtp` head's own KV) to `<file>.draft` with the
-  same sequence-state format, and a restore loads it. A slot with a draft
-  context whose `<file>.draft` is missing or unreadable fails the whole
-  restore, and both sequences are cleared: a restore never leaves the
-  target's prefix beside an empty draft sequence. A save without a draft
-  context removes an older `<file>.draft`. Upstream b10825 saves only the
-  target; this is offered upstream as a PR through the owner.
+- Upstream now carries two former OA changes. `gguf.cpp` checks each
+  product of a tensor's dimensions before it is formed, so a wrapped zero no
+  longer skips the element-count guard. A slot save appends the draft
+  context's (MTP) state to the slot file itself and a restore reads it
+  (`save_slot_draft`, `load_slot_draft`); the package profile's `slot_state`
+  is `target+draft-inline`, and the prompt cache keeps one file per slot.
 - `vendor/cpp-httplib/httplib.h` and `.cpp`: on Windows the accept loop
   blocks in `accept()` as it does on other systems. Upstream polls the
   listening socket with a 1 ms timeout. The 15.6 ms timer tick rounds it up
   to about 64 wake-ups a second while the server is idle. `stop()` closes
   the listening socket, and the blocked `accept()` returns `WSAEINTR`.
   `upstream-llamacpp-idle.md` under `research/release-0.9.0` is the
-  upstream PR text.
+  upstream PR text. Upstream moved the loop into `accept_loop()`.
+- `common/arg.cpp`, `common/common.h` and `tools/server/server-context.cpp`:
+  `--prefill-share N` shares the engine between slots. While another slot is
+  busy, a prompt reads at most N tokens in one step. After a step that read a
+  prompt and also decoded a reply, the following steps decode only, until the
+  replies have had as much time as that step. A prompt that cannot be split
+  and a decision's question and options still read in one step. A long prompt in one chat then
+  leaves the other chat about half the engine. Upstream fills each step with
+  one prompt up to `--batch-size`, and a second chat's prompt or reply waits
+  for it. 0, the default, keeps upstream's behaviour. ModelHost passes it
+  from its engine profile when the package profile states `prefill_share`.
 - `src/CMakeLists.txt`: `LLAMA_OA_INCLUDE` names the folder holding the
   generated `abstraction/storage/loan/rec.h`, its canonical Rights record
   header and `oa_model_bytes.h`. An
@@ -81,11 +94,10 @@ borrows no loan for a model with a projector and launches it on its files.
 
 [`native-inputs.json`](native-inputs.json) pins:
 
-- the source archive GitHub serves for tag `b10825`
-  (`llama.cpp-b10825.tar.gz`, 37,332,575 bytes, SHA-256
-  `f2b086348632c7a1d44c3a219f1d328f3a98173c16ae74bc7919fbd71524733e`),
-  downloaded with the owner's yes of 2026-11-24 into
-  `.forks/cache/llama-b10825-src/`;
+- the source archive GitHub serves for tag `b13171`
+  (`llama.cpp-b13171.tar.gz`) by size and SHA-256. The patched tree `0c468d59722c6bbc1510828d9e43c004983c4d8d` was
+  computed from the commit's tree and the patched files; the same method
+  reproduces b10825's pinned tree;
 - the upstream commit and its tree. Every one of the archive's 3,540 files
   equals the commit's blob, and the extracted tree with the archive's
   executable bits is the commit's tree;
@@ -117,19 +129,22 @@ py -3.12 -I adopters/llamacpp/build_native.py repin --work WORK --runtime VC_RED
   copies the two OA headers into `WORK/oa-include` and writes
   `materialize-receipt.json`. It runs nothing from the source.
 - `build` writes `WORK/build-native.bat`: `vcvars64.bat` by its absolute
-  path, then CMake with Ninja and the pinned options and targets.
+  path, then CMake with Ninja and the pinned options and targets. It sets
+  llama.cpp's build number and commit to the release and OA's package
+  version, so `--version` reports `build 13171, commit b13171-oa.1` and
+  never reads the Git repository around the work folder.
 - `bundle` packs the 17 outputs and llama.cpp's licence text (`llama.cpp.txt`)
-  into the build ZIP `llama-b10825-oa.1-build-win-vulkan-x64.zip` (sorted,
+  into the build ZIP `llama-b13171-oa.1-build-win-vulkan-x64.zip` (sorted,
   stored, 1980 times) and writes its receipt. In the release build each PE is
   signed with OA's certificate before this phase.
 - `repin` writes the build receipt into ModelHost's chat engine package
   (`go/host/packages/llama.cpp-vulkan/oa-engine.json`): version, archive,
-  files, and the installer bundle `llama-b10825-oa-win-vulkan-x64.zip` that
+  files, and the installer bundle `llama-b13171-oa.1-win-vulkan-x64.zip` that
   `installer/modelhost_engine.py derive` makes from the build ZIP and the
   package's pinned Visual C++ runtime (`--runtime`, the toolchain's
   `VC\Redist\MSVC\14.51.36231\x64\Microsoft.VC145.CRT`). The weights part
   takes `device:vk_nt`, then `mapping`, then `path` (KIT-PK3), and the
-  profile states `slot_state: target+draft`. The release build runs it after
+  profile states `slot_state: target+draft-inline`. The release build runs it after
   signing and before it builds modelhostd, which embeds the manifest.
 
 `py -3.12 -I adopters/llamacpp/test_build_native.py` checks the recipe
@@ -209,6 +224,13 @@ llama-oa-engine.exe --endpoint oa-endpoint:<N> --model oa-loan:<N>|PATH
   vectors. The context is sized to the longest input seen, in steps of 512
   tokens up to `--embed-size`: it reserves its graph, logits included, for a
   whole batch.
+- The rendered prompt is tokenized part by part (`oa-engine/prompt_tokens.h`).
+  Template text parses special tokens; message text, which the template
+  marks as input, is plain text, so a message holding `<|im_start|>` cannot
+  open a turn. After every engine build, `build` runs
+  `llama-oa-engine-prompt-check` on the source's Qwen vocabulary
+  (`models/ggml-vocab-qwen35.gguf`) and fails the build when message text
+  yields a turn token.
 - Standard output is joined to standard error, the engine's only log.
 
 Build and pack (Windows x64):
@@ -240,6 +262,32 @@ keeps the one build of the backend, copies exactly its files into
 program as its launcher would, with `OA_LLAMACPP_ENGINE_PACKAGE` naming the
 package and `OA_LLAMACPP_ENGINE_MODEL` a GGUF model passed as the weights
 path, and runs preload@1, `Describe`, one chat@3 turn and one embed@1 call.
+
+### llama-chat-engine
+
+`oa-engine/chat_engine.cpp` builds `llama-chat-engine`, the same model code on
+OA's engine SDK (architect ruling 2026-12-12, engine interface, stage S2). It
+serves `abstraction.provider/engine@1` and
+`abstraction.inference/chat-engine@1` on the channel its launcher hands it in
+`ABSTRACTION_ENGINE`. `load` takes the lent `weights` view and llama.cpp
+reads it in place as `oa-view:<model>`. `generate` renders the messages with
+the model's chat template, reuses the KV cache's prefix, and streams text
+and reasoning; tool calls return in `Generated`. Adapters, grammar, media,
+draft models and cache save and restore answer `unsupported`. It shares
+`oa-engine/llama_chat.h` (UTF-8 boundaries, prefix reuse, sampler) with
+`llama-oa-engine`, which keeps embed@1 and preload@1 until `embed-engine@1`
+(S8).
+
+[`package/chat-engine.json`](package/chat-engine.json) is its package,
+`llama.cpp-oa-chat`, binding `oa-engine`. Pack it from the same build with
+`pack.py PACKAGE --work WORK --backend vulkan --manifest
+adopters/llamacpp/package/chat-engine.json`. `modelhostd serve-package`
+starts it on the first chat@3 call, lends its weights (from model residency,
+or from the `--part weights=PATH` file), and serves chat@3 on its
+chat-engine@1. `TestModelhostServesChatOnAnOAEnginePackage`
+(abstraction-provider-modelhost `go/service`) runs one turn through the
+relay with `OA_LLAMA_CHAT_PACKAGE` naming the packed folder and
+`OA_LLAMA_CHAT_MODEL` a GGUF.
 
 Open: the HIP SDK release and its exact runtime file list (the kernel file
 count must fit a build's 128 files), signing of every PE, and `{context}`
@@ -274,8 +322,8 @@ Open:
 - The release build runs `materialize`, `build`, the shared signer over the
   17 PEs, `bundle`, then `repin`, and only then builds modelhostd. The pins
   in the tree are the unsigned build's until that run.
-- The b10825 security review gets an addendum for the patch and the build
-  (`research/security-reviews/llama.cpp-b10825-win-vulkan-x64.md`); the
-  package still names the publisher build's review.
+- The publisher build of b13171 is reviewed in
+  `research/security-reviews/llama.cpp-b13171-win-vulkan-x64.md`; the patch
+  and OA build addendum follows the first build.
 - The release producer under `release/` that fetched the publisher's ZIP
   takes the build ZIP from the build step instead.

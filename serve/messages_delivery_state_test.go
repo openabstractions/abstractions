@@ -650,7 +650,7 @@ func TestMessagesDeliveryReportSharesBodyPageWithIncomingQueue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	page, _ := s.deliveryPage(ctx, actor.Account, actor.Program, actor.Context, "worker", "", permitted, events)
+	page, _ := s.deliveryPage(ctx, actor.Account, actor.Program, actor.Context, "worker", "", true, permitted, events)
 	if page.Outcome != msg.OutcomePage || len(page.Messages) != 10 {
 		t.Fatal(page)
 	}
@@ -658,8 +658,8 @@ func TestMessagesDeliveryReportSharesBodyPageWithIncomingQueue(t *testing.T) {
 	for _, message := range page.Messages {
 		if message.Header.Delivery != nil {
 			reports++
-			if message.Body != "" {
-				t.Fatal("report contains body", message)
+			if message.Body != messageDeliveryReportBody(&message.Header) || strings.Contains(message.Body, "untrusted body") {
+				t.Fatal("report body is not its OA sentence", message)
 			}
 		}
 	}
@@ -713,11 +713,11 @@ func TestMessagesDeliveryExpiryReportSurvivesRestartAndKeyReuse(t *testing.T) {
 				t.Fatal(h, err)
 			}
 			permitted := map[string]string{refs[0].Key: refs[0].Token}
-			page, _ := s.deliveryPage(ctx, actor.Account, actor.Program, actor.Context, "sender", "", permitted, refs)
-			if page.Outcome != msg.OutcomePage || len(page.Messages) != 1 || page.Messages[0].Header.MessageID != out.MessageID || page.Messages[0].Body != "" {
+			page, _ := s.deliveryPage(ctx, actor.Account, actor.Program, actor.Context, "sender", "", true, permitted, refs)
+			if page.Outcome != msg.OutcomePage || len(page.Messages) != 1 || page.Messages[0].Header.MessageID != out.MessageID || page.Messages[0].Body != messageDeliveryReportBody(&page.Messages[0].Header) || strings.Contains(page.Messages[0].Body, request.Body) {
 				t.Fatal(page)
 			}
-			after, _ := s.deliveryPage(ctx, actor.Account, actor.Program, actor.Context, "sender", page.Cursor, permitted, refs)
+			after, _ := s.deliveryPage(ctx, actor.Account, actor.Program, actor.Context, "sender", page.Cursor, true, permitted, refs)
 			if after.Outcome != msg.OutcomePage || len(after.Messages) != 0 {
 				t.Fatal("ACK replayed report", after)
 			}
@@ -911,7 +911,7 @@ func TestMessagesDeliveryReportGrowthKeepsCursorFileBounded(t *testing.T) {
 		for _, ref := range refs {
 			permitted[ref.Key] = ref.Token
 		}
-		page, _ := s.deliveryPage(ctx, actor.Account, actor.Program, actor.Context, "sender", "", permitted, refs)
+		page, _ := s.deliveryPage(ctx, actor.Account, actor.Program, actor.Context, "sender", "", true, permitted, refs)
 		if page.Outcome != msg.OutcomePage || len(page.Messages) != min(i+1, 10) {
 			t.Fatal("read without after lost its page", i, page.Outcome, len(page.Messages))
 		}

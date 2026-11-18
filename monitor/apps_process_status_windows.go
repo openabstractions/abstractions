@@ -85,7 +85,7 @@ func observeAppsProcesses(ctx context.Context, account string, programs []string
 	return states, ctx.Err()
 }
 
-func appImageBasename(path string) string { return strings.ToUpper(filepath.Base(path)) }
+func appImageBasename(path string) string { return identity.PathNameKey(filepath.Base(path)) }
 
 func readAppsProcessImage(ctx context.Context, pid uint32, sid *windows.SID, session uint32) (fileid.FileID, error) {
 	var otherSession uint32

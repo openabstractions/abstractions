@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -245,4 +246,241 @@ func TestMissingRightsStateRefusesAndWritesOneActivityLine(t *testing.T) {
 	if _, err := os.Stat(fixture.path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the start recreated the policy: %v", err)
 	}
+}
+
+// RIGHTS-MISSING-STATE-FAILS-CLOSED: losing the whole rights folder, its
+// marker and audit with the policy, is a lost policy too. The integrity
+// record outside that folder shows the account had permissions, so the next
+// start keeps the Block by refusing every decision (and writes the Activity
+// line above) instead of starting a new, empty policy.
+func TestLostRightsFolderKeepsTheBlockAcrossRestart(t *testing.T) {
+	if !statusTransportProvesProgram(t) {
+		t.Skip("Program proof unavailable on this transport")
+	}
+	options, _ := isolatedRuntime(t)
+	var subject rwire.Subject
+	var policyPath string
+	observePermissionAdoptionStartup(t, options, func(r *runtimeRights) {
+		subject, policyPath = r.self(), r.path
+		if err := r.policy.Set(subject, host.ConfigEditAction, host.ConfigEditResource, false); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if _, err := os.Stat(integrityRecordPath(options.stateDir)); err != nil {
+		t.Fatalf("the first start saved no integrity record: %v", err)
+	}
+	if !slices.Contains(fixedSettingsPaths(options.stateDir, ""), integrityRecordPath(options.stateDir)) {
+		t.Fatal("a factory reset keeps the integrity record, so a reset account would read as a lost policy")
+	}
+	if err := os.RemoveAll(filepath.Dir(policyPath)); err != nil {
+		t.Fatal(err)
+	}
+	observePermissionAdoptionStartup(t, options, func(r *runtimeRights) {
+		if !r.policyOutage {
+			t.Fatal("the start read a lost rights folder as a new account")
+		}
+		if got := r.policy.Decide(subject, host.ConfigEditAction, host.ConfigEditResource); got.Outcome != rwire.DecisionOutcomeUnavailable {
+			t.Fatalf("a decision with the rights folder lost: %+v", got)
+		}
+	})
+	requireRightsUnavailableLine(t, options)
+	if _, err := os.Stat(policyPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the start recreated the policy: %v", err)
+	}
+}
+
+// A 0.9.0 factory reset moved the policy aside and kept the integrity record.
+// The next start reads that reset as a new account, by comparing the record
+// with the policy's backup, never by clock: the reset's stamp here is older
+// than every file. It sets the stale record aside, so a later loss is still
+// refused with its Activity line. A journal whose policy backup is gone
+// proves nothing. The journal sits in the roaming folder when the reset moved
+// a roaming file first. An account from before the audit (0.8, no edit since)
+// is honoured too. When the stale record cannot be set aside, the audit,
+// which the reset kept, still ends the proof at the first edit after it.
+func TestEarlierFactoryResetStartsFreshAndALaterLossRefuses(t *testing.T) {
+	if !statusTransportProvesProgram(t) {
+		t.Skip("Program proof unavailable on this transport")
+	}
+	const stamp = "20200101T000000.000000000Z"
+	for _, tc := range []struct {
+		name         string
+		roaming      bool
+		removeBackup bool
+		preAudit     bool
+		blockedAside bool
+	}{
+		{name: "journal beside the policy"},
+		{name: "journal in the roaming folder", roaming: true},
+		{name: "journal without the policy backup", removeBackup: true},
+		{name: "account from before the audit", preAudit: true},
+		{name: "stale record not set aside", blockedAside: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options, _ := isolatedRuntime(t)
+			state := options.stateDir
+			record := integrityRecordPath(state)
+			roaming := ""
+			if tc.roaming {
+				roaming = filepath.Join(t.TempDir(), "Roaming")
+				options.resetRoaming = roaming
+				writeStateFile(t, filepath.Join(roaming, "abstraction", "config.json"), "{}")
+			}
+			var subject rwire.Subject
+			var policyPath string
+			observePermissionAdoptionStartup(t, options, func(r *runtimeRights) {
+				subject, policyPath = r.self(), r.path
+				if err := r.policy.Set(subject, host.ConfigEditAction, host.ConfigEditResource, false); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if tc.preAudit {
+				// A policy saved before the audit, then one start that saves
+				// a record without a baseline and makes no audited edit.
+				data, err := os.ReadFile(policyPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data = regexp.MustCompile(`,"audit_head":\{[^}]*\}`).ReplaceAll(data, nil)
+				if err := os.WriteFile(policyPath, data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				for _, path := range []string{rights.AuditPathFor(policyPath), record} {
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				}
+				observePermissionAdoptionStartup(t, options, func(*runtimeRights) {})
+				if _, err := os.Stat(rights.AuditPathFor(policyPath)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("the fixture start made an audited edit: %v", err)
+				}
+			}
+			// 0.9.0's reset inventory, before the integrity record joined it.
+			inventory := slices.DeleteFunc(fixedSettingsPaths(state, roaming), func(path string) bool { return path == record })
+			if err := moveSettings(t.Context(), inventory, stamp, os.Rename, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(record); err != nil {
+				t.Fatalf("the 0.9.0 reset fixture took the integrity record: %v", err)
+			}
+			journalFolder := filepath.Dir(policyPath)
+			if tc.roaming {
+				journalFolder = filepath.Join(roaming, "abstraction")
+			}
+			if journals, _ := filepath.Glob(filepath.Join(journalFolder, "*"+resetBackupInfix+stamp+resetManifestSuffix)); len(journals) != 1 {
+				t.Fatalf("the reset journal is not in %s: %v", journalFolder, journals)
+			}
+			if tc.removeBackup {
+				if err := os.Remove(policyPath + resetBackupInfix + stamp); err != nil {
+					t.Fatal(err)
+				}
+				observePermissionAdoptionStartup(t, options, func(r *runtimeRights) {
+					if !r.policyOutage {
+						t.Fatal("a journal without its policy backup started a new account")
+					}
+				})
+				requireRightsUnavailableLine(t, options)
+				return
+			}
+			var staleRecord []byte
+			if tc.blockedAside {
+				// The record's backup name is taken, so the move fails.
+				writeStateFile(t, record+resetBackupInfix+stamp, "taken")
+				var err error
+				if staleRecord, err = os.ReadFile(record); err != nil {
+					t.Fatal(err)
+				}
+			}
+			observePermissionAdoptionStartup(t, options, func(r *runtimeRights) {
+				if r.policyOutage {
+					t.Fatal("a factory-reset account was refused as a lost policy")
+				}
+				if got := r.policy.Decide(subject, host.ConfigEditAction, host.ConfigEditResource); got.Outcome == rwire.DecisionOutcomeUnavailable {
+					t.Fatalf("a decision after the reset: %+v", got)
+				}
+				if tc.blockedAside {
+					// A new Block after the reset: one audited edit.
+					if err := r.policy.Set(subject, host.ConfigEditAction, host.ConfigEditResource, false); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			if tc.blockedAside {
+				resetRead(t, record+resetBackupInfix+stamp, "taken")
+				// The baseline has not moved yet: the record is as the reset
+				// left it, so only the audit can end the proof.
+				if err := os.WriteFile(record, staleRecord, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := os.Stat(record + resetBackupInfix + stamp); err != nil {
+				t.Fatalf("the start kept the record the reset left: %v", err)
+			}
+			for _, path := range []string{policyPath, filepath.Join(filepath.Dir(policyPath), defaultsMarkerFile)} {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			observePermissionAdoptionStartup(t, options, func(r *runtimeRights) {
+				if !r.policyOutage {
+					t.Fatal("an old reset's journal let a later loss start a new account")
+				}
+			})
+			requireRightsUnavailableLine(t, options)
+		})
+	}
+}
+
+// requireRightsUnavailableLine reads the stopped runtime's own log: the one
+// start in the outage wrote one saved-permissions Activity line.
+func requireRightsUnavailableLine(t *testing.T, options runtimeFlags) {
+	t.Helper()
+	log, err := readStoredLog(options.out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines [][]byte
+	for _, line := range bytes.Split(log, []byte("\n")) {
+		if bytes.Contains(line, []byte(`"oa_event":"`+rightsUnavailableActivity+`"`)) {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) != 1 {
+		t.Fatalf("the runtime log holds %d saved-permissions Activity lines:\n%s", len(lines), bytes.Join(lines, []byte("\n")))
+	}
+}
+
+// A policy saved before the audit, as 0.8's was, gets its integrity record at
+// the first start, before any audited edit: OA repairs its own record.
+func TestStartWritesTheIntegrityRecordForAPolicyFromBeforeTheAudit(t *testing.T) {
+	if !statusTransportProvesProgram(t) {
+		t.Skip("Program proof unavailable on this transport")
+	}
+	options, _ := isolatedRuntime(t)
+	record := integrityRecordPath(options.stateDir)
+	var policyPath string
+	observePermissionAdoptionStartup(t, options, func(r *runtimeRights) { policyPath = r.path })
+	data, err := os.ReadFile(policyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stripped := regexp.MustCompile(`,"audit_head":\{[^}]*\}`).ReplaceAll(data, nil)
+	if bytes.Equal(stripped, data) {
+		t.Fatal("the fixture policy recorded no audit head")
+	}
+	if err := os.WriteFile(policyPath, stripped, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{rights.AuditPathFor(policyPath), record} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observePermissionAdoptionStartup(t, options, func(r *runtimeRights) {
+		if r.policyOutage {
+			t.Fatal("the upgraded policy started an outage")
+		}
+		if _, err := os.Stat(record); err != nil {
+			t.Fatalf("the start left the upgraded account without its integrity record: %v", err)
+		}
+	})
 }

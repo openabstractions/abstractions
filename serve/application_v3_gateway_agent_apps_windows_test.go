@@ -142,7 +142,7 @@ func TestApplicationV3GatewayAgentOpensAppThePersonOpened(t *testing.T) {
 				t.Fatal(err)
 			}
 			launches, starts := new(atomic.Int32), new(atomic.Int32)
-			f.g.directory.unsignedLaunch = func(string, bool) { launches.Add(1) }
+			f.g.directory.startAttempt = func(string, bool) { launches.Add(1) }
 			f.g.start = func(context.Context, ownedApplicationImage, ownedApplicationBinding, []string, func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error) {
 				starts.Add(1)
 				return nil, errors.New("fixture start")
@@ -201,7 +201,7 @@ func TestApplicationV3GatewayAgentOpensAppThePersonOpened(t *testing.T) {
 // agent's listing leaves it out, and a declaration that no longer parses is
 // skipped while the others stay listed.
 func TestApplicationV3GatewayDirectoryListingNamesOnlyEnabledParsedApplications(t *testing.T) {
-	f, permission := agentOpenFixture(t, appmodel.CommandClassReveal, true)
+	f, _ := agentOpenFixture(t, appmodel.CommandClassReveal, true)
 	ctx := t.Context()
 	d := f.g.directory
 	// The directory keeps "broken" as a display descriptor the gateway's
@@ -225,7 +225,6 @@ func TestApplicationV3GatewayDirectoryListingNamesOnlyEnabledParsedApplications(
 	if out := d.registerApplicationV3(ctx, subject, fileid.Self, program, ""); out.Outcome != legacy.ApplicationOutcomeApplied {
 		t.Fatal(out)
 	}
-	answer(t, permission, selfRegisteredQuestion(t, permission, d, "listed").ID, "keep")
 	waitDirectory(t, d, func() bool {
 		d.mu.Lock()
 		defer d.mu.Unlock()

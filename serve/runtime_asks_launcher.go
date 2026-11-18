@@ -13,7 +13,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstraction-rights/go/service/enforce"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 // Answering through a connector (RULING-2026-11-28-asks-answering-over-mcp,
@@ -229,6 +229,21 @@ func runtimeSigner() (string, bool) {
 	}
 	signer.failed = time.Time{}
 	return subject, true
+}
+
+// connectorCaller reports a connector of the runtime's account by its
+// identity alone. A connector never answers. On a responder wait it also
+// binds the connector's launcher, which records a refused launcher's
+// diagnostic.
+func (a *runtimeAsks) connectorCaller(peer *identity.Peer, waiting bool) bool {
+	subject, err := enforce.SubjectFromPeer(peer)
+	if err != nil || subject.Account != a.rights.owner || !a.connector(subject.Program, peerPublisher(peer)) {
+		return false
+	}
+	if waiting {
+		_, _ = a.bindAnswerer(peer, true)
+	}
+	return true
 }
 
 // refuseConnectorAnswerer checks the original binding before enrollment,

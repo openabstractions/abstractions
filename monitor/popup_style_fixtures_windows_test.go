@@ -187,7 +187,7 @@ func TestPopupStyleFixtures(t *testing.T) {
 				setupRouteWordingView(t, fixture), nil)
 		}
 	}
-	set, ok := modelhost.VideoModelSetNamed(modelhost.LTX25.Name)
+	set, ok := modelhost.ModelSetNamed(modelhost.LTX25.Name)
 	engine, engineOK := modelhost.PinnedVideoEngine("windows", "amd64")
 	if !ok || !engineOK {
 		t.Fatal("the LTX video set or its engine is not pinned for windows/amd64")

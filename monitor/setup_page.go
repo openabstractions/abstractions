@@ -15,7 +15,7 @@ var setupPage = oaPageHead("setup", "Catalog", "Install apps and models built fo
 // state (/setup/state) and the model reads; #setup-choices and
 // #setup-modelhost are the anchors other pages link to.
 const setupPageBody = `<section id="setup-choices" class="oa-group" hidden><h2>Apps</h2><div id="setup-app-rows"></div></section>
-<section id="setup-models" class="oa-group"><h2>Models</h2><h3 id="setup-chat-head">Chat and coding</h3><div id="setup-chat-rows"></div><h3 id="setup-picture-head" hidden>Pictures</h3><div id="setup-picture-rows"></div></section>
+<section id="setup-models" class="oa-group"><h2>Models</h2><p id="setup-archive" class="oa-row-caption" hidden></p><h3 id="setup-chat-head">Chat and coding</h3><div id="setup-chat-rows"></div><h3 id="setup-picture-head" hidden>Pictures</h3><div id="setup-picture-rows"></div></section>
 <section id="setup-engines" class="oa-group"><h2>Engines</h2><p id="setup-engine-choice" class="oa-caption">Chosen for this computer: llama.cpp for chat.</p><div id="setup-engine-rows"></div></section>
 <div id="setup-dropped-kept-files" class="oa-group" hidden></div>
 <section id="setup-oa" class="oa-group"><div id="setup-oa-rows"></div></section>
@@ -26,7 +26,7 @@ const setupPageBody = `<section id="setup-choices" class="oa-group" hidden><h2>A
 // overview under its upstream name with the capabilities it serves for OA
 // (architect ruling 2026-11-09, option c). A runtime an engine or app needs
 // has no row of its own. The checked engine's package counts as installed
-// only once its provider registration is ready (setup.CheckedEngine).
+// only once its engine registration is ready (setup.CheckedEngine).
 const setupEngines=()=>(setupOverview&&setupOverview.engines)||[{id:'modelhost',title:'llama.cpp',caption:'Chat and embeddings',kind:'included'}];
 const setupEngine=id=>setupEngines().find(e=>e.id===id)||null;
 const setupChecked=()=>(setupOverview&&setupOverview.checked_engine)||{id:'',component:'',title:''};
@@ -236,7 +236,7 @@ function setupLive(id){
   if(!model||!model.approved)return {text:'Waiting'};
   if(setupModelReady(model))return {text:'Installed'};
   if(model.provider_configuring||model.readiness_state==='starting')return {text:'Preparing',busy:true};
-  if(model.provider_configured)return {text:'Waiting for the picture provider to become ready'};
+  if(model.provider_configured)return {text:'Waiting for the picture model to become ready'};
   const assets=model.assets||[];
   if(assets.length&&assets.every(a=>a.phase==='verified'))return {text:'Waiting'};
   const offer=setupOffer(id)||{};
@@ -354,8 +354,8 @@ async function setupTurnOnEngine(id){
  if(!target||setupTurningOn||setupWorking||setupEngineRemovalSelected(id))return;
  setupRowError.delete(id);setupRowDetail.delete(id);setupTurningOn=true;setupDraw();
  try{
-  const result=await call('/registry/providers',{edit:'turn_on',name:target.name,revision:target.revision});
-  if(result.Outcome!=='applied')throw Object.assign(Error(result.Reason||result.Outcome),{outcome:result.Outcome});
+  const reply=await call('/registry/providers',{edit:'turn_on',name:target.name,revision:target.revision});
+  if(reply.Outcome!=='applied')throw Object.assign(Error(reply.Reason||reply.Outcome),{outcome:reply.Outcome});
  }catch(e){
   const detail=String(e&&e.message||e),outcome=e&&e.outcome;
   const sentence=outcome==='conflict'?'The registration changed. Try Turn on again.':
@@ -788,10 +788,10 @@ case 'model':{const engine=setupInstallModelEngine||'lemonade',bound=engine==='l
  setupModelState=reply;setupDraw();return waiting?'waiting':'done'}
 }
 return 'done'}
-async function setupInstallDrive(){if(setupInstallBusy||!setupInstallRecord)return;setupInstallBusy=true;const record=setupInstallRecord,epoch=setupInstallEpoch;let failedStep='start',state=null;try{state=await setupInstallRequest(epoch,'/setup/install');setupRenderStateReply(state);const steps=setupInstallSteps(record,state.plan);for(const step of steps){failedStep=step;const result=await setupInstallStep(step,setupInstallRecord||record,state,epoch);if(epoch!==setupInstallEpoch)return;
- if(result.notReady){setupEndWork();setupResult={sentence:result.notReady,state:'idle'};setupDraw();return}
- if(result.checkFailed){setupFailed('model:'+result.model,setupCheckLine,result.checkFailed,'picture-check');return}
- setupDraw();if(result!=='done'){try{setupLastState=await setupInstallRequest(epoch,'/setup/state')}catch(e){if(e===setupInstallCancelled)throw e}const progress=setupProgress();if(setupInstallWaiting.step!==step||setupInstallWaiting.progress!==progress||setupActionsRunning())setupInstallWaiting={step,since:Date.now(),progress};if(Date.now()-setupInstallWaiting.since>=setupStallMs){setupFailed(setupStepRow(step,setupLastState),setupStallSentence(step),'step '+step+' showed no change: '+progress,'stalled');return}setupDraw();if(!setupInstallTimer)setupInstallTimer=setTimeout(()=>{setupInstallTimer=0;setupInstallDrive()},3000);return}}
+async function setupInstallDrive(){if(setupInstallBusy||!setupInstallRecord)return;setupInstallBusy=true;const record=setupInstallRecord,epoch=setupInstallEpoch;let failedStep='start',state=null;try{state=await setupInstallRequest(epoch,'/setup/install');setupRenderStateReply(state);const steps=setupInstallSteps(record,state.plan);for(const step of steps){failedStep=step;const stepOutcome=await setupInstallStep(step,setupInstallRecord||record,state,epoch);if(epoch!==setupInstallEpoch)return;
+ if(stepOutcome.notReady){setupEndWork();setupResult={sentence:stepOutcome.notReady,state:'idle'};setupDraw();return}
+ if(stepOutcome.checkFailed){setupFailed('model:'+stepOutcome.model,setupCheckLine,stepOutcome.checkFailed,'picture-check');return}
+ setupDraw();if(stepOutcome!=='done'){try{setupLastState=await setupInstallRequest(epoch,'/setup/state')}catch(e){if(e===setupInstallCancelled)throw e}const progress=setupProgress();if(setupInstallWaiting.step!==step||setupInstallWaiting.progress!==progress||setupActionsRunning())setupInstallWaiting={step,since:Date.now(),progress};if(Date.now()-setupInstallWaiting.since>=setupStallMs){setupFailed(setupStepRow(step,setupLastState),setupStallSentence(step),'step '+step+' showed no change: '+progress,'stalled');return}setupDraw();if(!setupInstallTimer)setupInstallTimer=setTimeout(()=>{setupInstallTimer=0;setupInstallDrive()},3000);return}}
  if(setupCheckedBlocked(setupLastState||state)){setupEndWork();setupResult={sentence:setupChecked().title+" isn't ready.",state:'idle'};setupDraw();return}
  await setupSucceeded()}catch(e){if(e===setupInstallCancelled||epoch!==setupInstallEpoch)return;setupFailed(setupStepRow(failedStep,setupLastState),setupStepSentences[failedStep]||setupStepSentences.apps,'step '+failedStep+': '+String(e&&e.message||e),undefined,e&&e.cause)}finally{setupInstallBusy=false}}
 // setupReadStopped finds an approved, uncancelled install that has not
@@ -909,4 +909,9 @@ if(typeof addEventListener==='function')addEventListener('hashchange',setupShowR
 // says what the button does.
 const setupFirstReads=[setupReload(),setupReadHost()];
 Promise.allSettled(setupFirstReads).then(()=>{setupShowRecovery();if(typeof oaReady==='function')oaReady();else if(document.documentElement)document.documentElement.dataset.ready='1'});
+// setupArchive says where model downloads are saved, with a link to the
+// download archive setting.
+async function setupArchive(){const line=el('setup-archive');if(!line)return;try{const s=await call('/settings/archive'),f=s&&s.folder?String(s.folder).split(/[\\/]+/).filter(Boolean):[],a=document.createElement('a');a.href='/settings'+location.search+'#settings-archive';
+ if(f.length){a.textContent='Change';line.replaceChildren('Downloads are saved on this PC and in '+f.slice(-2).join(' › ')+' · ',a)}else{a.textContent='Set a download archive';line.replaceChildren('Downloads are saved on this PC · ',a)}line.hidden=false}catch(e){line.hidden=true}}
+setupArchive();
 </script>`

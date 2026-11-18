@@ -16,7 +16,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/bootstrap"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 // applicationAgentBytesChecked: no code signature is proved for these images,

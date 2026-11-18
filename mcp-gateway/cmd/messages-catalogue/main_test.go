@@ -19,7 +19,7 @@ func TestMessagesHostToolsMatchNativeDefinitionsWithoutChangingReceiverRoster(t 
 	}
 	var document struct{ Tools, HostTools []*mcp.Tool }
 	// Decode the optional metadata separately: existing consumers decoding only
-	// tools/instructions continue to receive the original six-tool projection.
+	// tools/instructions continue to receive the seven-tool receiver projection.
 	var wire struct {
 		Tools     []*mcp.Tool `json:"tools"`
 		HostTools []*mcp.Tool `json:"host_tools"`
@@ -28,7 +28,7 @@ func TestMessagesHostToolsMatchNativeDefinitionsWithoutChangingReceiverRoster(t 
 		t.Fatal(err)
 	}
 	document.Tools, document.HostTools = wire.Tools, wire.HostTools
-	if len(document.Tools) != 6 || len(document.HostTools) != 3 {
+	if len(document.Tools) != 7 || len(document.HostTools) != 3 {
 		t.Fatal(len(document.Tools), len(document.HostTools))
 	}
 	full, _, err := metadataTools(t.Context(), true)
@@ -61,13 +61,13 @@ func TestMessagesCatalogueFresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join("..", "..", "generated", "messages-tools.json")
+	path := filepath.Join("..", "..", "gateway", "connector", "generated", "messages-tools.json")
 	current, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(current, data) {
-		t.Fatal("Messages catalogue drift: go -C mcp-gateway run ./cmd/messages-catalogue --out generated/messages-tools.json")
+		t.Fatal("Messages catalogue drift: go -C mcp-gateway run ./cmd/messages-catalogue --out gateway/connector/generated/messages-tools.json")
 	}
 }
 
@@ -76,7 +76,7 @@ func TestAgentCatalogueFresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	current, err := os.ReadFile(filepath.Join("..", "..", "generated", "agent-tools.json"))
+	current, err := os.ReadFile(filepath.Join("..", "..", "gateway", "connector", "generated", "agent-tools.json"))
 	if err != nil || !bytes.Equal(current, data) {
 		t.Fatal("native agent catalogue drift", err)
 	}
@@ -94,9 +94,9 @@ func TestMessagesCatalogueCarriesReceiverInstructions(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, text := range []string{
-		"ping or message Claude", "oa_messages_prepare", "never look them up as models",
+		"ping or message Claude", "Sending never waits", "never look them up as models",
 		"OA accepts a note, or a question that is still open, addressed to this chat",
-		"If a wake prompt includes a ticket, pass it to oa_messages_wait as wake_ticket",
+		"If a wake prompt includes a ticket, pass it to oa_messages_read as wake_ticket",
 		"In 'OpenAbstractions: another message (...)', the code in parentheses is the ticket",
 	} {
 		if !strings.Contains(document.Instructions, text) {
@@ -132,7 +132,7 @@ func TestMessagesCatalogueDirectsAgentDiscoveryToPermittedConversations(t *testi
 	if err := json.Unmarshal(data, &document); err != nil {
 		t.Fatal(err)
 	}
-	for _, text := range []string{"oa_messages_inboxes_list", "needs_permission", "program and title", "oa_messages_request_access", "exact app:<name>", "When inboxes, other_chats and needs_permission are all empty, no agent can be messaged right now."} {
+	for _, text := range []string{"oa_messages_send", "If the result lists chats", "naming the listed chats", "oa_messages_read"} {
 		if !strings.Contains(document.Instructions, text) {
 			t.Fatalf("missing discovery guidance %q", text)
 		}
@@ -177,12 +177,12 @@ func TestMessagesCatalogueDirectsAgentDiscoveryToPermittedConversations(t *testi
 
 func TestMessagesCatalogueEmptyDiscoveryGuidance(t *testing.T) {
 	sentences := []string{
-		"When inboxes, other_chats and needs_permission are all empty, no agent can be messaged right now.",
-		"oa_messages_prepare checks reach or permission first and sends nothing; its outcome gives the next step.",
+		"Sending never waits: continue your work or end your turn.",
+		"OA brings replies, delivery problems and permission answers into this chat by itself.",
 	}
 	for _, name := range []string{
-		"mcp-gateway/generated/messages-tools.json",
-		"mcp-gateway/claude-plugin/hooks/messages-tools.json",
+		"mcp-gateway/gateway/connector/generated/messages-tools.json",
+		"mcp-gateway/gateway/connector/claude-plugin/hooks/messages-tools.json",
 	} {
 		data, err := os.ReadFile(filepath.Join("..", "..", "..", filepath.FromSlash(name)))
 		if err != nil {
@@ -230,7 +230,7 @@ func TestAsksCatalogueFresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	current, err := os.ReadFile(filepath.Join("..", "..", "generated", "asks-tools.json"))
+	current, err := os.ReadFile(filepath.Join("..", "..", "gateway", "connector", "generated", "asks-tools.json"))
 	if err != nil || !bytes.Equal(current, data) {
 		t.Fatal("Asks catalogue drift", err)
 	}
@@ -262,7 +262,7 @@ func TestMessagesHookCatalogueFresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	current, err := os.ReadFile(filepath.Join("..", "..", "claude-plugin", "hooks", "messages-tools.json"))
+	current, err := os.ReadFile(filepath.Join("..", "..", "gateway", "connector", "claude-plugin", "hooks", "messages-tools.json"))
 	if err != nil || !bytes.Equal(current, data) {
 		t.Fatal("compiled Claude wake catalogue drift", err)
 	}

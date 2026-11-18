@@ -1,0 +1,27 @@
+type Raw string
+const SessionFlag
+const OneWayFlag
+const LengthMask
+const SessionAccept
+const SessionDecline
+const SessionUnsupported
+const SessionHello
+const HelloTags
+const HelloAnswered
+const HelloAccept
+const HelloDecline
+const HelloSingle
+const HelloCapabilities
+const CapabilityTimeout
+const CapabilityParkedWait
+const ChannelOpen
+const ControlFloor
+const ControlClosing
+const ControlProofRefusal
+const ControlCallCancel
+const ControlCallEnded
+const ChannelCallsInFlight
+type Refusal struct
+  Word string
+  Offset int
+func (Refusal) Error() string

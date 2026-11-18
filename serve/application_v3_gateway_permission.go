@@ -26,6 +26,9 @@ type applicationV3ConsentRequest struct {
 	context                                                                        *appmodel.ContextRef
 	replay                                                                         bool
 	recheck                                                                        func(context.Context) error
+	// manifestRestricted is bound by the gateway after checking the app's
+	// own command request. It can require the person's answer on a routine command.
+	manifestRestricted bool
 	// stays keeps an open question pending when the caller's wait ends
 	// (architect ruling 2026-11-22): the result is outcome pending with the
 	// question id, and an Allow given later performs the parked open.
@@ -43,6 +46,8 @@ type applicationV3ConsentResult struct {
 	// starter-command operator path: the person made the call (ruling
 	// 2026-11-26, person call marker).
 	byPerson bool
+	// exactHighRisk records dispatch admitted by the person's exact command rule.
+	exactHighRisk bool
 }
 
 func applicationV3BodyDigest(body []byte) string {
@@ -63,7 +68,7 @@ func (a *runtimeAsks) applicationV3OneCall(ctx context.Context, r applicationV3C
 	// (coordinator, 2026-11-09): Activate asks this once-occurrence for the
 	// classes an agent may open by, which no answering program can answer.
 	opening := r.method == "Activate" && applicationV3OpenClass(r.class)
-	if !applicationV3SensitiveClass(r.class) && !opening {
+	if !applicationV3SensitiveClass(r.class) && !opening && !(r.method == "Call" && r.manifestRestricted) {
 		return refuse("unavailable", "rights")
 	}
 	if r.recheck == nil || r.recheck(ctx) != nil || !r.caller.valid(a.rights.owner) {
@@ -229,6 +234,11 @@ func (g *applicationV3Gateway) authorization(ctx context.Context, c applicationV
 // manifest asks for the kept-class permission takes that exact permission in
 // place of the class's combined grant (ruling 49.4).
 func (g *applicationV3Gateway) classAuthorization(ctx context.Context, c applicationV3Caller, k *applicationV3Kept, v applicationV3Invocation, call appmodel.GatewayCall, key string, body []byte, replay bool) applicationV3ConsentResult {
+	if !v.binding {
+		if result, decided := g.exactCommandAuthorization(ctx, c, k, v, call.Tool); decided {
+			return result
+		}
+	}
 	if call.RequireReadPermit != nil && *call.RequireReadPermit {
 		check := func(ctx context.Context) error {
 			return g.quiet(ctx, c, k, "abstraction.facade/command.read")
@@ -258,6 +268,12 @@ func (g *applicationV3Gateway) authorizationFor(ctx context.Context, c applicati
 		}
 		if err := k.recheck(ctx); err != nil {
 			return err
+		}
+		if method == "Call" && !v.binding {
+			exact := g.commandRule(ctx, c, k, v.class, call.Tool)
+			if exact != rights.DecisionOutcomeNotGranted && exact != rights.DecisionOutcomePermitted {
+				return errors.New("rights")
+			}
 		}
 		decision := g.policy.decide(ctx, c.subject, action, "app:"+k.manifest.Name)
 		if decision.Outcome == rights.DecisionOutcomeDenied || decision.Outcome == rights.DecisionOutcomeUnavailable {

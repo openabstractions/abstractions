@@ -165,6 +165,9 @@ func run(args []string, stdout io.Writer) error {
 			return err
 		}
 	}
+	if whole.Encoding.Compact() {
+		return runCompact(args[0], whole, args[1:], stdout)
+	}
 	if err := validateObserveRanges(whole); err != nil {
 		return fmt.Errorf("%s: %w", args[0], err)
 	}

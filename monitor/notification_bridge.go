@@ -121,7 +121,7 @@ func (b *nativeAsksBridge) postNotification(n shownNotification) error {
 
 func (b *nativeAsksBridge) acceptNotificationResult(reply nativeAsksReply) error {
 	if reply.Error != "" || reply.Unlocked != nil || reply.Page != "" || reply.Args != "" {
-		return errors.New("invalid native notification result")
+		return errors.New("invalid native notification outcome")
 	}
 	confirming := reply.Kind == "notification-confirmed"
 	attempt := reply.ID
@@ -132,7 +132,7 @@ func (b *nativeAsksBridge) acceptNotificationResult(reply nativeAsksReply) error
 		attempt = reply.NotificationAttempt
 	}
 	if _, err := hex.DecodeString(attempt); len(attempt) != 32 || err != nil {
-		return errors.New("invalid native notification result")
+		return errors.New("invalid native notification outcome")
 	}
 	result := errNotificationSurfaceUnavailable
 	if confirming {
@@ -153,7 +153,7 @@ func (b *nativeAsksBridge) acceptNotificationResult(reply nativeAsksReply) error
 		case "failed":
 			result = errors.New("native notification post failed")
 		default:
-			return errors.New("invalid native notification result")
+			return errors.New("invalid native notification outcome")
 		}
 	}
 	b.mu.Lock()

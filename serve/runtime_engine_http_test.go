@@ -405,8 +405,7 @@ func TestRuntimeLocalChatAndImageRequireVerifiedEngine(t *testing.T) {
 			host.Profiles = file.hostEntry().Profiles
 			p, err := inference.New(inference.Config{
 				Router:    router.NewWithHTTPClient(runtimeEngineHTTPClient(providers, fixtureClientTimeout), host),
-				LocalHTTP: providers.localInferenceHTTP, ValidateHostBinding: providers.currentHostBinding,
-				Decide: func(context.Context, inference.Subject, string, string) (string, error) { return "permitted", nil },
+				LocalHTTP: providers.localInferenceHTTP, Decide: func(context.Context, inference.Subject, string, string) (string, error) { return "permitted", nil },
 				Apply: func(context.Context, inference.Subject, string, string, string) (map[string]string, string) {
 					t.Error("local engine request reached credential application")
 					return nil, "unavailable"

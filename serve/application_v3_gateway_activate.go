@@ -118,7 +118,20 @@ func (g *applicationV3Gateway) beginOwnedApplication(ctx context.Context, c appl
 
 // beginOwnedApplicationAs starts k for account in the desktop session desktop
 // names. A deferred open passes the session it captured when it was asked.
+// A live instance the runtime does not own refuses the start.
 func (g *applicationV3Gateway) beginOwnedApplicationAs(ctx context.Context, account string, desktopOf func() (string, bool), k *applicationV3Kept, starter string) (*ownedApplicationSession, bool, error) {
+	return g.beginOwnedInstance(ctx, account, desktopOf, k, starter, true)
+}
+
+// beginIntegrationHost starts an integration's HostRecipe instance, the one
+// the runtime calls wake on. Each open chat of the agent program runs its own
+// instance of the integration's program, which the runtime does not own; those
+// leave the host instance to start.
+func (g *applicationV3Gateway) beginIntegrationHost(ctx context.Context, account string, desktopOf func() (string, bool), k *applicationV3Kept) (*ownedApplicationSession, bool, error) {
+	return g.beginOwnedInstance(ctx, account, desktopOf, k, "", false)
+}
+
+func (g *applicationV3Gateway) beginOwnedInstance(ctx context.Context, account string, desktopOf func() (string, bool), k *applicationV3Kept, starter string, unownedRefuses bool) (*ownedApplicationSession, bool, error) {
 	for {
 		g.mu.Lock()
 		for key, s := range g.owned {
@@ -160,21 +173,27 @@ func (g *applicationV3Gateway) beginOwnedApplicationAs(ctx context.Context, acco
 		case <-ctx.Done():
 			return nil, false, ctx.Err()
 		}
+		if !unownedRefuses {
+			continue
+		}
 		if s, _, err := g.activationSession(ctx, k, ""); s != nil || err != nil {
 			return s, false, err
 		}
 	}
 	// Recheck after winning the start slot: a concurrent authorized request may
-	// have published the existing channel while this call waited.
-	if s, _, err := g.activationSession(ctx, k, ""); s != nil || err != nil {
-		return s, false, err
+	// have published the existing channel while this call waited. A host start
+	// reads only the owned sessions, checked under the lock that claimed the slot.
+	if unownedRefuses {
+		if s, _, err := g.activationSession(ctx, k, ""); s != nil || err != nil {
+			return s, false, err
+		}
 	}
 	desktop, ok := desktopOf()
 	if !ok {
 		return nil, false, errors.New("session")
 	}
-	if g.directory.unsignedLaunch != nil {
-		g.directory.unsignedLaunch(k.manifest.Name, true)
+	if g.directory.startAttempt != nil {
+		g.directory.startAttempt(k.manifest.Name, true)
 	}
 	hold, err := g.directory.revalidateApplicationV3(ctx, fileid.Self, k.manifest.Name, k.revision)
 	if err != nil {
@@ -216,6 +235,7 @@ func (g *applicationV3Gateway) beginOwnedApplicationAs(ctx context.Context, acco
 		closeHeldManifest(hold, "activation")
 		return nil, false, errors.New("owned host unavailable")
 	}
+	image.env = g.directory.ownedApplicationEnvironment()
 	s, err := g.start(ctx, image, binding, append([]string(nil), fresh.Host.Arguments...), authority)
 	if err != nil {
 		return nil, false, err
@@ -505,6 +525,11 @@ func (g *applicationV3Gateway) activateKept(ctx context.Context, c applicationV3
 		}
 		request.Verb = verbs[0].Name
 		request.DefaultVerb = nil
+	}
+	// An integration's wake verb is the runtime's own call; public Activate
+	// never delivers it.
+	if request.Verb == integrationWakeVerb && g.directory.declaresIntegrationWake(ctx, k.manifest.Name) {
+		return refuse(applications.ActivationOutcomeForbidden, "wake")
 	}
 	if err := manifest.ValidateApplicationActivationPayload(k.manifest, &request); err != nil {
 		return refuse(applications.ActivationOutcomeInvalid, applicationV3CodecWord(err))

@@ -25,6 +25,9 @@ import (
 )
 
 type applicationsHost struct {
+	// integrations reaches integrations' runtime-owned instances; nil uses
+	// the applications@3 gateway.
+	integrations integrationInstances
 	listener           listen.Listener
 	directory          *applicationDirectory
 	v3                 *applicationV3Gateway

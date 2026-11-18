@@ -75,9 +75,7 @@ def allow_local_source_host(host, note='pretend-lemonade journey example source'
     hosts = json.loads(path.read_text(encoding='utf-8') or '{}') if path.is_file() else {}
     hosts[host] = note
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + '.tmp')
-    temporary.write_text(json.dumps(hosts, indent=2) + '\n', encoding='utf-8')
-    os.replace(temporary, path)
+    write(path, hosts)
     return path
 
 
@@ -1397,6 +1395,71 @@ def ordinary_comfy_host(request_path, port):
     runpy.run_path(str(main), run_name='__main__')
 
 
+def box_home(manifest):
+    """The home folder of the box whose kit manifest is manifest: its
+    AppContainer profile folder, where the guest data places OpenCode's data."""
+    import ctypes
+    sid = json.loads(manifest.read_text()).get('sid')
+    if not isinstance(sid, str) or not re.fullmatch(r'S-1-15-2(-[0-9]+){7}', sid):
+        raise ValueError('the box manifest names no AppContainer SID')
+    folder = ctypes.c_wchar_p()
+    status = ctypes.windll.userenv.GetAppContainerFolderPath(sid, ctypes.byref(folder))
+    if status != 0 or not folder.value:
+        raise ValueError('the box home of %s is unavailable (HRESULT 0x%08X)' % (sid, status & 0xFFFFFFFF))
+    try:
+        return folder.value
+    finally:
+        ctypes.windll.ole32.CoTaskMemFree(folder)
+
+
+def box_launch(boxes, owner_pid, program, home=box_home):
+    """The running box open session whose launching process is owner_pid,
+    from the job record the box kit keeps under the runtime's boxes folder:
+    the launcher with its creation time and the job root running program."""
+    rows = []
+    if boxes.is_dir() and not boxes.is_symlink() and not boxes.is_junction():
+        for record in boxes.glob('*/job.json'):
+            if record.is_symlink() or record.parent.is_symlink() or record.parent.is_junction():
+                continue
+            try:
+                value = json.loads(record.read_text())
+            except (OSError, ValueError):
+                continue  # The kit replaces the record while a launch starts.
+            if isinstance(value, dict) and value.get('pid') == owner_pid:
+                rows.append((record.parent, value))
+    if len(rows) > 1:
+        raise ValueError('several OpenCode boxes name this native owner')
+    if not rows:
+        return None
+    box, value = rows[0]
+    roots = value.get('roots') or []
+    if value.get('format') != 1 or value.get('stopped') or not value.get('created') or not value.get('jobs') or not roots:
+        return None
+    root = roots[0]
+    if (not root.get('pid') or not root.get('created')
+            or os.path.normcase(str(Path(root.get('program') or '.').resolve())) != os.path.normcase(str(Path(program).resolve()))):
+        return None
+    return {'id': '%s:%d:%d' % (box.name, owner_pid, value['created']), 'owner_pid': owner_pid, 'owner_start': value['created'],
+            'child_pid': root['pid'], 'child_start': root['created'], 'box': str(box), 'home': home(box / 'sandbox.json'),
+            'phase': 'running', 'closed_job': False}
+
+
+def box_closed(launch, exit_code):
+    """The launch's closure: its box open exited cleanly, which it does only
+    after restoring the box's access lists, and the job record names no job."""
+    record = Path(launch['box']) / 'job.json'
+    if exit_code != 0 or record.is_symlink():
+        return None
+    if record.exists():
+        try:
+            value = json.loads(record.read_text())
+        except (OSError, ValueError):
+            return None
+        if value.get('jobs'):
+            return None
+    return dict(launch, phase='closed', closed_job=True)
+
+
 def ordinary_stop_result(stopped, core, launch, panel, root, earlier):
     """Receive the fresh unanswered occurrence after the actual native Stop."""
     instant = lambda text: datetime.fromisoformat(text.replace('Z', '+00:00'))
@@ -1467,15 +1530,12 @@ def validate_ordinary_result(value, core):
         if prior['native_request'] != value['native_request']:
             raise ValueError('ordinary scene differs from the completed native core request')
         launch, closed = ordinary['native_launch'], ordinary['native_closed']
-        for key in ('id', 'account', 'owner_program', 'owner_pid', 'owner_start', 'child_pid', 'child_start',
-                    'guest_program_id', 'package_root_id', 'runtime_program_id', 'state_id'):
+        for key in ('id', 'account', 'owner_program', 'owner_pid', 'owner_start', 'child_pid', 'child_start', 'box', 'home'):
             if not launch[key] or launch[key] != closed[key]:
                 raise ValueError('ordinary native session identity/closure changed')
         if (launch['phase'] != 'running' or launch['closed_job'] or closed['phase'] != 'closed' or not closed['closed_job']
-                or launch['account'] != prepared['comfy']['invoking_account'] or not launch['initial']['manual_answer']
-                or launch['initial']['answered_by'] != 'operator' or not launch['initial']['approved']
-                or Path(launch['initial']['folder']).resolve() != Path(prepared['roots']['project']).resolve()):
-            raise ValueError('ordinary scene lacks actual native approval/closed owner')
+                or launch['account'] != prepared['comfy']['invoking_account']):
+            raise ValueError('ordinary scene lacks an actual native box launch/closed owner')
         helper = str((Path(prepared['comfy']['extension_directory']) / 'helper/python.exe').resolve())
         registration = ordinary['comfy_registration']
         if registration['name'] != 'comfyui' or registration['program'] != helper or registration['subject']['Account'] != launch['account']:
@@ -1558,7 +1618,7 @@ class OrdinaryScene(NativeCore):
         self.created_providers = []
         self.hosted_chat = None
         self.native_state = Path(os.environ['LOCALAPPDATA']) / 'openabstractions/runtime-v1'
-        self.control_path = self.native_state / 'apps/opencode/session.json'
+        self.boxes = self.native_state / 'boxes/opencode'
         self.data['started_at'] = started_at
         self.data['ordinary'] = {'prepared': prepared, 'phases': [{'phase': 'prepared-input-validation', 'kind': 'compute',
             'pending': {}, 'started_at': started_at, '_clock': started}], 'initial_core_receipt': file(Path(core_request).parent / 'core-result.json')}
@@ -1749,30 +1809,16 @@ class OrdinaryScene(NativeCore):
             return row
         return None
 
-    def control(self, *, running=True):
-        if not self.control_path.is_file() or self.control_path.is_symlink():
-            return None
-        value = json.loads(self.control_path.read_text())
-        if value.get('owner_pid') != self.owner.pid:
-            return None
-        if (value.get('format') != 1 or value.get('account') != self.prepared['comfy']['invoking_account']
-                or os.path.normcase(value.get('owner_program', '')) != os.path.normcase(str(self.runtime))
-                or not value.get('id') or not value.get('owner_start') or not value.get('guest_program_id')
-                or not value.get('package_root_id') or not value.get('state_id') or not value.get('runtime_program_id')):
-            raise ValueError('native OpenCode control differs from this installed owner/session/account')
-        if running:
-            initial = value.get('initial', {})
-            if (value.get('phase') != 'running' or value.get('closed_job') or not value.get('child_pid')
-                    or not value.get('child_start') or not initial.get('approved') or not initial.get('manual_answer')
-                    or initial.get('answered_by') != 'operator' or not initial.get('answered') or not initial.get('file_id')
-                    or Path(initial.get('folder', '')).resolve() != Path(self.roots['project']).resolve()):
-                return None
-        return value
+    def control(self):
+        launch = box_launch(self.boxes, self.owner.pid, self.prepared['opencode']['program']['path'])
+        if launch:
+            launch.update(account=self.prepared['comfy']['invoking_account'], owner_program=str(self.runtime))
+        return launch
 
     def official_read(self, name, arguments):
         # The official CLI's list/export commands read the same native guest
         # database. They send no prompt and carry no answering delegation.
-        data = self.native_state / 'opencode-data'
+        data = Path(self.data['ordinary']['native_launch']['home'])
         env = dict(self.env)
         env.update({key: str(data / folder) for key, folder in (
             ('XDG_CONFIG_HOME', 'config'), ('XDG_DATA_HOME', 'data'), ('XDG_STATE_HOME', 'state'),
@@ -1807,15 +1853,22 @@ class OrdinaryScene(NativeCore):
         self.data['ordinary']['opencode_config'] = file(opencode['config'])
         if self.enrolled():
             raise ValueError('ordinary scene requires new native answering consent')
-        if self.control_path.exists():
-            raise ValueError('ordinary scene requires absent native launch control; retained owner state is preserved')
-        argv = [str(self.runtime), 'opencode', 'open', '--project', str(project), '--program', opencode['program']['path'],
-                '--plugin', opencode['plugin_directory'], '--config', opencode['config']]
+        # The OpenCode installer's own launcher writes the guest data; the
+        # runtime's box open starts OpenCode in its box for the project.
+        install = Path(opencode['official_install']['path'])
+        script = ('import {guestData, writeGuest} from ' + json.dumps(install.as_uri()) + ';\n'
+                  'const [plugin, config, out] = process.argv.slice(1);\n'
+                  'process.stdout.write(writeGuest(out, guestData({plugin, config})));')
+        guest = subprocess.run([opencode['node']['path'], '--input-type=module', '-e', script, opencode['plugin_directory'],
+                                opencode['config'], str(self.root / 'opencode-guest')], env=self.env, check=True,
+                               capture_output=True, text=True, timeout=self.remaining()).stdout
+        argv = [str(self.runtime), 'box', 'open', 'opencode', '--workspace', str(project), '--program', opencode['program']['path'],
+                '--read-execute', opencode['plugin_directory'], '--guest', guest, '--', str(project)]
         self.owner = subprocess.Popen(argv, env=self.env, creationflags=getattr(subprocess, 'CREATE_NEW_CONSOLE', 0))
         self.owner_row = {'operation': 'opencode-native', 'argv': argv, 'pid': self.owner.pid, 'started_at': now(), 'native_console': True}
         self.commands.append(self.owner_row)
-        self.phase('native-folder-approval', {'native_owner_pid': self.owner.pid, 'project': str(project),
-            'instruction': 'Allow this project in the installed native Questions window; the official OpenCode console opens after approval.'})
+        self.phase('native-box-open', {'native_owner_pid': self.owner.pid, 'project': str(project),
+            'instruction': 'The official OpenCode console opens in its box for this project. Answer any OpenAbstractions question about it.'})
         control = self.wait(lambda: self.control() if self.owner.poll() is None else self.owner_failed(), 40)
         self.native_id = control['id']
         self.data['ordinary']['native_launch'] = control
@@ -1838,7 +1891,7 @@ class OrdinaryScene(NativeCore):
                 or os.path.normcase(record.get('answerer', '')) != os.path.normcase(self.prepared['opencode']['program']['path'])
                 or os.path.normcase(record.get('program', '')) != os.path.normcase(asker)
                 or not pending['AskedMs'] <= instant < pending['Request']['PendingUntilMs'] or not self.enrolled()
-                or self.control()['id'] != self.native_id):
+                or (self.control() or {}).get('id') != self.native_id):
             raise ValueError('choice answer is not current, attributed or within the same enrolled native session')
         return record
 
@@ -2160,8 +2213,9 @@ class OrdinaryScene(NativeCore):
                 'instruction': 'Exit OpenCode with /exit or Ctrl+C INSIDE its TUI. Leave the owner console open until authoritative closure restores its recorded grants.'})
             self.owner.wait(timeout=min(20, self.remaining()))
         self.owner_row.update(exited=True, exit_code=self.owner.returncode, ended_at=now())
-        current = self.control(running=False)
-        if not current or not current.get('closed_job') or current.get('phase') != 'closed' or not current.get('child_pid') or not current.get('child_start'):
+        launch = self.data['ordinary'].get('native_launch')
+        current = launch and box_closed(launch, self.owner.returncode)
+        if not current:
             raise ValueError('native session closure is unknown; retain its installed runtime and recovery state')
         self.data['ordinary']['native_closed'] = current
 

@@ -174,3 +174,12 @@ func TestInferenceLogLinksTheServingProgramToTheCallersErrorContext(t *testing.T
 	}
 	t.Fatalf("the serving engine's record was not persisted: %+v", history.Rows)
 }
+
+// A chat@3 record served by a sibling logs the asked name as the request
+// model and the served alias as the response model.
+func TestInferenceLogChat3NamesAskedAndServedModels(t *testing.T) {
+	a := inferenceLogRecord(inference.Record{ChatVersion: 3, Model: "qwen3:8b-q2_K", Preferred: "qwen3:8b", Selection: "explicit_model", Outcome: "completed"}, time.Unix(0, 0)).Attrs
+	if a["gen_ai.request.model"] != "qwen3:8b" || a["gen_ai.response.model"] != "qwen3:8b-q2_K" {
+		t.Fatalf("GenAI model attributes %v", a)
+	}
+}

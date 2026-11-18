@@ -17,6 +17,8 @@
 #include <abstraction/inference/api/rec.h>
 
 #include "chat.h"
+#include "llama_chat.h"
+#include "prompt_tokens.h"
 #include "common.h"
 #include "ggml-backend.h"
 #include "llama.h"
@@ -49,8 +51,11 @@ namespace api = abstraction::inference::api;
 using Clock = std::chrono::steady_clock;
 
 namespace {
+using oa_engine::Eval;
+using oa_engine::utf8_boundary;
+using oa_engine::valid_utf8;
 constexpr const char* kProgram = "llama-oa-engine";
-constexpr const char* kVersion = "b10825";
+constexpr const char* kVersion = "b13171";
 constexpr std::int64_t kRetentionMs = 60000;
 // chat@3's unobserved lifetime: accepted work nobody observes for this long
 // is cancelled (ChatPage doc).
@@ -75,44 +80,6 @@ std::string history_epoch() {
     for (int i = 0; i < 4; ++i) {
         const std::uint32_t word = random();
         for (int shift = 28; shift >= 0; shift -= 4) out.push_back(hex[(word >> shift) & 0xf]);
-    }
-    return out;
-}
-
-// utf8_boundary is the largest m <= n at which s[0:m] ends on a whole UTF-8
-// character, so a text append never splits one.
-std::size_t utf8_boundary(const std::string& s, std::size_t n) {
-    for (std::size_t back = 0; back < 4 && back < n; ++back) {
-        const auto c = static_cast<unsigned char>(s[n - 1 - back]);
-        if ((c & 0xC0) == 0x80) continue;
-        const std::size_t need = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 1;
-        return back + 1 >= need ? n : n - 1 - back;
-    }
-    return n;
-}
-
-// valid_utf8 replaces every byte that starts no well-formed UTF-8 sequence
-// with U+FFFD; the wire carries valid UTF-8 text only.
-std::string valid_utf8(const std::string& s) {
-    std::string out;
-    out.reserve(s.size());
-    for (std::size_t i = 0; i < s.size();) {
-        const auto c = static_cast<unsigned char>(s[i]);
-        std::size_t need = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
-        bool ok = need != 0 && i + need <= s.size();
-        for (std::size_t k = 1; ok && k < need; ++k) ok = (static_cast<unsigned char>(s[i + k]) & 0xC0) == 0x80;
-        if (ok && need > 1) {
-            std::uint32_t cp = c & (0xFF >> (need + 1));
-            for (std::size_t k = 1; k < need; ++k) cp = (cp << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3F);
-            ok = cp >= (need == 2 ? 0x80u : need == 3 ? 0x800u : 0x10000u) && cp <= 0x10FFFF && (cp < 0xD800 || cp > 0xDFFF);
-        }
-        if (ok) {
-            out.append(s, i, need);
-            i += need;
-        } else {
-            out += "\xEF\xBF\xBD";
-            ++i;
-        }
     }
     return out;
 }
@@ -191,8 +158,6 @@ struct ChatOp {
     int observers = 0;
 };
 
-enum class Eval { Done, Stopped, Failed };
-
 class Engine : public api::ChatV3, public api::Embedder, public api::Preloader {
 public:
     explicit Engine(Options options) : options_(std::move(options)) {}
@@ -223,6 +188,8 @@ public:
             if (options_.threads > 0) cp.n_threads = cp.n_threads_batch = options_.threads;
             ctx_ = llama_init_from_model(model_, cp);
             if (!ctx_) fail("the chat context was not made");
+            seq_.ctx = ctx_;
+            seq_.batch = static_cast<std::size_t>(options_.batch);
             try {
                 templates_ = common_chat_templates_init(model_, "");
             } catch (const std::exception& e) {
@@ -409,7 +376,7 @@ public:
         std::string unsupported;
         for (const auto& m : request.messages)
             if (!add_message(messages, m.role, m.parts, unsupported)) return answer(api::PreloadOutcome::Refused, unsupported);
-        std::string prompt;
+        common_chat_prompt prompt;
         try {
             common_chat_templates_inputs in;
             in.messages = std::move(messages);
@@ -418,7 +385,7 @@ public:
         } catch (const std::exception& e) {
             return answer(api::PreloadOutcome::Refused, std::string("template:") + e.what());
         }
-        const auto tokens = common_tokenize(vocab_, prompt, true, true);
+        const auto tokens = oa_engine::prompt_tokens(vocab_, prompt);
         if (tokens.empty()) return answer(api::PreloadOutcome::Loaded, "prefix:short");
         if (tokens.size() >= static_cast<std::size_t>(llama_n_ctx(ctx_))) return answer(api::PreloadOutcome::Refused, "prefix:too_long");
 
@@ -567,33 +534,9 @@ private:
         return embed_ctx_ != nullptr;
     }
 
-    // evaluate brings the chat sequence to tokens, reusing the prefix the KV
-    // cache already holds. With logits it leaves the last token's logits to
-    // sample from. stop is asked between batches.
     template <class Stop>
     Eval evaluate(const std::vector<llama_token>& tokens, bool logits, std::size_t& reused, Stop stop) {
-        std::size_t n = 0;
-        while (n < cached_.size() && n < tokens.size() && cached_[n] == tokens[n]) ++n;
-        if (logits && n == tokens.size() && n > 0) --n;
-        llama_memory_t memory = llama_get_memory(ctx_);
-        if (!llama_memory_seq_rm(memory, 0, static_cast<llama_pos>(n), -1)) {
-            llama_memory_clear(memory, true);
-            n = 0;
-        }
-        cached_.resize(n);
-        reused = n;
-        const auto batch = static_cast<std::size_t>(options_.batch);
-        for (std::size_t at = n; at < tokens.size(); at += batch) {
-            if (stop()) return Eval::Stopped;
-            const auto count = std::min(batch, tokens.size() - at);
-            if (llama_decode(ctx_, llama_batch_get_one(const_cast<llama_token*>(tokens.data() + at), static_cast<std::int32_t>(count))) != 0) {
-                llama_memory_clear(memory, true);
-                cached_.clear();
-                return Eval::Failed;
-            }
-            cached_.insert(cached_.end(), tokens.begin() + static_cast<std::ptrdiff_t>(at), tokens.begin() + static_cast<std::ptrdiff_t>(at + count));
-        }
-        return Eval::Done;
+        return seq_.evaluate(tokens, logits, reused, stop);
     }
 
     void push(ChatOp& op, api::ChatEvent e) {
@@ -691,7 +634,7 @@ private:
         } catch (const std::exception& e) {
             return failed(std::string("template:") + e.what());
         }
-        const auto prompt = common_tokenize(vocab_, rendered.prompt, true, true);
+        const auto prompt = oa_engine::prompt_tokens(vocab_, rendered.prompt);
         const auto n_ctx = static_cast<std::size_t>(llama_n_ctx(ctx_));
         usage.input = static_cast<std::int64_t>(prompt.size());
         if (prompt.empty()) return failed("prompt:empty");
@@ -708,16 +651,7 @@ private:
         // otherwise; zero is greedy.
         const auto& options = content.options;
         const double temperature = options && options->temperature ? double(options->temperature->milli) / 1000.0 : 0.8;
-        std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> sampler(llama_sampler_chain_init(llama_sampler_chain_default_params()), &llama_sampler_free);
-        if (temperature <= 0) {
-            llama_sampler_chain_add(sampler.get(), llama_sampler_init_greedy());
-        } else {
-            llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_k(40));
-            llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_p(0.95f, 1));
-            llama_sampler_chain_add(sampler.get(), llama_sampler_init_min_p(0.05f, 1));
-            llama_sampler_chain_add(sampler.get(), llama_sampler_init_temp(static_cast<float>(temperature)));
-            llama_sampler_chain_add(sampler.get(), llama_sampler_init_dist(std::random_device{}()));
-        }
+        auto sampler = oa_engine::sampler(temperature);
         std::vector<std::string> caller_stops = options ? options->stop : std::vector<std::string>{};
         std::vector<std::string> stops = caller_stops;
         stops.insert(stops.end(), rendered.additional_stops.begin(), rendered.additional_stops.end());
@@ -747,7 +681,7 @@ private:
                 result.cause = why;
                 return finish(op, result, usage, text);
             }
-            if (output >= limit || cached_.size() >= n_ctx) {
+            if (output >= limit || seq_.cached.size() >= n_ctx) {
                 result.finish_reason = "length";
                 break;
             }
@@ -770,25 +704,16 @@ private:
                 if (which < caller_stops.size()) result.stop_sequence = caller_stops[which];
                 break;
             }
-            std::size_t hold = 0;
-            for (const auto& s : stops)
-                for (std::size_t len = std::min(s.size() ? s.size() - 1 : 0, pending.size()); len > hold; --len)
-                    if (pending.compare(pending.size() - len, len, s, 0, len) == 0) {
-                        hold = len;
-                        break;
-                    }
+            const std::size_t hold = oa_engine::held(pending, stops);
             const auto n = utf8_boundary(pending, pending.size() - hold);
             emit(pending.substr(0, n));
             pending.erase(0, n);
-            if (llama_decode(ctx_, llama_batch_get_one(&token, 1)) != 0) {
-                llama_memory_clear(llama_get_memory(ctx_), true);
-                cached_.clear();
+            if (!seq_.accept(token)) {
                 usage.output = output;
                 result.outcome = api::ChatResultOutcome::Failed;
                 result.cause = "engine:decode";
                 return finish(op, result, usage, text);
             }
-            cached_.push_back(token);
         }
         emit(pending);
         usage.output = output;
@@ -815,7 +740,7 @@ private:
     llama_context* ctx_ = nullptr;
     llama_context* embed_ctx_ = nullptr;
     common_chat_templates_ptr templates_;
-    std::vector<llama_token> cached_;
+    oa_engine::Sequence seq_;
 };
 
 bool number(const char* text, int& out) {

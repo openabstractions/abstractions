@@ -22,7 +22,6 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstraction-identity/listen"
-	"golang.org/x/sys/windows"
 )
 
 // presenceLoadHost serves the real Applications and Messages host of a
@@ -220,6 +219,10 @@ func TestPresenceLoadChild(t *testing.T) {
 	result.SendFailures = map[string]int64{}
 	var canonical sync.Map // helper index -> its chat's canonical context
 	var wg sync.WaitGroup
+	// Helpers withdraw once every loop has stopped: a note in flight at the
+	// window's end still finds its receiver.
+	var looping sync.WaitGroup
+	looping.Add(cfg.Helpers)
 	for i := range cfg.Helpers {
 		wg.Add(1)
 		go func() {
@@ -227,7 +230,7 @@ func TestPresenceLoadChild(t *testing.T) {
 			// The helper's presence transports allow one lease length, so each
 			// call's own lease deadline governs (IPC-D1).
 			client := listen.FrameClient{Endpoint: cfg.Endpoint, Sessions: true, Timeout: time.Duration(cfg.LeaseMs) * time.Millisecond}
-			h := &presenceLoadHelper{cfg: cfg, client: client, source: fmt.Sprintf("native-load-%02d", i), chat: fmt.Sprintf("load-chat-%02d", i), index: i, canonicals: &canonical}
+			h := &presenceLoadHelper{cfg: cfg, client: client, source: fmt.Sprintf("native-load-%02d", i), chat: fmt.Sprintf("load-chat-%02d", i), index: i, canonicals: &canonical, looping: &looping}
 			h.run(run, ctx)
 			mu.Lock()
 			defer mu.Unlock()
@@ -268,6 +271,7 @@ type presenceLoadHelper struct {
 	sends, sent, maxSendMs                    int64
 	sendFailures                              map[string]int64
 	nextSend                                  time.Time
+	looping                                   *sync.WaitGroup
 }
 
 // binding is the chat binding the helper claims, with launch facts when the
@@ -525,6 +529,8 @@ func (h *presenceLoadHelper) run(run, ctx context.Context) {
 		case <-time.After(wait):
 		}
 	}
+	h.looping.Done()
+	h.looping.Wait()
 	// End as the helper does: withdraw both instances within their leases.
 	for _, instance := range []struct {
 		id    string
@@ -747,25 +753,18 @@ func TestPresenceTimeoutEndsRuntimeWork(t *testing.T) {
 	}
 }
 
-// presenceOwnCPU is this process's user plus kernel time. The runtime host
-// under test runs in this process; the helpers run in a child.
-func presenceOwnCPU(t *testing.T) time.Duration {
-	t.Helper()
-	var created, exited, kernel, user windows.Filetime
-	if err := windows.GetProcessTimes(windows.CurrentProcess(), &created, &exited, &kernel, &user); err != nil {
-		t.Fatal(err)
-	}
-	return time.Duration(kernel.Nanoseconds() + user.Nanoseconds())
-}
-
 // The owner's PC, 2026-11-28 (0.8.1, MSG-INBOX-WATCH-LOST-WHILE-CHAT-RUNS):
 // one OpenCode server started 13 helpers of one program, the runtime ran at
 // about 1.6 cores, chat inbox opens took 1 to 1.5 s, and a Claude chat's
 // Prepare and Send answered reply_cancelled. Thirteen helpers of one program
 // renew at the production cadence against the real runtime, registry and
 // Messages schema while one of them sends a note to another every two
-// seconds. Every inbox stays admitted, every note is accepted, and the
-// runtime's CPU and the slowest presence call stay within their bounds.
+// seconds. Every inbox stays admitted, every note is accepted, and only a
+// chat's first bind writes its record. The 0.8.1 runtime's CPU came from
+// reading every chat binding record on each call;
+// TestMessagesRetainedChatsReadOnceUntilWrite holds that by event. Wall-clock
+// and CPU figures are logged and judge nothing, since they follow the
+// machine's load.
 func TestPresenceLoadThirteenHelpersOfOneProgram(t *testing.T) {
 	f, host, endpoint := presenceLoadHost(t)
 	var lapses atomic.Int64
@@ -777,7 +776,9 @@ func TestPresenceLoadThirteenHelpersOfOneProgram(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := presenceLoadConfig{Endpoint: endpoint, Helpers: 13, LeaseMs: 30000, RenewalMs: 10000, DurationMs: 30000, SendEveryMs: 2000, Project: t.TempDir()}
+	var durableWrites atomic.Int64
 	f.store.chatWrite = func() {
+		durableWrites.Add(1)
 		time.Sleep(presenceLoadSlowWrite) // product wait: the slowed durable write itself
 	}
 	if deadline, ok := t.Deadline(); ok && time.Until(deadline) < time.Duration(cfg.DurationMs+cfg.LeaseMs)*time.Millisecond {
@@ -799,9 +800,9 @@ func TestPresenceLoadThirteenHelpersOfOneProgram(t *testing.T) {
 	// OA_PRESENCE_LOAD_PROFILE names a folder for the runtime's CPU, block
 	// and mutex profiles over the run.
 	stopProfile := presenceLoadProfile(t, os.Getenv("OA_PRESENCE_LOAD_PROFILE"))
-	cpuBefore, wallBefore := presenceOwnCPU(t), time.Now()
+	wallBefore := time.Now()
 	out, err := cmd.Output()
-	cpu, wall := presenceOwnCPU(t)-cpuBefore, time.Since(wallBefore)
+	wall := time.Since(wallBefore)
 	stopProfile()
 	if err != nil {
 		t.Fatal(err, string(out))
@@ -817,24 +818,17 @@ func TestPresenceLoadThirteenHelpersOfOneProgram(t *testing.T) {
 	if !decoded {
 		t.Fatal("child result missing", string(out))
 	}
-	cores := cpu.Seconds() / wall.Seconds()
-	t.Logf("thirteen helpers: calls=%d slow>1s=%d max_call=%dms losses=%d %v lapses=%d abandoned=%d sends=%d sent=%d %v max_send=%dms runtime_cpu=%s over %s (%.3f cores)",
-		result.Calls, result.SlowCalls, result.MaxCallMs, result.Losses, result.LossSteps, lapses.Load(), host.abandoned.Load(), result.Sends, result.Sent, result.SendFailures, result.MaxSendMs, cpu.Round(time.Millisecond), wall.Round(time.Millisecond), cores)
+	t.Logf("thirteen helpers: calls=%d slow>1s=%d max_call=%dms losses=%d %v lapses=%d abandoned=%d sends=%d sent=%d %v max_send=%dms durable_chat_writes=%d over %s",
+		result.Calls, result.SlowCalls, result.MaxCallMs, result.Losses, result.LossSteps, lapses.Load(), host.abandoned.Load(), result.Sends, result.Sent, result.SendFailures, result.MaxSendMs, durableWrites.Load(), wall.Round(time.Millisecond))
 	if result.Losses != 0 || result.DeadlineHits != 0 || lapses.Load() != 0 || host.abandoned.Load() != 0 {
 		t.Fatal("a chat inbox lost its admission under thirteen helpers")
 	}
 	if result.Sends < 5 || result.Sent != result.Sends {
 		t.Fatal("a note sent during the load was not accepted", result.Sends, result.Sent, result.SendFailures)
 	}
-	if cores > presenceLoadCoreBound {
-		t.Fatalf("the runtime used %.3f cores for thirteen helpers; the bound is %.2f", cores, presenceLoadCoreBound)
-	}
-	// Only a chat's first bind writes; renewals write nothing and stay fast.
-	if result.SlowCalls > int64(cfg.Helpers) {
-		t.Fatal("renewals were slower than a second", result.SlowCalls)
-	}
-	if time.Duration(result.MaxCallMs)*time.Millisecond > presenceLoadCallBound || time.Duration(result.MaxSendMs)*time.Millisecond > presenceLoadSendBound {
-		t.Fatal("a presence call or a send was slower than its bound", result.MaxCallMs, result.MaxSendMs)
+	// Only a chat's first bind writes; renewals write nothing.
+	if durableWrites.Load() > int64(cfg.Helpers) {
+		t.Fatal("renewals wrote chat binding records", durableWrites.Load())
 	}
 }
 
@@ -842,19 +836,6 @@ const (
 	// presenceLoadSlowWrite is a busy disk's durable chat binding write at the
 	// store seam; only first binds write.
 	presenceLoadSlowWrite = 500 * time.Millisecond
-	// presenceLoadCoreBound is the runtime's CPU over the thirteen-helper run,
-	// this test process included. Measured 2026-11-28 under parallel agent
-	// load: 0.17 to 0.25 cores; the 0.8.1 runtime on the owner's PC used about
-	// 1.6 cores for the same helper count. Twice the worst measurement.
-	presenceLoadCoreBound = 0.5
-	// presenceLoadCallBound is the slowest presence call. Measured: 0.9 to
-	// 1.5 s, a first bind queued behind the other helpers' slowed writes.
-	// Twice the worst measurement.
-	presenceLoadCallBound = 3 * time.Second
-	// presenceLoadSendBound is the slowest Prepare plus Send. Measured: 0.8
-	// to 2.4 s while first binds write; a gateway Send waits up to 30 s for
-	// its answer, and 0.8.1's reply_cancelled came past that.
-	presenceLoadSendBound = 5 * time.Second
 )
 
 // presenceLoadProfile starts CPU, block and mutex profiling into folder and

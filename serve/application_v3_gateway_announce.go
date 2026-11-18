@@ -64,10 +64,10 @@ func (g *applicationV3Gateway) announce(ctx context.Context, c applicationV3Call
 		return appChange(legacy.ApplicationOutcomeUnavailable, "manifest")
 	}
 	defer k.close()
-	if presence.Instance == "" && g.directory.unsignedLaunch != nil && samePrograms(k.program, c.subject.Program) {
+	if presence.Instance == "" && g.directory.startAttempt != nil && samePrograms(k.program, c.subject.Program) {
 		// A first announcement is the program starting; a lease renewal names
 		// its instance.
-		g.directory.unsignedLaunch(presence.Application, false)
+		g.directory.startAttempt(presence.Application, false)
 	}
 	quiet := func() error { return g.quiet(ctx, c, k, ActionApplicationAnnounce) }
 	if !samePrograms(k.program, c.subject.Program) || quiet() != nil {

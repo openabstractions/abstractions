@@ -578,6 +578,22 @@ type SelectorEdit struct
   Revision string
   Current []SelectorRuleRecord
   BundleOrigin *BundleOrigin
+type SelectorRuleKey struct
+  Subject Subject
+  Selection PermissionSelection
+  Origin string
+type SelectorRulesEdit struct
+  ExpectedRevision string
+  Set []SelectorRule
+  Remove []SelectorRuleKey
+  Why string
+type SelectorRulesResult struct
+  Outcome PolicyEditOutcome
+  Revision string
+  Set int64
+  Removed int64
+  Kept int64
+  Origin string
 type LegacyOperationRequest struct
   LegacyAction string
   LegacyResource string
@@ -762,6 +778,7 @@ func (SelectorAuthorizationDispatcher) WriteFrame(frame []byte) error
 func (SelectorAuthorizationDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
 func (SelectorAuthorizationDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type SelectorAuthorizationOperator interface
+  EditSelectorRules(edit SelectorRulesEdit) (SelectorRulesResult, error)
   ListSelectorRules(cursor string, limit int64) (SelectorRulePage, error)
   ReadSelectorRule(subject Subject, selection PermissionSelection) (SelectorRuleRead, error)
   SetSelectorRule(expectedRevision string, rule SelectorRule, ttlMs int64, why string) (SelectorEdit, error)
@@ -779,6 +796,7 @@ type SelectorAuthorizationOperatorDispatcher struct
   HandlerFor func(ctx context.Context) SelectorAuthorizationOperator
 func (SelectorAuthorizationOperatorClient) WithContext(ctx context.Context) *SelectorAuthorizationOperatorClient
 func (SelectorAuthorizationOperatorDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
+func (SelectorAuthorizationOperatorClient) EditSelectorRules(edit SelectorRulesEdit) (result SelectorRulesResult, err error)
 func (SelectorAuthorizationOperatorClient) ListSelectorRules(cursor string, limit int64) (result SelectorRulePage, err error)
 func (SelectorAuthorizationOperatorClient) ReadSelectorRule(subject Subject, selection PermissionSelection) (result SelectorRuleRead, err error)
 func (SelectorAuthorizationOperatorClient) SetSelectorRule(expectedRevision string, rule SelectorRule, ttlMs int64, why string) (result SelectorEdit, err error)
@@ -986,6 +1004,18 @@ func DecodeSelectorEditAt(in []byte, depth, limit int) (*SelectorEdit, int, erro
 func EncodeSelectorEditAt(v *SelectorEdit, depth int) []byte
 func EncodeSelectorEdit(v *SelectorEdit) []byte
 func DecodeSelectorEdit(in []byte) (*SelectorEdit, error)
+func DecodeSelectorRuleKeyAt(in []byte, depth, limit int) (*SelectorRuleKey, int, error)
+func EncodeSelectorRuleKeyAt(v *SelectorRuleKey, depth int) []byte
+func EncodeSelectorRuleKey(v *SelectorRuleKey) []byte
+func DecodeSelectorRuleKey(in []byte) (*SelectorRuleKey, error)
+func DecodeSelectorRulesEditAt(in []byte, depth, limit int) (*SelectorRulesEdit, int, error)
+func EncodeSelectorRulesEditAt(v *SelectorRulesEdit, depth int) []byte
+func EncodeSelectorRulesEdit(v *SelectorRulesEdit) []byte
+func DecodeSelectorRulesEdit(in []byte) (*SelectorRulesEdit, error)
+func DecodeSelectorRulesResultAt(in []byte, depth, limit int) (*SelectorRulesResult, int, error)
+func EncodeSelectorRulesResultAt(v *SelectorRulesResult, depth int) []byte
+func EncodeSelectorRulesResult(v *SelectorRulesResult) []byte
+func DecodeSelectorRulesResult(in []byte) (*SelectorRulesResult, error)
 func DecodeLegacyOperationRequestAt(in []byte, depth, limit int) (*LegacyOperationRequest, int, error)
 func EncodeLegacyOperationRequestAt(v *LegacyOperationRequest, depth int) []byte
 func EncodeLegacyOperationRequest(v *LegacyOperationRequest) []byte

@@ -45,7 +45,8 @@ their rights. The app's own launcher names its settings in the guest file.
                         Values may name the box's home and the runtime's own
                         values: {box.home}, {box.subject}, {box.launch},
                         {oa.launcher}, {oa.account}, {oa.runtime.endpoint},
-                        {oa.runtime.program} and {oa.runtime.account}. The
+                        {oa.runtime.program}, {oa.runtime.account} and
+                        {oa.box_chats.endpoint}. The
                         runtime fills them; a template seed gets them as JSON
                         string text.
   --new-window          open this command in a desktop console
@@ -172,6 +173,9 @@ type boxValues struct {
 	// RuntimeEndpoint, RuntimeProgram and RuntimeAccount are the selected
 	// runtime the box's app reaches.
 	RuntimeEndpoint, RuntimeProgram, RuntimeAccount string
+	// BoxChats is the runtime's box chats listener
+	// (abstraction.facade/box-chats@1).
+	BoxChats string
 }
 
 // replacer fills the guest data's value names, with escape applied to each
@@ -179,7 +183,8 @@ type boxValues struct {
 func (v boxValues) replacer(escape func(string) string) *strings.Replacer {
 	pairs := []string{"{box.home}", v.Home, "{box.subject}", v.Subject, "{box.launch}", v.Launch,
 		"{oa.launcher}", v.Launcher, "{oa.account}", v.Account, "{oa.runtime.endpoint}", v.RuntimeEndpoint,
-		"{oa.runtime.program}", v.RuntimeProgram, "{oa.runtime.account}", v.RuntimeAccount}
+		"{oa.runtime.program}", v.RuntimeProgram, "{oa.runtime.account}", v.RuntimeAccount,
+		"{oa.box_chats.endpoint}", v.BoxChats}
 	for i := 1; i < len(pairs); i += 2 {
 		pairs[i] = escape(pairs[i])
 	}

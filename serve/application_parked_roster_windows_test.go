@@ -189,8 +189,7 @@ func TestApplicationsNativeParkedObserverRoster(t *testing.T) {
 	file.Source.Proof = identity.ProofUnsigned
 	file.Image, file.ImageSize = imagePin(t, program)
 	registered := d.publishApplicationV3(bound, descriptor, file, "self", "")
-	const question = "parked-roster-keep"
-	if registered.Outcome != legacy.ApplicationOutcomeApplied || !d.setQuestionForRevision(bound, ownName, program, question, registered.Revision) {
+	if registered.Outcome != legacy.ApplicationOutcomeApplied {
 		t.Fatal(registered)
 	}
 	// As in the native Observe frame fixture, the canonical manifest enters
@@ -281,7 +280,7 @@ func TestApplicationsNativeParkedObserverRoster(t *testing.T) {
 	}
 	own, err := v3Client.ObserveOwn("", 0)
 	if err != nil || own.Outcome != applications.OutcomePage || own.Cursor == "" || !slices.ContainsFunc(own.Registrations, func(row applications.OwnRegistration) bool {
-		return row.Name == ownName && row.State == applications.OwnRegistrationStatePending
+		return row.Name == ownName && row.State == applications.OwnRegistrationStateKept
 	}) {
 		t.Fatalf("own seed: %+v %v", own, err)
 	}
@@ -419,8 +418,10 @@ func TestApplicationsNativeParkedObserverRoster(t *testing.T) {
 		v3Revoked.Cursor != "" || len(v3Revoked.Registrations) != 0 {
 		t.Fatalf("v3 parked revocation differed from its bounded read: parked=%+v ordinary=%+v err=%v", v3Revoked, ordinaryRevoked, err)
 	}
-	if !d.keepOwned(bound, ownName, program, question) {
-		t.Fatal("own Keep did not commit")
+	retitled, refile := fixtureFile(ownName, program, "Parked roster owner renamed")
+	refile.Source, refile.Image, refile.ImageSize = file.Source, file.Image, file.ImageSize
+	if republished := d.publishApplicationV3(bound, retitled, refile, "self", ""); republished.Outcome != legacy.ApplicationOutcomeApplied || republished.Revision == registered.Revision {
+		t.Fatal("own registration did not change:", republished)
 	}
 	if next := readApplicationsRosterWait(t, bound, ownReply); next.Outcome != applications.OutcomeStale || len(next.Registrations) != 0 {
 		t.Fatalf("ObserveOwn did not invalidate on its own registration change: %+v", next)

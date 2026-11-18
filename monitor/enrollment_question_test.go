@@ -17,7 +17,7 @@ func TestEnrollmentQuestionNamesTheApp(t *testing.T) {
 	if result := p.present(context.Background(), record); result.Outcome != presentAnswered {
 		t.Fatalf("present %+v", result)
 	}
-	if len(surface.shown) != 1 || surface.shown[0].Instruction != "Let claude answer routine questions for you?" {
+	if len(surface.shown) != 1 || surface.shown[0].Instruction != "Let claude answer everyday questions for you?" {
 		t.Fatalf("shown %+v", surface.shown)
 	}
 }

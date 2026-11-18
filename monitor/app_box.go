@@ -10,7 +10,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	facade "github.com/openabstractions/abstraction-facade/go"
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 )
 
 // The app page's "Run in its box" row (ruling
@@ -24,7 +24,7 @@ import (
 // the <app> of box:<app>/<workspace>. OpenAbstractions' agent connectors
 // start no program of their own and have none.
 func appBoxName(name string) string {
-	for _, base := range nativecli.AgentApplicationBases() {
+	for _, base := range integrations.Helpers() {
 		if name == base || strings.HasPrefix(name, base+"-") {
 			return ""
 		}

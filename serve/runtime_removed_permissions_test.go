@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -170,7 +172,7 @@ func TestNativePanelRegistrationKeepsPersonRulesAndRemovalReceipts(t *testing.T)
 				t.Fatal(got, err)
 			}
 			if mode != "new" {
-				if !bytes.Equal(before, readFile(r.path)) || !bytes.Equal(markerBefore, readFile(r.marker)) {
+				if !samePersonRules(before, readFile(r.path)) || !bytes.Equal(markerBefore, readFile(r.marker)) {
 					t.Fatal("an existing entry or ordinary operator changed Panel permissions")
 				}
 				return
@@ -201,19 +203,19 @@ func TestNativePanelRegistrationKeepsPersonRulesAndRemovalReceipts(t *testing.T)
 			if got, err := c.Register(entry); err != nil || got.Outcome != wire.ApplicationOutcomeApplied {
 				t.Fatal(got, err)
 			}
-			if !bytes.Equal(before, readFile(r.path)) || !bytes.Equal(markerBefore, readFile(r.marker)) {
+			if !samePersonRules(before, readFile(r.path)) || !bytes.Equal(markerBefore, readFile(r.marker)) {
 				t.Fatal("an update changed saved permissions or receipts")
 			}
 			if got, err := c.Remove(entry.Name); err != nil || got.Outcome != wire.ApplicationOutcomeApplied {
 				t.Fatal(got, err)
 			}
-			if !bytes.Equal(before, readFile(r.path)) || !bytes.Equal(markerBefore, readFile(r.marker)) {
+			if !samePersonRules(before, readFile(r.path)) || !bytes.Equal(markerBefore, readFile(r.marker)) {
 				t.Fatal("removal changed saved permissions or receipts without matched message permits")
 			}
 			if got, err := c.Register(entry); err != nil || got.Outcome != wire.ApplicationOutcomeApplied {
 				t.Fatal(got, err)
 			}
-			if !bytes.Equal(before, readFile(r.path)) || !bytes.Equal(markerBefore, readFile(r.marker)) {
+			if !samePersonRules(before, readFile(r.path)) || !bytes.Equal(markerBefore, readFile(r.marker)) {
 				t.Fatal("reinstall changed the person's Block or restored the removed permit")
 			}
 		})
@@ -467,7 +469,7 @@ func TestMovedInstallCarriesRemovedPermissionReceiptBeforeRules(t *testing.T) {
 			if moved, ok := move.path(original); !ok || moved != destination {
 				t.Fatalf("unsupported fixture move: %s %t", moved, ok)
 			}
-			r.repairMovedInstall(move, func(error) {})
+			r.repairMovedInstall(t.Context(), move, func(error) {})
 			if markerMissing {
 				if err := os.WriteFile(r.marker, saved, 0o600); err != nil {
 					t.Fatal(err)
@@ -568,4 +570,19 @@ func TestHostedCredentialSaveKeepsRemovedApplyRuleAbsent(t *testing.T) {
 	if current := r.policy.ReadRule(subject, credentials.ActionApply, resource); current.Outcome != rwire.RuleReadOutcomeUnknown {
 		t.Fatalf("saving the same credential brought back its removed apply rule: %s", current.Outcome)
 	}
+}
+
+// samePersonRules reports two Rights decision files equal apart from the
+// image pins the platform records for unsigned programs on their first check
+// and the audit head that record advances.
+func samePersonRules(a, b []byte) bool {
+	var x, y map[string]any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return bytes.Equal(a, b)
+	}
+	delete(x, "image_pins")
+	delete(y, "image_pins")
+	delete(x, "audit_head")
+	delete(y, "audit_head")
+	return reflect.DeepEqual(x, y)
 }

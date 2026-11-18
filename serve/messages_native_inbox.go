@@ -18,7 +18,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	watch "github.com/openabstractions/abstraction-watch/go"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 // This private prerequisite owns no message receipts and advertises no service.
@@ -57,6 +57,25 @@ type nativeInbox struct {
 
 // chatOpen reports whether a row of application holds chat for account.
 // The caller holds the directory lock.
+// chatProcessLive reports that process still holds an open inbox of this
+// chat context.
+func (d *applicationDirectory) chatProcessLive(account, contextName, process string) bool {
+	if d == nil {
+		return false
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.nativeInboxes == nil {
+		return false
+	}
+	for _, row := range d.nativeInboxes.rows {
+		if row.subject.Account == account && row.context == contextName && messageOwnerProcess(row.process) == process {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *nativeInboxBook) chatOpen(application, account, chat string) bool {
 	for _, row := range b.rows {
 		if row.application == application && row.subject.Account == account && row.chatID == chat {
@@ -73,6 +92,9 @@ type nativeInboxView struct {
 	// checkpoint writes the chat's coarse durable last-seen time. The
 	// handler runs it after the directory lock is released.
 	checkpoint func() error
+	// finish retires the address a chat binding left and remembers the
+	// claim; openNativeInboxClaim runs it after the directory lock.
+	finish func()
 }
 
 var errNativeInboxEvidenceExpired = errors.New("inbox: native evidence expired")
@@ -222,7 +244,7 @@ func sameInboxProcess(a, b identity.Process) bool {
 	return a.PID == b.PID && a.StartTime.Equal(b.StartTime) && a.Generation == b.Generation && !a.Recycled && !b.Recycled
 }
 
-type openCodeBoxClaimFunc func(context.Context, identity.Process, string, string, string) (string, applicationAgentImage, error)
+type boxChatClaimFunc func(context.Context, identity.Process, string, string, string) (string, applicationAgentImage, error)
 
 // openNativeInbox retains only the binding of the actual admitted request.
 // Every failure releases the new pin; an opened row owns its independent pin.
@@ -245,7 +267,12 @@ func (d *applicationDirectory) openNativeInboxClaim(ctx context.Context, call *l
 	if err := bind(); err != nil {
 		return nativeChatBindingFailure(err)
 	}
-	return d.openNativeInboxClaimOnce(ctx, call, instance, contextName, status, claim, predecessor, nil, stores...)
+	view = d.openNativeInboxClaimOnce(ctx, call, instance, contextName, status, claim, predecessor, nil, stores...)
+	if view.finish != nil {
+		view.finish()
+		view.finish = nil
+	}
+	return view
 }
 
 func nativeChatBindingFailure(err error) nativeInboxView {
@@ -294,7 +321,7 @@ func (d *applicationDirectory) openNativeInboxClaimOnce(ctx context.Context, cal
 	}
 	boxScope := ""
 	var boxImage applicationAgentImage
-	boxed := d.openCodeBoxClaim.Load()
+	boxed := d.boxChatClaim.Load()
 	vendorChat := ""
 	if claim != nil {
 		vendorChat = claim.ChatID
@@ -322,6 +349,7 @@ func (d *applicationDirectory) openNativeInboxClaimOnce(ctx context.Context, cal
 	view := nativeInboxView{outcome: "forbidden"}
 	var admission applicationAgentAdmission
 	var checkpoint func() error
+	var bindFinish func()
 	allowed, err := d.withApplicationAgentCapture(ctx, p, l.application, nil, &admission, func() error {
 		if book := d.nativeInboxes; book != nil {
 			book.expireRetiredLocked()
@@ -414,7 +442,15 @@ func (d *applicationDirectory) openNativeInboxClaimOnce(ctx context.Context, cal
 				write := func(ctx context.Context, claimed *msg.ChatBinding) (string, error) {
 					return store.contextForAdmittedChat(ctx, account, program, claimed.ChatID, chatAdmission, claimed)
 				}
+				// Under this lock the binding is written and its finish runs
+				// after release.
+				writeLocked := func(ctx context.Context, claimed *msg.ChatBinding) (string, error) {
+					canonical, finish, err := store.bindAdmittedChat(ctx, account, program, claimed.ChatID, chatAdmission, claimed)
+					bindFinish = finish
+					return canonical, err
+				}
 				if boxScope != "" {
+					writeLocked = nil
 					write = func(ctx context.Context, claimed *msg.ChatBinding) (string, error) {
 						scope, image, err := (*boxed)(ctx, proc, account, session, claimed.ChatID)
 						if err != nil || scope != boxScope || !samePrograms(image.Program, boxImage.Program) ||
@@ -436,6 +472,9 @@ func (d *applicationDirectory) openNativeInboxClaimOnce(ctx context.Context, cal
 				}
 				if !remembered {
 					// The binding changed again between the two opens.
+					if writeLocked != nil {
+						write = writeLocked
+					}
 					var err error
 					if canonical, err = write(ctx, claim); err != nil {
 						view = nativeChatBindingFailure(err)
@@ -465,9 +504,17 @@ func (d *applicationDirectory) openNativeInboxClaimOnce(ctx context.Context, cal
 					return nil
 				}
 				targetContext = canonical
+				// An empty title is unknown: the chat keeps its recorded one.
+				if claim.ChatTitle == "" {
+					if title := store.keptChatTitle(account, program, claim.ChatID); title != "" {
+						titled := *claim
+						titled.ChatTitle = title
+						claim = &titled
+					}
+				}
 			}
 		}
-		if l.application == openCodeMessagingApplication && validLauncherContext(targetContext) {
+		if (l.application == openCodeMessagingApplication || boxScope != "") && validLauncherContext(targetContext) {
 			if boxScope != "" && vendorChat == "" || boxScope == "" && store != nil &&
 				store.checkLauncherBinding(ctx, subject.Account, admission.Image.Program, targetContext, "") != nil {
 				return nil
@@ -500,14 +547,15 @@ func (d *applicationDirectory) openNativeInboxClaimOnce(ctx context.Context, cal
 		return nil
 	})
 	if err != nil {
-		return nativeInboxView{outcome: "unavailable", cause: err}
+		return nativeInboxView{outcome: "unavailable", cause: err, finish: bindFinish}
 	}
 	if !allowed {
-		return nativeInboxView{outcome: "forbidden"}
+		return nativeInboxView{outcome: "forbidden", finish: bindFinish}
 	}
 	if view.outcome == "opened" {
 		view.checkpoint = checkpoint
 	}
+	view.finish = bindFinish
 	return view
 }
 
@@ -665,7 +713,9 @@ func (d *applicationDirectory) acquireNativeInboxLocked(pin *identity.Binding, s
 		b.rows[key] = &renewed
 		old.pin.Close()
 		b.wakeWatchLocked()
-		return nativeInboxView{outcome: "opened", revision: renewed.revision, opened: renewed.opened}, true
+		// A renewal answers with its own time: the chat's inbox opened once,
+		// and the helper's first open time read as stale to a resumed chat.
+		return nativeInboxView{outcome: "opened", revision: renewed.revision, opened: renewed.seen}, true
 	}
 	revision, err := applicationToken()
 	if err != nil {

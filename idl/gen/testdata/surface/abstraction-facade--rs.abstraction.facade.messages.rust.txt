@@ -33,6 +33,13 @@ pub mod undelivered_reason
   pub const UNCONFIRMED: &str
   pub const RECEIVER_GONE: &str
   pub const ALL: [&str; 8]
+pub mod wake_blocked
+  pub const HELPER_UNSIGNED: &str
+  pub const HELPER_OTHER_PUBLISHER: &str
+  pub const HELPER_MISSING: &str
+  pub const WAKE_FAILED: &str
+  pub const WAKE_UNSUPPORTED: &str
+  pub const ALL: [&str; 5]
 pub enum DeliveryObservationOutcome
   Observed
   Unknown
@@ -91,6 +98,36 @@ pub mod chat_mode
   pub const DEFAULT: &str
   pub const ACCEPT_EDITS: &str
   pub const ALL: [&str; 4]
+pub enum BoxChatOutcome
+  Answered
+  NotConnected
+  ConnectPending
+  Forbidden
+  Unavailable
+  Invalid
+  pub const ALL: [Self; 6]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum BoxChatsOutcome
+  Page
+  Forbidden
+  Unavailable
+  Invalid
+  Exhausted
+  Unknown
+  pub const ALL: [Self; 6]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum WakeOutcome
+  Accepted
+  Unsupported
+  NotFound
+  Unavailable
+  Invalid
+  Forbidden
+  pub const ALL: [Self; 6]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
 pub mod service_error_code
   pub const HANDLER_ERROR: &str
   pub const INVALID_RESULT: &str
@@ -200,6 +237,7 @@ pub struct SendResult
   context: ::std::string::String
   chat_title: ::std::string::String
   loop_replies: i64
+  wake_blocked: ::std::option::Option<::std::string::String>
 pub struct PrepareRequest
   receiver: ::std::string::String
   body: ::std::string::String
@@ -261,6 +299,8 @@ pub struct Inbox
   chat_title: ::std::string::String
   mine: ::std::option::Option<bool>
   hints: ::std::vec::Vec<::std::string::String>
+  last_exchanged_unix_ms: i64
+  wake_blocked: ::std::option::Option<::std::string::String>
 pub struct AgentApplication
   program: ::std::string::String
   title: ::std::string::String
@@ -335,6 +375,31 @@ pub struct Page
   newest_unread_unix_ms: ::std::option::Option<i64>
   awaited_replies: ::std::option::Option<i64>
   oldest_wake: ::std::string::String
+pub struct BoxChatCall
+  chat_id: ::std::string::String
+  helper: ::std::string::String
+  tool: ::std::string::String
+  arguments: Raw
+pub struct BoxChatReply
+  outcome: BoxChatOutcome
+  result: Raw
+  message: ::std::string::String
+  helper: ::std::string::String
+pub struct BoxChat
+  chat_id: ::std::string::String
+  title: ::std::string::String
+pub struct BoxChatsResult
+  outcome: BoxChatsOutcome
+  retained: i64
+  retired: i64
+pub struct WakeRequest
+  context: ::std::string::String
+  pointer: ::std::string::String
+  chat: ChatBinding
+  limit_host_tools: bool
+pub struct WakeResult
+  outcome: WakeOutcome
+  reason: ::std::string::String
 pub struct EndpointRefusalDetail
   source: ::std::string::String
   decision: EndpointRefusalDecision
@@ -409,6 +474,15 @@ pub struct MessagesClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
   pub fn with_description(mut self, description: &EndpointDescription) -> Self
+pub trait BoxChats
+  type Error
+  fn open(&self, chat_id: ::std::string::String) -> ::std::result::Result<BoxChatReply, Self::Error>
+  fn retain_chats(&self, chats: ::std::vec::Vec<BoxChat>, complete: bool) -> ::std::result::Result<BoxChatsResult, Self::Error>
+  fn call_tool(&self, call: BoxChatCall) -> ::std::result::Result<BoxChatReply, Self::Error>
+  fn close(&self, chat_id: ::std::string::String) -> ::std::result::Result<BoxChatReply, Self::Error>
+pub struct BoxChatsClient<T>
+  pub fn new(transport: T) -> Self
+  pub fn transport(&self) -> &T
 pub fn new_idempotency_key() -> ::std::io::Result<String>
 pub fn encode_observe_delivery_result_document(v: &ObserveDeliveryResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_observe_delivery_result_document(data: &[u8]) -> ::std::result::Result<ObserveDeliveryResult, Refusal>
@@ -470,6 +544,18 @@ pub fn encode_message_document(v: &Message) -> ::std::result::Result<::std::vec:
 pub fn decode_message_document(data: &[u8]) -> ::std::result::Result<Message, Refusal>
 pub fn encode_page_document(v: &Page) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_page_document(data: &[u8]) -> ::std::result::Result<Page, Refusal>
+pub fn encode_box_chat_call_document(v: &BoxChatCall) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_box_chat_call_document(data: &[u8]) -> ::std::result::Result<BoxChatCall, Refusal>
+pub fn encode_box_chat_reply_document(v: &BoxChatReply) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_box_chat_reply_document(data: &[u8]) -> ::std::result::Result<BoxChatReply, Refusal>
+pub fn encode_box_chat_document(v: &BoxChat) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_box_chat_document(data: &[u8]) -> ::std::result::Result<BoxChat, Refusal>
+pub fn encode_box_chats_result_document(v: &BoxChatsResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_box_chats_result_document(data: &[u8]) -> ::std::result::Result<BoxChatsResult, Refusal>
+pub fn encode_wake_request_document(v: &WakeRequest) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_wake_request_document(data: &[u8]) -> ::std::result::Result<WakeRequest, Refusal>
+pub fn encode_wake_result_document(v: &WakeResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_wake_result_document(data: &[u8]) -> ::std::result::Result<WakeResult, Refusal>
 pub mod internal
   pub fn decode_observe_delivery_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ObserveDeliveryResult, usize), super::Refusal>
   pub fn check_observe_delivery_result(v: &super::ObserveDeliveryResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
@@ -561,3 +647,21 @@ pub mod internal
   pub fn decode_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Page, usize), super::Refusal>
   pub fn check_page(v: &super::Page, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_page_at(v: &super::Page, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_box_chat_call_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::BoxChatCall, usize), super::Refusal>
+  pub fn check_box_chat_call(v: &super::BoxChatCall, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_box_chat_call_at(v: &super::BoxChatCall, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_box_chat_reply_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::BoxChatReply, usize), super::Refusal>
+  pub fn check_box_chat_reply(v: &super::BoxChatReply, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_box_chat_reply_at(v: &super::BoxChatReply, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_box_chat_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::BoxChat, usize), super::Refusal>
+  pub fn check_box_chat(v: &super::BoxChat, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_box_chat_at(v: &super::BoxChat, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_box_chats_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::BoxChatsResult, usize), super::Refusal>
+  pub fn check_box_chats_result(v: &super::BoxChatsResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_box_chats_result_at(v: &super::BoxChatsResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_wake_request_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::WakeRequest, usize), super::Refusal>
+  pub fn check_wake_request(v: &super::WakeRequest, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_wake_request_at(v: &super::WakeRequest, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_wake_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::WakeResult, usize), super::Refusal>
+  pub fn check_wake_result(v: &super::WakeResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_wake_result_at(v: &super::WakeResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

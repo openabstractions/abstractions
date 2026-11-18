@@ -47,7 +47,7 @@ var workPage = oaPageHead("work", "Activity", "What happened, and who allowed it
 		`<p class="oa-empty" id="records-empty" hidden>This Panel has started no work.</p><div id="records"></div>`,
 		`<div class="oa-toolbar"><button id="next" type="button" data-status="inventory-status" hidden>Show more</button></div>`)) +
 	oaExpander("Detailed log", loggingSection) +
-	`<script>` + serviceCommonScript + messageActivityScript + messageLoopScript + agentExitActivityScript + workScript + packageSaveScript + loggingScript + `</script>`
+	`<script>` + serviceCommonScript + messageActivityScript + messageLoopScript + agentExitActivityScript + requestSelectionScript + workScript + packageSaveScript + loggingScript + `</script>`
 
 const workScript = `
 let binding=null;
@@ -77,22 +77,22 @@ function appOf(program){const app=registered.find(a=>sameFile(a.program,program)
 // Answers and app starts come worded from their owners (activity_panel.go):
 // the app by the shared naming rule, what was asked or done, and who decided.
 function timelineItems(){const since=rangeSince(rangeKey),chosen=registered.find(a=>a.program===appFilter);const items=[];
- for(const r of auditEntries){const e=r.Entry;if(!e.UnixMs||e.UnixMs<since)continue;if(chosen&&!sameFile(chosen.program,e.Program))continue;items.push({at:e.UnixMs,app:appOf(e.Program),what:'Model call'+(e.Model?' to '+oaModelName(e.Model):''),result:callResult[e.Outcome]||String(e.Outcome||'unknown').replace(/_/g,' ')})}
- for(const e of answers.concat(starts,setupGrants,appRequestLines,elevatedLines,memoryLines,storageLines)){if(!e.at||e.at<since)continue;if(chosen&&!sameFile(chosen.program,e.program)&&!sameFile(chosen.program,e.also))continue;items.push({at:e.at,app:e.app||appOf(e.program),what:e.what,result:e.result,undo:e.undo,restore:e.restore})}
+ for(const r of auditEntries){const e=r.Entry;if(!e.UnixMs||e.UnixMs<since)continue;if(chosen&&!sameFile(chosen.program,e.Program))continue;items.push({at:e.UnixMs,app:appOf(e.Program),what:'Model call'+(e.Model?' to '+oaModelName(e.Model):''),outcome:callResult[e.Outcome]||String(e.Outcome||'unknown').replace(/_/g,' ')})}
+ for(const e of answers.concat(starts,setupGrants,appRequestLines,elevatedLines,memoryLines,storageLines)){if(!e.at||e.at<since)continue;if(chosen&&!sameFile(chosen.program,e.program)&&!sameFile(chosen.program,e.also))continue;items.push({at:e.at,app:e.app||appOf(e.program),what:e.what,outcome:e.outcome,undo:e.undo,restore:e.restore})}
  return items.sort((x,y)=>y.at-x.at)}
 // timelineKeys keys each row by what it shows, so a live reread keeps the
 // rows that stay (oaKeyedRows); equal rows are told apart by their order.
-function timelineKeys(items){const seen=new Map();return items.map(i=>{const k=i.at+'\n'+i.app+'\n'+i.what+'\n'+i.result,n=seen.get(k)||0;seen.set(k,n+1);return k+'\n'+n})}
+function timelineKeys(items){const seen=new Map();return items.map(i=>{const k=i.at+'\n'+i.app+'\n'+i.what+'\n'+i.outcome,n=seen.get(k)||0;seen.set(k,n+1);return k+'\n'+n})}
 function timelineRow(){const tr=document.createElement('tr');for(let i=0;i<4;i++)tr.append(document.createElement('td'));return tr}
 // timelineLast writes a row's last cell, its outcome in words (said); a
 // Setup permission's row also carries Undo (CONV-U1), which removes exactly
 // that rule.
 function timelineLast(cell,item,said){if(item.restore){if(!cell.undoButton){const text=document.createElement('span'),button=document.createElement('button');button.type='button';button.textContent='Restore';cell.replaceChildren(text,button);cell.undoText=text;cell.undoButton=button}cell.undoText.textContent=said+' ';cell.undoButton.onclick=()=>restoreStorage(item.restore,cell.undoButton);return}if(!item.undo){if(cell.undoButton||cell.textContent!==said){cell.undoButton=null;cell.textContent=said}return}if(!cell.undoButton){const text=document.createElement('span'),button=document.createElement('button');button.type='button';button.textContent='Undo';button.setAttribute('data-status','timeline-status');cell.replaceChildren(text,button);cell.undoText=text;cell.undoButton=button}cell.undoText.textContent=said+' ';cell.undoButton.onclick=()=>undoSetupGrant(item.undo)}
 async function restoreStorage(occurrence,button){button.disabled=true;try{const r=await call('/activity/storage',{occurrence});answersAt=0;await timeline();const message={queued:'Restore queued.',restored:'Restored from the download archive.'};oaSetStatus('timeline-status',message[r.outcome]?'ok':'error',message[r.outcome]||'This archive restore is unavailable.')}catch(e){oaShowError('timeline-status',e)}finally{button.disabled=false}}
-async function undoSetupGrant(undo){try{const r=await call(undo.line?'/activity/rights-changes':undo.apps?'/activity/app-requests':'/activity/setup-grants',undo);answersAt=0;await timeline();oaSetStatus('timeline-status','ok',r.message)}catch(e){oaShowError('timeline-status',e)}}
+async function undoSetupGrant(undo){try{const r=await call(undo.line?'/activity/rights-changes':'/activity/setup-grants',undo);answersAt=0;await timeline();oaSetStatus('timeline-status','ok',r.message)}catch(e){oaShowError('timeline-status',e)}}
 function renderTimeline(){const items=timelineItems(),shown=items.slice(0,timelineShown),keys=timelineKeys(shown);
  renderRequests();
- oaKeyedRows(el('timeline-table').querySelector('tbody'),shown,(item,i)=>keys[i],timelineRow,(tr,item)=>{const values=[oaLocalTime(new Date(item.at).toISOString()),item.app,item.what,item.result];values.slice(0,3).forEach((v,i)=>{if(tr.children[i].textContent!==v)tr.children[i].textContent=v});timelineLast(tr.children[3],item,values[3])});
+ oaKeyedRows(el('timeline-table').querySelector('tbody'),shown,(item,i)=>keys[i],timelineRow,(tr,item)=>{const values=[oaLocalTime(new Date(item.at).toISOString()),item.app,item.what,item.outcome];values.slice(0,3).forEach((v,i)=>{if(tr.children[i].textContent!==v)tr.children[i].textContent=v});timelineLast(tr.children[3],item,values[3])});
  const chosen=registered.find(a=>a.program===appFilter);const empty=el('timeline-empty');empty.hidden=items.length>0;empty.textContent='Nothing happened'+(chosen?' with '+activityAppName(chosen):'')+' in '+rangeSentence[rangeKey]+'.';
  el('timeline-table').parentNode.hidden=!items.length;el('timeline-more').hidden=items.length<=timelineShown;return items.length}
 function renderRange(){const out=el('range');out.replaceChildren();for(const[k,label]of timelineRanges){const b=document.createElement('button');b.type='button';b.textContent=label;b.setAttribute('aria-pressed',String(k===rangeKey));b.onclick=()=>{rangeKey=k;timelineShown=timelinePage;renderRange();const n=renderTimeline();show('range-status','Showing '+rangeSentence[k]+': '+n+(n===1?' event.':' events.'))};out.append(b)}}
@@ -117,7 +117,7 @@ function requestRows(){const since=rangeSince(rangeKey),chosen=registered.find(a
 function requestOptions(id,all,rows,key,label){const select=el(id),prior=select.value,options=new Map();for(const row of rows)options.set(key(row),label(row));select.replaceChildren();const first=document.createElement('option');first.value='';first.textContent=all;select.append(first);for(const [value,text]of options){const option=document.createElement('option');option.value=value;option.textContent=text;select.append(option)}select.value=options.has(prior)?prior:''}
 function renderRequests(){const rows=requestRows();requestOptions('request-machine','All computers',rows,r=>requestMachine(r).key,r=>requestMachine(r).label);requestOptions('request-model','All models',rows,r=>r.Entry.Model||'unreported',r=>r.Entry.Model?oaModelName(r.Entry.Model):'Not recorded');requestOptions('request-outcome','All results',rows,r=>r.Entry.Outcome||'unknown',r=>callResult[r.Entry.Outcome]||'Other outcome');
  const filtered=rows.filter(r=>(!el('request-machine').value||requestMachine(r).key===el('request-machine').value)&&(!el('request-model').value||(r.Entry.Model||'unreported')===el('request-model').value)&&(!el('request-outcome').value||(r.Entry.Outcome||'unknown')===el('request-outcome').value)),shown=filtered.slice(0,requestShown);
- oaKeyedRows(el('request-table').querySelector('tbody'),shown,r=>String(r.Entry.Sequence)+'\n'+r.Entry.UnixMs+'\n'+r.Entry.Operation,()=>{const row=document.createElement('tr');for(let i=0;i<8;i++)row.append(document.createElement('td'));return row},(row,r)=>{const e=r.Entry,app=registered.find(a=>sameFile(a.program,e.Program)),selection=r.Selection==='preferred_route_unavailable'?'Preferred route unavailable'+((r.UnavailableHosts||[]).length?' ('+r.UnavailableHosts.map(h=>requestServer(h,'Model server')).join(', ')+')':''):r.Selection==='preferred'?'Preferred model':r.Selection?String(r.Selection).replace(/_/g,' '):'Not recorded',values=[oaLocalTime(new Date(e.UnixMs).toISOString()),app?activityAppName(app):e.Route==='remote'?'Remote app':'Unregistered app',requestMachine(r).label,requestServer(e.Host,'Not recorded'),e.Model?oaModelName(e.Model):'Not recorded',r.PreferredModel?oaModelName(r.PreferredModel):'Not recorded',selection,callResult[e.Outcome]||'Other outcome'];values.forEach((value,i)=>{row.children[i].textContent=value})});
+ oaKeyedRows(el('request-table').querySelector('tbody'),shown,r=>String(r.Entry.Sequence)+'\n'+r.Entry.UnixMs+'\n'+r.Entry.Operation,()=>{const row=document.createElement('tr');for(let i=0;i<8;i++)row.append(document.createElement('td'));return row},(row,r)=>{const e=r.Entry,app=registered.find(a=>sameFile(a.program,e.Program)),selection=requestSelection(r,h=>requestServer(h,'Model server'),oaModelName),values=[oaLocalTime(new Date(e.UnixMs).toISOString()),app?activityAppName(app):e.Route==='remote'?'Remote app':'Unregistered app',requestMachine(r).label,requestServer(e.Host,'Not recorded'),e.Model?oaModelName(e.Model):'Not recorded',r.PreferredModel?oaModelName(r.PreferredModel):'Not recorded',selection,callResult[e.Outcome]||'Other outcome'];values.forEach((value,i)=>{row.children[i].textContent=value})});
  el('request-table').parentNode.hidden=!shown.length;el('request-empty').hidden=shown.length>0;el('request-empty').textContent=requestHistoryAvailable?'No model requests match these filters.':'Model requests are unavailable right now.';el('request-more').hidden=filtered.length<=requestShown;el('request-tech').hidden=!shown.length;el('request-details').textContent=shown.length?JSON.stringify(shown,null,2):'';
 }
 for(const id of ['request-machine','request-model','request-outcome'])el(id).onchange=()=>{requestShown=timelinePage;renderRequests()};
@@ -151,7 +151,7 @@ async function timeline(sections=timelineSections){for(const section of sections
 // JOB-Y10), with its rolled-up progress. A unit of several jobs opens to
 // list them, read when it opens and again while it stays open. ---
 let accountCursor='',accountPages=1;const accountText={forbidden:'You hold no rule for this; nothing was listed or changed.',unavailable:'The runtime could not obtain a decision; nothing was listed or changed. Try again.',gap:'The jobs changed while listing; they read again shortly.',invalid:'The job service rejected this request.',unknown:'No job has this id.'};
-async function accountCancel(row,id){try{const r=await call('/account-work',{operation:id});row.status.textContent=r.Outcome==='requested'?'Cancellation requested; the program that submitted it sees the end.':r.Outcome==='already_terminal'?'Already finished.':(accountText[r.Outcome]||'The job service answered '+r.Outcome+'.')}catch(e){row.status.textContent=e.message||String(e)}}
+async function accountCancel(row,id){try{const r=await call('/account-work',{operation:id});row.status.textContent=r.Outcome==='requested'?'Cancellation requested; the program that submitted it sees the end.':r.Outcome==='already_terminal'?'Already finished.':(accountText[r.Outcome]||'OpenAbstractions jobs answered '+r.Outcome+'.')}catch(e){row.status.textContent=e.message||String(e)}}
 const accountRows=new Map();
 // jobFinished is a job state that has nothing left to cancel.
 function jobFinished(s){return ['complete','failed','cancelled'].includes(String(s.State||''))}
@@ -279,4 +279,15 @@ workReady.catch(()=>{}).finally(()=>oaReady());
 // A runtime that comes back starts the follow over, so a source that had
 // refused is waited on again.
 if(typeof oaOnRuntimeBack==='function')oaOnRuntimeBack(()=>{changesAfter='';for(const n of allSections)pendingSections.add(n);flushSections()});
+`
+
+// requestSelectionScript words a model request's Selection cell. An explicit
+// request whose served model differs from the asked one names the asked model,
+// written by name the way the model columns write theirs.
+const requestSelectionScript = `
+function requestSelection(r,server,name){const e=r.Entry||{};
+if(r.Selection==='preferred_route_unavailable')return 'Preferred route unavailable'+((r.UnavailableHosts||[]).length?' ('+r.UnavailableHosts.map(server).join(', ')+')':'');
+if(r.Selection==='preferred')return 'Preferred model';
+if(r.Selection==='explicit_model')return r.PreferredModel&&e.Model&&r.PreferredModel.toLowerCase()!==e.Model.toLowerCase()?'Substituted for '+name(r.PreferredModel):'Asked for this model';
+return r.Selection?String(r.Selection).replace(/_/g,' '):'Not recorded'}
 `

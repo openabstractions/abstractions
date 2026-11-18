@@ -45,6 +45,8 @@ function newDownloadRow()
   label
   failure
   refusal
+  updatedAt
+  digest
 const raiseExtensions
 const refusalRules
 function resolveDownloadOperator(machine, options)

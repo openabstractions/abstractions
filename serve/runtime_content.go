@@ -21,6 +21,7 @@ import (
 	"github.com/openabstractions/abstraction-storage/go/blob"
 	digestfmt "github.com/openabstractions/abstraction-storage/go/digest"
 	service "github.com/openabstractions/abstraction-storage/go/service"
+	"github.com/openabstractions/abstractions/serve/internal/downloadspace"
 	"os"
 	"path/filepath"
 	"sync"
@@ -32,6 +33,10 @@ const contentReadAction = "abstraction.storage/content.read"
 const contentWriteAction = "abstraction.storage/content.write"
 const runtimeContentLimit int64 = 16 << 20
 const runtimeGeneratedContentLimit int64 = 64 << 20
+
+// runtimeVideoContentLimit bounds one generated video clip. A clip is held in
+// the content store, and admission also checks the store's free space.
+const runtimeVideoContentLimit int64 = 512 << 20
 const speechOutputResource = "output:speech"
 const generatedProvenanceLimit int64 = 64 << 10
 
@@ -306,8 +311,12 @@ func (c *runtimeContent) commitBytesLocked(ctx context.Context, digest string, d
 // call is refused at once and succeeds on retry after an Allow. The recheck
 // at publication asks nothing.
 func (c *runtimeContent) prepareWrite(ctx context.Context, subject inference.Subject, profile, mediaType string, maxBytes int64) (inference.ContentCommitter, inference.ContentOutcome) {
-	if c == nil || c.rights == nil || !validOutputProfile(profile) || mediaType == "" || maxBytes < 1 || maxBytes > runtimeGeneratedContentLimit {
+	limit := generatedContentLimit(profile)
+	if c == nil || c.rights == nil || !validOutputProfile(profile) || mediaType == "" || maxBytes < 1 || maxBytes > limit {
 		return nil, inference.ContentUnavailable
+	}
+	if profile == inference.OutputVideo && !c.storeHolds(maxBytes) {
+		return nil, inference.ContentTooLarge
 	}
 	if subject.Account != c.rights.owner || !identity.ValidSubjectProgram(subject.Program) {
 		return nil, inference.ContentForbidden
@@ -355,7 +364,7 @@ func (c *runtimeContent) prepareWrite(ctx context.Context, subject inference.Sub
 		if commitCtx.Err() != nil {
 			return inference.ContentUnavailable
 		}
-		if int64(len(data)) > maxBytes || int64(len(data)) > runtimeGeneratedContentLimit {
+		if int64(len(data)) > maxBytes || int64(len(data)) > limit {
 			return inference.ContentTooLarge
 		}
 		if outcome := authorized(commitCtx); outcome != inference.ContentResolved {
@@ -380,6 +389,31 @@ func (c *runtimeContent) prepareWrite(ctx context.Context, subject inference.Sub
 		}
 		return inference.ContentResolved
 	}, inference.ContentResolved
+}
+
+// generatedContentLimit is the largest single generated output of profile.
+func generatedContentLimit(profile string) int64 {
+	if profile == inference.OutputVideo {
+		return runtimeVideoContentLimit
+	}
+	return runtimeGeneratedContentLimit
+}
+
+// contentVolumeFree reads the free bytes of the volume holding a folder.
+var contentVolumeFree = func(folder string) (uint64, error) {
+	free, _, err := downloadspace.Read(folder)
+	return free, err
+}
+
+// storeHolds reports whether the content store's volume has n bytes free. An
+// unreadable volume admits the write, and the store's own write reports a
+// full disk.
+func (c *runtimeContent) storeHolds(n int64) bool {
+	free, err := contentVolumeFree(filepath.Dir(c.records))
+	if err != nil {
+		return true
+	}
+	return free >= uint64(n)
 }
 
 // runtimeContentEndpoint is the one name of the storage content listener.

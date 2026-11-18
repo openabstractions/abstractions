@@ -9,7 +9,7 @@ import (
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-identity/fileid"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
@@ -52,7 +52,7 @@ func agentConnectionSetup(ctx context.Context, image claudePanelImage, client cl
 		return "enrolled", nil
 	}
 	request := applications.AgentEnrollmentRequest{Application: application, ExpectedRevision: entry.Revision, Enabled: true}
-	if application == nativecli.AgentApplicationForParty(product.InstalledAgentConnectionParty()) {
+	if application == integrations.HelperOf(product.InstalledAgentConnectionParty()) {
 		bind := true
 		request.BindCatalogueHost = &bind
 	}

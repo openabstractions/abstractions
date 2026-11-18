@@ -240,7 +240,8 @@ func startBoxLaunch(l boxLaunch, output, diagnostics io.Writer) (result error) {
 		return err
 	}
 	values := boxValues{Home: session.Home(), Subject: b.Subject, Launch: launch, Launcher: ownerProgram, Account: self.SID,
-		RuntimeEndpoint: selection.Endpoint, RuntimeProgram: selection.Server.Program, RuntimeAccount: selection.Server.Principal.SID}
+		RuntimeEndpoint: selection.Endpoint, RuntimeProgram: selection.Server.Program, RuntimeAccount: selection.Server.Principal.SID,
+		BoxChats: boxChatsEndpoint(selection.Endpoint)}
 	guest := l.guest
 	if guest == nil {
 		guest = boxGuest{}.apply

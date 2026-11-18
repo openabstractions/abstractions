@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 const launcherReplacementsProfile = "messages-launcher-replacements@1"

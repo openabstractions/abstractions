@@ -42,7 +42,7 @@ func TestStepRequestSetupPreparesTheModelWithNoCatalogApp(t *testing.T) {
 				facts, err := asks.SetupFactsFromSlots(q.Facts)
 				if err != nil || len(facts.Targets) != 0 || facts.Requester != s.Requester.App ||
 					facts.RequestUse != use || (facts.Picture != nil) != (use == UseImage) ||
-					(facts.Code != nil) != (use == UseCode) || !strings.Contains(q.Title, "account's default") {
+					(facts.Code != nil) != (use == UseCode) || !strings.HasPrefix(q.Title, s.Requester.App+" wants to set up ") || !strings.Contains(q.Title, "for this account") {
 					t.Fatalf("account request facts = %+v, %v; title %q", facts, err, q.Title)
 				}
 			}

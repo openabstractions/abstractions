@@ -54,14 +54,14 @@ function lgLevelWord(level){return level>=12?'Crash':level>=8?'Error':level>=4?'
 // lgWhen is a row's time with seconds, and its date when not today.
 function lgWhen(t){const d=new Date(t);if(isNaN(d.getTime()))return String(t||'');const clock=oaClockText(d,true);return d.toDateString()===new Date().toDateString()?clock:d.toLocaleDateString()+' '+clock}
 // lgWho names a row's writer: the program for an OA record, the claimed
-// provider and its source for a native one.
-function lgWho(r){if(r.source==='oa')return r.program?shortName(r.program):'OpenAbstractions';return [r.provider,r.sourceName||r.source].filter(Boolean).join(' in ')}
+// writer and its source for a native one.
+function lgWho(r){if(r.source==='oa')return r.program?shortName(r.program):'OpenAbstractions';return [r.writer,r.sourceName||r.source].filter(Boolean).join(' in ')}
 function lgSince(){const found=lgRanges.find(c=>c[0]===lgRange);if(lgRange==='custom'){const v=el('logs-from').value;const d=new Date(v);return v&&!isNaN(d.getTime())?d.toISOString():new Date(Date.now()-3600e3).toISOString()}if(found[2]==='today'){const d=new Date();d.setHours(0,0,0,0);return d.toISOString()}return new Date(Date.now()-found[2]).toISOString()}
 function lgUntil(){if(lgRange!=='custom')return '';const v=el('logs-until').value;const d=new Date(v);return v&&!isNaN(d.getTime())?d.toISOString():''}
 // lgLive is a window that reaches now, the only one worth following.
 function lgLive(){return !lgQuery||!lgQuery.until}
 // lgSelection is the filter as /logs/view's query; a follow and Show more
-// repeat it exactly, since the service seals a cursor to its selection.
+// repeat it exactly, since logging seals a cursor to its selection.
 function lgSelection(){const q={since:lgSince()};const until=lgUntil();if(until)q.until=until;const source=el('logs-source').value;if(source.startsWith('program:'))q.program=source.slice(8);else if(source.startsWith('source:'))q.source=source.slice(7);if(lgLevel)q.level=lgLevel;const text=el('logs-text').value.trim();if(text)q.text=text.slice(0,256);return q}
 function lgURL(extra){return '/logs/view?'+new URLSearchParams({...lgQuery,...extra})}
 function lgAddProgram(program){if(!program||lgPrograms.has(program))return;lgPrograms.add(program);const group=el('logs-programs');const o=lgNode('option','',shortName(program));o.value='program:'+program;o.title=program;const after=[...group.children].find(c=>c.textContent.localeCompare(o.textContent)>0);group.insertBefore(o,after||null)}
@@ -90,22 +90,22 @@ function lgSay(){el('logs-state').textContent=!lgLive()?'This window has ended':
 function lgNotice(v){if(v.notice)oaSetStatus('logs-notice','ok',v.notice)}
 function lgStop(){lgEpoch++;if(lgRequest)lgRequest.abort();lgRequest=null;lgLooping=false}
 // lgRead reads the window newest first: the first page on a filter change,
-// the next older page with Show more.
+// the next earlier page with Show more.
 async function lgRead(more){if(!more){lgStop();lgQuery=lgSelection();lgNext='';oaSetStatus('logs-notice','idle','');oaSetStatus('logs-status','loading','Loading…')}
  const epoch=lgEpoch;const request=lgRequest=new AbortController();
  try{const v=await call(lgURL({mode:'read',cursor:more?lgNext:''}),null,request.signal);if(epoch!==lgEpoch)return;
-  if(v.outcome!=='page'){oaSetStatus('logs-status','error',v.outcome==='invalid'?'The logging service refused this filter.':'The logging service cannot read logs right now.');el('logs-more').hidden=true;return}
+  if(v.outcome!=='page'){oaSetStatus('logs-status','error',v.outcome==='invalid'?'OpenAbstractions logging refused this filter.':'OpenAbstractions logging cannot read logs right now.');el('logs-more').hidden=true;return}
   const rows=v.rows.map(lgRow);if(more)el('logs-list').append(...rows);else el('logs-list').replaceChildren(...rows);lgTrim();
   lgNext=v.next;if(!more)lgFollow=v.follow;el('logs-more').hidden=v.atEnd;lgNotice(v);
   const empty=!el('logs-list').children.length;const range=(lgRanges.find(c=>c[0]===lgRange)||[])[1]||'';
-  oaSetStatus('logs-status','ok',empty?(lgRange==='custom'?'No records in this window.':'No records in the '+(lgRange==='hour'?'last hour':lgRange==='today'?'day so far':'last 7 days')+'.'):more&&!rows.length?'No older records.':'');
+  oaSetStatus('logs-status','ok',empty?(lgRange==='custom'?'No records in this window.':'No records in the '+(lgRange==='hour'?'last hour':lgRange==='today'?'day so far':'last 7 days')+'.'):more&&!rows.length?'No earlier records.':'');
   lgSay();if(!more&&lgFollowing&&lgLive())lgLoop()}
  catch(e){if(epoch===lgEpoch&&!(e&&e.name==='AbortError'))fail('logs-status',e)}finally{if(lgRequest===request)lgRequest=null}}
 // lgLoop follows: each reply's rows come oldest first and go on top.
 async function lgLoop(){if(lgLooping)return;lgLooping=true;const epoch=lgEpoch;
  while(lgFollowing&&epoch===lgEpoch&&lgLive()){const request=new AbortController();lgRequest=request;
   try{const v=await call(lgURL({mode:'follow',cursor:lgFollow,wait:'10000',count:'256'}),null,request.signal);if(epoch!==lgEpoch)return;
-   if(v.outcome!=='page'){oaSetStatus('logs-status','error','The logging service stopped following.');lgFollowing=false;break}
+   if(v.outcome!=='page'){oaSetStatus('logs-status','error','OpenAbstractions logging stopped following.');lgFollowing=false;break}
    lgFollow=v.follow;lgNotice(v);const list=el('logs-list');for(const r of v.rows)list.insertBefore(lgRow(r),list.firstChild);lgTrim();
    if(v.rows.length&&el('logs-status').textContent.startsWith('No records'))oaSetStatus('logs-status','ok','')}
   catch(e){if(epoch!==lgEpoch||e&&e.name==='AbortError')return;fail('logs-status',e);lgFollowing=false;break}
@@ -122,7 +122,7 @@ let lgTyping=null;
 el('logs-text').addEventListener('input',()=>{clearTimeout(lgTyping);lgTyping=setTimeout(()=>lgRead(false),400)});
 el('logs-more').onclick=()=>lgRead(true);
 el('logs-follow').onclick=()=>{if(lgFollowing){lgFollowing=false;lgStop();lgSay();return}lgFollowing=true;lgSay();return lgLoop()};
-// Prepare debug package saves the logging service's package of the window
+// Prepare debug package saves the logging package of the window
 // and program shown as a download; a package covers at most 7 days.
 el('logs-package').onclick=()=>{const q=lgQuery||lgSelection();const until=q.until||new Date().toISOString();let since=q.since;const floor=new Date(Date.parse(until)-7*86400e3+60e3).toISOString();if(!since||since<floor)since=floor;const p=new URLSearchParams({k:key,since,until});if(q.program)p.set('program',q.program);return oaSavePackage('logs-status',p)};
 const lgStart=new URLSearchParams(location.search).get('program');

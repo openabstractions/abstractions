@@ -211,7 +211,7 @@ typedef string InstanceName(length="1..128",pattern="no_control")
 struct HostRecipe {
  1: required list<HostArgument> arguments(length="0..64")
  2: required i32 readiness_deadline_ms
-}(unknown_fields="refuse",doc="Start the held manifest-owning image with at most64 literal arguments of1..4096 bytes and a100..30000ms readiness budget. Runtime holds private stdio using the existing OA length-framed carrier with MCP JSON-RPC bodies. No payload becomes argv. Caller cancellation ends its wait; accepted work retains its owner.")
+}(unknown_fields="refuse",doc="Start the held manifest-owning image with at most64 literal arguments of1..4096 bytes and a 100..30000 ms readiness deadline. Runtime holds private stdio using the existing OA length-framed carrier with MCP JSON-RPC bodies. No payload becomes argv. Caller cancellation ends its wait; accepted work retains its owner.")
 struct ActivationVerb {
  1: required string name(length="1..64",pattern="no_control")
  2: required appmodel.CommandClass class
@@ -221,10 +221,10 @@ struct RequestedPermission {
  1: required string action(length="1..128",pattern="no_control")
  2: required json resource(length="1..16384")
  3: required string purpose(length="0..4096")
-}(unknown_fields="refuse",doc="Untrusted declaration. The registered action selects its existing resource profile/schema and actual input preparation owner. Unknown action/profile, unsupported input or unavailable validation refuses registration. No prepared resource, selector evidence, approval or grant is conveyed. Sensitive requests require nonempty purpose.")
+}(unknown_fields="refuse",doc="The app's requested permissions. Registration grants nothing. The person's Connect writes eligible requests as the app's own rules (FAC-C3). The registered action selects its resource schema and actual input preparation owner. Unknown actions, unsupported input and unavailable validation refuse registration. Sensitive requests require nonempty purpose.")
 struct NetworkRequirement {
  1: required list<NetworkHost> hosts(length="0..64")
-}(unknown_fields="refuse",doc="At most64 unique lowercase hostnames, each1..253 bytes, validated by the existing credential holder host grammar. No URL, port or wildcard. Use still requires existing reach and credential policy.")
+}(unknown_fields="refuse",doc="At most64 unique lowercase hostnames, each1..253 bytes, validated by the existing credentials host-name grammar. No URL, port or wildcard. Use still requires existing reach and credential policy.")
 struct ModelNeed {
  1: required string modality(length="1..128",pattern="no_control")
  2: required list<FeatureName> required_features(length="0..64")
@@ -300,11 +300,18 @@ struct PanelSection {
 struct PanelDeclaration {
  1: required list<PanelSection> sections(length="0..16")
 }(unknown_fields="grant",doc="The Panel sections an app's signed manifest declares, at most 16, rendered generically on the app's page.")
+struct TestedVersions {
+ 1: required string lowest(length="1..64",pattern="no_control")
+ 2: required string highest(length="1..64",pattern="no_control")
+}(unknown_fields="grant",doc="The host program releases an integration was tested on (ruling 2026-12-12 adapters-out-of-runtime 3.3). Each bound is a version of dotted decimal numbers, optionally followed by - and a suffix; versions compare number by number, a missing number is zero, and a suffixed version sorts before its bare number. Both bounds are inclusive and lowest is at most highest. Registration refuses another spelling.")
 struct AgentHost {
  1: required string program(length="1..256",pattern="no_control")
  2: required string signer(length="1..256",pattern="no_control")
  3: optional string uninstall_key(omit="zero",length="0..128",pattern="no_control")
-}(unknown_fields="grant",doc="An adopter's host pin. program is a clean relative path under the account's local application data. signer is the vendor's P-06 Authenticode key, authenticode-dn-sha256: followed by 64 lowercase hex digits. uninstall_key names the vendor's per-user uninstall entry. Reading a declaration grants nothing.")
+ 4: optional TestedVersions tested(omit="absent")
+ 5: optional string package_family(omit="zero",length="1..128",pattern="no_control")
+ 6: optional string bundle_id(omit="zero",length="1..255",pattern="no_control")
+}(unknown_fields="grant",doc="An adopter's host pin. package_family names a Windows MSIX host by its package family name, found with the package matcher; program is then the executable's path inside the package and signer the package's signer. bundle_id names a macOS app bundle; program is then the executable's path inside the bundle and signer the Developer ID team in abstraction-identity's macOS signer form. A manifest sets at most one of the two; uninstall_key applies only to a host named by path (ruling 2026-12-13 agent-roster amendment 1). program is a clean relative path under the account's local application data. signer is the vendor's P-06 Authenticode key, authenticode-dn-sha256: followed by 64 lowercase hex digits. uninstall_key names the vendor's per-user uninstall entry. tested is the range of host versions the integration was tested on; the integration publishes the version it reads as property host_version of entity host in its connection context. Outside tested, or with that version empty or absent, the integration's features that read host internals show off_untested and the runtime calls no wake. Reading a declaration grants nothing.")
 struct BoxWidening {
  1: required string kind(length="1..64",pattern="no_control")
  2: required string reason(length="1..512",pattern="no_control")
@@ -313,13 +320,17 @@ struct BoxDeclaration {
  1: required list<BoxWidening> widenings(length="0..8")
  2: optional AgentHost host(omit="absent")
 }(unknown_fields="grant",doc="An adopter's box declaration. Widening kinds are unique. A box the person chose receives no adopter widening. host is the program a box runs, read, held and verified as agent_host is; its signer may differ from agent_host's. A box without host has no program and answers unavailable with no_box_program (ruling 2026-12-04 A5-HOSTS).")
+struct AgentWake {
+ 1: required bool limits_host_tools
+}(unknown_fields="grant",doc="An integration's wake declaration (ruling 2026-12-12 adapters-out-of-runtime 3.4). The runtime wakes a closed chat of the app by calling the app's wake activation verb with the chat's context and the message's pointer; the integration starts or queues the host turn, and the woken turn is reply-only on OA's tools. limits_host_tools declares that the woken turn also runs with the host's own tools limited to reading and replying until the person allows more. Wake is on, with the woken turn's host tools limited, when limits_host_tools is true and the image carries current OA release signer proof, and off otherwise. The person's application.message_full_tools rule for a sending agent turns wake on for that sender with the host's tools unlimited. The integration applies agent_host.tested to the installed host version and answers unsupported with reason untested when it cannot keep the limit. Only the runtime calls the wake verb. An app without wake has no wake: messages to its closed chats wait, and the send answers receiver_closed. A declaration grants nothing.")
 struct PanelManifest {
  1: required string name(length="1..64",pattern="no_control")
  2: optional list<SettingDeclaration> settings(omit="zero",length="0..16")
  3: optional PanelDeclaration panel(omit="absent")
  4: optional AgentHost agent_host(omit="absent")
  5: optional BoxDeclaration box(omit="absent",rust.name="box_declaration")
-}(max_encoded="65536",unknown_fields="grant",doc="The Panel manifest: a second signed document beside the application manifest (ruling 2026-11-27 panel-declarations ruling 0), the RCDATA resource OA_PANEL_MANIFEST on Windows and Contents/Resources/OA_PANEL_MANIFEST.json on macOS, read from the same held verified image. name equals the application manifest's name. settings declares the app's own configuration keys; panel declares its Panel sections. agent_host and box are adopter declarations from ruling 2026-11-28 items 2.3 and 2.4. agent_host is the program the person runs, which enrollment registers; box.host is the program a box runs. ReadPanel omits these declarations without current held OA release signer proof. An agent_host declaration also requires an agent section. Keep covers both documents, and a change to either is a manifest change. An image without it declares none of these members. A member a runtime does not know is ignored with one log line and grants nothing.")
+ 6: optional AgentWake wake(omit="absent")
+}(max_encoded="65536",unknown_fields="grant",doc="The Panel manifest: a second signed document beside the application manifest (ruling 2026-11-27 panel-declarations ruling 0), the RCDATA resource OA_PANEL_MANIFEST on Windows and Contents/Resources/OA_PANEL_MANIFEST.json on macOS, read from the same held verified image. name equals the application manifest's name. settings declares the app's own configuration keys; panel declares its Panel sections. agent_host and box are adopter declarations from ruling 2026-11-28 items 2.3 and 2.4. wake declares that the runtime may wake the app's closed chats through its wake activation verb (ruling 2026-12-12 adapters-out-of-runtime 3.4); it requires an agent section. agent_host is the program the person runs, which enrollment registers; box.host is the program a box runs. ReadPanel omits these declarations without current held OA release signer proof. An agent_host declaration also requires an agent section. Keep covers both documents, and a change to either is a manifest change. An image without it declares none of these members. A member a runtime does not know is ignored with one log line and grants nothing.")
 // Rename allowance, P4, 2026-11-04: 262144 +16 model needs +16 chooser
 // entries (profile -> modality) +1 host deadline spelling =262177.
 struct Manifest {
@@ -442,7 +453,7 @@ struct OffersPage {
 }(max_encoded="1048576",unknown_fields="refuse",doc="A page of complete provider offer lists. Only page carries providers and next. next is empty at the end and otherwise carries a continuation bound to the reading and caller. A foreign, expired or changed-reading cursor answers gap, and the reader starts again from an empty cursor. Every other outcome carries no providers and an empty next.")
 service RegistryV3 {
  Page Registrations(1:string cursor(length="0..256",pattern="no_control"),2:i64 limit(range="1..64"))(remote="local",readonly="true",doc="Read the operator directory under provider.manage, with one revision and exact caller-bound continuation. Starts and repairs nothing.")
- Change Register(1:RegistrationSpec registration)(remote="local",idempotent="true",doc="Create only; an existing registration returns conflict. No constant expected-revision argument is transmitted. Revalidate operator/native image/publisher/manifest and entire spec before one atomic epoch/revision commit. Source is derived from actual installation/operator/self context. A declaration grants no ungoverned rights. Unsupported facets return unsupported before effects.")
+ Change Register(1:RegistrationSpec registration)(remote="local",idempotent="true",doc="Create only; an existing registration returns conflict. No constant expected-revision argument is transmitted. Revalidate operator/native image/publisher/manifest and entire spec before one atomic epoch/revision commit. Source is derived from actual installation/operator/self context. A registration grants no ungoverned rights. Unsupported facets return unsupported before effects.")
  Change Replace(1:string expected_revision(length="1..256",pattern="no_control"),2:RegistrationSpec registration)(remote="local",idempotent="true",doc="Replace only at current nonempty revision. Existing owner rechecks program/install/publisher/authority and invalidates old-epoch readiness/checks together. Source precedence and disable/shadow rules remain enforced. Producer refreshes after its pin/config change through this same method.")
  Change Remove(1:string expected_revision(length="1..256",pattern="no_control"),2:FacetReference facet)(remote="local",idempotent="true",doc="Conditionally remove the exact typed facet under provider.manage. Stop eligibility at commit and return its cleanup receipt. Last facet removes the program record. Installation/product_record sources conflict with source:<word>; disable them through SetEnabled. Existing resource owners perform audited cleanup; unbuilt steps remain pending/unsupported. Facet data grants no authority.")
  Change SetEnabled(1:string expected_revision(length="1..256",pattern="no_control"),2:FacetReference facet,3:bool enabled)(remote="local",idempotent="true",doc="Directory-owned conditional lifecycle edit for the exact facet's program under provider.manage. False narrows access; true on pending_approval refuses forbidden with person_only RefusalDetail, because person Keep owns approval. Spec/Replace never carries lifecycle intent. Applications@3 adds no duplicate method. Eligibility requires enabled and verification verified or unverified; changed/missing refuse through identity RefusalDetail denied/ask available until current image evidence and any required fresh Keep agree.")

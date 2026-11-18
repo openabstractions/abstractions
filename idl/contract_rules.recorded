@@ -1197,20 +1197,6 @@ R9	openabstractions-flat/abstraction-storage/storage.thrift	Ref.store	unbounded 
 R9	openabstractions-flat/abstraction-storage/storage.thrift	Store.Find(digest)	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
 R9	openabstractions-flat/abstraction-storage/storage.thrift	Store.Place(digest)	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
 R9	openabstractions-flat/abstraction-watch/watch.thrift	Stamp.value	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	serve/idl/opencode_session.thrift	ProjectCompletion.message_id	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	serve/idl/opencode_session.thrift	ProjectCompletion.part_id	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	serve/idl/opencode_session.thrift	ProjectCompletion.receipt	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	serve/idl/opencode_session.thrift	ProjectCompletion.request_key	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	serve/idl/opencode_session.thrift	ProjectCompletion.session_id	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	serve/idl/opencode_session.thrift	ProjectCompletion.tool_call_id	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	serve/idl/opencode_session.thrift	ProjectReceipt.message	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	serve/idl/opencode_session.thrift	ProjectReceipt.question_id	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	serve/idl/opencode_session.thrift	ProjectReceipt.receipt	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	serve/idl/opencode_session.thrift	ProjectReceipt.request_key	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	serve/idl/opencode_session.thrift	ProjectRequest.folder	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	serve/idl/opencode_session.thrift	ProjectRequest.message_id	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	serve/idl/opencode_session.thrift	ProjectRequest.request_key	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
-R9	serve/idl/opencode_session.thrift	ProjectRequest.session_id	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
 # Frozen contract: bound stated in prose (decisions/RULING-2026-11-28-r9-bounds.md,
 # point 2). A length on Reserve(digest) needs bad_value in storage's refusal
 # block, which renumbers trailing_bytes; storage CONTRACT.md Divergences.

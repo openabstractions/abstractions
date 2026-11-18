@@ -13,13 +13,13 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	facade "github.com/openabstractions/abstraction-facade/go/client"
+	"github.com/openabstractions/abstraction-facade/go/oatest"
 	facaderuntime "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	jobwire "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/fixture"
 )
 
 // An agent reads units of work through oa_api_read, decided for its own
@@ -46,7 +46,7 @@ func TestAPIReadReachesAccountUnitsUnderInventoryRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	decide := facaderuntime.JobPolicyFromRights(policy, facaderuntime.JobRightsActions)
-	cfg := fixture.NewConfig("account-units")
+	cfg := oatest.NewConfig("account-units")
 	cfg.JobRoot = filepath.Join(t.TempDir(), "jobs")
 	cfg.Allowed = []string{exe}
 	cfg.JobMethodPolicy = func(ctx context.Context, peer *identity.Peer, service, method string) error {
@@ -56,7 +56,7 @@ func TestAPIReadReachesAccountUnitsUnderInventoryRead(t *testing.T) {
 		}
 		return decide(ctx, peer, service, method)
 	}
-	server := fixture.Start(t, cfg)
+	server := oatest.Start(t, cfg)
 	defer server.Stop(t)
 	machine := facade.NewVerified(cfg.RuntimeEndpoint, expected)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)

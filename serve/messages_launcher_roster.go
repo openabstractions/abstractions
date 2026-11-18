@@ -14,7 +14,7 @@ import (
 	cas "github.com/openabstractions/abstraction-cas/go"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 const (
@@ -500,7 +500,8 @@ func (s *messageStore) launcherDeliveryTarget(ctx context.Context, account, prog
 // A first-use request with no affirmative permit cannot learn the archive
 // state from either the admission read or the queue publication fence.
 func retiredLauncherSendResult(held bool) msg.SendResult {
-	out := msg.SendResult{Outcome: msg.OutcomeUnavailable}
+	// A sender still awaiting permission hears what an unknown chat answers.
+	out := msg.SendResult{Outcome: msg.OutcomeUnavailable, Reason: "session_unknown"}
 	if !held {
 		out.Reason = string(msg.UndeliveredReasonReceiverGone)
 	}
@@ -580,7 +581,23 @@ func (s *messageStore) settleLauncherRetirements(ctx context.Context, account, p
 }
 
 func (s *messageStore) retireLauncherQueue(ctx context.Context, account, program, name string) error {
-	return cas.ChangeLimitContext(ctx, s.queuePath(account, program, name), 64<<10, func(raw []byte) ([]byte, error) {
+	return s.retireChatQueue(ctx, account, program, name, msg.UndeliveredReasonReceiverGone, requestToLauncherChat)
+}
+
+// retireChatQueue ends every unexpired message waiting in a retired chat's
+// inbox as undelivered with reason, reported to its sender, and empties the
+// queue. addressed confirms each record still names this kind of inbox.
+func (s *messageStore) retireChatQueue(ctx context.Context, account, program, name string, reason msg.UndeliveredReason, addressed func(*msg.SendRequest) bool) error {
+	for _, path := range []string{s.queuePath(account, program, name), s.heldQueuePath(account, program, name)} {
+		if err := s.retireQueueFile(ctx, path, account, program, name, reason, addressed); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *messageStore) retireQueueFile(ctx context.Context, path, account, program, name string, reason msg.UndeliveredReason, addressed func(*msg.SendRequest) bool) error {
+	return cas.ChangeLimitContext(ctx, path, 64<<10, func(raw []byte) ([]byte, error) {
 		q, err := readMessageQueue(raw)
 		if err != nil || raw == nil {
 			return raw, err
@@ -603,10 +620,10 @@ func (s *messageStore) retireLauncherQueue(ctx context.Context, account, program
 			if err != nil {
 				return nil, err
 			}
-			if record.Actor.Account != account || record.Receiver != program || !requestToLauncherChat(request) || request.Context != name {
+			if record.Actor.Account != account || record.Receiver != program || !addressed(request) || request.Context != name {
 				return nil, errors.New("messages: retired inbox acceptance changed")
 			}
-			if err := s.finishDelivery(ctx, ref.Key, ref.Token, msg.DeliveryUndelivered, msg.UndeliveredReasonReceiverGone); err != nil {
+			if err := s.finishDelivery(ctx, ref.Key, ref.Token, msg.DeliveryUndelivered, reason); err != nil {
 				return nil, err
 			}
 		}

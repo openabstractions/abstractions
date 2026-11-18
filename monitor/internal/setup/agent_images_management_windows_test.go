@@ -190,3 +190,22 @@ func TestHoldEnrolledAgentImageOfNeverConnectedAgentIsNotConnected(t *testing.T)
 		t.Fatalf("absent image: %v", err)
 	}
 }
+
+// A helper file kept after its enrollment ended reads as not enrolled, which
+// the start's update check reports as "disconnected" and Connect repairs.
+func TestKeptHelperWithoutEnrollmentReadsAsNotEnrolled(t *testing.T) {
+	root, program := enrolledImageFixture(t)
+	read := func(context.Context, string) (applications.AgentEnrollmentResult, error) {
+		reply := enrolledImageReply(program)
+		reply.Enrollment.State = applications.AgentEnrollmentStateNone
+		return reply, nil
+	}
+	image, err := holdEnrolledAgentImage(context.Background(), root, AgentClaude, read)
+	if err == nil {
+		image.Close()
+		t.Fatal("helper without enrollment held as enrolled")
+	}
+	if !errors.Is(err, ErrAgentNotEnrolled) {
+		t.Fatalf("hold error %v is not ErrAgentNotEnrolled", err)
+	}
+}

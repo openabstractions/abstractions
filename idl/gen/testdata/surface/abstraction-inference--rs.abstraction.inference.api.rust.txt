@@ -560,6 +560,9 @@ pub struct ServedBy
   place: ::std::string::String
   server: ::std::string::String
   machine: ::std::string::String
+  engine: ::std::string::String
+  engine_version: ::std::string::String
+  resources: ::std::vec::Vec<::std::string::String>
 pub struct ChatInputPart
   kind: PartKind
   text: ::std::string::String

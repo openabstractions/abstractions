@@ -256,7 +256,7 @@ func prepareClaudePanelImage(ctx context.Context) (claudePanelImage, error) {
 	}
 	created, err := setup.PrepareAgentImage(ctx, setup.AgentClaude)
 	if err != nil {
-		review, reviewErr := setup.HoldAgentImageForReview(ctx, setup.AgentClaude)
+		review, reviewErr := setup.HoldCurrentAgentImageForReview(ctx, setup.AgentClaude)
 		if reviewErr == nil {
 			return review, nil
 		}

@@ -132,6 +132,11 @@ func (r Runner) StepEngineOffer(ctx context.Context, feature FeatureStatus, engi
 		offer.Reason = errCheckedEngineOff.Error()
 		return offer, nil
 	}
+	if title := ownedComponentChanged(state, plan); title != "" {
+		// The step never replaces a package another plan installed.
+		offer.Reason = "this Setup's picture engine packages would replace the installed " + title
+		return offer, nil
+	}
 	switch {
 	case !plan.Preparable:
 		offer.Reason = stepNoEnginePackage

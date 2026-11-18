@@ -70,7 +70,7 @@ func TestMessagesDeliveryExpiredCursorStillAcknowledges(t *testing.T) {
 					}
 				}
 				allowed := messagesPermitted(t, s, a, "receiver", request.Context)
-				page, _ := s.deliveryPage(ctx, a.Account, "receiver", request.Context, "native", "", allowed, events)
+				page, _ := s.deliveryPage(ctx, a.Account, "receiver", request.Context, "native", "", true, allowed, events)
 				if page.Outcome != msg.OutcomePage || page.Cursor == "" {
 					t.Fatal(page)
 				}

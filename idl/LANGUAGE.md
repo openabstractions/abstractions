@@ -29,6 +29,7 @@ word for and are declared as additions instead — `list<Struct>` ([DEF-A9]) and
 field, after an enum member, or after a struct or enum body.
 
 **[DEF-T5]** `enum Name { <id>: member }` and `const <type> NAME = [...]`.
+Thrift's own member spelling, `member = <id>`, means the same member.
 
 **[DEF-T6]** `//`, `#` and `/* */` comments; `namespace <language> <name>`.
 
@@ -55,6 +56,9 @@ Each is refused by name, with the reason in the error.
 Exactly one per definition, and a definition without one is refused: a record
 shape with no declared encoding has no legal spelling, and three implementations
 will each pick a defensible different one.
+
+`json` is the encoding of documents and service frames, below.
+`thrift_compact` is the engine interface's ([DEF-E10]).
 
     encoding json {
       escape         = "minimal"
@@ -121,6 +125,74 @@ repeated members included; its consumer's parser decides which member it reads.
 counted from the document object and *including* nesting inside an opaque value.
 A reader with no limit is a denial of service on untrusted input, and a reader
 whose limit is its own stack is a limit nobody can write down.
+
+### [DEF-E10] `encoding thrift_compact {}`
+
+The other encoding: Apache Thrift's compact protocol, byte for byte, for the
+engine interface (architect ruling 2026-12-12, engine interface). It is OA's
+internal encoding of an engine's channel; engine code sees the handlers of
+[DEF-E11] and carries no promise about it. It takes no properties, because
+the protocol fixes every byte.
+
+- A definition declares namespace, include, const, typedef, enum, struct and
+  engine services ([DEF-E11]). Enum members use Thrift's own `name = value`
+  spelling ([DEF-T5] accepts both).
+- It declares no refusal block, vocabulary, protocol or abi. Its records
+  travel as IPC-F1 frames: a four-byte big-endian length, then one record.
+- A field is bool, i32, i64, string, binary, an enum, a struct, or a list of
+  those other than bool, its own or a direct include's that is also
+  thrift_compact. A typedef names a string with its `length`. A field takes
+  `omit`, `length` and `range`; a list and a binary say `omit = "zero"`.
+- Fields are declared in ascending id order, the order every writer emits.
+
+Readers refuse with `malformed`, `wrong_type`, `duplicate_field`,
+`unknown_field` (under `unknown_fields = "refuse"`), `missing_field`,
+`bad_enum` (under `unknown = "refuse"`), `bad_value` (a declared bound),
+`depth_exceeded` (64 nested structs, skipped fields included),
+`trailing_bytes` and `frame_too_large`. Under `unknown_fields = "grant"` a
+reader skips a field it has never heard of, of any compact type, as Apache
+Thrift's readers do. The generator emits Go and C++ (`AppendCompact` and
+`UnmarshalCompact`; `append`, `encode` and `decode`) and the schema page.
+A Go reader's binary fields alias the frame. `gen/compact_test.go` holds both
+to bytes worked from the protocol specification.
+
+### [DEF-E11] Engine services
+
+A `service` in a thrift_compact definition is a handler set an engine author
+implements with OA's engine SDK (architect ruling 2026-12-12, engine
+interface, rulings 1 and 10). It names its `wire_name`, the name a manifest's
+`serves` lists. A method returns a record of its definition or nothing, and
+takes `doc` and `events = "<Record>"`: a typed emitter of that record for the
+running handler. A parameter is a record of the definition, a bounded
+`string`, `i32`, `i64` or `bool`, or one of these, which only this generator
+reads:
+
+| Parameter | Go | C++ |
+|---|---|---|
+| `binary x(stream = "in")` | `io.Reader` | `std::istream&` |
+| `list<R> x(stream = "in")`, R a record; one record per chunk | `func() (*R, error)` | `Records<R>&` (`next(r)`) |
+| `binary x(stream = "out")`; each flush is one event | `io.Writer` | `std::ostream&` |
+| `binary x(view = "mapped")` | `[]byte` | `abstraction::engine::View` |
+| `list<binary> x(view = "mapped")` | `[][]byte` | `const std::vector<View>&` |
+| `binary x(view = "reserve")` | `Reserver` (`io.Writer` with `Reserve(n)`) | `ReserveStream&` (`reserve(n)`) |
+| `loan.Loan x(view = "loan")`, storage's one Loan | `Model` | `const Model&` |
+
+A view is the mapped region itself. A `loan` view travels as a reference to
+the lent loan document; the SDK reads it with loan.thrift's receivers and
+hands the handler a Model whose parts are views. The generator refuses a
+method whose record parameters together, reply record, events record or
+record-stream record may encode past one frame less the base's
+`frame_reserve`; a value that may outgrow a frame travels on a stream.
+Cancellation reaches a
+running handler as the language's own: a Go handler's first parameter is a
+`context.Context`, and a C++ handler's last is an
+`abstraction::engine::Cancellation`. A Go handler returns its record and an
+`error`. The C++ handler types sit in namespace `abstraction::engine`, shared
+by every engine header, beside each service's generated dispatch. The base's
+C++ header carries the SDK's `serve` and `report`. Each service also gets a Go
+`<Service>Client`, which a launcher calls a running engine with over the
+provider kit's `enginechannel.Channel`. The SDK's channel, frames and
+dispatch carry no promise to engine code.
 
 ### [DEF-A1] `(document = "true")`
 
@@ -211,7 +283,7 @@ requires its service's version window under CONV-V1.
 
 **And a collection field may only be `omit = "zero"`**, which is the mirror
 image and was added 2026-09-08 because the profile accepted the other half in
-silence. No backend can tell an empty collection from a missing one: there is no
+silence. No implementation can tell an empty collection from a missing one: there is no
 `Option<Vec<T>>` in any of the five and inventing one would put a second
 absence in a profile that refuses unions for having one ([DEF-F2]). Before this
 rule a `list<string>` marked `omit = "absent"` parsed and emitted a Go presence

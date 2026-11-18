@@ -271,6 +271,20 @@ func (w *waiting) followWait() int64 {
 	return min(max(time.Until(deadline).Milliseconds(), 0), 30000)
 }
 
+// pause waits a sixtieth of the next follow read's wait before a read that
+// follows a lost connection. It returns the waiting context's error when the
+// budget or an interrupt ends the wait first.
+func (w *waiting) pause() error {
+	timer := time.NewTimer(time.Duration(w.followWait()) * time.Millisecond / 60)
+	defer timer.Stop()
+	select {
+	case <-w.ctx.Done():
+		return w.ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 // JSON projections. The generated contract types carry no JSON names, and the
 // documented command output uses the contract's own field spelling.
 type jsonIdentity struct {
@@ -723,7 +737,17 @@ func follow(w *waiting, command string, jobs jobFollower, id api.RequestIdentity
 			if w.ctx.Err() != nil {
 				return last, expired()
 			}
-			return last, &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+			var service *api.ServiceError
+			if errors.As(err, &service) {
+				return last, &exitError{exitNotResolved, fmt.Errorf("%s: %w", command, err)}
+			}
+			// A dropped connection or a restarting runtime: read again from the
+			// same cursor once a share of the remaining wait has passed. A
+			// restarted runtime answers gap, which re-reads the present state.
+			if err := w.pause(); err != nil {
+				return last, expired()
+			}
+			continue
 		}
 		switch page.Outcome {
 		case api.WorkObservationOutcomeChanged:

@@ -3,6 +3,7 @@ module github.com/openabstractions/abstractions/mcp-gateway
 go 1.26.0
 
 require (
+	github.com/openabstractions/abstractions/mcp-gateway/gateway v0.9.0
 	github.com/google/jsonschema-go v0.4.3
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/openabstractions/abstraction-cas/go v0.9.0

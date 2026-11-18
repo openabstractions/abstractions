@@ -1738,6 +1738,17 @@ function writeServedBy(out, v, depth) {
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.server)) throw new Refusal("bad_value",0);
   { const n = ENC.encode(v.machine).length; if (n !== 0 && (n < 1 || n > 1048576)) throw new Refusal("bad_value",0); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.machine)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.engine).length; if (n !== 0 && (n < 1 || n > 128)) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.engine)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.engineVersion).length; if (n !== 0 && (n < 1 || n > 128)) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.engineVersion)) throw new Refusal("bad_value",0);
+  { const n = v.resources.length; if (n > 16) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.resources)) { for (const oaElement of v.resources) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  } } }
+  if (Array.isArray(v.resources)) { for (const oaElement of v.resources) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw new Refusal("bad_value",0);
+  } } }
     if (typeof v.place !== "string") throw new Refusal("wrong_type",0);
   out.byte(0x7b);
   out.byte(0x0a);
@@ -1760,6 +1771,33 @@ function writeServedBy(out, v, depth) {
     esc(out, "machine");
     out.ascii(": ");
     esc(out, v.machine);
+  }
+  encodedCounter.check(out.b, 1048576);
+  if (v.engine !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "engine");
+    out.ascii(": ");
+    esc(out, v.engine);
+  }
+  encodedCounter.check(out.b, 1048576);
+  if (v.engineVersion !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "engine_version");
+    out.ascii(": ");
+    esc(out, v.engineVersion);
+  }
+  encodedCounter.check(out.b, 1048576);
+  if (v.resources.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "resources");
+    out.ascii(": ");
+    strs(out, v.resources, depth + 1);
   }
   encodedCounter.check(out.b, 1048576);
   out.byte(0x0a);
@@ -7168,9 +7206,9 @@ export function newOptions() {
 // host ignores a key it does not know unless required_extensions names it, and
 // then refuses unsupported_feature with reason extension:<key>. guarantees
 // holds RequestGuarantee members. credential names an abstraction.credentials
-// entry of the caller's account that a hosted host may spend under. The request
-// carries no base URL, key, header or host name, and the encoded request fits
-// one 1 MiB control frame.
+// entry of the caller's account that a hosted server may spend under. The
+// request carries no base URL, key, header or host name, and the encoded
+// request fits one 1 MiB control frame.
 export function newRequest() {
   return { model: "", messages: [], tools: [], options: null, extensions: {}, requiredExtensions: [], guarantees: [], credential: "" };
 }
@@ -7320,10 +7358,10 @@ export function newChatToolChoice() {
 
 // A function the model may request. name uses A-Z a-z 0-9 _ - under the
 // existing tool grammar. parameters is a JSON Schema object as JSON text.
-// Description/schema byte ceilings derive from the one-frame request governor;
-// the encoded record also fits IPC-F1. A true strict requirement is admitted
-// only when the chosen server declares the supported schema subset. OA executes
-// no tool.
+// Description/schema byte ceilings derive from the one-frame request limit; the
+// encoded record also fits IPC-F1. A true strict requirement is admitted only
+// when the chosen server declares the supported schema subset. OA executes no
+// tool.
 export function newChatTool() {
   return { name: "", description: "", parameters: "", strict: undefined };
 }
@@ -7367,11 +7405,10 @@ export function newChatBlockEnd() {
 
 // Byte-preserved replay material for its originating wire family, never display
 // text. The 512 KiB raw byte bound is the largest power of two whose base64
-// leaves at least one quarter of IPC-F1's 1 MiB frame for envelope/block fields
-// (Architect Codex 260). Whole events also enforce their encoded ceiling.
-// Oversized or incompatible material is omitted whole, audited and named by
-// SealOmission; the answer still completes. OA never truncates or reconstructs
-// a seal.
+// leaves at least one quarter of IPC-F1's 1 MiB frame for envelope/block
+// fields. Whole events also enforce their encoded ceiling. Oversized or
+// incompatible material is omitted whole, audited and named by SealOmission;
+// the answer still completes. OA never truncates or reconstructs a seal.
 export function newReasoningSeal() {
   return { origin: "", bytes: new Uint8Array(0) };
 }
@@ -7382,9 +7419,12 @@ export function newReasoningSeal() {
 // server name. Scalar ceilings derive from IPC-F1 and the whole observation
 // must fit one frame. This display observation is distinct from Placement's
 // local/hosted/any request filter and from content trust-domain location. A
-// relayed remote terminal passes through unchanged.
+// relayed remote terminal passes through unchanged. engine is the engine
+// package that ran the request and engine_version its build; resources are the
+// resource-table names the engine's lease held, such as card:0. Each is absent
+// when the server does not report it.
 export function newServedBy() {
-  return { place: "", server: "", machine: "" };
+  return { place: "", server: "", machine: "", engine: "", engineVersion: "", resources: [] };
 }
 
 // Input content under the existing text/image/tool_call/tool_result grammar,
@@ -7406,7 +7446,7 @@ export function newChatReplay() {
   return { block: 0n, seal: newReasoningSeal() };
 }
 
-// One conversation message. The existing 64-part governor includes any replay
+// One conversation message. The existing 64-part limit includes any replay
 // blocks; reasoning replay is allowed only on an assistant turn and is separate
 // from visible content. Provider-public display reasoning never becomes answer
 // or ordinary request history.
@@ -7421,20 +7461,20 @@ export function newChatTarget() {
   return { model: "", selectionPolicy: "" };
 }
 
-// Chat content with existing message/tool/name governors and new supported
+// Chat content with existing message/tool/name limits and new supported
 // controls. Extensions retain <owner>/<name> keys up to 128 bytes; their value
-// and entry-count ceilings derive from the one-frame input governor,
-// independently enforced over the whole request. Guarantees are distinct and
-// required extensions must name present keys. For selection_policy, credential
-// stays empty and guarantees contains only distinct local_only and
-// free_capacity caller restrictions; duplicate, hosted_allowed or any other
-// inline policy guarantee is invalid. Free_capacity is retained through native
-// and remote relays and a model server without enforcement refuses before
-// effects. This restriction intersects the stored candidate and the endpoint
-// placement through the existing caller-guarantee owner. A hosted candidate
-// refuses before survey, credential or admission and never falls back to
-// another candidate. Facade service scope alone never protects model placement.
-// Stored candidates retain authority, subject to live rights and budget checks.
+// and entry-count ceilings derive from the one-frame input limit, independently
+// enforced over the whole request. Guarantees are distinct and required
+// extensions must name present keys. For selection_policy, credential stays
+// empty and guarantees contains only distinct local_only and free_capacity
+// caller restrictions; duplicate, hosted_allowed or any other inline policy
+// guarantee is invalid. Free_capacity is retained through native and remote
+// relays and a model server without enforcement refuses before effects. This
+// restriction intersects the stored candidate and the endpoint placement
+// through the existing caller-guarantee owner. A hosted candidate refuses
+// before survey, credential or admission and never falls back to another
+// candidate. Facade service scope alone never protects model placement. Stored
+// candidates retain authority, subject to live rights and budget checks.
 export function newChatContent() {
   return { messages: [], tools: [], options: null, extensions: {}, requiredExtensions: [], guarantees: [], credential: "" };
 }
@@ -7785,7 +7825,7 @@ export function newCeilingLimit() {
 // name is 1..64 bytes of a-z 0-9 _ - and unique. A local host (hosted false)
 // names a local_host_kinds member as both name and kind, and the base URL of
 // that runtime on this machine, and carries no credential or ceiling. A hosted
-// host names a wire kind (router wire_kinds or <owner>/<name>@<n>), its https
+// server names a wire kind (router wire_kinds or <owner>/<name>@<n>), its https
 // or loopback http API root, the abstraction.credentials name the service
 // applies to it, and optionally that credential's ceiling. base carries no user
 // information, query or fragment.
@@ -7801,7 +7841,7 @@ export function newSpend() {
 }
 
 // A configured host and the router's latest reading of it: up, or why not.
-// spend is present for a hosted host that names a credential.
+// spend is present for a hosted server that names a credential.
 export function newHostState() {
   return { entry: newHostEntry(), up: false, why: "", spend: null };
 }
@@ -7822,23 +7862,24 @@ export function newHostChange() {
   return { outcome: "", revision: "", reason: "" };
 }
 
-// A local key minted for one program. program is the normalized absolute
-// executable path the window requires of the bound peer presenting the key, or
+// A gateway key minted for one program. program is the normalized absolute
+// executable path the gateway requires of the bound peer presenting the key, or
 // msix:<package family> for a program inside an installed package, which the
-// window compares with the family of the packaged peer presenting the key. name
-// is the abstraction.credentials record holding it as kind
+// gateway compares with the family of the packaged peer presenting the key.
+// name is the abstraction.credentials record holding it as kind
 // openabstractions/local-key@1. credential, when present, is the hosted
-// credential name the window's requests may spend under; without it the
-// window's requests are local-only. issued_unix_ms is when it was minted, in
-// milliseconds since the Unix epoch. issued_by is the operator program that
-// issued it. lost means the platform store no longer holds the key. Metadata
-// only; no field derives from the key.
+// credential name the gateway's requests may spend under; without it the
+// gateway's chat, messages and embed requests reach this machine and the
+// person's paired runtimes, and its other requests are local-only.
+// issued_unix_ms is when it was minted, in milliseconds since the Unix epoch.
+// issued_by is the operator program that issued it. lost means the platform
+// store no longer holds the key. Metadata only; no field derives from the key.
 export function newLocalKey() {
   return { program: "", name: "", credential: "", issuedUnixMs: 0n, issuedBy: "", state: "" };
 }
 
-// page carries every retained local key of the receiving account, at most 256,
-// revoked ones included. Refusals carry no keys.
+// page carries every retained gateway key of the receiving account, at most
+// 256, revoked ones included. Refusals carry no keys.
 export function newKeyList() {
   return { outcome: "", keys: [] };
 }
@@ -7856,7 +7897,7 @@ export function newKeyIssued() {
   return { outcome: "", reason: "", key: "", record: null };
 }
 
-// applied destroys the key in the platform store; the window refuses it from
+// applied destroys the key in the platform store; the gateway refuses it from
 // the next request. unknown means the program holds no active key.
 export function newKeyRevoked() {
   return { outcome: "" };
@@ -7871,7 +7912,7 @@ export function newKeyRevoked() {
 // asked, attributed to domain; it decides nothing. route remote is a call that
 // arrived over the remote transport, whose rung names that transport. One
 // decision in journal order, at unix_ms milliseconds since the Unix epoch: an
-// ended operation, an admission refusal, or a window refusal before admission.
+// ended operation, an admission refusal, or a gateway refusal before admission.
 // Entries carry names and counts, never headers, credentials or content.
 export function newAuditEntry() {
   return { sequence: 0n, unixMs: 0n, route: "", rung: "", program: "", operation: "", host: "", model: "", credential: "", outcome: "", reason: "", tokensIn: 0n, tokensOut: 0n, wallMs: 0n, ceiling: "", domain: "", claim: "", profile: "", audioSeconds: 0n, characters: 0n, images: 0n };
@@ -7902,24 +7943,24 @@ export function newRequestPage() {
   return { outcome: "", entries: [], next: 0n, atEnd: false };
 }
 
-// page carries the gateway window setting kept in the runtime state at
-// revision, and the window in this runtime now. open and address are the
-// setting; it is off by default and address is empty until one is set.
-// listening is true when the window accepts connections at listening_address. A
-// window opened for this process by serve runtime --gateway reads listening
-// with the setting unchanged. why names the failure when open is set and the
-// window is not listening, as listen:<detail>. Refusals carry an empty
-// revision, addresses and why, and open and listening false.
+// page carries the gateway setting kept in the runtime state at revision, and
+// the gateway in this runtime now. open and address are the setting; it is off
+// by default and address is empty until one is set. listening is true when the
+// gateway accepts connections at listening_address. A window opened for this
+// process by serve runtime --gateway reads listening with the setting
+// unchanged. why names the failure when open is set and the gateway is not
+// listening, as listen:<detail>. Refusals carry an empty revision, addresses
+// and why, and open and listening false.
 export function newGatewayState() {
   return { outcome: "", revision: "", open: false, address: "", listening: false, listeningAddress: "", why: "" };
 }
 
 // applied carries the new setting revision; the runtime has opened or closed
-// the window before replying. conflict means expected_revision is not current
+// the gateway before replying. conflict means expected_revision is not current
 // and carries the current revision. invalid carries the field in reason:
 // address when it is not 127.0.0.1:<port>. unavailable carries listen:<detail>
-// in reason when the setting was written and the window could not listen. Other
-// outcomes carry an empty revision.
+// in reason when the setting was written and the gateway could not listen.
+// Other outcomes carry an empty revision.
 export function newGatewayChange() {
   return { outcome: "", revision: "", reason: "" };
 }
@@ -9930,6 +9971,18 @@ function readServedBy(r) {
         if (seen & 4) throw r.refuse("duplicate_field");
         seen |= 4;
         v.machine = r.string();
+      } else if (key === "engine") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.engine = r.string();
+      } else if (key === "engine_version") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.engineVersion = r.string();
+      } else if (key === "resources") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.resources = r.strList();
       } else {
         if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
         unknownKeys.add(key);
@@ -9948,6 +10001,17 @@ function readServedBy(r) {
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.server)) throw r.refuse("bad_value");
   { const n = ENC.encode(v.machine).length; if (n !== 0 && (n < 1 || n > 1048576)) throw r.refuse("bad_value"); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.machine)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.engine).length; if (n !== 0 && (n < 1 || n > 128)) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.engine)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.engineVersion).length; if (n !== 0 && (n < 1 || n > 128)) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.engineVersion)) throw r.refuse("bad_value");
+  { const n = v.resources.length; if (n > 16) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.resources)) { for (const oaElement of v.resources) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  } } }
+  if (Array.isArray(v.resources)) { for (const oaElement of v.resources) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw r.refuse("bad_value");
+  } } }
   return v;
 }
 
@@ -18266,7 +18330,7 @@ _serviceRecords["ChatOptions"] = [["maxOutput","i64","zero"],["temperature","Tem
 _serviceRecords["ChatPart"] = [["block","i64","never"],["kind","string","never"],["text","string","zero"],["callId","string","zero"],["name","string","zero"],["arguments","string","zero"],["seal","ReasoningSeal","absent"],];
 _serviceRecords["ChatBlockEnd"] = [["block","i64","never"],["sealOmitted","string","absent"],];
 _serviceRecords["ReasoningSeal"] = [["origin","string","never"],["bytes","binary","never"],];
-_serviceRecords["ServedBy"] = [["place","string","never"],["server","string","never"],["machine","string","zero"],];
+_serviceRecords["ServedBy"] = [["place","string","never"],["server","string","never"],["machine","string","zero"],["engine","string","zero"],["engineVersion","string","zero"],["resources","list<string>","zero"],];
 _serviceRecords["ChatInputPart"] = [["kind","string","never"],["text","string","zero"],["digest","string","zero"],["mediaType","string","zero"],["callId","string","zero"],["name","string","zero"],["arguments","string","zero"],];
 _serviceRecords["ChatReplay"] = [["block","i64","never"],["seal","ReasoningSeal","never"],];
 _serviceRecords["ChatMessage"] = [["role","string","never"],["parts","list<ChatInputPart>","never"],["reasoning","list<ChatReplay>","zero"],];
@@ -19390,7 +19454,7 @@ export async function resolveInferenceChatV2(machine, options = {}) {
 
 /** The contract identity resolveInferenceChatV3 requests. */
 export const inferenceChatV3Contract = "abstraction.inference/chat@3";
-/** Bind abstraction.inference/chat@3 through a facade Machine. The final-form chat seat, native or paired through the same capability API. */
+/** Bind abstraction.inference/chat@3 through a facade Machine. The chat service, native or paired through the same capability API. */
 export async function resolveInferenceChatV3(machine, options = {}) {
   const {guarantees = [], scope = 'any'} = options;
   const binding = await machine.resolveService(inferenceChatV3Contract, {guarantees, scope});
@@ -19400,7 +19464,7 @@ export async function resolveInferenceChatV3(machine, options = {}) {
 
 /** The contract identity resolveInferencePreload requests. */
 export const inferencePreloadContract = "abstraction.inference/preload@1";
-/** Bind abstraction.inference/preload@1 through a facade Machine. The first request of a conversation on a local model waits for its whole prompt to be evaluated: OpenCode's Local assistant's first answer on Qwen3.6-35B-A3B took 10.6-12 s, against 3.6 s with its fixed prefix evaluated ahead (research/live-runs/2026-10-02-demo-model-opencode.md). */
+/** Bind abstraction.inference/preload@1 through a facade Machine. The first request of a conversation on a local model waits for its whole prompt to be evaluated: a coding assistant's first answer on a local 35B model took 10.6-12 s, against 3.6 s with its fixed prefix evaluated ahead. */
 export async function resolveInferencePreload(machine, options = {}) {
   const {guarantees = [], scope = 'any'} = options;
   const binding = await machine.resolveService(inferencePreloadContract, {guarantees, scope});
@@ -19472,7 +19536,7 @@ export async function resolveInferenceVideo(machine, options = {}) {
 
 /** The contract identity resolveInferenceOperator requests. */
 export const inferenceOperatorContract = "abstraction.inference/operator@1";
-/** Bind abstraction.inference/operator@1 through a facade Machine. Administer the runtime's inference hosts, the gateway window and its local keys, and read the inference audit. */
+/** Bind abstraction.inference/operator@1 through a facade Machine. Administer the runtime's inference hosts, the gateway and its gateway keys, and read the inference audit. */
 export async function resolveInferenceOperator(machine, options = {}) {
   const {guarantees = [], scope = 'any'} = options;
   const binding = await machine.resolveService(inferenceOperatorContract, {guarantees, scope, waitMs: 30000});
@@ -19619,7 +19683,7 @@ _namedRecords["ChatOptions"] = [["maxOutput","i64","zero"],["temperature","Tempe
 _namedRecords["ChatPart"] = [["block","i64","never"],["kind","string","never"],["text","string","zero"],["callId","string","zero"],["name","string","zero"],["arguments","string","zero"],["seal","ReasoningSeal","absent"],];
 _namedRecords["ChatBlockEnd"] = [["block","i64","never"],["sealOmitted","string","absent"],];
 _namedRecords["ReasoningSeal"] = [["origin","string","never"],["bytes","binary","never"],];
-_namedRecords["ServedBy"] = [["place","string","never"],["server","string","never"],["machine","string","zero"],];
+_namedRecords["ServedBy"] = [["place","string","never"],["server","string","never"],["machine","string","zero"],["engine","string","zero"],["engineVersion","string","zero"],["resources","list<string>","zero"],];
 _namedRecords["ChatInputPart"] = [["kind","string","never"],["text","string","zero"],["digest","string","zero"],["mediaType","string","zero"],["callId","string","zero"],["name","string","zero"],["arguments","string","zero"],];
 _namedRecords["ChatReplay"] = [["block","i64","never"],["seal","ReasoningSeal","never"],];
 _namedRecords["ChatMessage"] = [["role","string","never"],["parts","list<ChatInputPart>","never"],["reasoning","list<ChatReplay>","zero"],];

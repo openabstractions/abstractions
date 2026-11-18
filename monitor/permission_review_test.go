@@ -699,11 +699,6 @@ func TestPermissionReviewResolvesSelectedRegisteredApp(t *testing.T) {
 	if err != nil || program != c.Program || title != "Selected app" || digest != applicationDigest(&d) {
 		t.Fatalf("wrong registration binding %q %q %q %v", program, title, digest, err)
 	}
-	apps.entries[0].SelfRegistered = true
-	if _, _, _, err := s.App(context.Background(), "selected-app"); err == nil {
-		t.Fatal("unconfirmed registration accepted")
-	}
-	apps.entries[0].SelfRegistered = false
 	apps.entries[0].Scope = fwire.ScopeRemote
 	if _, _, _, err := s.App(context.Background(), "selected-app"); err == nil {
 		t.Fatal("nonlocal app accepted")

@@ -45,7 +45,7 @@ const i32 default_max_backoff_ms = 5000
 const i32 default_write_timeout_ms = 5000
 // How long closing waits for the queue when the caller gives no deadline (LOG-S12).
 const i32 default_close_timeout_ms = 5000
-// The longest message a record carries, in UTF-8 bytes (LOG-R8, C1 as amended below).
+// The longest message a record carries, in UTF-8 bytes (LOG-R8).
 const i32 max_message_bytes = 16384
 // How often a writer on its native fallback looks for the service again (LOG-S15).
 const i32 native_recheck_interval_ms = 30000
@@ -101,7 +101,7 @@ service Sink {
   oneway void Write(1: Record record) (client = "queued", doc="Submit a log record. Completion confirms local transport submission only.")
 } (wire_name = "abstraction.logging/sink@1", adopt = "true", doc="[Sink](https://openabstractions.github.io/reference.html#concept-log.sink). A sink for structured log records across a service boundary.")
 
-// Crash capture (designs/0.9.0/logging.md 3.6, LOG-S18). A process reports
+// Crash capture (LOG-S18). A process reports
 // its own crash as the language raised it. The service builds the record:
 // level, message, bounds, time, identity and the context before it.
 enum CrashKind { 1: panic 2: exception 3: fatal } (unknown = "grant", reader = "display")
@@ -217,20 +217,20 @@ struct CompleteLogPage {
   2: required list<Record> records(length="0..256")
   3: required string next(length="0..131072")
   4: required bool at_end
-} (unknown_fields="grant",doc="A bounded one-program page. An incomplete result means a captured identity's verdict would withhold a selected record in the scanned range. Refusals preserve the supplied cursor, return no records and set at_end false.")
+} (unknown_fields="grant",doc="A bounded one-program page. An incomplete result means the rights outcome for a captured identity would withhold a selected record in the scanned range. Refusals preserve the supplied cursor, return no records and set at_end false.")
 struct ApplicationMemoryPage {
   1: required HistoryPageOutcome outcome
   2: required list<Record> records(length="0..256")
   3: required string next(length="0..131072")
   4: required bool at_end
   5: required bool missed
-} (unknown_fields="refuse",doc="A bounded page of the runtime's memory rings (ruling A3, 2026-11-22). Records come oldest first in the order the runtime admitted them. missed is true when records of an application the caller may read left memory after the supplied cursor and before they could be read; the page continues from the oldest record still held. Empty advancing non-end pages report finite scan progress. Refusals preserve the supplied cursor, contain no records and set at_end and missed false. Cursors bind caller, selection, captured target, memory instance and position; a runtime restart returns gap, which requires explicit restart. This page stays closed within reader@2; trace queries return their own struct.")
+} (unknown_fields="refuse",doc="A bounded page of the runtime's memory rings. Records come oldest first in the order the runtime admitted them. missed is true when records of an application the caller may read left memory after the supplied cursor and before they could be read; the page continues from the oldest record still held. Empty advancing non-end pages report finite scan progress. Refusals preserve the supplied cursor, contain no records and set at_end and missed false. Cursors bind caller, selection, captured target, memory instance and position; a runtime restart returns gap, which requires explicit restart. This page stays closed within reader@2; trace queries return their own struct.")
 service ApplicationHistoryReader {
   ApplicationLogPage Read(1:ApplicationLogTarget target,2:string cursor,3:i64 max_records,4:i64 max_bytes)(readonly="true",doc="Read one or all emitting programs. Bounds are 1..256 returned records and 1..65536 encoded Record bytes; scan work is independently bounded. Empty cursor starts earliest retained history; end fixes the current physical end. One consistent Rights snapshot governs selection and concrete outgoing emitters. No fallback to account-wide reader@1 is permitted.")
   CompleteLogPage ReadComplete(1:ApplicationLogTarget target,2:string cursor(length="0..131072"),3:i64 max_records,4:i64 max_bytes)(readonly="true",remote="local",doc="Read a single emitting program under Read's rights and bounds. Empty cursor starts the earliest retained history; end fixes the current physical end. Continue only with this method's cursor. Any withheld record of the selected program in the scanned range gives incomplete. An earlier reader@2 answers unknown_method.")
-  ApplicationLogPage ReadAboutCaller(1:timestamp since,2:string cursor(length="0..131072"),3:i64 max_records,4:i64 max_bytes)(readonly="true",doc="Read the records this receiving runtime wrote about the proven caller's own requests, from since onward: its request records, which name a paired host by its binding name, and its application command audit. The subject is the bound caller and never an argument; records other programs wrote are excluded. Bounds, sealed cursors, gap and outcomes follow Read; the cursor also binds since. Admission is abstraction.logging/history.read on profile abstraction.logging/caller-log@1. An earlier reader@2 service answers unknown_method.")
+  ApplicationLogPage ReadAboutCaller(1:timestamp since,2:string cursor(length="0..131072"),3:i64 max_records,4:i64 max_bytes)(readonly="true",doc="Read the records this receiving runtime wrote about the proven caller's own requests, from since onward: its request records, which name a paired machine by its binding name, and its application command audit. The subject is the bound caller and never an argument; records other programs wrote are excluded. Bounds, sealed cursors, gap and outcomes follow Read; the cursor also binds since. Admission is abstraction.logging/history.read on profile abstraction.logging/caller-log@1. An earlier reader@2 service answers unknown_method.")
   ApplicationLogPage ObserveAboutCaller(1:timestamp since,2:string cursor(length="0..131072"),3:i64 max_records,4:i64 max_bytes,5:i64 wait_ms(range="0..30000"))(readonly="true",remote="local",observe="cursor",doc="Return what ReadAboutCaller returns after cursor, waiting up to wait_ms for a record when the cursor is at the end. The bounds, caller binding and policy are ReadAboutCaller's. An earlier reader@2 answers unknown_method.")
-  ApplicationMemoryPage ReadMemory(1:ApplicationLogTarget target,2:string cursor(length="0..131072"),3:i64 max_records,4:i64 max_bytes,5:bool memory_only,6:i64 wait_ms)(readonly="true",doc="Read one or all emitting programs' records from the runtime's memory rings (ruling A3, 2026-11-22), every level included. memory_only true returns only records the store kept in memory alone when it admitted them. Bounds are 1..256 returned records and 1..1048576 encoded Record bytes; a page also fits one default IPC frame and may stop before max_bytes. Empty cursor starts at the oldest record held; end fixes the current end. At an empty current end the call waits up to wait_ms (0..30000) for a new record, then reads once more. Admission is application-log@1 with its per-emitter blocks, as for Read. In addition, a proven program's one-app read of its own records needs no rule, except for a shared interpreter, and the person's own log viewer, which the runtime names and which holds the reader@1 whole-history permit, reads every application's records in memory. Out-of-range bounds return invalid with the cursor preserved. A provider without memory rings returns unsupported. An earlier reader@2 service answers unknown_method.")
+  ApplicationMemoryPage ReadMemory(1:ApplicationLogTarget target,2:string cursor(length="0..131072"),3:i64 max_records,4:i64 max_bytes,5:bool memory_only,6:i64 wait_ms)(readonly="true",doc="Read one or all emitting programs' records from the runtime's memory rings, every level included. memory_only true returns only records the store kept in memory alone when it admitted them. Bounds are 1..256 returned records and 1..1048576 encoded Record bytes; a page also fits one default IPC frame and may stop before max_bytes. Empty cursor starts at the oldest record held; end fixes the current end. At an empty current end the call waits up to wait_ms (0..30000) for a new record, then reads once more. Admission is application-log@1 with its per-emitter blocks, as for Read. In addition, a proven program's one-app read of its own records needs no rule, except for a shared interpreter, and the person's own log viewer, which the runtime names and which holds the reader@1 whole-history permit, reads every application's records in memory. Out-of-range bounds return invalid with the cursor preserved. A provider without memory rings returns unsupported. An earlier reader@2 service answers unknown_method.")
 }(wire_name="abstraction.logging/reader@2",error_codes="history_identity_error_codes")
 service ApplicationHistoryObserver {
   ApplicationLogPage Observe(1:ApplicationLogTarget target,2:string cursor,3:i64 max_records,4:i64 max_bytes,5:i64 wait_ms)(readonly="true",doc="Read with reader@2 semantics, waiting once at an empty physical end for 0..30000 ms. Unrelated writes can produce filtered progress. Cancellation, fixed deadline and bounded waiter capacity apply. Authorization is reevaluated before delivery; no decision is retained across waits or pages.")
@@ -293,8 +293,8 @@ service SourceReader {
   SourcePage FollowSource(1: string cursor(length="1..4096"), 2: i64 wait_ms(range="0..30000")) (readonly="true",observe="cursor",doc="Read's form that waits: wait at most wait_ms for entries after cursor, a cursor Read or StartAtEnd returned, and return them under Read's largest bounds. The cursor names its source; the exact source-specific right is checked before native access and rechecked after every wake. A wait that ends with none returns page with no records, at_end and the supplied cursor. A source that cannot wait on its platform answers the entries it already has, as Read does, and otherwise unsupported. An earlier source-reader@1 service answers unknown_method.")
 } (wire_name = "abstraction.logging/source-reader@1", error_codes = "history_identity_error_codes", doc="Authorized bounded reads from fixed, read-only operating-system log sources.")
 
-// One row of the unified view of OA records and native sources (architect
-// ruling C3 of 2026-11-23), as a debug package's records.ndjson carries it.
+// One row of the unified view of OA records and native sources, as a debug
+// package's records.ndjson carries it.
 enum ViewTier { 1: memory 2: disk 3: native } (unknown = "grant", reader = "display")
 struct ViewRow {
   1: required string source (length = "1..128")
@@ -304,7 +304,7 @@ struct ViewRow {
   5: optional string program (omit = "zero", local = "path", length = "0..1024")
 } (unknown_fields = "grant", doc = "source is oa for an OA record and the fixed source id for a native one. record is the record as the reader may see it. producer holds a native row's untrusted claims. tier says where the row was read: the memory rings, retained history or a native source. program is the program the runtime attributed an OA record to, compared by file identity; empty on a native row.")
 
-// Debug packages (architect ruling C2 of 2026-11-23, LOG-K1 to LOG-K6). The
+// Debug packages (LOG-K1 to LOG-K6). The
 // service prepares one zip in its own temporary folder, keeps it
 // package_kept_ms, and serves it to the requester alone in chunks of at most
 // package_chunk_bytes.
@@ -333,8 +333,7 @@ struct PackagePreparation {
   2: optional string id (omit = "absent", length = "0..64")
 } (unknown_fields = "refuse", doc = "accepted carries the id that Read takes; every other outcome carries none. busy: the caller already has as many packages as it may; unavailable: the service cannot prepare one now; forbidden: the caller may prepare no package at all, as a boxed program. A caller whose every requested item is refused still gets accepted, and its manifest lists the refusals.")
 // forbidden is reserved for a policy that gates reads (idl/inventory.py R1)
-// and is never returned: a caller other than the requester gets unknown
-// (decisions/RULING-2026-11-23-logging-package-view.md, section 2).
+// and is never returned: a caller other than the requester gets unknown.
 enum PackageReadOutcome { 1: data 2: preparing 3: failed 4: unknown 5: invalid 6: unavailable 7: forbidden } (unknown = "refuse", reader = "act")
 struct PackageChunk {
   1: required PackageReadOutcome outcome
@@ -378,9 +377,8 @@ service Packager {
   PackageChunk Read(1: string id (length = "1..64"), 2: i64 offset, 3: i64 wait_ms (range = "0..30000")) (readonly = "true", remote = "local", doc = "Read a prepared package from offset, at most package_chunk_bytes. While it is preparing, wait up to wait_ms (0..30000) for it, then answer once; preparing only when the wait expires. Only the program that prepared it, under the same account, reads it; any other caller gets unknown.")
 } (wire_name = "abstraction.logging/package@1", error_codes = "history_identity_error_codes", doc = "Debug packages of log records, prepared by the logging service.")
 
-// The unified view (architect ruling C3 of 2026-11-23 and
-// decisions/RULING-2026-11-23-logging-package-view.md, section 4; LOG-V1 to
-// LOG-V4): OA records and native sources a reader may read, merged into one
+// The unified view (LOG-V1 to LOG-V4): OA records and native sources a reader
+// may read, merged into one
 // time-ordered page.
 // A program a view names, bounded so a selection fits one frame.
 typedef string ViewProgram (length = "1..1024")
@@ -394,8 +392,7 @@ struct ViewSelection {
   7: optional timestamp until (omit = "absent")
 } (unknown_fields = "refuse", doc = "programs names programs; empty selects every program the reader may read. sources names fixed native source ids. include_oa includes OA records; include_oa false with no sources is invalid. min_level keeps records at or above it. text keeps rows whose message or an attribute value contains it, ignoring case, matched on the values the reader receives. since and until bound the window; an absent until is now.")
 // forbidden is reserved for a policy that gates reads (idl/inventory.py R1)
-// and is never returned: every caller reads at least its own records
-// (decisions/RULING-2026-11-23-logging-package-view.md, section 4).
+// and is never returned: every caller reads at least its own records.
 enum ViewOutcome { 1: page 2: invalid 3: unavailable 4: forbidden } (unknown = "refuse", reader = "act")
 struct ViewPage {
   1: required ViewOutcome outcome

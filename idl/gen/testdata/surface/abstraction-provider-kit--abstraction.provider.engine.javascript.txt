@@ -10,6 +10,7 @@ enum EngineBindingKind
   HttpInherited
   Loopback
   HttpPath
+  OaEngine
 enum Kit
   Llamacpp
   Sdcpp

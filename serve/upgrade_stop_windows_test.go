@@ -15,6 +15,7 @@ import (
 
 type inertUpgradeProcess struct {
 	cooperative, alive, unkillable bool
+	exitsOnWait                    bool
 	closeError, waitError          error
 	terminateError, probeError     error
 	events                         []string
@@ -33,6 +34,14 @@ func (p *inertUpgradeProcess) wait(budget time.Duration) (bool, error) {
 		return !p.alive, p.probeError
 	}
 	p.events = append(p.events, "wait")
+	if contains(p.events, "fallback") {
+		if p.exitsOnWait {
+			p.alive = false
+		}
+		if p.probeError != nil {
+			return !p.alive, p.probeError
+		}
+	}
 	return !p.alive, p.waitError
 }
 func (p *inertUpgradeProcess) terminate() error {
@@ -75,10 +84,12 @@ func TestUpgradeStopConfirmsExitAfterTerminationAccessDenied(t *testing.T) {
 		cause        error
 		probeErr     error
 		remainsAlive bool
+		exitsLate    bool
 		wantProbe    bool
 		wantRescan   bool
 	}{
 		{name: "exited", cause: windows.ERROR_ACCESS_DENIED, wantProbe: true, wantRescan: true},
+		{name: "still exiting", cause: windows.ERROR_ACCESS_DENIED, exitsLate: true, wantProbe: true, wantRescan: true},
 		{name: "alive", cause: windows.ERROR_ACCESS_DENIED, remainsAlive: true, wantProbe: true},
 		{name: "unknown", cause: windows.ERROR_ACCESS_DENIED, probeErr: unknown, remainsAlive: true, wantProbe: true},
 		{name: "other termination error", cause: windows.ERROR_INVALID_HANDLE},
@@ -88,7 +99,7 @@ func TestUpgradeStopConfirmsExitAfterTerminationAccessDenied(t *testing.T) {
 			// The process can exit after the timed wait and before the native
 			// termination call returns, leaving the retained handle signaled.
 			retained := &inertUpgradeProcess{
-				alive: true, unkillable: tc.remainsAlive,
+				alive: true, unkillable: tc.remainsAlive || tc.exitsLate, exitsOnWait: tc.exitsLate,
 				terminateError: native.problem("terminate-owned", tc.cause), probeError: tc.probeErr,
 			}
 			scans := 0
@@ -111,7 +122,7 @@ func TestUpgradeStopConfirmsExitAfterTerminationAccessDenied(t *testing.T) {
 			}
 			want := []string{"request", "wait", "fallback"}
 			if tc.wantProbe {
-				want = append(want, "probe")
+				want = append(want, "wait")
 			}
 			want = append(want, "release")
 			if !reflect.DeepEqual(retained.events, want) {

@@ -7,9 +7,8 @@ import (
 	"sync"
 	"time"
 
-	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 type nativeMessageWatch struct {
@@ -109,60 +108,4 @@ func (h *applicationsHost) messageWatchHeld(program, contextName string) bool {
 // inbox alone does not show a receiver that will see a message.
 func messageCodexReceiver(application string) bool {
 	return nativecli.AgentApplicationBase(application) == "oa-codex-integration"
-}
-
-// messageInboxReach is open for an inbox a running receiver reads. A Codex
-// integration's inbox without a held watch is queued: the message waits until
-// the person next uses that chat. So is one whose receiver reports its wake
-// unconfirmed. Claude Code's hook wake is not observable here, so its inboxes
-// stay open.
-func (h *applicationsHost) messageInboxReach(application, program, contextName, status string, watching bool) msg.InboxReach {
-	if messageWakeUnconfirmed(application, status) || messageCodexReceiver(application) && !watching && !h.messageWatchHeld(program, contextName) {
-		return msg.InboxReachQueued
-	}
-	return msg.InboxReachOpen
-}
-
-// messageWakeUnconfirmedStatus is the presence status part a Codex receiver
-// publishes while a wake it queued, or the earlier pointer holding its thread,
-// is unconfirmed (the gateway's messagesWakeUnconfirmedText). It is display
-// metadata: it changes reach and the sender's Prepare reason, never routing.
-const messageWakeUnconfirmedStatus = "queued; Codex did not confirm the wake"
-
-// messagePrepareWakeUnconfirmed is Prepare's reason for such an inbox.
-const messagePrepareWakeUnconfirmed = "wake_unconfirmed"
-
-func messageWakeUnconfirmed(application, status string) bool {
-	return messageCodexReceiver(application) && strings.Contains(status, messageWakeUnconfirmedStatus)
-}
-
-func (h *applicationsHost) messageIsWatching(ctx context.Context, account, program, contextName string) bool {
-	h.messageWatchMu.Lock()
-	watches := make([]*nativeMessageWatch, 0, len(h.messageWatches))
-	for w := range h.messageWatches {
-		if w.actor.Account == account && w.actor.Program == program && w.actor.Context == contextName {
-			watches = append(watches, w)
-		}
-	}
-	h.messageWatchMu.Unlock()
-	for _, w := range watches {
-		if w.ctx.Err() != nil {
-			continue
-		}
-		peer, subject, _, _, err := nativeInboxPeer(w.pin, h.directory.now())
-		if err != nil || subject.Account != account {
-			continue
-		}
-		info, allowed, err := h.directory.captureApplicationAgent(ctx, peer, w.actor.Application)
-		if err == nil && allowed && samePrograms(info.Image.Program, program) && sameNativeInboxAdmission(w.admission, info) {
-			h.messageWatchMu.Lock()
-			_, pending := h.messageWatches[w]
-			current := pending && w.ctx.Err() == nil
-			h.messageWatchMu.Unlock()
-			if current {
-				return true
-			}
-		}
-	}
-	return false
 }

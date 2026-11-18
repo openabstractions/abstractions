@@ -3,6 +3,8 @@ package main
 import "strings"
 
 type Encoding struct {
+	// Kind is "json" or "thrift_compact" (DEF-E10); the keys below are json's.
+	Kind          string
 	Escape        string
 	Indent        int
 	MapKeys       string
@@ -13,6 +15,7 @@ type Encoding struct {
 	DepthLimit    int
 }
 
+func (e Encoding) Compact() bool             { return e.Kind == "thrift_compact" }
 func (e Encoding) TrailingNewline() bool     { return e.Terminator == "newline" }
 func (e Encoding) EscapeNonASCII() bool      { return e.Escape == "ascii" }
 func (e Encoding) RefuseDuplicateKeys() bool { return e.DuplicateKeys == "refuse" }
@@ -168,6 +171,7 @@ type Method struct {
 	Client                              string               // compiler-only: "queued" emits the language's queued writer over this oneway method (queued.go)
 	Remote                              string               // effective compiler-only remote profile; no wire field
 	Oneway                              bool
+	Events                              string // the record an engine handler emits while it runs ([DEF-E11]); thrift_compact only
 	Result                              Field
 	Doc                                 string
 	Name                                string

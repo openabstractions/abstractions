@@ -168,8 +168,12 @@ preparable and whose core feature is present or can be added
 cannot use yet, Show details says why in one sentence. The question adds
 the engine package's download and licences. The person's own run uses a
 reviewed engine already installed and installs no engine package. An app's own request
-for `image` asks "Set up the account's default picture model?", and Show
-details starts "<App> asked for this setup."; the person's run asks "Set up
+for `image` asks "<App> wants to set up a picture model for this account.
+Set it up?".
+When the account's picture default is served here, or the account has no
+picture default and this computer serves a picture model, the request uses
+that model with no question. A default this computer cannot serve stays, and
+the request asks. The person's run asks "Set up
 the account's default chat and picture models?" when both parts are
 offered.
 The journal records the picture answer for exactly the reviewed picture

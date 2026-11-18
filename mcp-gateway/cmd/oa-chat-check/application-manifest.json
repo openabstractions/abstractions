@@ -1,0 +1,3 @@
+{"version":"applications@3","name":"oa-chat-check","title":"Install check chat","description":"OpenAbstractions install check: one chat turn on this computer's model host.","offers":{"version":"appmodel@1","commands":[]},"host":{"arguments":[],"readiness_deadline_ms":1000},"script_host":false,"requests":[
+  {"action":"abstraction.inference/complete","resource":"host:modelhost","purpose":"Answer one chat turn with a model on this computer."}
+],"network":{"hosts":[]},"needs":{"files":[],"models":[]},"purpose":"","verbs":[],"choosers":{"entries":[]}}

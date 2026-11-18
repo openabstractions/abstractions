@@ -76,30 +76,35 @@ func (r *messagesReceiver) projectSendReceipt(result msg.SendResult) msg.SendRes
 		(original.Actor.Application == messageRosterHelper || samePrograms(original.Actor.Program, original.Receiver)) {
 		canObserve = r.host.messageSameAppInProject(r.ctx, original.Actor, original.Receiver, request.Context)
 	}
-	// An old receipt exposes its own acceptance. Current boxed destination
-	// details require the caller's affirmative current routing permission.
-	result.ReceiverWatching = canObserve && r.host.messageIsWatching(r.ctx, original.Actor.Account, original.Receiver, request.Context)
-	// A receiver whose wake is stuck behind an unconfirmed pointer holds its
-	// watch but wakes no chat. On 2026-11-22 Codex saw no message after 2941
-	// while every send reported receiver_watching=true.
-	if application := strings.TrimPrefix(request.To, "app:"); result.ReceiverWatching && r.host.directory != nil && messageWakeUnconfirmed(application, r.host.directory.messageContextStatus(r.ctx, application, request.Context)) {
-		result.ReceiverWatching = false
-	}
-	// A retained Codex chat whose helper has gone is watching while the
-	// runtime would wake it (architect ruling 1, 2026-11-22); otherwise the
-	// send says Codex is closed.
-	if !result.ReceiverWatching && original.Actor.Remote == nil && request.Withdraw == "" {
-		if codex, wakeable := r.host.messageCodexChatWakeable(r.ctx, original, request); wakeable {
-			result.ReceiverWatching = true
-		} else if codex && result.Reason == "" {
-			result.Reason = messageCodexClosedReason
+	// Every known, unretired chat sees the message at its next turn, so
+	// messages@1 answers receiver_watching true for it. reason says when no inbox of that chat is live, so
+	// the sender learns nothing will wake it now. An old receipt exposes its
+	// own acceptance; current boxed destination details still require the
+	// caller's affirmative current routing permission.
+	result.ReceiverWatching = canObserve
+	notLive := ""
+	if canObserve && r.host.directory != nil && request.Withdraw == "" {
+		if live, why := r.host.directory.messageReceiverLive(r.ctx, strings.TrimPrefix(request.To, "app:"), request.Context); !live {
+			notLive = why
 		}
-		if result.Reason == "" && launcherTarget && canObserve && r.host.directory != nil {
-			if open, err := r.host.directory.messageContextOpen(r.ctx, messageRosterHelper, request.Context); err == nil && !open {
-				if row, err := store.launcherDeliveryTarget(r.ctx, original.Actor.Account, original.Receiver, request.Context); err == nil && row.Box != "" {
-					result.Reason, result.ChatTitle = "opencode_closed", row.Title
-				}
+	}
+	if result.Reason == "" && launcherTarget && canObserve && original.Actor.Remote == nil && request.Withdraw == "" && r.host.directory != nil {
+		if open, err := r.host.directory.messageContextOpen(r.ctx, messageRosterHelper, request.Context); err == nil && !open {
+			if row, err := store.launcherDeliveryTarget(r.ctx, original.Actor.Account, original.Receiver, request.Context); err == nil && row.Box != "" {
+				result.Reason, result.ChatTitle = "opencode_closed", row.Title
 			}
+		}
+	}
+	if result.Reason == "" {
+		result.Reason = notLive
+	}
+	// A chat OA cannot wake now is not watching; wake_blocked says why. A
+	// held or refused send learns nothing about the receiving chat.
+	if canObserve && !state.Held && !state.Refused && original.Actor.Remote == nil && request.Withdraw == "" {
+		receiving := messageStateReceiver(original, request)
+		result.WakeBlocked = store.chatWakeBlocked(r.ctx, receiving.Account, receiving.Program, receiving.Context)
+		if result.WakeBlocked != nil {
+			result.ReceiverWatching = false
 		}
 	}
 	// A local sent result names the chat it reached (architect ruling

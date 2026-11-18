@@ -128,7 +128,7 @@ func TestCatalogPictureKeepsPreparationSeparateFromReadiness(t *testing.T) {
 		t.Fatalf("registration substituted for the current model custody and route: %+v", observed)
 	}
 	interrupted := ModelStatus{Plan: PyTorchModelPlan(), Approved: true, ProviderConfiguring: true}
-	starting := CatalogPictureObservation{State: "starting", Reason: "Waiting for the picture provider to become ready."}
+	starting := CatalogPictureObservation{State: "starting", Reason: "Waiting for the picture model to become ready."}
 	if got := starting.ForModel(t.Context(), PyTorch, interrupted); !got.ProviderConfiguring || got.ReadinessState != "" {
 		t.Fatalf("a starting provider took over the interrupted Configure: %+v", got)
 	}

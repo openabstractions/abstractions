@@ -72,7 +72,8 @@ import (
 	"runtime/debug"
 	"time"
 
-	"github.com/openabstractions/abstraction-facade/go/client"
+	facadewire "github.com/openabstractions/abstraction-facade/go-core/go/abstraction/facade"
+	"github.com/openabstractions/abstraction-facade/go-core/resolution"
 	"github.com/openabstractions/abstraction-identity/listen"
 	wire %[1]q
 )
@@ -109,7 +110,7 @@ func NewDefaultHandler(opts *Options) *Handler {
 // handler bound to that service. It is the eager form of the handler Default
 // returns, for a program that reports at startup whether its logging was
 // adopted. A selection, trust or resolution failure is returned; a
-// *client.ResolutionError carries the resolver's typed status. Once bound,
+// *resolution.Error carries the resolver's typed status. Once bound,
 // records are delivered as Default delivers them [LOG-S12].
 func Resolve(ctx context.Context, program string) (*Handler, error) {
 	handler := NewDefaultHandler(&Options{Program: program})
@@ -133,7 +134,7 @@ func (h *Handler) Check(ctx context.Context) error {
 // Started is a program's adopted logging (LOG-S17).
 type Started struct {
 	handler *Handler
-	machine *client.Machine
+	machine resolution.ServiceResolver
 	program string
 }
 
@@ -145,17 +146,17 @@ type Started struct {
 // once and bind in the background [LOG-S11, LOG-S12]; with no runtime, the
 // handler's standard-error line and Stop report the resolution error.
 func Start(program string) *Started {
-	return start(program, client.Discover())
+	return start(program, resolution.Discover())
 }
 
 // StartWith is Start at an explicit resolver endpoint, trusting it by server,
-// through client.NewVerified: for tests and programs that name their runtime.
+// through resolution.NewVerified: for tests and programs that name their runtime.
 // It never selects or starts the installed runtime.
 func StartWith(program, endpoint string, server listen.ServerExpectation) *Started {
-	return start(program, client.NewVerified(endpoint, server))
+	return start(program, resolution.NewVerified(endpoint, server))
 }
 
-func start(program string, machine *client.Machine) *Started {
+func start(program string, machine resolution.ServiceResolver) *Started {
 	h := NewDefaultHandler(&Options{Program: program, Machine: machine})
 	slog.SetDefault(slog.New(h))
 	return &Started{handler: h, machine: machine, program: program}
@@ -182,7 +183,7 @@ func (s *Started) Stop() {
 func (s *Started) report(p interface{}, stack []byte) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(wire.%[6]s)*time.Millisecond)
 	defer cancel()
-	binding, err := s.machine.ResolveService(ctx, %[2]q, client.Requirements{Scope: client.ScopeLocal})
+	binding, err := s.machine.ResolveService(ctx, %[2]q, resolution.Requirements{Scope: facadewire.ScopeLocal})
 	if err == nil {
 		err = wire.New%[4]sClient(binding.Transport().WithContext(ctx)).ReportPanic(s.program, p, stack)
 	}

@@ -29,13 +29,10 @@ type appsRegistration struct {
 	// ProcessStatus is a local observation of the registered executable when
 	// no runtime instance was announced. It carries no process identity.
 	ProcessStatus string `json:"process_status,omitempty"`
-	// Title is the entry's one name (appEntryTitle), "(added itself)"
-	// included while it awaits the person's Keep; SelfRegistered offers the
-	// row's Confirm… action.
+	// Title is the entry's one name (appEntryTitle).
 	Title string `json:"title,omitempty"`
 	// Does is a provider's few words for what it does (providerDisplay).
 	Does                 string                     `json:"does,omitempty"`
-	SelfRegistered       bool                       `json:"self_registered,omitempty"`
 	Choosers             *registrationwire.Choosers `json:"choosers,omitempty"`
 	ChoosersStatus       string                     `json:"choosers_status,omitempty"`
 	RegistrationRevision string                     `json:"registration_revision,omitempty"`
@@ -123,7 +120,7 @@ func (p *servicePanel) appsRegistrations(w http.ResponseWriter, r *http.Request)
 					}
 					view.Entries = append(view.Entries, appsRegistration{Subject: appsRegistrationSubject(account, entry.Descriptor.Program), Program: entry.Descriptor.Program,
 						Name: entry.Descriptor.Name, Role: "application", State: strconv.Itoa(len(entry.Instances)) + " current announcements", Application: &entry,
-						Title: appEntryTitle(entry), SelfRegistered: entry.SelfRegistered})
+						Title: appEntryTitle(entry)})
 				}
 			}
 		}

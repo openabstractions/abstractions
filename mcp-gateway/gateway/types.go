@@ -37,15 +37,14 @@ type ApplicationInstance struct {
 
 // Application's tool output omits executable identity, launch recipes and
 // inert start guidance. This tool is directory discovery, not activation.
-// Program and SelfRegistered stay in process for the gateway's own sender
-// title rule (wakeSender) and are never serialized.
+// Program stays in process for the gateway's own sender title rule
+// (wakeSender) and is never serialized.
 type Application struct {
-	Name           string                `json:"name"`
-	Title          string                `json:"title,omitempty"`
-	Scope          string                `json:"scope"`
-	Instances      []ApplicationInstance `json:"instances,omitempty"`
-	Program        string                `json:"-"`
-	SelfRegistered bool                  `json:"-"`
+	Name      string                `json:"name"`
+	Title     string                `json:"title,omitempty"`
+	Scope     string                `json:"scope"`
+	Instances []ApplicationInstance `json:"instances,omitempty"`
+	Program   string                `json:"-"`
 }
 
 type ApplicationsOutput struct {
@@ -155,6 +154,8 @@ type CompleteOutput struct {
 	Waiting     bool     `json:"waiting,omitempty"`
 	Message     string   `json:"message,omitempty"`
 	refused     bool
+	// asked is the model name the caller asked for when the service records one.
+	asked string
 }
 
 type CompleteReasoningApplied struct {

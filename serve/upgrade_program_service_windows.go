@@ -39,10 +39,32 @@ func serviceStartMachine(ctx context.Context, request serviceRequest, output io.
 }
 
 type heldUpgradeService struct {
-	service       *mgr.Service
-	programs      *heldUpgradeRuntime
-	command       string
+	service  *mgr.Service
+	programs *heldUpgradeRuntime
+	command  string
+	// image is the program file the registration names: the console image
+	// from 0.9.1, the windowless image a 0.9.0 template named.
+	image         string
 	startBoundary int64
+}
+
+// registeredSupervisorImage is the program in tools that the service command
+// names, or "" when it names neither supervisor image there.
+func registeredSupervisorImage(tools, command string) string {
+	for _, name := range []string{upgradeConsoleProgram, windowlessName} {
+		if hostServiceCommand(filepath.Join(tools, name)) == command {
+			return name
+		}
+	}
+	return ""
+}
+
+// serviceProgram is the held program the service manager starts.
+func (s heldUpgradeService) serviceProgram() heldUpgradeProgram {
+	if s.image == upgradeConsoleProgram {
+		return s.programs.console
+	}
+	return s.programs.supervisor
 }
 
 func prepareMachineUpgradeServices(folders []string, programs map[string]string, earlier upgradeProgramOrigins) ([]heldUpgradeService, error) {
@@ -105,14 +127,16 @@ func prepareUpgradeService(service *mgr.Service, folders []string, programs map[
 		return heldUpgradeService{}, errors.New("the installed supervisor service registration could not be verified")
 	}
 	for _, folder := range folders {
-		if hostServiceCommand(filepath.Join(folder, "tools", windowlessName)) != config.BinaryPathName {
+		// 0.9.0 registered the windowless image; 0.9.1 registers the console one.
+		image := registeredSupervisorImage(filepath.Join(folder, "tools"), config.BinaryPathName)
+		if image == "" {
 			continue
 		}
 		held, err := holdInstalledUpgradeRuntime(folder, "machine", programs, earlier)
 		if err != nil {
 			return heldUpgradeService{}, err
 		}
-		return heldUpgradeService{service: service, programs: held, command: config.BinaryPathName, startBoundary: time.Now().UnixNano()}, nil
+		return heldUpgradeService{service: service, programs: held, command: config.BinaryPathName, image: image, startBoundary: time.Now().UnixNano()}, nil
 	}
 	return heldUpgradeService{}, errors.New("the registered supervisor is outside the verified upgrade folders")
 }
@@ -150,7 +174,7 @@ func (s heldUpgradeService) start(ctx context.Context) error {
 }
 
 func (s heldUpgradeService) proveProcesses(ctx context.Context, pid uint32) error {
-	supervisor, err := s.programs.supervisor.pinNewProcess(ctx, pid, s.startBoundary)
+	supervisor, err := s.serviceProgram().pinNewProcess(ctx, pid, s.startBoundary)
 	if err != nil {
 		return err
 	}
@@ -168,7 +192,7 @@ func (s heldUpgradeService) proveProcesses(ctx context.Context, pid uint32) erro
 	if err != nil || config.BinaryPathName != s.command || !upgradeSupervisorServiceType(config.ServiceType) {
 		return errors.New("the verified supervisor service registration changed")
 	}
-	if err := s.programs.supervisor.proveNewProcess(ctx, supervisor, s.startBoundary); err != nil {
+	if err := s.serviceProgram().proveNewProcess(ctx, supervisor, s.startBoundary); err != nil {
 		return err
 	}
 	return s.programs.console.proveNewProcess(ctx, main, s.startBoundary)

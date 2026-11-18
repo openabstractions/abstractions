@@ -36,6 +36,16 @@ pub mod box_source
   pub const DECLARATION: &str
   pub const PERSON: &str
   pub const ALL: [&str; 3]
+pub enum ConnectOutcome
+  Applied
+  Unchanged
+  Conflict
+  Invalid
+  Forbidden
+  Unavailable
+  pub const ALL: [Self; 6]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
 pub enum AgentEnrollmentState
   None
   Pending
@@ -130,6 +140,10 @@ pub struct PanelReading
 pub struct ChangeRequest
   application: ::std::string::String
   expected_revision: ::std::string::String
+pub struct ConnectResult
+  outcome: ConnectOutcome
+  revision: ::std::string::String
+  reason: ::std::string::String
 pub struct AgentEnrollmentRequest
   application: ::std::string::String
   expected_revision: ::std::string::String
@@ -266,9 +280,33 @@ pub struct LocalHostDeclaration
   base: ::std::string::String
   profiles: ::std::vec::Vec<::std::string::String>
   job: ::std::option::Option<i64>
+  wire: ::std::string::String
+  models_wire: ::std::string::String
 pub struct DeclareLocalHostResult
   outcome: Outcome
   reason: ::std::string::String
+pub struct LocalHost
+  base: ::std::string::String
+  profiles: ::std::vec::Vec<::std::string::String>
+  wire: ::std::string::String
+  pid: i64
+pub struct LocalHostObservation
+  outcome: Outcome
+  cursor: ::std::string::String
+  host: ::std::option::Option<LocalHost>
+  reason: ::std::string::String
+pub struct Integration
+  name: ::std::string::String
+  title: ::std::string::String
+  signer: ::std::string::String
+  self_registers: bool
+  helper_images: ::std::collections::BTreeMap<::std::string::String, ::std::string::String>
+  download: ::std::string::String
+  core_min: ::std::string::String
+  core_below: ::std::string::String
+  labels: ::std::vec::Vec<::std::string::String>
+pub struct Integrations
+  integrations: ::std::vec::Vec<Integration>
 pub struct ModelOfferDownloadPlan
   outcome: Outcome
   reason: ::std::string::String
@@ -281,6 +319,18 @@ pub struct ModelOfferRow
   engine: ::std::string::String
   title: ::std::string::String
   total_size: i64
+pub struct Removal
+  application: ::std::string::String
+  title: ::std::string::String
+  program: ::std::string::String
+  revision: ::std::string::String
+  removed_at: ::std::string::String
+  publisher: ::std::string::String
+pub struct RemovalPage
+  outcome: Outcome
+  cursor: ::std::string::String
+  removals: ::std::vec::Vec<Removal>
+  reason: ::std::string::String
 pub struct ModelOfferPage
   outcome: Outcome
   reason: ::std::string::String
@@ -333,15 +383,20 @@ pub trait Applications
   fn receive_setup_request(&self, after: ::std::string::String) -> ::std::result::Result<SetupRequestRead, Self::Error>
   fn report_setup_step(&self, receipt: SetupPresenterReceipt) -> ::std::result::Result<SetupStepReport, Self::Error>
   fn declare_local_host(&self, host: LocalHostDeclaration) -> ::std::result::Result<DeclareLocalHostResult, Self::Error>
+  fn observe_local_host(&self, application: ::std::string::String, cursor: ::std::string::String, wait_ms: i64) -> ::std::result::Result<LocalHostObservation, Self::Error>
 pub struct ApplicationsClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
+  pub fn observe_local_host_pages(&self, application: ::std::string::String, cursor: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<LocalHostObservation,CallError<T::Error>>> + '_
 pub trait ApplicationsOperator
   type Error
   fn list_model_offers(&self, cursor: ::std::string::String) -> ::std::result::Result<ModelOfferPage, Self::Error>
   fn read_model_offer(&self, provider: ::std::string::String, model: ::std::string::String, engine: ::std::string::String) -> ::std::result::Result<ModelOfferDownloadPlan, Self::Error>
   fn reserve_offer_download(&self, plan: ::std::string::String, key: ::std::string::String) -> ::std::result::Result<OAImported14, Self::Error>
   fn expect_connect(&self, expectation: ConnectExpectation) -> ::std::result::Result<OAImported8, Self::Error>
+  fn connect(&self, request: ChangeRequest) -> ::std::result::Result<ConnectResult, Self::Error>
+  fn remove_for_person(&self, request: ChangeRequest) -> ::std::result::Result<Change, Self::Error>
+  fn removals_for_person(&self, cursor: ::std::string::String) -> ::std::result::Result<RemovalPage, Self::Error>
   fn read_box(&self, application: ::std::string::String) -> ::std::result::Result<ApplicationBox, Self::Error>
   fn set_box(&self, application: ::std::string::String, boxed: bool) -> ::std::result::Result<ApplicationBox, Self::Error>
   fn read_panel(&self, application: ::std::string::String) -> ::std::result::Result<PanelReading, Self::Error>
@@ -375,6 +430,8 @@ pub fn encode_panel_reading_document(v: &PanelReading) -> ::std::result::Result<
 pub fn decode_panel_reading_document(data: &[u8]) -> ::std::result::Result<PanelReading, Refusal>
 pub fn encode_change_request_document(v: &ChangeRequest) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_change_request_document(data: &[u8]) -> ::std::result::Result<ChangeRequest, Refusal>
+pub fn encode_connect_result_document(v: &ConnectResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_connect_result_document(data: &[u8]) -> ::std::result::Result<ConnectResult, Refusal>
 pub fn encode_agent_enrollment_request_document(v: &AgentEnrollmentRequest) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_agent_enrollment_request_document(data: &[u8]) -> ::std::result::Result<AgentEnrollmentRequest, Refusal>
 pub fn encode_agent_enrollment_document(v: &AgentEnrollment) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -437,10 +494,22 @@ pub fn encode_local_host_declaration_document(v: &LocalHostDeclaration) -> ::std
 pub fn decode_local_host_declaration_document(data: &[u8]) -> ::std::result::Result<LocalHostDeclaration, Refusal>
 pub fn encode_declare_local_host_result_document(v: &DeclareLocalHostResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_declare_local_host_result_document(data: &[u8]) -> ::std::result::Result<DeclareLocalHostResult, Refusal>
+pub fn encode_local_host_document(v: &LocalHost) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_local_host_document(data: &[u8]) -> ::std::result::Result<LocalHost, Refusal>
+pub fn encode_local_host_observation_document(v: &LocalHostObservation) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_local_host_observation_document(data: &[u8]) -> ::std::result::Result<LocalHostObservation, Refusal>
+pub fn encode_integration_document(v: &Integration) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_integration_document(data: &[u8]) -> ::std::result::Result<Integration, Refusal>
+pub fn encode_integrations_document(v: &Integrations) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_integrations_document(data: &[u8]) -> ::std::result::Result<Integrations, Refusal>
 pub fn encode_model_offer_download_plan_document(v: &ModelOfferDownloadPlan) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_model_offer_download_plan_document(data: &[u8]) -> ::std::result::Result<ModelOfferDownloadPlan, Refusal>
 pub fn encode_model_offer_row_document(v: &ModelOfferRow) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_model_offer_row_document(data: &[u8]) -> ::std::result::Result<ModelOfferRow, Refusal>
+pub fn encode_removal_document(v: &Removal) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_removal_document(data: &[u8]) -> ::std::result::Result<Removal, Refusal>
+pub fn encode_removal_page_document(v: &RemovalPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_removal_page_document(data: &[u8]) -> ::std::result::Result<RemovalPage, Refusal>
 pub fn encode_model_offer_page_document(v: &ModelOfferPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_model_offer_page_document(data: &[u8]) -> ::std::result::Result<ModelOfferPage, Refusal>
 pub mod internal
@@ -480,6 +549,9 @@ pub mod internal
   pub fn decode_change_request_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ChangeRequest, usize), super::Refusal>
   pub fn check_change_request(v: &super::ChangeRequest, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_change_request_at(v: &super::ChangeRequest, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_connect_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ConnectResult, usize), super::Refusal>
+  pub fn check_connect_result(v: &super::ConnectResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_connect_result_at(v: &super::ConnectResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_agent_enrollment_request_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::AgentEnrollmentRequest, usize), super::Refusal>
   pub fn check_agent_enrollment_request(v: &super::AgentEnrollmentRequest, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_agent_enrollment_request_at(v: &super::AgentEnrollmentRequest, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
@@ -573,12 +645,30 @@ pub mod internal
   pub fn decode_declare_local_host_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::DeclareLocalHostResult, usize), super::Refusal>
   pub fn check_declare_local_host_result(v: &super::DeclareLocalHostResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_declare_local_host_result_at(v: &super::DeclareLocalHostResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_local_host_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::LocalHost, usize), super::Refusal>
+  pub fn check_local_host(v: &super::LocalHost, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_local_host_at(v: &super::LocalHost, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_local_host_observation_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::LocalHostObservation, usize), super::Refusal>
+  pub fn check_local_host_observation(v: &super::LocalHostObservation, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_local_host_observation_at(v: &super::LocalHostObservation, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_integration_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Integration, usize), super::Refusal>
+  pub fn check_integration(v: &super::Integration, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_integration_at(v: &super::Integration, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_integrations_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Integrations, usize), super::Refusal>
+  pub fn check_integrations(v: &super::Integrations, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_integrations_at(v: &super::Integrations, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_model_offer_download_plan_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ModelOfferDownloadPlan, usize), super::Refusal>
   pub fn check_model_offer_download_plan(v: &super::ModelOfferDownloadPlan, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_model_offer_download_plan_at(v: &super::ModelOfferDownloadPlan, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_model_offer_row_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ModelOfferRow, usize), super::Refusal>
   pub fn check_model_offer_row(v: &super::ModelOfferRow, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_model_offer_row_at(v: &super::ModelOfferRow, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_removal_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Removal, usize), super::Refusal>
+  pub fn check_removal(v: &super::Removal, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_removal_at(v: &super::Removal, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_removal_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::RemovalPage, usize), super::Refusal>
+  pub fn check_removal_page(v: &super::RemovalPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_removal_page_at(v: &super::RemovalPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_model_offer_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ModelOfferPage, usize), super::Refusal>
   pub fn check_model_offer_page(v: &super::ModelOfferPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_model_offer_page_at(v: &super::ModelOfferPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

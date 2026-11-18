@@ -79,6 +79,7 @@ pub mod service_error_code
   pub const FORBIDDEN: &str
   pub const ALL: [&str; 12]
 pub const PROFILES: [&str; 7]
+pub const MODELS_WIRES: [&str; 3]
 pub const VERDICTS: [&str; 8]
 pub const WIRE_KINDS: [&str; 9]
 pub const CREDENTIAL_CONSUMERS: [&str; 1]
@@ -195,6 +196,27 @@ pub struct HostState
   availability_cause: ::std::option::Option<::std::string::String>
   engines: ::std::vec::Vec<Engine>
   residents: ::std::vec::Vec<ResidentModel>
+pub struct HostProbe
+  os: ::std::string::String
+  path: ::std::string::String
+  json_pointer: ::std::string::String
+  env: ::std::string::String
+  port_pointer: ::std::string::String
+  host_pointer: ::std::string::String
+  when_pointer: ::std::string::String
+  when_equals: ::std::string::String
+  requires: ::std::string::String
+pub struct HostKind
+  kind: ::std::string::String
+  title: ::std::string::String
+  wire: ::std::string::String
+  default_base: ::std::string::String
+  paths: ::std::collections::BTreeMap<::std::string::String, ::std::string::String>
+  speech_formats: ::std::vec::Vec<::std::string::String>
+  probes: ::std::vec::Vec<HostProbe>
+  models_wire: ::std::string::String
+pub struct HostKinds
+  kinds: ::std::vec::Vec<HostKind>
 pub struct Ask
   at: ::std::string::String
   caller: ::std::string::String

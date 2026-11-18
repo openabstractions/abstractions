@@ -61,34 +61,33 @@ const noPathText=r=>assert(!/[\\/]/.test(caption(r).textContent),'the caption sh
  assert.equal(caption(r).textContent,'Not set');
  assert.equal(c.probes.length,0,'nothing to probe without a folder');
  assert.equal(r.choose.textContent,'Choose folder…');
- assert.equal(r.look.textContent,'Look again');
+ assert.equal(r.look.textContent,'Check');
  assert.equal(r.stop.textContent,'Stop using');
- assert.equal(label(r.keep),'Keep a copy of new downloads here');
- assert.equal(c.el('settings-archive').children[1],r.keep,'the switch row sits under the archive row');
+ assert(r.keep.children.includes(r.keepBox)&&r.keep.children.some(x=>String(x).includes('Save new downloads to the archive too')),'the switch names the archive');
+ assert.equal(c.el('settings-archive').children.length,1,'the switch sits inside the archive row');
  assert(r.look.hidden&&r.stop.hidden&&r.keep.hidden,'Look again, Stop using and the checkbox appear only with a folder');
  assert.equal(r.input.hidden,true,'no path field on arrival');
  // Choosing a folder saves it, lists it, and says what the listing found.
  const chosen=r.choose.onclick();
  await c.settle();
- assert.equal(caption(r).textContent,'Network folder · looking…','the caption follows the listing');
+ assert.equal(caption(r).textContent,'nas.test › archive · checking…','the caption follows the listing');
  assert.equal(status(r).textContent,'Downloads check this folder first and keep a copy there.');
  await c.tick();await chosen;await c.settle();
  assert.deepEqual(c.posts,[{folder:'\\\\nas.test\\archive'}],'the chosen folder is saved');
- assert.equal(caption(r).textContent,'Network folder · 4 models found');noPathText(r);
+ assert.equal(caption(r).textContent,'nas.test › archive · 13 models');noPathText(r);
  assert.equal(caption(r).title,'\\\\nas.test\\archive','the path sits on the title');
  assert.equal(status(r).textContent,"Found 4 models Setup can use. 9 other model files here are not in the Catalog.");
  await c.release();
- assert.equal(caption(r).textContent,'Network folder · 4 models found','a reachable folder adds nothing');
+ assert.equal(caption(r).textContent,'nas.test › archive · connected · 13 models','a reachable folder adds nothing');
  assert(!r.look.hidden&&!r.stop.hidden&&!r.keep.hidden&&r.keepBox.checked,'the folder brings its controls, the switch on');
- assert(caption(r.keep).hidden,'the switch says On or Off itself');
  // The switch turns the write-back off and on.
  r.keepBox.checked=false;await r.keepBox.onchange();
  assert.deepEqual(c.posts.at(-1),{keep:false});
  assert.equal(r.keepBox.checked,false);
- assert.equal(status(r.keep).textContent,'Downloads check this folder first.');
+ assert.equal(status(r).textContent,'Downloads check this folder first.');
  r.keepBox.checked=true;await r.keepBox.onchange();
  assert.deepEqual(c.posts.at(-1),{keep:true});
- assert.equal(status(r.keep).textContent,'Downloads check this folder first and keep a copy there.');
+ assert.equal(status(r).textContent,'Downloads check this folder first and keep a copy there.');
  // Choosing the same folder changes nothing.
  await r.choose.onclick();await c.settle();
  assert.equal(status(r).textContent,'Nothing changed.');
@@ -105,21 +104,21 @@ const noPathText=r=>assert(!/[\\/]/.test(caption(r).textContent),'the caption sh
  await c.context.archiveReady;
  r=row(c);
  assert.equal(c.probes.length,1,'the probe follows arrival');
- assert.equal(caption(r).textContent,'Network folder · 3 models found','arrival waits for no probe');
+ assert.equal(caption(r).textContent,'nas.test › archive · 3 models','arrival waits for no probe');
  await c.release();
- assert.equal(caption(r).textContent,'Network folder · 3 models found · not reachable now');noPathText(r);
+ assert.equal(caption(r).textContent,'nas.test › archive · can\'t reach it · 3 models');noPathText(r);
  assert.equal(caption(r).title,'\\\\nas.test\\archive');
  await c.act(r.look.onclick);
  assert.deepEqual(c.posts.at(-1),{look:true});
- assert.equal(caption(r).textContent,'Network folder · no models found');
+ assert.equal(caption(r).textContent,'nas.test › archive · no models found');
  assert.equal(status(r).textContent,'Found no models Setup can use.');
  await c.act(r.look.onclick);
- assert.equal(caption(r).textContent,'Network folder · 1 model found');
+ assert.equal(caption(r).textContent,'nas.test › archive · 2 models');
  assert.equal(status(r).textContent,"Found 1 model Setup can use. 1 other model file here is not in the Catalog.");
  await c.act(r.look.onclick);
  assert.equal(status(r).textContent,'Stopped after 50,000 files. Choose the folder that holds the models.');
  await c.act(r.look.onclick);
- assert.equal(status(r).textContent,'The folder did not answer. Open it once in File Explorer, then Look again.');
+ assert.equal(status(r).textContent,'The folder did not answer. Open it once in File Explorer, then Check.');
  // Without a native chooser the row opens a prefilled field.
  await r.choose.onclick();
  assert.equal(r.input.hidden,false);assert.equal(r.input.value,'\\\\nas.test\\archive');
@@ -129,16 +128,16 @@ const noPathText=r=>assert(!/[\\/]/.test(caption(r).textContent),'the caption sh
  r.input.value='D:\\Archive';await c.act(r.save.onclick);
  assert.deepEqual(c.posts.filter(p=>'folder' in p),[{folder:'D:\\Archive'}]);
  assert.equal(r.input.hidden,true,'the field closes after saving');
- assert.match(caption(r).textContent,/^Folder on this PC/);noPathText(r);
+ assert.match(caption(r).textContent,/^D: › Archive/);noPathText(r);
  assert.equal(caption(r).title,'D:\\Archive');
 
  // A listing the Setup page started is followed from arrival without a sentence.
  c=contextFor({folder:'D:\\Models',looking:true},true,{available:true},()=>({}));
  await c.context.archiveReady;await c.settle();
  r=row(c);
- assert.equal(caption(r).textContent,'Folder on this PC · looking…','arrival shows a running listing');
+ assert.equal(caption(r).textContent,'D: › Models · checking…','arrival shows a running listing');
  await c.tick();
- assert.equal(caption(r).textContent,'Folder on this PC','the listing ended with nothing stored');
+ assert.equal(caption(r).textContent,'D: › Models','the listing ended with nothing stored');
  assert.equal(status(r).textContent,'','arrival writes no sentence');
  console.log('PASS: Download archive shows its setting and listing in words on arrival with the path on the title, probes reachability after, lists a chosen folder and on Look again, says what it found, keeps or stops keeping copies, and stops on request');
 })().catch(e=>{console.error(e);process.exit(1)});

@@ -154,7 +154,7 @@ func TestPanelDebugPackageRefusalIsOneSentence(t *testing.T) {
 		}
 		refusals[sentence] = true
 	}
-	for _, want := range []string{"The logging service refused this window: a package covers at most 7 days.", "The start of the window is not a valid time."} {
+	for _, want := range []string{"OpenAbstractions logging refused this window: a package covers at most 7 days.", "The start of the window is not a valid time."} {
 		if !refusals[want] {
 			t.Errorf("no refusal reads %q: %v", want, refusals)
 		}

@@ -492,7 +492,17 @@ def large_field_violations(path, model):
     for service, methods in model['services'].items():
         for method, call in methods.items():
             for param_type, param_name in call['params']:
-                judge(f'{service}.{method}({param_name})', param_type, call.get('param_annotations', {}).get(param_name, {}))
+                annotations = call.get('param_annotations', {}).get(param_name, {})
+                # An engine handler's stream or view parameter never rides a frame: its
+                # bytes travel in mapped memory or as frames of their own, one record per
+                # frame for a record stream (DEF-E11). A list of views rides the frame as
+                # one reference per view, so its count keeps R9's bound.
+                if 'stream' in annotations or 'view' in annotations:
+                    if 'view' in annotations and param_type.replace(' ', '').startswith('list<') and 'length' not in annotations:
+                        found.append(('R9', path, f'{service}.{method}({param_name})',
+                                      f'unbounded {param_type}: declare length (idl/LANGUAGE.md DEF-A12)'))
+                    continue
+                judge(f'{service}.{method}({param_name})', param_type, annotations)
     return found
 
 

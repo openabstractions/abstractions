@@ -43,7 +43,7 @@ func TestMessagesClaudeReconnectWithDifferentSessionKeepsOriginalQueue(t *testin
 	prepared, err := sender.Prepare(senderInstance, source, msg.PrepareRequest{
 		Receiver: "app:" + app, Context: oldContext, Kind: &note, Body: "queued before reconnect",
 	})
-	if err != nil || prepared.Outcome != msg.OutcomePage || prepared.SendRequest == nil || prepared.Reason != "queued" || prepared.SendRequest.Context != oldContext {
+	if err != nil || prepared.Outcome != msg.OutcomePage || prepared.SendRequest == nil || prepared.Reason != "" || prepared.SendRequest.Context != oldContext {
 		t.Fatal("prepare to the closed retained chat", prepared, err)
 	}
 	sent, err := sender.Send(senderInstance, source, *prepared.SendRequest)
@@ -155,7 +155,7 @@ func TestMessagesClaudeEarlierPointSessionKeepsOlderQueuesSeparate(t *testing.T)
 		prepared, err := sender.Prepare(senderInstance, source, msg.PrepareRequest{
 			Receiver: "app:" + app, Context: chat.context, Kind: &note, Body: "waiting in the older chat",
 		})
-		if err != nil || prepared.Outcome != msg.OutcomePage || prepared.Reason != "queued" || prepared.SendRequest == nil || prepared.SendRequest.Context != chat.context {
+		if err != nil || prepared.Outcome != msg.OutcomePage || prepared.Reason != "" || prepared.SendRequest == nil || prepared.SendRequest.Context != chat.context {
 			t.Fatal("prepare to the retained inbox", chat.context, prepared, err)
 		}
 		sent, err := sender.Send(senderInstance, source, *prepared.SendRequest)

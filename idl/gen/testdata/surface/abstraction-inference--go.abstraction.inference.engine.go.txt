@@ -1,0 +1,142 @@
+type Refusal struct
+  Word string
+  Offset int
+func (Refusal) Error() string
+func AppendFrame(out []byte, v interface{ AppendCompact([]byte) []byte }) []byte
+func ReadFrame(r io.Reader, buf []byte, limit int) ([]byte, error)
+const ChatEngineService
+type Role int32
+const RoleSystem
+const RoleUser
+const RoleAssistant
+const RoleTool
+func (Role) String() string
+func (Role) Known() bool
+type MediaKind int32
+const MediaKindImage
+const MediaKindAudio
+func (MediaKind) String() string
+func (MediaKind) Known() bool
+type GrammarKind int32
+const GrammarKindGbnf
+const GrammarKindJSONSchema
+func (GrammarKind) String() string
+func (GrammarKind) Known() bool
+type Finish int32
+const FinishStop
+const FinishLength
+const FinishToolCalls
+func (Finish) String() string
+func (Finish) Known() bool
+type Media struct
+  Kind MediaKind
+  Format string
+  View int32
+func (Media) AppendCompact(out []byte) []byte
+func (Media) UnmarshalCompact(data []byte) error
+func (Media) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type ToolCall struct
+  ID string
+  Name string
+  Arguments string
+func (ToolCall) AppendCompact(out []byte) []byte
+func (ToolCall) UnmarshalCompact(data []byte) error
+func (ToolCall) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type Message struct
+  Role Role
+  TextBytes int32
+  Media []Media
+  ToolCalls []ToolCall
+  ToolCallID string
+  ReasoningBytes int32
+func (Message) AppendCompact(out []byte) []byte
+func (Message) UnmarshalCompact(data []byte) error
+func (Message) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type Tool struct
+  Name string
+  DescriptionBytes int32
+  ParametersBytes int32
+func (Tool) AppendCompact(out []byte) []byte
+func (Tool) UnmarshalCompact(data []byte) error
+func (Tool) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type Sampling struct
+  TemperatureMilli *int32
+  TopPMilli *int32
+  TopK *int32
+  MinPMilli *int32
+  RepeatPenaltyMilli *int32
+  PresencePenaltyMilli *int32
+  FrequencyPenaltyMilli *int32
+  Seed *int64
+func (Sampling) AppendCompact(out []byte) []byte
+func (Sampling) UnmarshalCompact(data []byte) error
+func (Sampling) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type Grammar struct
+  Kind GrammarKind
+  Text string
+func (Grammar) AppendCompact(out []byte) []byte
+func (Grammar) UnmarshalCompact(data []byte) error
+func (Grammar) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type CacheKey struct
+  Key string
+  Salt []byte
+func (CacheKey) AppendCompact(out []byte) []byte
+func (CacheKey) UnmarshalCompact(data []byte) error
+func (CacheKey) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type Draft struct
+  Model string
+  MaxTokens *int32
+func (Draft) AppendCompact(out []byte) []byte
+func (Draft) UnmarshalCompact(data []byte) error
+func (Draft) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type AdapterUse struct
+  Adapter string
+  ScaleMilli *int32
+func (AdapterUse) AppendCompact(out []byte) []byte
+func (AdapterUse) UnmarshalCompact(data []byte) error
+func (AdapterUse) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type Generate struct
+  Model string
+  Tools []Tool
+  Sampling *Sampling
+  Grammar *Grammar
+  MaxTokens int32
+  Stop []string
+  Cache *CacheKey
+  Draft *Draft
+  Adapters []AdapterUse
+  Priority int32
+func (Generate) AppendCompact(out []byte) []byte
+func (Generate) UnmarshalCompact(data []byte) error
+func (Generate) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type TokenIDs struct
+  IDs []int32
+func (TokenIDs) AppendCompact(out []byte) []byte
+func (TokenIDs) UnmarshalCompact(data []byte) error
+func (TokenIDs) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type Usage struct
+  PromptTokens int64
+  CompletionTokens int64
+func (Usage) AppendCompact(out []byte) []byte
+func (Usage) UnmarshalCompact(data []byte) error
+func (Usage) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type Generated struct
+  Finish Finish
+  Usage Usage
+  PrefillMs int64
+  CachedTokens int64
+  ToolCalls []ToolCall
+func (Generated) AppendCompact(out []byte) []byte
+func (Generated) UnmarshalCompact(data []byte) error
+func (Generated) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type ChatEngine interface
+  Generate(ctx context.Context, request *Generate, messages func() (*Message, error), texts io.Reader, media [][]byte, text io.Writer, reasoning io.Writer, emit func(*TokenIDs) error) (Generated, error)
+  SaveCache(ctx context.Context, cache *CacheKey, saved io.Writer) error
+  RestoreCache(ctx context.Context, cache *CacheKey, saved []byte) error
+type Channel interface
+  Call(ctx context.Context, service, method string, args, records map[int32][][]byte, in map[int32]io.Reader, out map[int32]io.Writer, event func([]byte) error) ([]byte, error)
+type ChatEngineClient struct
+  Channel Channel
+func (ChatEngineClient) Generate(ctx context.Context, request *Generate, messages []*Message, texts io.Reader, media [][]byte, text io.Writer, reasoning io.Writer, emit func(*TokenIDs) error) (*Generated, error)
+func (ChatEngineClient) SaveCache(ctx context.Context, cache *CacheKey, saved io.Writer) error
+func (ChatEngineClient) RestoreCache(ctx context.Context, cache *CacheKey, saved []byte) error

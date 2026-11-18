@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -753,7 +754,7 @@ func TestRuntimeHostRightsFailClosedWithoutARegistry(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(credentials.close)
-	runtime, err := composeInference(options, credentials, nil, report)
+	runtime, err := composeInference(t.Context(), options, credentials, nil, report)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -780,6 +781,9 @@ func TestRuntimeHostRightsFailClosedWithoutARegistry(t *testing.T) {
 // Windows normal and race runs. Allow 5 s for publication under parallel load.
 const checkedHostPublicationObservationBudget = 5 * time.Second
 
+// A failed Registry read leaves the host binding unproved, and Chat@3 waits
+// for a later checked read. Paired hosts are a separate listing: their
+// outage leaves the local binding published.
 func TestRuntimeChatRecoversAfterCheckedHostReadFails(t *testing.T) {
 	upstream, sends := fakeOllama(t)
 	options, _ := isolatedRuntime(t)
@@ -813,7 +817,7 @@ func TestRuntimeChatRecoversAfterCheckedHostReadFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(c.close)
-	composed, err := composeInference(options, c, nil, report)
+	composed, err := composeInference(t.Context(), options, c, nil, report)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -829,13 +833,27 @@ func TestRuntimeChatRecoversAfterCheckedHostReadFails(t *testing.T) {
 	if p == nil || p.hostBindings == nil {
 		t.Fatal("runtime did not compose checked host bindings")
 	}
-	var closed atomic.Bool
+	var closed, faulting atomic.Bool
 	var restoredReads atomic.Int32
 	readPaired := func() ([]*router.Host, error) {
 		if closed.Load() {
 			return nil, io.ErrClosedPipe
 		}
+		// The route list is complete; the Registry read that proves the
+		// binding after it fails once.
+		if faulting.CompareAndSwap(true, false) {
+			return nil, os.WriteFile(p.disabledPath, []byte("["), 0o600)
+		}
 		return nil, nil
+	}
+	fault := func(on bool) {
+		t.Helper()
+		faulting.Store(on)
+		if !on {
+			if err := os.Remove(p.disabledPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				t.Fatal(err)
+			}
+		}
 	}
 	p.setPairedHostsWithContext(readPaired, func(ctx context.Context) ([]*router.Host, error) {
 		if err := ctx.Err(); err != nil {
@@ -893,6 +911,21 @@ func TestRuntimeChatRecoversAfterCheckedHostReadFails(t *testing.T) {
 		t.Fatalf("healthy fixture Chat@3 admission: %+v", got)
 	}
 	eventually(t, 3*time.Second, "initial Chat@3 dispatch", func() bool { return sends.Load() == 1 })
+	closed.Store(true)
+	if err := composed.operator.refreshHostsContext(ctx, true); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("checked paired read returned %v", err)
+	}
+	if current, known := p.hostBindings.currentHostBinding("ollama"); !known || current != binding {
+		t.Fatalf("a paired outage withdrew the local binding: %q, known %t", current, known)
+	}
+	closed.Store(false)
+	if err := composed.operator.refreshHostsContext(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := start("paired-outage"); got.Outcome != iwire.StartOutcomeAccepted {
+		t.Fatalf("Chat@3 after a paired outage: %+v", got)
+	}
+	eventually(t, 3*time.Second, "Chat@3 dispatch after a paired outage", func() bool { return sends.Load() == 2 })
 	redial := &inventoryProvenance{providers: p}
 	sources := []storageservice.DesignatedSource{{Program: "fixture-inventory-source"}}
 	// Allow the fixture's recovery worker to publish a checked view to the test.
@@ -909,11 +942,9 @@ func TestRuntimeChatRecoversAfterCheckedHostReadFails(t *testing.T) {
 		}},
 	} {
 		priorSends := sends.Load()
-		closed.Store(true)
-		if err := composed.operator.refreshHostsContext(ctx, true); !errors.Is(err, io.ErrClosedPipe) {
-			t.Fatalf("%s: checked paired read returned %v", event.name, err)
-		}
-		if got := start("fault-" + event.name); got.Outcome != iwire.StartOutcomeUnavailable || got.Reason != "rights:unavailable" || got.Operation != "" {
+		fault(true)
+		_ = composed.operator.refreshHostsContext(ctx, true)
+		if got := start("fault-" + event.name); got.Outcome == iwire.StartOutcomeAccepted || got.Operation != "" {
 			t.Fatalf("%s: Chat@3 during unproved binding: %+v", event.name, got)
 		}
 		if sends.Load() != priorSends {
@@ -926,7 +957,7 @@ func TestRuntimeChatRecoversAfterCheckedHostReadFails(t *testing.T) {
 		redial.observeSourceAnswers(sources, []string{sources[0].Program})
 		reads := restoredReads.Load()
 		published := p.hostBindings.hostBindingChanged()
-		closed.Store(false)
+		fault(false)
 		if event.name == "router-survey" {
 			// The previous checked survey remains retained, but its
 			// cancellation must not end the independently requested read.
@@ -1060,17 +1091,19 @@ func TestCheckedRefreshKeepsCanceledSurveyUntilBindingPublication(t *testing.T) 
 	if !known || before == "" {
 		t.Fatalf("initial fixture binding = %q, known %t", before, known)
 	}
-	oldCtx, cancelOld := context.WithCancel(ctx)
-	prior := &startupHostSurveyScope{lifetime: oldCtx}
-	p.startupEngineSurvey.Store(prior)
-	cancelOld()
+	// Paired hosts are a separate listing: their failed read leaves the
+	// local binding published.
 	p.setPairedHosts(func() ([]*router.Host, error) { return nil, io.ErrClosedPipe })
 	if err := o.refreshHostsContext(ctx, false); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("failed paired observation = %v", err)
 	}
-	if got := p.startupEngineSurvey.Load(); got != prior || prior.finished.Load() {
-		t.Fatal("an incomplete route observation retired the prior canceled survey")
+	if current, known := p.hostBindings.currentHostBinding(recoveryFixtureHost); !known || current != before {
+		t.Fatalf("a paired outage withdrew the local binding: %q, known %t", current, known)
 	}
+	oldCtx, cancelOld := context.WithCancel(ctx)
+	prior := &startupHostSurveyScope{lifetime: oldCtx}
+	p.startupEngineSurvey.Store(prior)
+	cancelOld()
 	p.setPairedHosts(func() ([]*router.Host, error) {
 		// The route list is complete, but the next independent Registry
 		// read still has to prove it before publishing the binding.

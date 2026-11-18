@@ -138,7 +138,7 @@ func (c *providerConnectController) allow(ctx context.Context, candidate []byte,
 		if errors.As(err, &conflict) {
 			return err
 		}
-		log.Printf("provider connect: the model server was not set up: %v", err)
+		log.Printf("model server connect: the model server was not set up: %v", err)
 		if errors.Is(err, errProviderHost) {
 			return err
 		}

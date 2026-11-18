@@ -7,6 +7,10 @@ import platform
 import re
 import shlex
 import subprocess
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[2] / 'scripts'))
+from path_names import path_name_at_or_within, path_name_key, path_name_within, same_path_name  # noqa: E402
 
 
 class Refused(ValueError):
@@ -57,7 +61,7 @@ def linux_arguments(args, sdk_version, environment):
                           (sdk / "include" / "vulkan" / "vulkan.h", "SDK Vulkan headers"),
                           (spirv_headers / "SPIRV-HeadersConfig.cmake", "SDK SPIRV-Headers config")):
         require_file(path, purpose)
-        if not path.resolve().is_relative_to(sdk.resolve()):
+        if not path_name_at_or_within(path.resolve(), sdk.resolve()):
             raise Refused(purpose + " resolves outside the selected SDK")
     environment["VULKAN_SDK"] = str(sdk)
     environment["LD_LIBRARY_PATH"] = os.pathsep.join(dict.fromkeys(map(str, (loader.parent, sdk / "lib"))))

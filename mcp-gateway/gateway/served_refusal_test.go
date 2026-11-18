@@ -9,10 +9,10 @@ import (
 	"testing"
 
 	facade "github.com/openabstractions/abstraction-facade/go/client"
+	"github.com/openabstractions/abstraction-facade/go/oatest"
 	"github.com/openabstractions/abstraction-identity/listen"
 	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
 	router "github.com/openabstractions/abstraction-router/go"
-	"github.com/openabstractions/abstractions/mcp-gateway/fixture"
 )
 
 // R34 owner machine, 2026-11-12: OpenCode asked oa_image_generate for
@@ -37,13 +37,13 @@ func TestRefusalNamesWhereASetUpModelIsServed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := fixture.NewConfig("served-refusal")
+	cfg := oatest.NewConfig("served-refusal")
 	cfg.JobRoot = filepath.Join(t.TempDir(), "jobs")
 	cfg.Allowed = []string{exe}
 	cfg.Upstream = "http://127.0.0.1:1"
 	cfg.RouteJobs = true
 	cfg.Hosts = []*router.Host{declared}
-	run := fixture.Start(t, cfg)
+	run := oatest.Start(t, cfg)
 	t.Cleanup(func() { run.Stop(t) })
 	oa, err := NewOA(facade.New(cfg.RuntimeEndpoint), t.TempDir())
 	if err != nil {

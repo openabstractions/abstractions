@@ -53,8 +53,19 @@ func TestAnAttachedProviderThatIsDownIsProbedWithBackoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	const waiting, ready = 20 * time.Millisecond, 320 * time.Millisecond
+	// Each wait between probes is handed to the test, which ends it.
+	type pause struct {
+		d    time.Duration
+		done chan time.Time
+	}
+	pauses := make(chan pause)
 	p.timing = providerTiming{probeWaiting: waiting, probeReady: ready, backoffFirst: time.Hour, backoffMax: time.Hour,
-		stable: time.Hour, probeBudget: 2 * time.Second, inventoryBudget: 2 * time.Second}
+		stable: time.Hour, probeBudget: 2 * time.Second, inventoryBudget: 2 * time.Second,
+		after: func(d time.Duration) <-chan time.Time {
+			done := make(chan time.Time, 1)
+			pauses <- pause{d, done}
+			return done
+		}}
 	s := p.lookup(name)
 	if s == nil || s.endpointErr != nil {
 		t.Fatalf("supervisor %v", s)
@@ -113,49 +124,67 @@ func TestAnAttachedProviderThatIsDownIsProbedWithBackoff(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error, 1)
-	start := time.Now()
 	go func() { served <- p.Serve(ctx) }()
 	t.Cleanup(func() {
 		cancel()
-		if err := <-served; err != nil {
+		// Waits started while the supervisor stops end at once until Serve returns.
+		stopped := make(chan struct{})
+		drained := make(chan struct{})
+		go func() {
+			defer close(drained)
+			for {
+				select {
+				case p := <-pauses:
+					p.done <- time.Time{}
+				case <-stopped:
+					return
+				}
+			}
+		}()
+		err := <-served
+		close(stopped)
+		<-drained
+		if err != nil {
 			t.Error(err)
 		}
 	})
-
-	// Down for 1.5 s: the schedule 0, 20, 60, 140, 300, 620, 940, 1260 ms
-	// allows at most 8 probes; a fixed 20 ms wait would make about 75.
-	const down = 1500 * time.Millisecond
-	time.Sleep(down)
-	seen := downSince(start)
-	if len(seen) < 4 || len(seen) > 8 {
-		t.Fatalf("%d probes in %v while down, want 4 to 8: %v", len(seen), down, seen)
+	next := func(want time.Duration, phase string) pause {
+		t.Helper()
+		select {
+		case got := <-pauses:
+			if got.d != want {
+				t.Fatalf("%s: wait %v, want %v", phase, got.d, want)
+			}
+			return got
+		case <-testWait(t):
+			t.Fatalf("%s: no wait for %v before the test deadline", phase, want)
+		}
+		return pause{}
 	}
-	if last := seen[len(seen)-1].Sub(seen[len(seen)-2]); last < ready*3/4 {
-		t.Fatalf("the wait between the last two probes was %v, want about %v", last, ready)
+
+	// Down: the wait doubles from probeWaiting and stays at probeReady.
+	for _, want := range []time.Duration{waiting, 2 * waiting, 4 * waiting, 8 * waiting, ready, ready} {
+		next(want, "down").done <- time.Time{}
+	}
+	pending := next(ready, "down")
+	if len(downSince(time.Time{})) < 7 {
+		t.Fatalf("down provider was probed %d times, want one probe per wait", len(downSince(time.Time{})))
 	}
 	if s.ready() {
 		t.Fatalf("read ready while down: %+v", s.state())
 	}
 
-	// Up: read ready within one probeReady plus one probe.
-	upAt := time.Now()
+	// Up: the next probe reads ready and the wait becomes probeReady.
 	up.Store(true)
-	for !s.ready() {
-		if time.Since(upAt) > 2*ready+time.Second {
-			t.Fatalf("not ready %v after coming up: %+v", time.Since(upAt), s.state())
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if latency := time.Since(upAt); latency > ready+250*time.Millisecond {
-		t.Fatalf("read ready %v after coming up, want within %v", latency, ready)
+	pending.done <- time.Time{}
+	held := next(ready, "up")
+	if !s.ready() {
+		t.Fatalf("not ready after coming up: %+v", s.state())
 	}
 
-	// Down again: the ready reading reset the wait, so the failed probe at
-	// most one probeReady later is followed by probes 20, 60 and 140 ms on.
-	downAt := time.Now()
+	// Down again: the ready reading reset the wait to probeWaiting.
 	up.Store(false)
-	time.Sleep(ready + 400*time.Millisecond)
-	if again := downSince(downAt); len(again) < 3 {
-		t.Fatalf("%d probes in %v after going down again, want the wait reset to %v: %v", len(again), ready+400*time.Millisecond, waiting, again)
-	}
+	held.done <- time.Time{}
+	next(waiting, "down again").done <- time.Time{}
+	next(2*waiting, "down again").done <- time.Time{}
 }

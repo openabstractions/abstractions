@@ -4,13 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
-	"time"
 
 	facade "github.com/openabstractions/abstraction-facade/go"
 	"github.com/openabstractions/abstraction-facade/go/client"
@@ -26,7 +24,7 @@ func TestSetupInspectionReadsFixedNativeViews(t *testing.T) {
 		t.Fatal(err)
 	}
 	exe, _ := os.Executable()
-	absent := client.NewVerified(listen.Endpoint(fmt.Sprintf("absent-setup-inspection-%d", time.Now().UnixNano())), listen.ServerExpectation{Principal: principal, Program: exe})
+	absent := client.NewVerified(listen.Endpoint(fixtureName("absent-setup-inspection")), listen.ServerExpectation{Principal: principal, Program: exe})
 	priorMachine := panelMachine
 	panelMachine = func() *facade.Machine { return absent }
 	t.Cleanup(func() { panelMachine = priorMachine })

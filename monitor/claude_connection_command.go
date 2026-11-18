@@ -84,14 +84,14 @@ func panelPluginDiagnostic(raw []byte) (operation, reason string) {
 				continue
 			}
 			switch why {
-			case "timeout", "cancelled", "exit", "unavailable", "folder_missing", "marketplace_missing", "plugin_missing", "name_conflict", "invalid_plugin", "access_denied":
+			case "deadline", "cancelled", "exit", "unavailable", "folder_missing", "marketplace_missing", "plugin_missing", "name_conflict", "invalid_plugin", "access_denied":
 			default:
 				continue
 			}
 		case len(fields) == 2 && fields[0] == "OA_CLAUDE_CONNECTIONS_ERROR":
 			op, why = "connections", fields[1]
 			switch why {
-			case "state_folder", "bound", "marker", "settings_file", "changed", "timeout", "other":
+			case "state_folder", "bound", "marker", "settings_file", "changed", "deadline", "other":
 			default:
 				continue
 			}
@@ -121,7 +121,7 @@ func panelConfigurationSentence(err error) string {
 			"marker":        "A saved Claude connection record is damaged. Connect again to replace it.",
 			"settings_file": "OpenAbstractions couldn't read Claude Code's settings file. Check again.",
 			"changed":       "Claude connection settings changed while OpenAbstractions read them. Check again.",
-			"timeout":       "Reading the Claude connections took too long. Check again.",
+			"deadline":      "Reading the Claude connections took too long. Check again.",
 			"other":         "OpenAbstractions couldn't read the saved Claude connections. Check again.",
 		}[command.pluginReason]
 	}
@@ -135,7 +135,7 @@ func panelConfigurationSentence(err error) string {
 		"name_conflict":       "Another plugin source in Claude Code already uses the OpenAbstractions name.",
 		"invalid_plugin":      "Claude Code rejected the OpenAbstractions plugin files. Connect again to replace them.",
 		"access_denied":       "Claude Code couldn't change its plugin settings. Close Claude, then connect again.",
-		"timeout":             "Claude Code took too long to answer. Check again.",
+		"deadline":            "Claude Code took too long to answer. Check again.",
 		"cancelled":           "The Claude Code change was canceled.",
 		"unavailable":         "Claude Code couldn't be started. Open Claude, then check again.",
 		"exit":                "Claude Code stopped with an error while OpenAbstractions changed its plugin settings.",

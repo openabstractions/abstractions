@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	clicommand "github.com/openabstractions/abstractions/serve/command"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -66,7 +67,7 @@ func upgradeReplacingThisInstallation(ctx context.Context, executable func() (st
 // runUpgradeCheck returns the CLI's exit status and the start of its
 // diagnostics.
 func runUpgradeCheck(ctx context.Context, cli string) (int, string, error) {
-	cmd := childproc.Hidden(exec.CommandContext(ctx, cli, "service", "upgrade-check"))
+	cmd := childproc.Hidden(exec.CommandContext(ctx, cli, clicommand.Service, clicommand.UpgradeCheck))
 	var record boundedRecord
 	cmd.Stderr = &record
 	err := cmd.Run()

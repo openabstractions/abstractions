@@ -99,7 +99,7 @@ enum FitOutcome {
  3: unavailable
  4: forbidden
 }(unknown="refuse",reader="act")
-// Catalogue representations (rulings 2026-11-22 §2; MODEL-K13): one
+// Catalogue representations (MODEL-K13): one
 // catalogue file, named by its decoded digest, held in more than one form.
 typedef string UnitEncoding(length="1..32",pattern="ascii_lower_token")
 enum RepresentationKind {
@@ -126,7 +126,7 @@ struct FitEntry {
  10: required Ref source
  11: required string digest(length="0..71")
  12: optional list<Representation> representations(omit="zero",length="0..4")
-}(unknown_fields="grant",doc="One ranked catalogue entry for the asked use. title is the catalogue's display name. family is the model family a runtime's router names. need_bytes is size plus the KV cache at context plus the recorded startup residual plus 1 GiB (MODEL-K2's fit rule). The residual is a curated upper bound for the pinned engine and catalogue context/profile, excluding weights, the main/draft KV term and the separate 1 GiB margin; a missing private catalogue fact contributes zero and preserves the prior estimate. context is the use's context length in tokens (MODEL-K12). machine is empty for this computer and names the paired runtime that serves the entry otherwise; it is empty for download. download_bytes is 0 when served. license is an SPDX license expression. source and digest (sha256:<hex>) name the one file to fetch (MODEL-K4); a source is never a path. representations, when present, lists the forms the catalogue vouches for of that one file (MODEL-K13); absent, the file is plain.")
+}(unknown_fields="grant",doc="One ranked catalogue entry for the asked use. title is the catalogue's display name. family is the model family a runtime's router names. need_bytes is size plus the KV cache at context plus the recorded startup residual plus 1 GiB (MODEL-K2's fit rule). The residual is a curated upper bound for the pinned engine and catalogue context/profile, excluding weights, the main/draft KV term and the separate 1 GiB margin; a missing private catalogue fact contributes zero and preserves the prior estimate. context is the use's context length in tokens (MODEL-K12). machine is empty for this machine and names the paired runtime that serves the entry otherwise; it is empty for download. download_bytes is 0 when served. license is an SPDX license expression. source and digest (sha256:<hex>) name the one file to fetch (MODEL-K4); a source is never a path. representations, when present, lists the forms the catalogue vouches for of that one file (MODEL-K13); absent, the file is plain.")
 struct FitResult {
  1: required FitOutcome outcome
  2: required string catalog_version(length="0..32")
@@ -144,7 +144,7 @@ struct RecipeFit {
  6: required i64 download_bytes(range="0..9223372036854775807")
  7: required bool complete
  8: optional i64 estimate_seconds(omit="absent",range="1..9223372036854775807")
-}(unknown_fields="grant",doc="One ranked whole-task recipe for the asked use: a model set and engine that run the task together. recipe is the name a runtime's router offers for it, and title its display name. fit and availability follow MODEL-K2 with need_bytes the recipe's measured peak. complete is true when the storage inventory records every member file of the recipe in some store of this computer or its download archive; it names no file, store or path. download_bytes is 0 when complete and the members' total size otherwise. estimate_seconds is present only when the asked width, height and frames equal a preset the recipe's owner measured on its reviewed engine, and is that measured time; any other shape omits it.")
+}(unknown_fields="grant",doc="One ranked whole-task recipe for the asked use: a model set and engine that run the task together. recipe is the name a runtime's router offers for it, and title its display name. fit and availability follow MODEL-K2 with need_bytes the recipe's measured peak. complete is true when the storage inventory records every member file of the recipe in some store of this machine or its download archive; it names no file, store or path. download_bytes is 0 when complete and the members' total size otherwise. estimate_seconds is present only when the asked width, height and frames equal a preset the recipe's owner measured on its reviewed engine, and is that measured time; any other shape omits it.")
 struct RecipeFitResult {
  1: required FitOutcome outcome
  2: required string catalog_version(length="0..32")

@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -17,11 +20,73 @@ const (
 	rightsUnavailableActivity = "rights.state.unavailable"
 )
 
-// integrityRecordPath is the interim check's record (rights RIGHTS-R29). It
-// sits outside the rights folder, whose files the installer's maintenance
-// capture compares, and outside the folder the policy watch follows.
+// integrityRecordFile is the interim check's record of saved permissions,
+// relative to the state directory. It sits outside the rights folder, whose
+// files the installer's maintenance capture compares, and outside the folder
+// the policy watch follows. It also shows that this account has had saved
+// permissions: a start that finds it with the policy gone is a lost policy,
+// never a new account (runtime_receipt_adoption.go). A factory reset moves it
+// with the policy.
+const integrityRecordFile = "integrity/rights.json"
+
 func integrityRecordPath(state string) string {
-	return filepath.Join(state, "integrity", "rights.json")
+	return filepath.Join(state, filepath.FromSlash(integrityRecordFile))
+}
+
+// noSavedPermissions reports an account without saved permissions: it has no
+// integrity record, or a factory reset moved its policy aside while the
+// record had seen nothing newer (policyResetBeforeRecord). A 0.9.0 reset kept
+// the record; a later one moves it. reset is that reset's stamp, empty when
+// the record is absent: the start that begins the new policy then sets the
+// stale record aside (setAsideResetRecord).
+func noSavedPermissions(ctx context.Context, state string, roaming func() (string, error)) (none bool, reset string) {
+	path := integrityRecordPath(state)
+	if err := resetSafePath(ctx, path); err != nil {
+		return false, ""
+	}
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, ""
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return false, ""
+	}
+	reset = policyResetBeforeRecord(ctx, state, roaming, path)
+	return reset != "", reset
+}
+
+// setAsideResetRecord moves a record a 0.9.0 factory reset left behind to
+// that reset's own backup name, as a later reset would have, so its journal
+// never excuses a missing policy again. The new policy then saves a new
+// record. A failed move is logged: the record the new policy saves is newer
+// than the reset's backup, and the journal then proves nothing.
+func setAsideResetRecord(ctx context.Context, state, stamp string) {
+	path := integrityRecordPath(state)
+	backup := path + resetBackupInfix + stamp
+	if err := resetSafePath(ctx, backup); err != nil {
+		slog.Warn("rights: the integrity record a factory reset left was not set aside", "error", err)
+		return
+	}
+	if _, err := os.Lstat(backup); !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("rights: the integrity record a factory reset left was not set aside; its backup name is taken", "backup", backup)
+		return
+	}
+	if err := os.Rename(path, backup); err != nil {
+		slog.Warn("rights: the integrity record a factory reset left was not set aside", "error", err)
+		return
+	}
+	slog.Info("rights: set aside the integrity record an earlier factory reset left", "backup", backup)
+}
+
+// resetRoaming is the roaming folder the startup reset checks read. A private
+// runtime reads only its own state tree, and a fixture may name the roaming
+// folder it stands in for (runtimeFlags.resetRoaming).
+func (r *runtimeRights) resetRoaming() (string, error) {
+	if r.adoptionPrivateState {
+		return r.fixtureRoaming, nil
+	}
+	roots, err := settingsAccountRoots()
+	return roots.Roaming, err
 }
 
 // watchIntegrity starts the interim check
@@ -94,6 +159,20 @@ func (r *runtimeRights) checkIntegrity(ctx context.Context) {
 // writeIntegrityActivity writes one Activity line to the runtime's own log
 // and one log line. It names no program: OA can't tell who changed the files.
 func (r *runtimeRights) writeIntegrityActivity(event, msg string, attrs map[string]string) bool {
+	if !r.writeActivityLine(logstore.LevelWarn, event, msg, attrs) {
+		return false
+	}
+	slog.Warn("rights: "+msg, "event", event, "mismatch", attrs["mismatch"])
+	return true
+}
+
+// writeActivity writes one Activity line at info level to the runtime's own
+// log.
+func (r *runtimeRights) writeActivity(event, msg string, attrs map[string]string) {
+	r.writeActivityLine(logstore.LevelInfo, event, msg, attrs)
+}
+
+func (r *runtimeRights) writeActivityLine(level logstore.Level, event, msg string, attrs map[string]string) bool {
 	r.elevated.mu.Lock()
 	sink := r.elevated.logs
 	r.elevated.mu.Unlock()
@@ -104,10 +183,9 @@ func (r *runtimeRights) writeIntegrityActivity(event, msg string, attrs map[stri
 	for k, v := range attrs {
 		record[k] = v
 	}
-	if err := sink.Write(logstore.Record{Schema: logstore.SchemaVersion, Time: logstore.At(time.Now()), Level: logstore.LevelWarn, Msg: msg, Attrs: record}); err != nil {
-		slog.Warn("rights: Activity line not written", "event", event, "error", err)
+	if err := sink.Write(logstore.Record{Schema: logstore.SchemaVersion, Time: logstore.At(time.Now()), Level: level, Msg: msg, Attrs: record}); err != nil {
+		slog.Warn("Activity line not written", "event", event, "error", err)
 		return false
 	}
-	slog.Warn("rights: "+msg, "event", event, "mismatch", attrs["mismatch"])
 	return true
 }

@@ -20,6 +20,8 @@ type ownedApplicationImage struct {
 	pinned  bool
 	recheck func(context.Context) error
 	close   func() error
+	// env is the started instance's environment.
+	env []string
 }
 
 func (image ownedApplicationImage) admit(ctx context.Context) error {

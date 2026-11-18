@@ -64,6 +64,10 @@ func declaredOfficialProgram(reading applications.PanelReading) (setup.OfficialP
 	if manifest == nil || manifest.AgentHost == nil || !panelDeclaresAgent(manifest) {
 		return setup.OfficialProgram{}, false
 	}
+	if manifest.AgentHost.PackageFamily != "" || manifest.AgentHost.BundleID != "" {
+		// The package manager installs a packaged host; Setup installs only hosts named by path.
+		return setup.OfficialProgram{}, false
+	}
 	host := manifest.AgentHost
 	program := filepath.FromSlash(host.Program)
 	if !filepath.IsLocal(program) || filepath.Clean(program) != program || !strings.HasPrefix(host.Signer, "authenticode-dn-sha256:") {

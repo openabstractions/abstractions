@@ -182,7 +182,7 @@ func scriptHostRuleWarning(rule policyRuleView) string {
 // messageRuleWords are a saved message pair's row and Remove sentences, in
 // the program titler's names; "" for any other rule.
 func messageRuleWords(names *programTitler, rule policyRuleView) (string, string) {
-	receiver, ok := strings.CutPrefix(rule.Resource, "app:")
+	receiver, ok := strings.CutPrefix(rule.Resource, applicationResource(""))
 	if rule.Action != grants.ApplicationMessageAction || !rule.Permit || rule.Selector != nil || !ok || receiver == "" || strings.ContainsAny(receiver, "/:") {
 		return "", ""
 	}

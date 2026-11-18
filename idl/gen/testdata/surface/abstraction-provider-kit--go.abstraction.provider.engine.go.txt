@@ -4,6 +4,7 @@ const EngineBindingKindOAIPC
 const EngineBindingKindHTTPInherited
 const EngineBindingKindLoopback
 const EngineBindingKindHTTPPath
+const EngineBindingKindOAEngine
 func (EngineBindingKind) String() string
 func (EngineBindingKind) WireName() (string, bool)
 func ParseEngineBindingKind(word string) (EngineBindingKind, bool)

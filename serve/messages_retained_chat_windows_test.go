@@ -35,7 +35,7 @@ func TestMessagesRetainedChatDiscoverySurvivesHelperExitAndKeepsMessagePermit(t 
 	for _, row := range page.Inboxes {
 		if row.Context == canonical {
 			found++
-			if row.ChatTitle != "Closed review" || row.Watching || row.Reach == nil || *row.Reach != msg.InboxReachQueued {
+			if row.ChatTitle != "Closed review" || !row.Watching || row.Reach == nil || *row.Reach != msg.InboxReachQueued {
 				t.Fatal(row)
 			}
 		}

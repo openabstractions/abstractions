@@ -168,7 +168,7 @@ func answerAs(t *testing.T, book *asks.Book, policy *rights.DecisionPolicy, assi
 
 // ASK-R5: the yes is worded from the one tier table, refuses a script host
 // and the Panel itself, needs the person's confirmation, and writes the
-// enrollment that lapses after 30 days; Stop ends it.
+// enrollment that stays until Stop.
 func TestTheAssistantYesIsWordedFromTheTierTableAndRefusesScriptHosts(t *testing.T) {
 	const action = "abstraction.model/lookup"
 	_, policy, program, assistant := assistantRuntime(t, action)
@@ -210,9 +210,8 @@ func TestTheAssistantYesIsWordedFromTheTierTableAndRefusesScriptHosts(t *testing
 		t.Fatalf("the yes %+v", result)
 	}
 	read := policy.ReadRule(rightsclient.Subject{Account: account, Program: assistant}, asks.AnswerAction, rights.MetaScopeApps)
-	expires, err := time.Parse(time.RFC3339Nano, read.Record.Expires)
-	if read.Record == nil || err != nil || time.Until(expires) < rights.MetaRuleLapse-time.Minute || read.Record.Why != "Let opencode answer OpenAbstractions questions for you" {
-		t.Fatalf("the enrollment %+v %v", read.Record, err)
+	if read.Record == nil || read.Record.Expires != "" || read.Record.Why != "Let opencode answer OpenAbstractions questions for you" {
+		t.Fatalf("the enrollment %+v", read.Record)
 	}
 	state = assistantState(t, panel)
 	if len(state.Assistants) != 1 || state.Assistants[0].Name != "opencode (not registered)" {
@@ -658,7 +657,7 @@ func TestTheQuestionsPageShowsAssistantsAndAnsweredForYou(t *testing.T) {
 		t.Fatalf("assistants %+v (%s)", report.Assistants, report.AssistantStatus)
 	}
 	warning := strings.Join(report.AssistantWarning, "\n")
-	for _, want := range []string{"use a model on this device", "lend your model files to another app", "Warning: ", "30 days without an answer"} {
+	for _, want := range []string{"use a model on this device", "lend your model files to another app", "Warning: ", "until you stop it"} {
 		if !strings.Contains(warning, want) {
 			t.Fatalf("the warning lacks %q:\n%s", want, warning)
 		}

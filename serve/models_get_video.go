@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	router "github.com/openabstractions/abstraction-router/go"
 	"io"
 	"net/url"
 	"os"
@@ -34,7 +35,7 @@ type pinnedFile struct {
 
 // videoSetFiles are the downloads an sd-server video set needs: the pinned
 // stable-diffusion.cpp archive, then each of the set's files.
-func videoSetFiles(set modelhost.VideoModelSet, pin modelhost.EnginePin) []pinnedFile {
+func videoSetFiles(set modelhost.ModelSet, pin modelhost.EnginePin) []pinnedFile {
 	out := []pinnedFile{{url: pin.ArchiveURL, sha256: pin.ArchiveSHA256, size: pin.ArchiveSize, name: pin.Archive}}
 	for _, f := range set.Files {
 		out = append(out, pinnedFile{url: f.Source, sha256: f.SHA256, size: f.Size, name: f.Name})
@@ -52,7 +53,7 @@ func videoSetFiles(set modelhost.VideoModelSet, pin modelhost.EnginePin) []pinne
 // when it holds a copy, and is otherwise converted from its source file by
 // the staged sd-cli, proved again just before it runs (setGetter.place).
 func getVideoSet(w *waiting, command string, source endpointSource, machine *client.Machine, setName, hostProgram, state, credential string, output io.Writer) (string, error) {
-	set, ok := modelhost.VideoModelSetNamed(setName)
+	set, ok := modelhost.ModelSetFor(router.ProfileVideo, setName)
 	if !ok {
 		return "", &exitError{exitRefusedCall, fmt.Errorf("%s: no video model set is named %q", command, setName)}
 	}
@@ -322,6 +323,12 @@ func fetchPinned(w *waiting, command string, source endpointSource, machine *cli
 func runModelHost(program string, args []string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
+	return runModelHostContext(ctx, program, args)
+}
+
+// runModelHostContext runs modelhostd with args until ctx ends and answers
+// its output, or the first line it wrote to stderr.
+func runModelHostContext(ctx context.Context, program string, args []string) (string, error) {
 	var stdout, stderr strings.Builder
 	cmd := childproc.Hidden(exec.CommandContext(ctx, program, args...))
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

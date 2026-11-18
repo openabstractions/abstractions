@@ -10,8 +10,8 @@ import (
 	"testing"
 
 	facade "github.com/openabstractions/abstraction-facade/go/client"
+	"github.com/openabstractions/abstraction-facade/go/oatest"
 	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
-	"github.com/openabstractions/abstractions/mcp-gateway/fixture"
 )
 
 // naiveAgentRuntime starts the fixture runtime whose job admission routes
@@ -28,12 +28,12 @@ func naiveAgentRuntime(t *testing.T, name string) *OA {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := fixture.NewConfig(name)
+	cfg := oatest.NewConfig(name)
 	cfg.JobRoot = filepath.Join(t.TempDir(), "jobs")
 	cfg.Allowed = []string{exe}
 	cfg.Upstream = "http://127.0.0.1:1"
 	cfg.RouteJobs = true
-	run := fixture.Start(t, cfg)
+	run := oatest.Start(t, cfg)
 	t.Cleanup(func() { run.Stop(t) })
 	oa, err := NewOA(facade.New(cfg.RuntimeEndpoint), t.TempDir())
 	if err != nil {

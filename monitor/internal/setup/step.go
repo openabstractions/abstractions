@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,7 +69,9 @@ type StepState struct {
 	// ModelPlanID is the reviewed download plan the answer approved; empty
 	// when the pick was already served.
 	ModelPlanID string `json:"model_plan_id,omitempty"`
-	Hosted      bool   `json:"hosted,omitempty"`
+	// DeclinedPlanID is the plan a Not now answered; that offer stays hidden.
+	DeclinedPlanID string `json:"declined_plan_id,omitempty"`
+	Hosted         bool   `json:"hosted,omitempty"`
 	// Adopted is the copy already on this computer the answer adopted, in
 	// place of the download; nil when the model was downloaded or served.
 	Adopted  *StepLocal `json:"adopted,omitempty"`
@@ -104,6 +107,10 @@ type StepState struct {
 	// approved work. Sign-in resumes approved work only for that build: an
 	// update stops it until the person's Set up.
 	Build string `json:"build,omitempty"`
+	// Kept is why the model an earlier release's plan set up stays the
+	// chat default: the current plan's model does not fit this computer or
+	// its disk. Settings shows it; empty otherwise.
+	Kept string `json:"kept,omitempty"`
 }
 
 // StepStopped is one stopped run: the stage it stopped at, the sentence its
@@ -307,6 +314,9 @@ type StepPictures struct {
 	Model StepModel
 	// Configure prepares the verified picture model in the engine.
 	Configure func(ctx context.Context) error
+	// Installed answers a picture model this computer serves now, or ""
+	// when it serves none. nil reads none.
+	Installed func(ctx context.Context) (string, error)
 }
 
 // StepPictureOffer is the picture part on this computer, as Offer read it.
@@ -407,6 +417,7 @@ type StepOwners struct {
 // StepModel is the part of ModelController the step drives.
 type StepModel interface {
 	ReviewedPlan() ModelPlan
+	DiskPreflight() (ModelDiskStatus, error)
 	StartAccepted(ctx context.Context, approval ModelApproval) (ModelStatus, error)
 	Status(ctx context.Context) (ModelStatus, error)
 	Advance(ctx context.Context, assetID string) (ModelStatus, error)
@@ -751,6 +762,11 @@ func (s SetupStep) run(ctx context.Context) (stepOutcome, StepTitles, error) {
 		if r != nil {
 			subject.Pictures = r.App
 		}
+		if r != nil {
+			if model := s.installedPicture(ctx); model != "" {
+				return stepAlreadySetUp, subject, s.notify(ctx, StepNotice{Title: "Picture default is ready", Body: model + " is the default picture model on this account.", Tag: "setup"})
+			}
+		}
 		if pictures, err = s.pictureWork(ctx); err != nil {
 			return "", subject, err
 		}
@@ -791,6 +807,33 @@ func (s SetupStep) run(ctx context.Context) (stepOutcome, StepTitles, error) {
 	misnamed, err := s.misnamed(ctx, state, removed)
 	if err != nil {
 		return "", subject, atStage(stageHost, err)
+	}
+	// An answer an earlier release's reviewed plan set up keeps its model
+	// serving. The current plan's model becomes the default through a new
+	// answer when it fits here and the disk holds it; otherwise the earlier
+	// model stays the default and the journal records why.
+	if code && !removed && !misnamed && state.Ready() {
+		if _, earlier := s.earlierPlan(state); earlier {
+			why, err := s.upgradeBlocked(ctx)
+			if err != nil {
+				return "", subject, err
+			}
+			if why != "" {
+				if state, err = s.keepEarlier(ctx, state, why); err != nil {
+					return "", subject, err
+				}
+				if pictures == nil {
+					switch {
+					case s.AccountDefaults:
+						return stepAlreadySetUp, subject, s.notify(ctx, accountReadyNotice(state, pictures))
+					case s.Finish:
+						return stepAlreadySetUp, subject, nil
+					}
+					return stepAlreadySetUp, subject, s.notify(ctx, StepNotice{Title: "Already set up", Body: readySentence(state.Title, state.Pictures), Tag: "setup"})
+				}
+				code = false
+			}
+		}
 	}
 	if state.Progress == stepReady {
 		if done, err := s.inPlace(ctx, state, code, pictures, removed, misnamed, keep); err != nil {
@@ -938,6 +981,35 @@ func (s SetupStep) findLocal(ctx context.Context, plan ModelPlan, subject StepTi
 	}
 }
 
+// installedPicture makes a picture model this computer already serves the
+// account's default and answers its name. It answers "" when none is served
+// or the default cannot be written; each failure writes a log line and the
+// step goes on to its question.
+func (s SetupStep) installedPicture(ctx context.Context) string {
+	p := s.Owners.Pictures
+	if p == nil || p.Installed == nil || p.Select == nil {
+		return ""
+	}
+	model, err := p.Installed(ctx)
+	if err != nil {
+		log.Printf("setup: installed picture models cannot be read: %v", err)
+		return ""
+	}
+	if model == "" {
+		return ""
+	}
+	if p.Selected != nil {
+		if selected, err := p.Selected(ctx, model); err == nil && selected {
+			return model
+		}
+	}
+	if err := p.Select(ctx, model); err != nil {
+		log.Printf("setup: %s cannot become the default picture model: %v", model, err)
+		return ""
+	}
+	return model
+}
+
 // pictureWork is the picture part on this computer: the reviewed picture
 // model on an installed picture engine, or nil when none is installed.
 func (s SetupStep) pictureWork(ctx context.Context) (*stepPictureWork, error) {
@@ -980,9 +1052,10 @@ func (s SetupStep) ask(ctx context.Context, pick *StepPick, plan ModelPlan, pict
 		return StepState{}, "", atStage(stageQuestion, err)
 	}
 	if !yes {
-		// Not now writes only the setup state: no rule, selection or download.
+		// Not now writes only the setup state and the declined plan: no rule,
+		// selection or download.
 		_, err := s.save(ctx, func(st *StepState) error {
-			*st = StepState{Progress: stepDeclined, Use: UseCode, At: s.now()}
+			*st = StepState{Progress: stepDeclined, Use: UseCode, At: s.now(), DeclinedPlanID: plan.ID}
 			return nil
 		})
 		return StepState{}, stepAnsweredNotNow, atStage(stageAnswer, err)
@@ -1311,6 +1384,62 @@ func (s SetupStep) inPlace(ctx context.Context, state StepState, code bool, pict
 		return false, nil
 	}
 	return s.Owners.Selected(ctx, state.Family)
+}
+
+// earlierPlan is the coding plan of an earlier release that state's answer
+// downloaded, when the reviewed plan is another.
+func (s SetupStep) earlierPlan(state StepState) (ModelPlan, bool) {
+	if state.Family == "" || state.Served || state.ModelPlanID == "" || state.ModelPlanID == s.Owners.Model.ReviewedPlan().ID {
+		return ModelPlan{}, false
+	}
+	return CodingModelPlanByID(state.ModelPlanID)
+}
+
+// upgradeBlocked is why the reviewed plan's model cannot replace an earlier
+// release's here, in one sentence; empty when it can: Fit picks its file,
+// and the disk holds its download unless the model is already served.
+func (s SetupStep) upgradeBlocked(ctx context.Context) (string, error) {
+	plan := s.Owners.Model.ReviewedPlan()
+	fit, err := s.Owners.Fit(ctx, UseCode)
+	if err != nil {
+		return "", atStage(stageFit, err)
+	}
+	pick := localPick(fit)
+	if pick == nil || len(plan.Assets) != 1 || pick.Digest != "sha256:"+plan.Assets[0].Download.SHA256 {
+		return plan.Title + " needs more memory for models than this computer has.", nil
+	}
+	if pick.Served {
+		return "", nil
+	}
+	disk, err := s.Owners.Model.DiskPreflight()
+	if err != nil {
+		return plan.Title + " needs disk space that could not be read now.", nil
+	}
+	if !disk.Enough {
+		return fmt.Sprintf("%s needs %d GB of free disk space; %d GB is free.", plan.Title,
+			(disk.RequiredPeakBytes+999_999_999)/1_000_000_000, min(disk.StageAvailableBytes, disk.ProviderAvailableBytes)/1_000_000_000), nil
+	}
+	return "", nil
+}
+
+// keepEarlier keeps the earlier release's model the chat default, records
+// why for Settings, and writes one log line when the reason changes.
+func (s SetupStep) keepEarlier(ctx context.Context, state StepState, why string) (StepState, error) {
+	selected, err := s.Owners.Selected(ctx, state.Family)
+	if err != nil {
+		return state, atStage(stageSelect, err)
+	}
+	if !selected {
+		if err := s.Owners.Select(ctx, state.Family); err != nil {
+			return state, atStage(stageSelect, err)
+		}
+	}
+	if state.Kept == why {
+		return state, nil
+	}
+	log.Printf("setup: %s stays the chat default: %s", state.Title, why)
+	state, err = s.save(ctx, func(st *StepState) error { st.Kept = why; return nil })
+	return state, atStage(stageJournal, err)
 }
 
 // downloadVerified reports whether the coding-model controller's journal

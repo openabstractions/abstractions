@@ -1,0 +1,327 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	asks "github.com/openabstractions/abstraction-asks/go"
+	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
+	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	"github.com/openabstractions/abstraction-facade/go/grants"
+	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/fileid"
+	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
+	rights "github.com/openabstractions/abstraction-rights/go"
+	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+)
+
+var errConnectRevision = errors.New("applications: Connect registration changed")
+
+func (r *runtimeRights) writeConnectActivityKeys(origin string, rules []rwire.PolicyRule) string {
+	keys := make([]rwire.SelectorRuleKey, 0, len(rules))
+	for _, rule := range rules {
+		resource, err := json.Marshal(rule.Resource)
+		if err != nil {
+			return ""
+		}
+		keys = append(keys, rwire.SelectorRuleKey{
+			Subject: rule.Subject, Origin: origin,
+			Selection: rwire.PermissionSelection{
+				Permission: rwire.PermissionKey{Action: rule.Action, ResourceProfile: rights.LegacyExactResourceProfile},
+				Selector:   rwire.ResourceSelector{Kind: rwire.ResourceSelectorKindOne, Target: resource},
+			},
+		})
+	}
+	digest, pieces, err := grants.ConnectActivityPieces(keys)
+	if err != nil {
+		return ""
+	}
+	for _, piece := range pieces {
+		if !r.writeActivityLine(logstore.LevelInfo, grants.ConnectActivityPieceEvent, "Connect rule keys", piece) {
+			return ""
+		}
+	}
+	return digest
+}
+
+func (r *runtimeRights) retireAppConnectRules(ctx context.Context, name, program string) error {
+	removed, err := r.policy.RemoveConnectRules(ctx, name, "", r.self(), ctx.Err)
+	if err != nil {
+		return err
+	}
+	if len(removed) != 0 {
+		r.writeActivity("application.connect.rules.removed", "Removed the permissions granted by Connect", map[string]string{
+			"app": name, "program": program, "count": strconv.Itoa(len(removed)),
+		})
+	}
+	return nil
+}
+
+// connectLegacyRequest uses the registered action's owning definition and the
+// runtime's knowledge of local model servers. Two named Asks actions are
+// eligible because they create the app's own questions and notifications.
+func connectLegacyRequest(catalog *rights.DefinitionCatalog, request registration.RequestedPermission, facts grants.TierFacts) (string, bool) {
+	action := request.Action
+	var resource string
+	if json.Unmarshal([]byte(request.Resource), &resource) != nil || !catalog.ValidResource(action, resource) {
+		return "", false
+	}
+	definition, ok := catalog.Lookup(action)
+	if !ok || !definition.Served || definition.ResourceProfile != rights.LegacyExactResourceProfile {
+		return "", false
+	}
+	switch action {
+	case rights.ActionQuestionAsk, grants.NotificationPostAction:
+		return resource, resource == rights.ResourceAccount
+	case ActionApplicationManage, grants.ApplicationMessageFullToolsAction,
+		"abstraction.facade/provider.manage", "abstraction.facade/remote.serve",
+		"abstraction.credentials/holder.manage", "abstraction.config/user.replace":
+		return "", false
+	}
+	if strings.Contains(definition.OwnerContract, "operator@") {
+		return "", false
+	}
+	if class, command := strings.CutPrefix(action, "abstraction.facade/command."); command {
+		_, valid := grants.ApplicationCommandAction(class, resource)
+		name, _ := strings.CutPrefix(resource, "app:")
+		return resource, valid && providerName.MatchString(name) && class != "destroy" && class != "send"
+	}
+	return resource, grants.FirstUseTier(action, resource, facts) != asks.TierAdministrative
+}
+
+type appConnectProgram struct {
+	file *heldApplicationManifest
+	src  applicationV3Source
+	pin  rights.ConnectProgram
+	host bool
+}
+
+func (g *applicationV3Gateway) connectManifest(ctx context.Context, who rwire.Subject, request applications.ChangeRequest, authorize func() error) applications.ConnectResult {
+	d := g.directory
+	if who.Account != d.owner || authorize == nil || authorize() != nil ||
+		d.authorized(ctx, who, ActionApplicationManage, "account") != fwire.ApplicationOutcomeApplied {
+		return applications.ConnectResult{Outcome: applications.ConnectOutcomeForbidden, Reason: "caller"}
+	}
+	if cleared, ok := d.clearRemoval(ctx, request.Application, request.ExpectedRevision); ok {
+		return cleared
+	}
+	return g.applyManifestConnect(ctx, request, authorize, nil)
+}
+
+func (g *applicationV3Gateway) applyManifestConnect(ctx context.Context, request applications.ChangeRequest, authorize func() error, previous *priorConnectRegistration) applications.ConnectResult {
+	return g.applyManifestConnectFor(ctx, request, authorize, previous, nil)
+}
+
+// applyManifestConnectFor is applyManifestConnect. With deferred it writes
+// only the chat rules a Connect deferred until their host was declared, into
+// that Connect's receipt; a receipt the person took back answers conflict.
+func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, request applications.ChangeRequest, authorize func() error, previous *priorConnectRegistration, deferred *pendingConnect) applications.ConnectResult {
+	out := func(outcome applications.ConnectOutcome, reason string) applications.ConnectResult {
+		return applications.ConnectResult{Outcome: outcome, Revision: request.ExpectedRevision, Reason: reason}
+	}
+	d := g.directory
+	if !providerName.MatchString(request.Application) || !agentHex(request.ExpectedRevision, 24) {
+		return out(applications.ConnectOutcomeInvalid, "registration")
+	}
+	name, revision := request.Application, request.ExpectedRevision
+	holdRevision := func(apply func() error) error {
+		if !d.lock(ctx) {
+			return ctx.Err()
+		}
+		defer d.unlock()
+		if previous != nil {
+			if _, done := g.connectUpgraded.Load(name); done {
+				return errConnectRevision
+			}
+		}
+		// The hold reads the registration and writes none. A writing
+		// transaction would withdraw the host binding view that apply's
+		// host rule pins to (recordDirectHostWrite).
+		return d.withRegistrationReadLocked(ctx, func(map[string]fwire.ApplicationDescriptor) error {
+			if d.v3 == nil {
+				return errConnectRevision
+			}
+			e, ok := d.v3.entries[name]
+			if !ok || e.Revision != revision || e.State != "enabled" || !e.servesApplication(name) {
+				return errConnectRevision
+			}
+			return apply()
+		})
+	}
+	if err := holdRevision(func() error { return nil }); err != nil {
+		if errors.Is(err, errConnectRevision) {
+			return out(applications.ConnectOutcomeConflict, "revision")
+		}
+		return out(applications.ConnectOutcomeUnavailable, "registration")
+	}
+	held, err := d.revalidateApplicationV3(ctx, fileid.Self, name, revision)
+	if err != nil {
+		if errors.Is(holdRevision(func() error { return nil }), errConnectRevision) {
+			return out(applications.ConnectOutcomeConflict, "revision")
+		}
+		return out(applications.ConnectOutcomeUnavailable, "image")
+	}
+	defer held.Close()
+	raw, _ := applicationV3RetainedManifest(held.Bytes)
+	manifest, err := registration.DecodeManifest(raw)
+	if err != nil {
+		return out(applications.ConnectOutcomeUnavailable, "manifest")
+	}
+	if previous != nil && len(manifest.Requests) == 0 {
+		return out(applications.ConnectOutcomeUnchanged, "no_requests")
+	}
+	requests := manifest.Requests
+	if deferred != nil {
+		requests = slices.DeleteFunc(slices.Clone(requests), func(r registration.RequestedPermission) bool {
+			var resource string
+			return json.Unmarshal([]byte(r.Resource), &resource) != nil ||
+				!slices.Contains(deferred.Rules, deferredRequest{Action: r.Action, Resource: resource})
+		})
+	}
+	program := identity.NormalizeSubjectProgram(applicationV3HeldProgram(held))
+	src := applicationV3Source{Program: program, FileKey: applicationV3HeldKey(held), Code: held.Code, Proof: held.Proof}
+	native := appConnectProgram{file: held, src: src, pin: rights.ConnectProgram{Path: program}}
+	if !heldSigned(held) {
+		native.pin.SHA256, native.pin.Size, err = d.heldPin(ctx, held)
+		if err != nil {
+			return out(applications.ConnectOutcomeUnavailable, "image")
+		}
+	}
+	programs := []appConnectProgram{native}
+	panel, err := parseApplicationPanel(held.Panel, name, held.Bytes)
+	if err != nil {
+		return out(applications.ConnectOutcomeUnavailable, "panel_manifest")
+	}
+	var declaredHost *registration.AgentHost
+	if panel != nil && panelHasAgentSection(panel) {
+		declaredHost = panel.AgentHost
+	}
+	if declaredHost != nil && (previous == nil || pathAgentHost(declaredHost)) {
+		host, source, err := holdManifestConnectHost(ctx, declaredHost)
+		if err != nil {
+			return out(applications.ConnectOutcomeUnavailable, "declared_host")
+		}
+		defer host.Close()
+		programs = append(programs, appConnectProgram{file: host, src: source, pin: rights.ConnectProgram{Path: source.Program}, host: true})
+	}
+	if previous != nil {
+		programs = slices.DeleteFunc(programs, func(p appConnectProgram) bool { return !previous.sameProgram(p, declaredHost) })
+		if len(programs) == 0 {
+			return out(applications.ConnectOutcomeUnchanged, "no_prior_program")
+		}
+	}
+	policy := g.policy.policy
+	facts := grants.TierFacts{}
+	if g.asks != nil {
+		facts = g.asks.tierFacts
+	}
+	var rules []rwire.PolicyRule
+	var pins []rights.ConnectProgram
+	for _, request := range requests {
+		resource, ok := connectLegacyRequest(policy.Definitions, request, facts)
+		if !ok {
+			continue
+		}
+		for _, p := range programs {
+			subject := policy.ConnectSubject(d.owner, p.src.Program, p.src.Code, p.src.Proof)
+			rules = append(rules, rwire.PolicyRule{Subject: subject, Action: request.Action, Resource: resource, Permit: true})
+			pins = append(pins, p.pin)
+		}
+	}
+	// Policy observers may read the directory, and must run after its lock
+	// releases. The exact registration and native images fence the save only.
+	receipt := revision
+	if previous != nil {
+		receipt = previous.Receipt
+	}
+	// A host rule is pinned to the host's published binding. A host edit
+	// in flight, such as the model host gaining its first model, holds that
+	// binding back; Connect decides again after the next publication, as an
+	// inference decision does, within the caller's budget.
+	var added []rwire.PolicyRule
+	var settled error
+	for first := true; ; first = false {
+		var wait *inferenceRightsWait
+		if recovery := g.policy.rightsRecovery; recovery != nil {
+			wait = recovery.beforeDecision()
+		}
+		edit, report := policy.DeferOnChange(ctx)
+		admit := func() error {
+			if err := authorize(); err != nil {
+				return err
+			}
+			for _, p := range programs {
+				if err := p.file.Recheck(ctx); err != nil {
+					return err
+				}
+			}
+			if slices.ContainsFunc(rules, func(r rwire.PolicyRule) bool {
+				return r.Action == grants.CompleteAction && grants.FirstUseTier(r.Action, r.Resource, facts) == asks.TierAdministrative
+			}) {
+				return errors.New("applications: model server changed before Connect")
+			}
+			return ctx.Err()
+		}
+		if deferred != nil {
+			added, err = policy.ExtendConnectRules(edit, name, receipt, deferred.Held, rules, pins, g.policy.self(), admit, holdRevision)
+		} else {
+			added, err = policy.WriteConnectRules(edit, name, receipt, rules, pins, g.policy.self(), previous != nil, admit, holdRevision)
+		}
+		settled = report()
+		if wait == nil || !errors.Is(err, rights.ErrHostBindingUnavailable) || !wait.AwaitRightsChange(ctx, first, nil) {
+			break
+		}
+	}
+	if errors.Is(err, errConnectRevision) {
+		return out(applications.ConnectOutcomeConflict, "revision")
+	}
+	if errors.Is(err, rights.ErrConnectWithdrawn) {
+		return out(applications.ConnectOutcomeConflict, "withdrawn")
+	}
+	if err == nil && len(added) != 0 {
+		origin := name + "/" + receipt
+		event, message := grants.ConnectActivityEvent, "Connected "+manifest.Title
+		attrs := map[string]string{
+			"app": name, "program": program, "line": receipt, "count": strconv.Itoa(len(added)),
+			grants.ConnectActivityOrigin: origin,
+			grants.ConnectActivityDigest: g.policy.writeConnectActivityKeys(origin, added),
+		}
+		switch {
+		case previous != nil:
+			attrs["migration"] = "true"
+			message = "Kept what " + manifest.Title + " could do before the update"
+		case deferred != nil && deferred.Held > 0:
+			// The rules join the Connect's own Undo.
+			event, message = grants.ConnectActivityAddEvent, "Connected "+manifest.Title+" to its model host"
+		}
+		g.policy.writeActivity(event, message, attrs)
+	}
+	if err != nil || settled != nil {
+		if g.report != nil {
+			g.report(errors.Join(err, settled))
+		}
+		return out(applications.ConnectOutcomeUnavailable, "rights")
+	}
+	if previous == nil {
+		// The person's Connect stands for the chat rules it deferred until
+		// their host is declared (application_manifest_connect_pending.go).
+		// The record changes under the registration hold, while revision is
+		// the app's current registration.
+		err := holdRevision(func() error {
+			return g.notePendingConnect(ctx, name, revision, manifest.Requests, facts, deferred, len(added))
+		})
+		if err != nil && !errors.Is(err, errConnectRevision) && g.report != nil {
+			g.report(fmt.Errorf("applications: recording the pending Connect of %s: %w", name, err))
+		}
+	}
+	if len(added) == 0 {
+		return out(applications.ConnectOutcomeUnchanged, "")
+	}
+	return out(applications.ConnectOutcomeApplied, "")
+}

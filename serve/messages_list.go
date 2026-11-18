@@ -309,8 +309,9 @@ func (o *messageObserver) inboxSnapshotWithDiscovery(needs *[]msg.AgentApplicati
 		if !own && (info.Image.Key == o.admission.Image.Key || samePrograms(info.Image.Program, o.actor.Program)) && (!messageSameAppReceivers || !senderBound || !messageCanonicalChatContext(row.context) || isOwn(row.context) || row.application != o.actor.Application || !inSenderProject(row.context)) {
 			continue
 		}
-		watching := r.host.messageIsWatching(r.ctx, subject.Account, info.Image.Program, row.context)
-		inbox := msg.Inbox{Program: "app:" + row.application, Context: row.context, ChatTitle: row.title, Status: nativeMessageHeader(row.status), Revision: row.revision, Watching: watching, LastSeenUnixMs: row.seen.UnixMilli(), Reach: new(r.host.messageInboxReach(row.application, info.Image.Program, row.context, row.status, watching))}
+		// A known chat sees a message at its next turn: messages@1 answers
+		// watching and open reach for it.
+		inbox := msg.Inbox{Program: "app:" + row.application, Context: row.context, ChatTitle: row.title, Status: nativeMessageHeader(row.status), Revision: row.revision, Watching: true, LastSeenUnixMs: row.seen.UnixMilli(), Reach: new(msg.InboxReachOpen)}
 		if own {
 			inbox.Mine = new(true)
 		}
@@ -404,7 +405,14 @@ func (o *messageObserver) inboxSnapshotWithDiscovery(needs *[]msg.AgentApplicati
 				}
 				if !found {
 					starts[messageInboxStartKey("app:"+agent.name, chat.Context)] = messageInboxStart{at: time.UnixMilli(chat.LastSeenUnixMs), word: messageLastSeenWord, first: r.host.messages.retainedChatStarted(r.ctx, chat)}
-					visible = append(visible, retainedChatInbox(agent.name, chat, profile, profileErr, running))
+					inbox := retainedChatInbox(agent.name, chat, profile, profileErr, running)
+					if !chat.Archived {
+						inbox.WakeBlocked = r.host.messages.chatWakeBlocked(r.ctx, chat.Account, chat.Program, chat.Context)
+						if inbox.WakeBlocked != nil {
+							inbox.Watching = false
+						}
+					}
+					visible = append(visible, inbox)
 				}
 			}
 			// Discovered conversations of the sender's project (architect

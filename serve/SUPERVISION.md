@@ -45,7 +45,11 @@ each launch the host refuses during an installer upgrade (exit status 1) and
 exits cleanly when another runtime already answers the user's endpoint. Per-user, it holds a hidden session window for Restart Manager and
 sign-out shutdown and calls `RegisterApplicationRestart("serve supervisor")` with
 `RESTART_NO_CRASH|RESTART_NO_HANG|RESTART_NO_REBOOT` before the child is ready.
-Machine scope registers `openabstractionsw.exe serve supervisor --service` as the
+A supervisor started without a console window, by the windowless stub
+`openabstractionsw.exe`, leaves that registration to the stub: the stub
+registers the same command for itself and holds its own hidden session window,
+so a restart opens no console.
+Machine scope registers `openabstractions.exe serve supervisor --service` as the
 per-user service template with `openabstractions host register`; the SCM
 recovery policy restarts a host that fails. Startup diagnostics, including the
 token's `TokenElevation` and `TokenElevationType`, go to

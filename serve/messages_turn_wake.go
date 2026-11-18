@@ -90,17 +90,30 @@ func (s *messageStore) scanWakeOrder(ctx context.Context, binding string, order 
 	}
 	for _, entry := range entries {
 		if name, ok := strings.CutSuffix(entry.Name(), "-notice.json"); ok {
+			name, released := strings.CutSuffix(name, "-released")
 			key, token, ok := strings.Cut(name, "-")
 			if !ok || !messageTargetValid(key, token) || key == "" {
 				continue
 			}
-			raw, err := cas.ReadLimitContext(ctx, s.noticePath(key, token), messageNoticeLimit)
+			path := s.noticePath(key, token)
+			if released {
+				path = s.noticeOrderPath(messageEventRef{Key: key, Token: token, Change: messageReleaseChange(token)})
+			}
+			raw, err := cas.ReadLimitContext(ctx, path, messageNoticeLimit)
 			if err != nil || raw == nil {
 				continue
 			}
 			n, err := readMessageNoticeWake(raw)
 			if err != nil || n.Binding != binding || n.Order != order {
 				continue
+			}
+			if released {
+				// The chain lives with the message's delivery notice.
+				if raw, err := cas.ReadLimitContext(ctx, s.noticePath(key, token), messageNoticeLimit); err == nil && raw != nil {
+					if chained, err := readMessageNoticeWake(raw); err == nil {
+						n.Chain, n.Chained = chained.Chain, chained.Chained
+					}
+				}
 			}
 			return messageWakeTarget{key: key, token: token, notice: true, chain: n.Chain, chained: n.Chained}, true, nil
 		}
@@ -185,7 +198,8 @@ func messageWakeLimitChain(wake string) []string {
 }
 
 // TurnWake records which projected wake started the caller's current turn, or
-// ends that turn's chain with an empty key. Admission is Send's: the retained
+// ends that turn's chain with an empty key. A key also records the wake in
+// the chat's record. Admission is Send's: the retained
 // native owner of instance and source_context. A key must carry the caller's
 // own wake binding, so a peer can neither set nor clear another inbox's chain.
 func (r *messagesReceiver) TurnWake(instance, sourceContext, wake string) (msg.TurnWakeResult, error) {
@@ -227,6 +241,11 @@ func (r *messagesReceiver) TurnWake(instance, sourceContext, wake string) (msg.T
 		return result(msg.OutcomeUnavailable)
 	}
 	d.messageWakes.turn(actor.Application, actor.Context, chain, d.now())
+	// The chat's record covers this wake: its headers offer no wake again
+	// until a newer message.
+	if err := r.host.messages.recordChatWake(r.ctx, actor.Account, actor.Program, actor.Context, wake); err != nil {
+		r.reportMessageError("turn wake record", err)
+	}
 	return result(msg.OutcomePage)
 }
 

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	router "github.com/openabstractions/abstraction-router/go"
 
 	modelservice "github.com/openabstractions/abstraction-model/go/service"
 	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
@@ -14,7 +15,7 @@ import (
 // placement or contacting the provider. Catalogue rank owns which names a
 // FitRecipes caller can ask about.
 func releasedVideoRecipe(name string) (modelservice.Recipe, bool) {
-	set, ok := modelhost.VideoModelSetNamed(name)
+	set, ok := modelhost.ModelSetFor(router.ProfileVideo, name)
 	if !ok {
 		return modelservice.Recipe{}, false
 	}

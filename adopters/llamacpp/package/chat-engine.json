@@ -1,0 +1,61 @@
+{
+  "name": "llama.cpp-oa-chat",
+  "version": "b13171",
+  "publisher": "OpenAbstractions",
+  "serves": [
+    "abstraction.provider/engine@1",
+    "abstraction.inference/chat-engine@1"
+  ],
+  "binding": {
+    "kind": "oa-engine"
+  },
+  "builds": [
+    {
+      "os": "windows",
+      "arch": "x64",
+      "backend": "vulkan",
+      "program": "llama-chat-engine.exe",
+      "files": [
+        {
+          "path": "llama-chat-engine.exe",
+          "size": 0,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "os": "windows",
+      "arch": "x64",
+      "backend": "hip",
+      "targets": [
+        "gfx1151"
+      ],
+      "program": "llama-chat-engine.exe",
+      "files": [
+        {
+          "path": "llama-chat-engine.exe",
+          "size": 0,
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
+    }
+  ],
+  "parts": [
+    {
+      "role": "weights",
+      "formats": [
+        "gguf"
+      ],
+      "required": true,
+      "loans": [
+        "mapping"
+      ]
+    }
+  ],
+  "resources": {
+    "device": "gpu",
+    "costs": {
+      "weight_byte": 1
+    }
+  }
+}

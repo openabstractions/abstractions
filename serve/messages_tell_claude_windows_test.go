@@ -3,7 +3,6 @@
 package main
 
 import (
-	"slices"
 	"strings"
 	"testing"
 )
@@ -15,15 +14,14 @@ import (
 // 2026-11-28 (decisions/RULING-2026-11-28-receiver-choice.md):
 //   - its call 2, send with to and context and no idempotency_key, is sent:
 //     OA mints the key;
-//   - its call 4, send with receiver alone, answers ambiguous_receiver whose
-//     steps lead straight to a send with receiver, body and context;
+//   - its call 4, send with receiver alone, lists both chats and sends nothing;
 //   - a refused send's step names a form that is then sent;
 //   - a chat title with a non-ASCII character reaches the sender unchanged.
 func TestMessagesTellClaudeFromOpenCode(t *testing.T) {
 	const architect = "OpenAbstractions architect (fork) · 12:03"
 	rig := newChooseChatRig(t, "oa-opencode-integration", "Open Abstractions", architect)
 	exchanged, other := rig.chats[0], rig.chats[1]
-	if !strings.Contains(rig.instructions, chooseChatInstructions) || !strings.Contains(rig.instructions, "take context only from a choice") || strings.Contains(rig.instructions, "omit context") || strings.Contains(rig.instructions, "Prepare with its title") || strings.Contains(rig.instructions, "newest opened") {
+	if !strings.Contains(rig.instructions, chooseChatInstructions) || !strings.Contains(rig.instructions, "Sending never waits") || strings.Contains(rig.instructions, "omit context") || strings.Contains(rig.instructions, "Prepare with its title") || strings.Contains(rig.instructions, "newest opened") {
 		t.Fatal("gateway instructions", rig.instructions)
 	}
 
@@ -33,28 +31,11 @@ func TestMessagesTellClaudeFromOpenCode(t *testing.T) {
 		t.Fatal("earlier note", earlier)
 	}
 
-	// Call 1: Prepare by program name lists both chats with their titles.
+	// Call 1: Prepare naming a chat names its title unchanged.
 	body := "you are ready to go through experience"
-	prepared, _ := rig.call("oa_messages_prepare", map[string]any{"receiver": "Claude", "kind": "note", "body": body})
-	if prepared["outcome"] != "ambiguous_receiver" {
-		t.Fatal("prepare by program name", prepared)
-	}
-	choices, _ := prepared["choices"].([]any)
-	titles := map[string]any{}
-	var hinted any
-	for _, choice := range choices {
-		row, _ := choice.(map[string]any)
-		titles[row["Context"].(string)] = row["ChatTitle"]
-		if hints, _ := row["Hints"].([]any); slices.Equal(hints, []any{"last_exchanged"}) {
-			hinted = row["Context"]
-		}
-	}
-	if len(choices) != 2 || titles[exchanged.context] != "Open Abstractions" || titles[other.context] != architect || hinted != exchanged.context {
-		t.Fatal("choices, titles and the last_exchanged hint", prepared)
-	}
-	guidance, _ := prepared["guidance"].(string)
-	if !strings.Contains(guidance, `"`+architect+`"`) || !strings.Contains(guidance, "call oa_messages_send with the same receiver and body plus that choice's context") {
-		t.Fatal("prepare guidance", guidance)
+	prepared, _ := rig.call("oa_messages_prepare", map[string]any{"receiver": "Claude", "context": other.context, "kind": "note", "body": body})
+	if prepared["outcome"] != "prepared" || prepared["context"] != other.context || prepared["chat_title"] != architect {
+		t.Fatal("prepare naming a chat", prepared)
 	}
 
 	// Call 2: the prepared form without idempotency_key or expiry is sent.
@@ -66,31 +47,23 @@ func TestMessagesTellClaudeFromOpenCode(t *testing.T) {
 	if len(delivered) != 2 || delivered[1].Body != body || rig.storedKey(delivered[1]) == "" {
 		t.Fatal("the keyless send was not delivered once under a minted key", delivered)
 	}
-	// A second keyless send of the same words is a new message.
+	// A second keyless send of the same words is a new message. The chat's
+	// next read holds only it: the earlier page was read.
 	again, _ := rig.send(map[string]any{"to": "app:" + routingClaude, "context": exchanged.context, "kind": "note", "body": body})
-	if again["outcome"] != "sent" || len(rig.inbox(exchanged)) != 3 {
-		t.Fatal("a repeated keyless send", again)
+	if got := rig.inbox(exchanged); again["outcome"] != "sent" || len(got) != 1 || got[0].Body != body {
+		t.Fatal("a repeated keyless send", again, got)
 	}
 
-	// Call 4: receiver alone with two live chats sends nothing, and its steps
-	// lead to the send that follows.
+	// Call 4: receiver alone with two live chats lists them and sends nothing;
+	// the send naming one chat reaches it.
 	follow := "the review checklist is ready"
-	ambiguous, text := rig.send(map[string]any{"receiver": "Claude", "kind": "note", "body": follow})
-	if ambiguous["outcome"] != "ambiguous_receiver" || len(rig.inbox(other)) != 0 {
-		t.Fatal("receiver alone with two live chats", ambiguous)
+	listed, _ := rig.send(map[string]any{"receiver": "Claude", "kind": "note", "body": follow})
+	if choices, _ := listed["choices"].([]any); listed["outcome"] != "chat_required" || len(choices) != 2 {
+		t.Fatal("receiver alone with two live chats", listed)
 	}
-	steps := text + " " + ambiguous["guidance"].(string) + " " + ambiguous["next"].(string)
-	for _, word := range []string{"idempotency_key", "oa_messages_prepare", "with to", "receiver and body alone"} {
-		if strings.Contains(steps, word) {
-			t.Fatalf("ambiguous step names %q: %s", word, steps)
-		}
-	}
-	if !strings.Contains(ambiguous["next"].(string), "Call oa_messages_send again with the same receiver, body and kind plus the chosen choice's context.") {
-		t.Fatal("ambiguous next", ambiguous["next"])
-	}
-	chosen, text := rig.send(map[string]any{"receiver": "Claude", "kind": "note", "body": follow, "context": other.context})
+	chosen, text := rig.send(map[string]any{"receiver": "Claude", "context": other.context, "kind": "note", "body": follow})
 	if chosen["outcome"] != "sent" || chosen["chat_title"] != architect || !strings.Contains(text, architect) {
-		t.Fatal("send with the chosen context", chosen, text)
+		t.Fatal("send naming the chosen chat", chosen, text)
 	}
 	if got := rig.inbox(other); len(got) != 1 || got[0].Body != follow {
 		t.Fatal("chosen chat inbox", got)
@@ -105,7 +78,7 @@ func TestMessagesTellClaudeFromOpenCode(t *testing.T) {
 	if stepped["outcome"] != "sent" {
 		t.Fatal("the step's form", stepped)
 	}
-	if got := rig.inbox(other); len(got) != 2 || rig.storedKey(got[1]) != "caller-key" {
+	if got := rig.inbox(other); len(got) != 1 || rig.storedKey(got[0]) != "caller-key" {
 		t.Fatal("a caller's key keeps its meaning", got)
 	}
 }

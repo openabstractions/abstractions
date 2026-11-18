@@ -697,7 +697,8 @@ func TestPresenterRefusesStaleAnswer(t *testing.T) {
 				t.Fatalf("stale answer must be refused with %s and never sent: %+v sent=%v", tc.want, result, operator.sent())
 			}
 			report := presenterResultReport(result)
-			if !report.OpenQuestions || report.Requeue || report.Notice != nil {
+			// A question answered elsewhere closes with nothing to report.
+			if report.OpenQuestions != (tc.name != "answered elsewhere") || report.Requeue || report.Notice != nil {
 				t.Fatalf("report = %+v", report)
 			}
 		})

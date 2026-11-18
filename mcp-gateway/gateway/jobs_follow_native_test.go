@@ -14,11 +14,11 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	facade "github.com/openabstractions/abstraction-facade/go/client"
+	"github.com/openabstractions/abstraction-facade/go/oatest"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	job "github.com/openabstractions/abstraction-job/go"
 	wire "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
-	"github.com/openabstractions/abstractions/mcp-gateway/fixture"
 )
 
 func TestJobsFollowActualNativeBindingWaitAndRefusal(t *testing.T) {
@@ -42,7 +42,7 @@ func TestJobsFollowActualNativeBindingWaitAndRefusal(t *testing.T) {
 	ready := make(chan struct{}, 32)
 	programs := make(chan string, 32)
 	ordinaryBudget := make(chan time.Duration, 2)
-	cfg := fixture.NewConfig("follow-work")
+	cfg := oatest.NewConfig("follow-work")
 	cfg.JobRoot = filepath.Join(t.TempDir(), "jobs")
 	cfg.Allowed = []string{exe}
 	cfg.ExecutorEnabled = &enabled
@@ -59,7 +59,7 @@ func TestJobsFollowActualNativeBindingWaitAndRefusal(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			programs <- fixture.Program(program)
+			programs <- oatest.Program(program)
 			calls.Add(1)
 			ready <- struct{}{}
 			if denied.Load() {
@@ -68,7 +68,7 @@ func TestJobsFollowActualNativeBindingWaitAndRefusal(t *testing.T) {
 		}
 		return nil
 	}
-	server := fixture.Start(t, cfg)
+	server := oatest.Start(t, cfg)
 	defer server.Stop(t)
 	machine := facade.NewVerified(cfg.RuntimeEndpoint, expected)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -172,7 +172,7 @@ programsRead:
 	for {
 		select {
 		case program := <-programs:
-			if program != fixture.Program(exe) {
+			if program != oatest.Program(exe) {
 				t.Fatal("MCP metadata selected native Program", program)
 			}
 		default:
@@ -189,7 +189,7 @@ programsRead:
 	}
 	server.Stop(t)
 	cfg.JobMethodPolicy = nil
-	withoutOperator := fixture.Start(t, cfg)
+	withoutOperator := oatest.Start(t, cfg)
 	defer withoutOperator.Stop(t)
 	// The operator profile is not advertised without a decision. Even a
 	// direct generated operator frame on this trusted job endpoint refuses.

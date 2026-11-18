@@ -165,7 +165,7 @@ func catalogPictureRow(engine AppID, row *fwire.DeclarationStateV2) CatalogPictu
 	}
 	switch row.State.Readiness {
 	case fwire.DeclarationReadinessStarting, fwire.DeclarationReadinessRestarting:
-		return CatalogPictureObservation{State: "starting", Reason: "Waiting for the picture provider to become ready."}
+		return CatalogPictureObservation{State: "starting", Reason: "Waiting for the picture model to become ready."}
 	case fwire.DeclarationReadinessIdle, fwire.DeclarationReadinessReady:
 		if row.State.Why == "" {
 			return CatalogPictureObservation{}

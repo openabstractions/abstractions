@@ -10,7 +10,7 @@ import (
 // These exact default outputs are also asserted by the actual gateway C1
 // output tests with nonempty lifecycle metadata present in its owned state.
 func TestHelperCauseC1DefaultOutputsReachClosedPanelConsumers(t *testing.T) {
-	claude, err := os.ReadFile(filepath.Join("..", "mcp-gateway", "testdata", "helper-cause-claude-default.json"))
+	claude, err := os.ReadFile(filepath.Join("..", "mcp-gateway", "gateway", "internal", "agentconn", "testdata", "helper-cause-claude-default.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +26,7 @@ func TestHelperCauseC1DefaultOutputsReachClosedPanelConsumers(t *testing.T) {
 	if err != nil || view.Outcome != "page" || len(view.Connections) != 0 {
 		t.Fatal(view, err)
 	}
-	codex, err := os.ReadFile(filepath.Join("..", "mcp-gateway", "testdata", "helper-cause-codex-default.json"))
+	codex, err := os.ReadFile(filepath.Join("..", "mcp-gateway", "gateway", "internal", "agentconn", "testdata", "helper-cause-codex-default.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

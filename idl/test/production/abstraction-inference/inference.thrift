@@ -33,9 +33,10 @@ refusal {
  14: trailing_bytes(stage="document")
 }
 
-// Guarantees a request states. Without hosted-allowed@1 only hosts on the
-// receiving machine serve it; local-only@1 says so explicitly, and a request
-// naming both is invalid. A hosted host serves a request only when the request
+// Guarantees a request states. Without either, hosts on the receiving
+// machine serve it, then the person's paired runtimes it consented to;
+// local-only@1 keeps it on the receiving machine, hosted-allowed@1 adds
+// third-party hosted servers, and a request naming both is invalid. A hosted server serves a request only when the request
 // also names that host's credential. The member identifiers are source names;
 // their wire annotations preserve the published guarantee words. The codec
 // carries future words to the service, which validates every guarantee and
@@ -56,12 +57,12 @@ const list<string> features = ["abstraction.inference/tools@1", "abstraction.inf
 // selection.manage_for. A program reads its own policies without a grant.
 // Closed by INF-R1.
 const list<string> resource_actions = ["abstraction.inference/complete", "abstraction.inference/host.manage", "abstraction.inference/key.issue", "abstraction.inference/audit.read", "abstraction.inference/selection.manage", "abstraction.inference/selection.manage_for"] (catalogue = "closed", closed_by = "INF-R1")
-// The credentials kind a local key minted for the gateway window is held as.
-// The holder never applies it to an outgoing request; the window verifies a
+// The credentials kind a gateway key minted for the gateway is held as.
+// The credential manager never applies it to an outgoing request; the gateway verifies a
 // presented key against it.
 const list<string> local_key_kinds = ["openabstractions/local-key@1"]
-// Local host kinds operator@1 AddHost composes: this machine's model runtimes
-// at their base URLs. A hosted host names a router wire_kinds member instead.
+// Local host kinds operator@1 AddHost composes: this machine's model servers
+// at their base URLs. A hosted server names a router wire_kinds member instead.
 const list<string> local_host_kinds = ["ollama", "lmstudio", "lemonade", "whispercpp", "piper", "comfyui", "swarmui", "docker-model-runner", "foundry-local"]
 // Profiles a host serves, the seed of an open catalogue: a later profile is a
 // member here or <owner>/<name>@<n>. HostEntry.profiles records them, and
@@ -75,7 +76,7 @@ const list<string> host_profiles = ["chat", "embed", "transcription", "speech", 
 // runtime at the router's built-in address because the product records none.
 const list<string> host_declarers = ["operator", "ollama", "lmstudio", "docker-model-runner", "foundry-local", "installation", "default"]
 // The consumer contract name the service gives abstraction.credentials
-// applier@1 for every outgoing request to a hosted host.
+// applier@1 for every outgoing request to a hosted server.
 const list<string> credential_consumers = ["abstraction.inference/chat@1", "abstraction.inference/embed@1", "abstraction.inference/transcription@1", "abstraction.inference/speech@1", "abstraction.inference/live@1", "abstraction.inference/image@1"]
 
 enum Role {
@@ -126,7 +127,7 @@ struct Request {
  6: optional list<string> required_extensions(omit="zero")
  7: required list<RequestGuarantee> guarantees
  8: optional string credential(omit="zero")
-}(document="true",unknown_fields="refuse",doc="model is a model family or any alias a host lists it under, as abstraction.router/router@1 folds names. messages is 1..512. tools is 0..128. extensions holds vendor-prefixed keys <owner>/<name> with string values; a host ignores a key it does not know unless required_extensions names it, and then refuses unsupported_feature with reason extension:<key>. guarantees holds RequestGuarantee members. credential names an abstraction.credentials entry of the caller's account that a hosted host may spend under. The request carries no base URL, key, header or host name, and the encoded request fits one 1 MiB control frame.")
+}(document="true",unknown_fields="refuse",doc="model is a model family or any alias a host lists it under, as abstraction.router/router@1 folds names. messages is 1..512. tools is 0..128. extensions holds vendor-prefixed keys <owner>/<name> with string values; a host ignores a key it does not know unless required_extensions names it, and then refuses unsupported_feature with reason extension:<key>. guarantees holds RequestGuarantee members. credential names an abstraction.credentials entry of the caller's account that a hosted server may spend under. The request carries no base URL, key, header or host name, and the encoded request fits one 1 MiB control frame.")
 // chat@2 carries the same message and execution controls as chat@1 Request.
 // Target supplies exactly one explicit model or named service-owned policy.
 struct Target {
@@ -279,10 +280,10 @@ struct Cancellation {
  2: optional ReplyOutcome reply_outcome(omit="absent")
 }(unknown_fields="refuse",doc="cancelled means this call stopped the operation and closed its upstream request; the end delta reads cancelled with reason cancel. ended means the operation had already ended, and reply_outcome says how. Both carry reply_outcome; other outcomes carry none.")
 service Chat {
- Admission Start(1:Request request)(remote="call", doc="Admit one model call for the bound caller and begin it. In order: argument shape (invalid), guarantees and host selection through the router (no_host), host features and required extensions (unsupported_feature), the rights decision for abstraction.inference/complete on host:<name> (not_permitted, or unavailable when the decision point cannot answer), the credential's ceiling (budget_exceeded), the caller's concurrent operations (exhausted), then for a hosted host the credentials applier (not_permitted or unavailable). Nothing leaves the service before every check passes. Deltas are observed with Observe.")
+ Admission Start(1:Request request)(remote="call", doc="Admit one model call for the bound caller and begin it. In order: argument shape (invalid), guarantees and host selection through the router (no_host), host features and required extensions (unsupported_feature), the rights decision for abstraction.inference/complete on host:<name> (not_permitted, or unavailable when the decision point cannot answer), the credential's ceiling (budget_exceeded), the caller's concurrent operations (exhausted), then for a hosted server the credentials applier (not_permitted or unavailable). Nothing leaves the service before every check passes. Deltas are observed with Observe.")
  DeltaPage Observe(1:string operation,2:i64 cursor,3:i64 max_deltas,4:i64 max_bytes,5:i64 wait_ms)(idempotent="true",remote="call", doc="Read a bounded page of an operation's deltas from cursor. max_deltas is 1..256, max_bytes 1..65536 and wait_ms 0..30000. When no delta at cursor exists yet and the operation has not ended, wait up to wait_ms for one, then return what is there. An Observe in flight keeps the operation from idling; a caller that disconnects mid-wait stops the wait. Reconnecting with the last next resumes without loss inside retained_deltas.")
  Cancellation Cancel(1:string operation)(idempotent="true",remote="call", doc="Stop an operation the bound caller started and close its upstream request. Reports whether this call cancelled it or it had already ended.")
-}(wire_name="abstraction.inference/chat@1",doc="[Chat](https://openabstractions.github.io/reference.html#concept-inference.chat-service). Model calls performed by the receiving runtime for the bound caller. Operations are visible only to the account and program that started them. Every request to a hosted host carries headers from abstraction.credentials applier@1 applied for the bound caller, sent once and kept out of every reply, delta, record and log. Caller exit cancels: an operation nobody observes for idle_ms is closed, because a stream nobody reads is spend. A decision point that cannot answer reads unavailable, never permission.")
+}(wire_name="abstraction.inference/chat@1",doc="[Chat](https://openabstractions.github.io/reference.html#concept-inference.chat-service). Model calls performed by the receiving runtime for the bound caller. Operations are visible only to the account and program that started them. Every request to a hosted server carries headers from abstraction.credentials applier@1 applied for the bound caller, sent once and kept out of every reply, delta, record and log. Caller exit cancels: an operation nobody observes for idle_ms is closed, because a stream nobody reads is spend. A decision point that cannot answer reads unavailable, never permission.")
 service ChatV2 {
  AdmissionV2 StartWithGuarantees(1:RequestV2 request,2:list<RequestGuarantee> guarantees(length="0..1"))(idempotent="false",doc="Start with an additional caller restriction. guarantees is empty or exactly local-only. It intersects existing request and endpoint restrictions; contradictory intent refuses before effects. Policy content guarantees and credential remain empty. A hosted candidate refused by local-only does not authorize fallback. Unsupported methods refuse explicitly; callers never retry unrestricted Start.")
  AdmissionV2 Start(1:RequestV2 request)(doc="Resolve the explicit target or named policy for the bound caller and admit one selected model. Each candidate must pass all chat@1 guarantees, features, rights, credential, budget and capacity checks. A later candidate is considered only after a fresh definitive preferred-route absence before admission or dispatch. A possible send, accepted operation, partial output or tool effect never retries another candidate.")
@@ -291,7 +292,7 @@ service ChatV2 {
 }(wire_name="abstraction.inference/chat@2",doc="Typed explicit model or named service-owned model selection for a bound caller. A runtime without chat@2 refuses this service version explicitly.")
 
 // chat@3's output catalogues are separate from the published chat@1/@2
-// PartKind, StopReason and DeltaKind. Architect Codex 250, 2026-11-02.
+// PartKind, StopReason and DeltaKind.
 enum ChatProgressPhase {
  1: queued
  2: loading
@@ -346,7 +347,7 @@ struct ChatTool {
  2: required string description(length="0..1048576")
  3: required string parameters(length="1..1048576")
  4: optional bool strict(omit="absent")
-}(unknown_fields="refuse",max_encoded="1048576",doc="A function the model may request. name uses A-Z a-z 0-9 _ - under the existing tool grammar. parameters is a JSON Schema object as JSON text. Description/schema byte ceilings derive from the one-frame request governor; the encoded record also fits IPC-F1. A true strict requirement is admitted only when the chosen server declares the supported schema subset. OA executes no tool.")
+}(unknown_fields="refuse",max_encoded="1048576",doc="A function the model may request. name uses A-Z a-z 0-9 _ - under the existing tool grammar. parameters is a JSON Schema object as JSON text. Description/schema byte ceilings derive from the one-frame request limit; the encoded record also fits IPC-F1. A true strict requirement is admitted only when the chosen server declares the supported schema subset. OA executes no tool.")
 typedef string ChatStopSequence(length="0..1048576")
 enum ChatReasoningEffort {
  1: none
@@ -383,7 +384,7 @@ struct ChatBlockEnd {
 struct ReasoningSeal {
  1: required string origin(length="1..256",pattern="no_control")
  2: required binary bytes(length="0..524288")
-}(unknown_fields="refuse",max_encoded="1048576",doc="Byte-preserved replay material for its originating wire family, never display text. The 512 KiB raw byte bound is the largest power of two whose base64 leaves at least one quarter of IPC-F1's 1 MiB frame for envelope/block fields (Architect Codex 260). Whole events also enforce their encoded ceiling. Oversized or incompatible material is omitted whole, audited and named by SealOmission; the answer still completes. OA never truncates or reconstructs a seal.")
+}(unknown_fields="refuse",max_encoded="1048576",doc="Byte-preserved replay material for its originating wire family, never display text. The 512 KiB raw byte bound is the largest power of two whose base64 leaves at least one quarter of IPC-F1's 1 MiB frame for envelope/block fields. Whole events also enforce their encoded ceiling. Oversized or incompatible material is omitted whole, audited and named by SealOmission; the answer still completes. OA never truncates or reconstructs a seal.")
 enum SealOmission {
  1: encoded_size
  2: incompatible_origin
@@ -393,11 +394,16 @@ enum ServedPlace {
  2: hosted
  3: remote
 }(unknown="grant",reader="display")
+// A resource-table name, such as card:0 or memory.
+typedef string ResourceName(length="1..128",pattern="no_control")
 struct ServedBy {
  1: required ServedPlace place
  2: required string server(length="1..1048576",pattern="no_control")
  3: optional string machine(omit="zero",length="1..1048576",pattern="no_control")
-}(unknown_fields="grant",max_encoded="1048576",doc="Actual serving observation derived once from the admission's Router Decision and decided HostState. Nonempty domain is remote and becomes machine; otherwise hosted true is hosted, otherwise local. server is the decided model server name. Scalar ceilings derive from IPC-F1 and the whole observation must fit one frame. This display observation is distinct from Placement's local/hosted/any request filter and from content trust-domain location. A relayed remote terminal passes through unchanged.")
+ 4: optional string engine(omit="zero",length="1..128",pattern="no_control")
+ 5: optional string engine_version(omit="zero",length="1..128",pattern="no_control")
+ 6: optional list<ResourceName> resources(omit="zero",length="0..16")
+}(unknown_fields="grant",max_encoded="1048576",doc="Actual serving observation derived once from the admission's Router Decision and decided HostState. Nonempty domain is remote and becomes machine; otherwise hosted true is hosted, otherwise local. server is the decided model server name. Scalar ceilings derive from IPC-F1 and the whole observation must fit one frame. This display observation is distinct from Placement's local/hosted/any request filter and from content trust-domain location. A relayed remote terminal passes through unchanged. engine is the engine package that ran the request and engine_version its build; resources are the resource-table names the engine's lease held, such as card:0. Each is absent when the server does not report it.")
 enum ChatEventKind {
  1: progress
  2: part
@@ -422,7 +428,7 @@ struct ChatMessage {
  1: required Role role
  2: required list<ChatInputPart> parts(length="1..64")
  3: optional list<ChatReplay> reasoning(omit="zero",length="0..64")
-}(unknown_fields="refuse",max_encoded="1048576",doc="One conversation message. The existing 64-part governor includes any replay blocks; reasoning replay is allowed only on an assistant turn and is separate from visible content. Provider-public display reasoning never becomes answer or ordinary request history.")
+}(unknown_fields="refuse",max_encoded="1048576",doc="One conversation message. The existing 64-part limit includes any replay blocks; reasoning replay is allowed only on an assistant turn and is separate from visible content. Provider-public display reasoning never becomes answer or ordinary request history.")
 enum ChatGuarantee {
  1: local_only(wire="abstraction.inference/local-only@1")
  2: hosted_allowed(wire="abstraction.inference/hosted-allowed@1")
@@ -443,7 +449,7 @@ struct ChatContent {
  5: optional list<ChatExtensionName> required_extensions(omit="zero",length="0..1048576")
  6: required list<ChatGuarantee> guarantees(length="0..4")
  7: optional string credential(omit="zero",length="1..64",pattern="ascii_name")
-}(unknown_fields="refuse",max_encoded="1048576",doc="Chat content with existing message/tool/name governors and new supported controls. Extensions retain <owner>/<name> keys up to 128 bytes; their value and entry-count ceilings derive from the one-frame input governor, independently enforced over the whole request. Guarantees are distinct and required extensions must name present keys. For selection_policy, credential stays empty and guarantees contains only distinct local_only and free_capacity caller restrictions; duplicate, hosted_allowed or any other inline policy guarantee is invalid. Free_capacity is retained through native and remote relays and a model server without enforcement refuses before effects. This restriction intersects the stored candidate and the endpoint placement through the existing caller-guarantee owner. A hosted candidate refuses before survey, credential or admission and never falls back to another candidate. Facade service scope alone never protects model placement. Stored candidates retain authority, subject to live rights and budget checks.")
+}(unknown_fields="refuse",max_encoded="1048576",doc="Chat content with existing message/tool/name limits and new supported controls. Extensions retain <owner>/<name> keys up to 128 bytes; their value and entry-count ceilings derive from the one-frame input limit, independently enforced over the whole request. Guarantees are distinct and required extensions must name present keys. For selection_policy, credential stays empty and guarantees contains only distinct local_only and free_capacity caller restrictions; duplicate, hosted_allowed or any other inline policy guarantee is invalid. Free_capacity is retained through native and remote relays and a model server without enforcement refuses before effects. This restriction intersects the stored candidate and the endpoint placement through the existing caller-guarantee owner. A hosted candidate refuses before survey, credential or admission and never falls back to another candidate. Facade service scope alone never protects model placement. Stored candidates retain authority, subject to live rights and budget checks.")
 enum ChatUse {
  1: title
 }(unknown="refuse",reader="act",doc="One request's purpose. Providers apply their own family/use settings data. Absence is an ordinary turn. Use grants no authority and changes no selection, rights, budget, credentials or cache scope.")
@@ -571,7 +577,7 @@ service ChatV3 {
  ChatAdmission Start(1:RequestV3 request)(idempotency_key="request.identity.key",remote="call",doc="Admit one request after shape, required support, router selection, rights, content, credentials, budget and capacity checks. Same current epoch/key/equal canonical body replays admission; another body is conflict. Closed/restarted/foreign epochs are unknown and never resubmitted automatically. An explicit attempt is eligible only after its predecessor failed terminally. The relay derives a T3 key from local subject, caller key and caller epoch, retains the remote epoch and never resubmits on remote unknown. `accepted` names an operation and grants nothing. A valid request whose provider is activating, or whose Rights decision is unavailable, is accepted. The request waits inside the operation (`activating`, `authorizing`), and nothing runs before the final decision.")
  ChatPage Observe(1:string request(length="1..128",pattern="no_control"),2:i64 cursor(range="0..9223372036854775807"),3:i64 max_deltas(range="1..256"),4:i64 max_bytes(range="1..65536"),5:i64 wait_ms(range="0..30000"))(readonly="true",remote="call",doc="Observe the attested caller's accepted chat@3 request without selection or resubmission. A wait deadline or disconnect ends only this wait. Cursor/gap/retention and 10-second unobserved cancellation retain their existing operation owner. The remote relay passes progress, reasoning, seals, usage and terminal events through unchanged.")
  ChatCancellation Cancel(1:string request(length="1..128",pattern="no_control"))(idempotent="true",remote="call",doc="Explicitly cancel this caller's accepted chat@3 request and propagate upstream. An acknowledgement timeout does not prove closure. Never invoked implicitly because an Observe wait expired, a cursor has a gap, or a page was refused.")
-}(wire_name="abstraction.inference/chat@3",doc="The final-form chat seat, native or paired through the same capability API. Discovery/select/fallback happens before dispatch; an accepted operation, possible send or partial stream never authorizes retry or weaker fallback. New events and types are reachable only through this version; native chat@1/@2 receiving is unchanged. The receiving native subject or certificate-mapped remote runtime owns authority; claimed-program is audit data and never a decision subject.")
+}(wire_name="abstraction.inference/chat@3",doc="The chat service, native or paired through the same capability API. Discovery/select/fallback happens before dispatch; an accepted operation, possible send or partial stream never authorizes retry or weaker fallback. New events and types are reachable only through this version; native chat@1/@2 receiving is unchanged. The receiving native subject or certificate-mapped remote runtime owns authority; claimed-program is audit data and never a decision subject.")
 
 enum PreloadOutcome {
  1: evaluated
@@ -594,7 +600,7 @@ struct PreloadReply {
 }(unknown_fields="refuse",doc="evaluated means the model is loaded and its server evaluated tokens tokens of the prefix. loaded means the model is loaded and the server evaluated nothing, because the prefix was shorter than the provider's minimum. busy means nothing was evaluated because other work comes first: the model's server has served a request since it loaded (engine:used), another preload runs there (preload:running), another request took the server during the evaluation, or the model is not loaded and loading it would ask another holder to yield (resources:held). refused carries the server's refusal of the prefix in reason. Every other outcome carries the reason words of chat@1 Admission. host and model are the route on evaluated, loaded and busy, and empty otherwise; tokens is zero except on evaluated.")
 service Preloader {
  PreloadReply Preload(1:Request request)(doc="Load the model a chat request for the bound caller would reach and have its server evaluate the request's messages and tools as the prefix of the caller's next request. request is a chat@1 Request whose last message is not a user message: the caller's next request is these messages followed by its user message. Admission follows chat@1 Start's order: argument shape, guarantees and host selection, host support, the rights decision for abstraction.inference/complete on host:<name>, then the provider's model load. A preload is speculative work: it never asks another holder to yield, and its evaluation is never model use, so a yield stops the server under it and it answers unavailable, reason engine:stopped. The provider keeps nothing of the request after the call. The call returns when the server has evaluated the prefix, refused it, or the call budget ends.")
-}(wire_name="abstraction.inference/preload@1",doc="The first request of a conversation on a local model waits for its whole prompt to be evaluated: OpenCode's Local assistant's first answer on Qwen3.6-35B-A3B took 10.6-12 s, against 3.6 s with its fixed prefix evaluated ahead (research/live-runs/2026-10-02-demo-model-opencode.md). Preload lets an application have its own prefix evaluated before it sends that request. Only a server whose provider evaluates prefixes serves it; every other host answers unsupported_feature.")
+}(wire_name="abstraction.inference/preload@1",doc="The first request of a conversation on a local model waits for its whole prompt to be evaluated: a coding assistant's first answer on a local 35B model took 10.6-12 s, against 3.6 s with its fixed prefix evaluated ahead. Preload lets an application have its own prefix evaluated before it sends that request. Only a server whose provider evaluates prefixes serves it; every other host answers unsupported_feature.")
 
 struct EmbedRequest {
  1: required string model
@@ -626,8 +632,8 @@ struct Embeddings {
  8: optional Cost cost(omit="absent")
 }(unknown_fields="refuse",doc="completed carries one vector per input, in input order, each the standard base64 of dimensions little-endian IEEE 754 float32 values, and dimensions of at least 1. The vectors of one reply hold at most 131072 values together; a larger upstream reply reads unavailable with reason upstream:too_large, and a caller embedding long vectors sends fewer inputs. usage.input is the input tokens the host counted. Every other outcome carries no vectors, zero dimensions, zero usage, and the reason words of Reply; unsupported_feature carries wire:<kind> for a host whose wire has no embeddings call. host and model name what served the call, and are empty when nothing did.")
 service Embedder {
- Embeddings Embed(1:EmbedRequest request)(remote="call", doc="Embed texts for the bound caller in one bounded call. Admission follows Chat.Start's order for profile embed, without its feature and capacity steps: argument shape (invalid), guarantees and host selection (no_host), the host's wire (unsupported_feature), the rights decision for abstraction.inference/complete on host:<name> (not_permitted, or unavailable), the credential's ceiling (budget_exceeded), then for a hosted host the credentials applier with consumer abstraction.inference/embed@1. Nothing leaves the service before every check passes. The call returns when the host replies.")
-}(wire_name="abstraction.inference/embed@1",doc="Text embeddings computed by a host the receiving runtime picks, for the bound caller. Every request to a hosted host carries headers from abstraction.credentials applier@1 applied once for the bound caller and kept out of every reply, record and log. A decision point that cannot answer reads unavailable, never permission.")
+ Embeddings Embed(1:EmbedRequest request)(remote="call", doc="Embed texts for the bound caller in one bounded call. Admission follows Chat.Start's order for profile embed, without its feature and capacity steps: argument shape (invalid), guarantees and host selection (no_host), the host's wire (unsupported_feature), the rights decision for abstraction.inference/complete on host:<name> (not_permitted, or unavailable), the credential's ceiling (budget_exceeded), then for a hosted server the credentials applier with consumer abstraction.inference/embed@1. Nothing leaves the service before every check passes. The call returns when the host replies.")
+}(wire_name="abstraction.inference/embed@1",doc="Text embeddings computed by a host the receiving runtime picks, for the bound caller. Every request to a hosted server carries headers from abstraction.credentials applier@1 applied once for the bound caller and kept out of every reply, record and log. A decision point that cannot answer reads unavailable, never permission.")
 
 enum TranscriptUnitKind {
  1: segment
@@ -671,7 +677,7 @@ service Transcription {
  Admission StartByPolicy(1:string selection_policy(length="1..64",pattern="no_control"),2:TranscriptionRequest request)(idempotent="false",doc="Admit one prerecorded transcription on the model the caller's stored selection policy chooses. selection_policy names a Chooser of modality transcription in the caller's kept declaration; any other name refuses invalid with reason selection:undeclared. request.model is empty, and a nonempty one refuses invalid with reason model. The policy resolves as chat@2's Target selection_policy does, then admission follows Start's order. The reply's host and model name what served. An earlier transcription@1 service answers unknown_method.")
  DeltaPage Observe(1:string operation,2:i64 cursor,3:i64 max_deltas,4:i64 max_bytes,5:i64 wait_ms)(idempotent="true",doc="Read retained segment and terminal deltas with the shared operation cursor, page, reconnect, wait and idle semantics.")
  Cancellation Cancel(1:string operation)(idempotent="true",doc="Stop a transcription operation and close its upstream request, using the shared operation cancellation outcomes.")
-}(wire_name="abstraction.inference/transcription@1",doc="Prerecorded speech-to-text over an authorized content digest. Operations use the shared retained-delta lifecycle and are visible only through this profile to the account and program that started them.")
+}(wire_name="abstraction.inference/transcription@1",doc="Prerecorded speech-to-text over an authorized content digest. Requests use the shared retained-delta lifecycle and are visible only through this service to the account and program that started them.")
 
 enum SpeechFormat {
  1: mp3
@@ -715,7 +721,7 @@ service Speech {
  Admission StartByPolicy(1:string selection_policy(length="1..64",pattern="no_control"),2:SpeechRequest request)(idempotent="false",doc="Admit text-to-speech on the model the caller's stored selection policy chooses. selection_policy names a Chooser of modality speech in the caller's kept declaration; any other name refuses invalid with reason selection:undeclared. request.model is empty, and a nonempty one refuses invalid with reason model. The policy resolves as chat@2's Target selection_policy does, then admission follows Start's order. An empty voice takes the chosen alias's first listed voice, or the host's default when the alias lists none. A voice missing from the alias's listed voices refuses invalid with reason voice. The reply's host and model name what served. An earlier speech@1 service answers unknown_method.")
  DeltaPage Observe(1:string operation,2:i64 cursor,3:i64 max_deltas,4:i64 max_bytes,5:i64 wait_ms)(idempotent="true",doc="Read retained audio and terminal deltas with the shared operation cursor, page, reconnect, wait and idle semantics.")
  Cancellation Cancel(1:string operation)(idempotent="true",doc="Stop a speech operation and close its upstream request, using the shared operation cancellation outcomes.")
-}(wire_name="abstraction.inference/speech@1",doc="Streaming text-to-speech with bounded audio deltas and a final storage reference. Operations are visible only through this profile to the account and program that started them.")
+}(wire_name="abstraction.inference/speech@1",doc="Streaming text-to-speech with bounded audio deltas and a final storage reference. Requests are visible only through this service to the account and program that started them.")
 
 enum LiveFormat {
  1: pcm16_24000
@@ -824,7 +830,7 @@ service Image {
  Admission Start(1:ImageRequest request)(doc="Admit image generation or edit for the bound caller. Admission checks arguments, explicit host mode/size/count support, complete rights, authorized input and mask resolution, output-write preflight, ceiling, shared capacity and the profile-scoped credential before paid work.")
  DeltaPage Observe(1:string operation,2:i64 cursor,3:i64 max_deltas,4:i64 max_bytes,5:i64 wait_ms)(idempotent="true",doc="Read retained progress, result and terminal deltas with the shared operation cursor, page, reconnect, wait and idle semantics.")
  Cancellation Cancel(1:string operation)(idempotent="true",doc="Stop image work, including queue polling, and cancel the upstream job where its wire supports cancellation.")
-}(wire_name="abstraction.inference/image@1",doc="Image generation and edit with authorized digest inputs, bounded progress and typed result deliveries. Operations are visible only through this profile to the account and program that started them.")
+}(wire_name="abstraction.inference/image@1",doc="Image generation and edit with authorized digest inputs, bounded progress and typed result deliveries. Requests are visible only through this service to the account and program that started them.")
 service ImageV2 {
  AdmissionV2 StartWithGuarantees(1:ImageRequestV2 request,2:list<RequestGuarantee> guarantees(length="0..1"))(idempotent="false",doc="Start with an additional caller restriction. guarantees is empty or exactly local-only. It intersects existing request and endpoint restrictions; contradictory intent refuses before effects. Policy content guarantees and credential remain empty. A hosted candidate refused by local-only does not authorize fallback. Unsupported methods refuse explicitly; callers never retry unrestricted Start.")
  AdmissionV2 Start(1:ImageRequestV2 request)(doc="Select an explicit model or a bounded named policy before image admission. A selected route runs one image@1 admission; fallback is limited to a proven unavailable route before admission.")
@@ -834,7 +840,7 @@ service ImageV2 {
 // video@1 is the provider-facing half of video generation (INF-G5). An
 // application submits video as job kind inference with profile video
 // (job.thrift); the runtime's job executor selects a native provider that
-// declares profile abstraction.inference/video@1 and calls this service.
+// registers service abstraction.inference/video@1 and calls this service.
 struct VideoRequest {
  1: required string model
  2: required string prompt
@@ -900,7 +906,7 @@ struct HostEntry {
  6: optional CeilingLimit ceiling(omit="absent")
  7: optional list<string> profiles(omit="zero")
  8: optional string declared_by(omit="zero")
-}(unknown_fields="refuse",doc="One host the runtime reaches, kept as an abstraction.facade/registry@1 declaration of role host. A remote runtime is a declaration of role remote; router@1 Hosts lists its hosts as <name>/<host>. profiles holds 1..16 distinct host_profiles members or <owner>/<name>@<n>; empty in AddHost selects the wire's default: openai-compatible and every local kind serve chat, embed, transcription, speech and image, and anthropic-messages and any other wire serve chat. declared_by is asserted by the runtime, operator for a host added through AddHost, and AddHost refuses a non-empty value as invalid. name is 1..64 bytes of a-z 0-9 _ - and unique. A local host (hosted false) names a local_host_kinds member as both name and kind, and the base URL of that runtime on this machine, and carries no credential or ceiling. A hosted host names a wire kind (router wire_kinds or <owner>/<name>@<n>), its https or loopback http API root, the abstraction.credentials name the service applies to it, and optionally that credential's ceiling. base carries no user information, query or fragment.")
+}(unknown_fields="refuse",doc="One host the runtime reaches, kept as an abstraction.facade/registry@1 declaration of role host. A remote runtime is a declaration of role remote; router@1 Hosts lists its hosts as <name>/<host>. profiles holds 1..16 distinct host_profiles members or <owner>/<name>@<n>; empty in AddHost selects the wire's default: openai-compatible and every local kind serve chat, embed, transcription, speech and image, and anthropic-messages and any other wire serve chat. declared_by is asserted by the runtime, operator for a host added through AddHost, and AddHost refuses a non-empty value as invalid. name is 1..64 bytes of a-z 0-9 _ - and unique. A local host (hosted false) names a local_host_kinds member as both name and kind, and the base URL of that runtime on this machine, and carries no credential or ceiling. A hosted server names a wire kind (router wire_kinds or <owner>/<name>@<n>), its https or loopback http API root, the abstraction.credentials name the service applies to it, and optionally that credential's ceiling. base carries no user information, query or fragment.")
 struct Spend {
  1: required string day
  2: required i64 tokens
@@ -915,7 +921,7 @@ struct HostState {
  2: required bool up
  3: required string why
  4: optional Spend spend(omit="absent")
-}(unknown_fields="refuse",doc="A configured host and the router's latest reading of it: up, or why not. spend is present for a hosted host that names a credential.")
+}(unknown_fields="refuse",doc="A configured host and the router's latest reading of it: up, or why not. spend is present for a hosted server that names a credential.")
 enum ListOutcome {
  1: page
  2: invalid
@@ -953,11 +959,11 @@ struct LocalKey {
  4: required i64 issued_unix_ms
  5: required string issued_by
  6: required KeyState state
-}(unknown_fields="refuse",doc="A local key minted for one program. program is the normalized absolute executable path the window requires of the bound peer presenting the key, or msix:<package family> for a program inside an installed package, which the window compares with the family of the packaged peer presenting the key. name is the abstraction.credentials record holding it as kind openabstractions/local-key@1. credential, when present, is the hosted credential name the window's requests may spend under; without it the window's requests are local-only. issued_unix_ms is when it was minted, in milliseconds since the Unix epoch. issued_by is the operator program that issued it. lost means the platform store no longer holds the key. Metadata only; no field derives from the key.")
+}(unknown_fields="refuse",doc="A gateway key minted for one program. program is the normalized absolute executable path the gateway requires of the bound peer presenting the key, or msix:<package family> for a program inside an installed package, which the gateway compares with the family of the packaged peer presenting the key. name is the abstraction.credentials record holding it as kind openabstractions/local-key@1. credential, when present, is the hosted credential name the gateway's requests may spend under; without it the gateway's chat, messages and embed requests reach this machine and the person's paired runtimes, and its other requests are local-only. issued_unix_ms is when it was minted, in milliseconds since the Unix epoch. issued_by is the operator program that issued it. lost means the platform store no longer holds the key. Metadata only; no field derives from the key.")
 struct KeyList {
  1: required ListOutcome outcome
  2: required list<LocalKey> keys
-}(unknown_fields="refuse",doc="page carries every retained local key of the receiving account, at most 256, revoked ones included. Refusals carry no keys.")
+}(unknown_fields="refuse",doc="page carries every retained gateway key of the receiving account, at most 256, revoked ones included. Refusals carry no keys.")
 struct KeyIssued {
  1: required EditOutcome outcome
  2: required string reason
@@ -966,7 +972,7 @@ struct KeyIssued {
 }(unknown_fields="refuse",doc="applied carries the key, once, and its record. The key is the only secret operator@1 ever returns: the runtime minted it, it authorizes nothing by itself, and no later call reads it back. The operator gives it to the program, for example as that program's API key setting. On applied, reason is empty, or for a key minted for a script host it is the script-host warning the person reads beside the key. conflict means the program holds an active key; revoke it first. invalid carries the field in reason. no_secure_store means the runtime has no platform store to hold it. Other outcomes carry no key and no record.")
 struct KeyRevoked {
  1: required EditOutcome outcome
-}(unknown_fields="refuse",doc="applied destroys the key in the platform store; the window refuses it from the next request. unknown means the program holds no active key.")
+}(unknown_fields="refuse",doc="applied destroys the key in the platform store; the gateway refuses it from the next request. unknown means the program holds no active key.")
 enum AuditRoute {
  1: native
  2: window
@@ -994,7 +1000,7 @@ struct AuditEntry {
  19: optional i64 audio_seconds(omit="zero")
  20: optional i64 characters(omit="zero")
  21: optional i64 images(omit="zero")
-}(unknown_fields="refuse",doc="profile is the host profile of the call; empty is chat. audio_seconds is the rounded-up input duration counted for transcription, characters is text sent for speech, and images is the generated image count. domain names the other trust domain of a decision: on the delegating runtime the remote host it went to, and on the remote runtime the caller its client certificate maps to. claim, on the remote runtime, is the program the delegating runtime says asked, attributed to domain; it decides nothing. route remote is a call that arrived over the remote transport, whose rung names that transport. One decision in journal order, at unix_ms milliseconds since the Unix epoch: an ended operation, an admission refusal, or a window refusal before admission. Entries carry names and counts, never headers, credentials or content.")
+}(unknown_fields="refuse",doc="profile is the host profile of the call; empty is chat. audio_seconds is the rounded-up input duration counted for transcription, characters is text sent for speech, and images is the generated image count. domain names the other trust domain of a decision: on the delegating runtime the remote host it went to, and on the remote runtime the caller its client certificate maps to. claim, on the remote runtime, is the program the delegating runtime says asked, attributed to domain; it decides nothing. route remote is a call that arrived over the remote transport, whose rung names that transport. One decision in journal order, at unix_ms milliseconds since the Unix epoch: an ended operation, an admission refusal, or a gateway refusal before admission. Entries carry names and counts, never headers, credentials or content.")
 enum AuditOutcome {
  1: page
  2: gap
@@ -1030,12 +1036,12 @@ struct GatewayState {
  5: required bool listening
  6: required string listening_address
  7: required string why
-}(unknown_fields="refuse",doc="page carries the gateway window setting kept in the runtime state at revision, and the window in this runtime now. open and address are the setting; it is off by default and address is empty until one is set. listening is true when the window accepts connections at listening_address. A window opened for this process by serve runtime --gateway reads listening with the setting unchanged. why names the failure when open is set and the window is not listening, as listen:<detail>. Refusals carry an empty revision, addresses and why, and open and listening false.")
+}(unknown_fields="refuse",doc="page carries the gateway setting kept in the runtime state at revision, and the gateway in this runtime now. open and address are the setting; it is off by default and address is empty until one is set. listening is true when the gateway accepts connections at listening_address. A window opened for this process by serve runtime --gateway reads listening with the setting unchanged. why names the failure when open is set and the gateway is not listening, as listen:<detail>. Refusals carry an empty revision, addresses and why, and open and listening false.")
 struct GatewayChange {
  1: required EditOutcome outcome
  2: required string revision
  3: required string reason
-}(unknown_fields="refuse",doc="applied carries the new setting revision; the runtime has opened or closed the window before replying. conflict means expected_revision is not current and carries the current revision. invalid carries the field in reason: address when it is not 127.0.0.1:<port>. unavailable carries listen:<detail> in reason when the setting was written and the window could not listen. Other outcomes carry an empty revision.")
+}(unknown_fields="refuse",doc="applied carries the new setting revision; the runtime has opened or closed the gateway before replying. conflict means expected_revision is not current and carries the current revision. invalid carries the field in reason: address when it is not 127.0.0.1:<port>. unavailable carries listen:<detail> in reason when the setting was written and the gateway could not listen. Other outcomes carry an empty revision.")
 typedef string ExtensionOrigin(length="1..128")
 struct OllamaState {
  1: required ListOutcome outcome
@@ -1112,21 +1118,21 @@ struct OperatorObservation {
 }(unknown_fields="refuse",doc="Signal-only invalidation of operator@1 Hosts, Keys, Requests, Gateway and the standard-port read (INF-P6). Changed and unchanged carry the next cursor; an empty after answers changed at once with the current cursor. Gap carries the supplied cursor; restart with an empty after. Forbidden, unavailable and invalid carry an empty next. It carries no records: the caller reads again through the reads it invalidates.")
 service Operator {
  HostList Hosts()(readonly="true",doc="Read the configured hosts, their router state and each hosted credential's spend today, from the registry's declarations of role host. Gated by abstraction.inference/host.manage on resource account.")
- HostChange AddHost(1:string expected_revision,2:HostEntry host)(idempotent="true",doc="Conditionally add one host, kept as a registry declaration of role host. Gated by host.manage. For the bound operator program and the runtime's other operator programs it also writes the permit rule abstraction.inference/complete on host:<name>, and for a hosted host with a credential it writes the runtime's own permit rule abstraction.credentials/apply on credential:<name>, which the router's listing reads need. Existing rules are left as they are.")
+ HostChange AddHost(1:string expected_revision,2:HostEntry host)(idempotent="true",doc="Conditionally add one host, kept as a registry declaration of role host. Gated by host.manage. For the bound operator program and the runtime's other operator programs it also writes the permit rule abstraction.inference/complete on host:<name>, and for a hosted server with a credential it writes the runtime's own permit rule abstraction.credentials/apply on credential:<name>, which the router's listing reads need. Existing rules are left as they are.")
  HostChange RemoveHost(1:string expected_revision,2:string name)(idempotent="true",doc="Conditionally remove one host; operations already admitted run to their end. Gated by host.manage. A host the installation or a product declared is disabled by name instead of removed. Rules are left as they are.")
- KeyList Keys()(readonly="true",doc="Read the local keys of the receiving account. Gated by abstraction.inference/key.issue on resource account.")
- KeyIssued IssueKey(1:string program,2:string credential)(doc="Mint a local key for program, an absolute executable path, and hold it in the platform store. credential, when not empty, names the hosted credential the window's requests for that program may spend under. Gated by key.issue. The key grants nothing: the window still binds the peer, requires that program, and decides abstraction.inference/complete and credentials apply for it.")
- KeyRevoked RevokeKey(1:string program)(doc="Destroy the active local key of program. Gated by key.issue.")
+ KeyList Keys()(readonly="true",doc="Read the gateway keys of the receiving account. Gated by abstraction.inference/key.issue on resource account.")
+ KeyIssued IssueKey(1:string program,2:string credential)(doc="Mint a gateway key for program, an absolute executable path, and hold it in the platform store. credential, when not empty, names the hosted credential the gateway's requests for that program may spend under. Gated by key.issue. The key grants nothing: the gateway still binds the peer, requires that program, and decides abstraction.inference/complete and credentials apply for it.")
+ KeyRevoked RevokeKey(1:string program)(doc="Destroy the active gateway key of program. Gated by key.issue.")
  AuditPage Audit(1:i64 cursor,2:i64 max_entries)(readonly="true",doc="Read retained inference decisions from both routes. Gated by abstraction.inference/audit.read on resource account. cursor 0 starts at the oldest retained entry; max_entries is 1..256.")
  RequestPage Requests(1:i64 cursor,2:i64 max_entries)(readonly="true",doc="Read retained inference requests from both routes with recorded selection and placement. Uses the Audit journal, cursor and retention. Gated by abstraction.inference/audit.read on resource account. cursor 0 starts at the oldest retained entry; max_entries is 1..256.")
- GatewayState Gateway()(readonly="true",doc="Read the gateway window setting and whether the window listens now. Gated by abstraction.inference/host.manage on resource account.")
- GatewayChange SetGateway(1:string expected_revision,2:bool open,3:string address)(idempotent="true",doc="Conditionally write the gateway window setting to the runtime state and apply it to the running runtime: open listens on address, and closed stops the listener and every window connection. address is 127.0.0.1:<port>; empty keeps the recorded address when opening, and 127.0.0.1:8793 when none is recorded. The setting survives a restart. Gated by host.manage.")
+ GatewayState Gateway()(readonly="true",doc="Read the gateway setting and whether the gateway listens now. Gated by abstraction.inference/host.manage on resource account.")
+ GatewayChange SetGateway(1:string expected_revision,2:bool open,3:string address)(idempotent="true",doc="Conditionally write the gateway setting to the runtime state and apply it to the running runtime: open listens on address, and closed stops the listener and every gateway connection. address is 127.0.0.1:<port>; empty keeps the recorded address when opening, and 127.0.0.1:8793 when none is recorded. The setting survives a restart. Gated by host.manage.")
  OllamaState Ollama()(readonly="true",doc="Read the Ollama surface setting, whether port 11434 is free and whether OA holds it now. Gated by abstraction.inference/host.manage on resource account.")
  OperatorObservation ObserveOperator(1:string after(length="0..256",pattern="no_control"),2:i64 wait_ms(range="0..30000"))(readonly="true",observe="after",doc="Wait up to wait_ms milliseconds for anything the Hosts, Keys, Requests, Gateway or standard-port read would answer differently: a key change, a gateway or standard-port setting, a host reading or a new request record (INF-P6). Each read counts only when the caller holds that read's rule, rechecked after every read and wake; a caller holding none of them is forbidden. Runtime restart or a foreign caller cursor gives gap. An earlier operator@1 answers unknown_method.")
  OllamaChange SetOllama(1:string expected_revision(length="0..128"),2:bool standard_port,3:list<ExtensionOrigin> extension_origins(length="0..16"))(idempotent="true",doc="Conditionally write the Ollama surface setting to the runtime state and apply it to the running runtime: standard_port listens on 127.0.0.1:11434 for Ollama's API, and off stops that listener and its connections. extension_origins replaces the list of browser extension origins the /api routes answer; a web origin is never accepted. The setting survives a restart. Gated by host.manage.")
  ProgramBudgetPage ProgramBudgets(1:string credential(length="0..64"))(readonly="true",doc="Read one credential's durable per-program budgets and observed usage in the existing ceiling owner. Gated by abstraction.inference/host.manage on resource account for the native bound operator.")
  ProgramBudgetResult SetProgramBudget(1:ProgramBudgetChange request)(idempotent="true",doc="Conditionally set one receiving-account native program's budget for credential in the existing ceiling state. Absent budget removes its configured limit while retaining usage; a present all-zero budget records explicit No limit. Gated by host.manage. The native presenter supplies the question's bound program; this operation grants no credential use or inference authority.")
-}(wire_name="abstraction.inference/operator@1",doc="Administer the runtime's inference hosts, the gateway window and its local keys, and read the inference audit. Each call is a rights decision for the bound operator subject; same-account identity alone grants nothing. A decision point that cannot answer reads unavailable.")
+}(wire_name="abstraction.inference/operator@1",doc="Administer the runtime's inference hosts, the gateway and its gateway keys, and read the inference audit. Each call is a rights decision for the bound operator subject; same-account identity alone grants nothing. A decision point that cannot answer reads unavailable.")
 
 enum CandidatePlacement {
  1: local

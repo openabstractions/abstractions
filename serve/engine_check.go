@@ -31,6 +31,7 @@ import (
 	resourceclient "github.com/openabstractions/abstraction-resource/go/client"
 	"github.com/openabstractions/abstraction-resource/go/instrument"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
+	rightspolicy "github.com/openabstractions/abstraction-rights/go"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rights "github.com/openabstractions/abstraction-rights/go/client"
 	router "github.com/openabstractions/abstraction-router/go"
@@ -436,23 +437,62 @@ func (c *engineCheck) permit(program, action, resource string) error {
 	if err != nil {
 		return err
 	}
-	subject := rights.Subject{Account: c.account, Program: program}
-	read, err := operator.ReadRuleContext(ctx, subject, action, resource)
-	if err != nil {
-		return err
-	}
-	if read.Outcome == rightswire.RuleReadOutcomeFound && read.Record != nil && read.Record.Rule.Permit {
-		return nil
-	}
-	edit, err := operator.SetRuleForContext(ctx, read.Revision, rights.PolicyRule{Subject: subject, Action: action, Resource: resource, Permit: true}, 0, engineCheckWhy)
-	if err != nil {
-		return err
-	}
-	if edit.Outcome != rightswire.PolicyEditOutcomeApplied {
-		return fmt.Errorf("%s on %s: the rights service answered %s", action, resource, edit.Outcome)
-	}
-	return nil
+	return writeEngineCheckRule(ctx, operator, rights.Subject{Account: c.account, Program: program}, action, resource)
 }
+
+// engineCheckRuleOperator reads and writes one exact rule.
+type engineCheckRuleOperator interface {
+	ReadRuleContext(ctx context.Context, subject rights.Subject, action, resource string) (rightswire.RuleRead, error)
+	SetRuleForContext(ctx context.Context, expected string, rule rights.PolicyRule, ttl time.Duration, why string) (rightswire.PolicyEdit, error)
+}
+
+// writeEngineCheckRule writes subject's permit on action and resource with
+// no expiry. A permit in force counts as written; a Block stops it.
+func writeEngineCheckRule(ctx context.Context, operator engineCheckRuleOperator, subject rights.Subject, action, resource string) error {
+	for attempt := 0; ; attempt++ {
+		read, err := operator.ReadRuleContext(ctx, subject, action, resource)
+		if err != nil {
+			return err
+		}
+		if read.Outcome == rightswire.RuleReadOutcomeFound && read.Record != nil && !engineCheckRuleExpired(read.Record.Expires) {
+			if !read.Record.Rule.Permit {
+				return fmt.Errorf("%s on %s: %w", action, resource, errEngineCheckBlock)
+			}
+			return nil
+		}
+		edit, err := operator.SetRuleForContext(ctx, read.Revision, rights.PolicyRule{Subject: subject, Action: action, Resource: resource, Permit: true}, 0, engineCheckWhy)
+		if err != nil {
+			return err
+		}
+		if edit.Outcome == rightswire.PolicyEditOutcomeApplied {
+			return nil
+		}
+		if edit.Outcome != rightswire.PolicyEditOutcomeConflict || attempt+1 >= engineCheckEditAttempts {
+			return fmt.Errorf("%s on %s: the rights service answered %s", action, resource, edit.Outcome)
+		}
+	}
+}
+
+// engineCheckEditAttempts bounds the reads and edits of one rule whose
+// revision moved under it. Each attempt reads the rule again, so a Block that
+// arrived meanwhile stops the check. The check's runtime writes its own records between a read
+// and an edit, such as the image pin of an unsigned program on its first
+// proven call.
+const engineCheckEditAttempts = 3
+
+// engineCheckRuleExpired reports whether a rule's expiry has passed. A rule
+// with no expiry, or one the check cannot read, stays in force.
+func engineCheckRuleExpired(expires string) bool {
+	if expires == "" {
+		return false
+	}
+	at, err := time.Parse(rightspolicy.StampFormat, expires)
+	return err == nil && !time.Now().Before(at)
+}
+
+// errEngineCheckBlock stops a check whose rule meets a person's Block. The
+// check never replaces a Block.
+var errEngineCheckBlock = errors.New("a Block on the check's runtime refuses it")
 
 // permitLogRead writes this command's abstraction.logging/history.read on
 // program's own records, that one application-log@1 target, in the check's
@@ -465,23 +505,40 @@ func (c *engineCheck) permitLogRead(program string) error {
 	if err != nil {
 		return err
 	}
-	subject := rights.Subject{Account: c.account, Program: c.self}
-	selection := logReadSelection(program)
-	read, err := operator.ReadSelectorRuleContext(ctx, subject, selection)
-	if err != nil {
-		return err
+	return writeEngineCheckLogRead(ctx, operator, rights.Subject{Account: c.account, Program: c.self}, logReadSelection(program))
+}
+
+// engineCheckSelectorOperator reads and writes one selector rule.
+type engineCheckSelectorOperator interface {
+	ReadSelectorRuleContext(ctx context.Context, subject rights.Subject, selection rightswire.PermissionSelection) (rightswire.SelectorRuleRead, error)
+	SetSelectorRuleContext(ctx context.Context, expected string, rule rightswire.SelectorRule, ttl time.Duration, why string) (rightswire.SelectorEdit, error)
+}
+
+// writeEngineCheckLogRead writes subject's permit on selection with no
+// expiry. A permit in force counts as written; a Block stops it.
+func writeEngineCheckLogRead(ctx context.Context, operator engineCheckSelectorOperator, subject rights.Subject, selection rightswire.PermissionSelection) error {
+	for attempt := 0; ; attempt++ {
+		read, err := operator.ReadSelectorRuleContext(ctx, subject, selection)
+		if err != nil {
+			return err
+		}
+		if read.Outcome == rightswire.RuleReadOutcomeFound && read.Record != nil && !engineCheckRuleExpired(read.Record.Expires) {
+			if !read.Record.Rule.Permit {
+				return errEngineCheckBlock
+			}
+			return nil
+		}
+		edit, err := operator.SetSelectorRuleContext(ctx, read.Revision, rightswire.SelectorRule{Subject: subject, Selection: selection, Permit: true}, 0, engineCheckWhy)
+		if err != nil {
+			return err
+		}
+		if edit.Outcome == rightswire.PolicyEditOutcomeApplied {
+			return nil
+		}
+		if edit.Outcome != rightswire.PolicyEditOutcomeConflict || attempt >= engineCheckEditAttempts {
+			return fmt.Errorf("the rights service answered %s", edit.Outcome)
+		}
 	}
-	if read.Outcome == rightswire.RuleReadOutcomeFound && read.Record != nil && read.Record.Rule.Permit {
-		return nil
-	}
-	edit, err := operator.SetSelectorRuleContext(ctx, read.Revision, rightswire.SelectorRule{Subject: subject, Selection: selection, Permit: true}, 0, engineCheckWhy)
-	if err != nil {
-		return err
-	}
-	if edit.Outcome != rightswire.PolicyEditOutcomeApplied {
-		return fmt.Errorf("the rights service answered %s", edit.Outcome)
-	}
-	return nil
 }
 
 // logReadSelection selects one program's application log records.

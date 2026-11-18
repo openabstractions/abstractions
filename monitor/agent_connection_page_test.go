@@ -89,6 +89,11 @@ func TestAgentConnectionPagesShareLayoutAndCopy(t *testing.T) {
 				t.Fatal("long caption", caption[1])
 			}
 		}
+		for _, named := range [][2]string{{claudeConnectionsPage, "Claude"}, {codexConnectionsPage, "Codex"}} {
+			if page == named[0] && !strings.Contains(markup, `id="agent-disconnect" hidden>Disconnect `+named[1]+` from OpenAbstractions<`) {
+				t.Fatal("Disconnect does not name its agent", named[1])
+			}
+		}
 		if !strings.Contains(markup, "Questions an assistant may answer") {
 			t.Fatal("assistant wording is missing")
 		}
@@ -182,7 +187,7 @@ const sentences=text=>text.split(/(?<=[.!?])\s+/).filter(Boolean);
   [Object.assign(Error('Claude setup is in progress'),{cause:'in_progress'}),'Update failed: another change is in progress.'],
   [Object.assign(Error('previous image retained at C:\\x; staged image C:\\y: active connection image requires restart'),{cause:'restart_required'}),'Update waits until Claude is closed.'],
   [Object.assign(Error('Claude connection changed; preserved'),{cause:'changed'}),'Update failed: the connection changed, check again.'],
-  [Object.assign(Error('context deadline exceeded'),{cause:'timeout'}),'Update failed: it took too long.'],
+  [Object.assign(Error('context deadline exceeded'),{cause:'deadline'}),'Update failed: it took too long.'],
   // The sentence comes from the cause word alone: words in the text decide nothing.
   [Error('Claude setup is in progress; image changed; refused'),'Update failed: see Details.'],
   [Error('integration update requires inspection; previous image retained at C:\\x'),'Update failed: see Details.'],
@@ -239,12 +244,12 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
  }
  assert.equal(pending[0].path,path+'/state');
  const later=vm.runInContext('refreshAgent()',context);assert(pending[0].signal.aborted);pending[1].resolve(page('new'));await later;pending[0].resolve(page('old','update'));await tick();
- assert.equal(el('agent-primary').textContent,'Disconnect');assert.equal(el('agent-status').textContent,'Connected');assert.equal(nodes.has('agent-assistant'),false);assert.equal(el('agent-guidance').textContent,'');
+ assert.equal(el('agent-primary').hidden,true);assert.notEqual(el('agent-primary').textContent,'Disconnect');assert.equal(el('agent-disconnect').hidden,false);assert.equal(el('agent-status').textContent,'Connected');assert.equal(nodes.has('agent-assistant'),false);assert.equal(el('agent-guidance').textContent,'');
  if(claude){assert.equal(el('agent-receive').checked,true);assert.equal(el('agent-receive').disabled,false);el('agent-observe').checked=true;const observe=el('agent-observe').onchange();assert.equal(pending[2].path,path+'/background-asks');assert.equal(pending[2].body.action,'enable');assert.equal(pending[2].body.revision,'new');pending[2].resolve({outcome:'saved'});await tick();pending[3].resolve(page('observed'));await observe;}
  if(claude){const index=pending.length;el('agent-receive').checked=false;const failure=el('agent-receive').onchange();assert.equal(pending[index].body.action,'disable');pending[index].reject(Error('inert failure'));await failure;assert.equal(el('agent-receive').checked,true);assert.equal(el('agent-receive').disabled,false);assert.equal(el('agent-receive-control').hidden,false);assert.equal(el('agent-receive-status').textContent,'Last confirmed: On.');assert.equal(el('agent-receiving-guidance').textContent,'The change could not be confirmed. Check again.');assert(!el('agent-receive-status').textContent.includes('Reopen'));assert.equal(el('agent-answering-guidance').textContent,'Reopen Agent after changes.');assert.equal(pending.length,index+1)}else{assert.equal(el('agent-receive-control').hidden,true);assert.equal(el('agent-observe-row').hidden,true)}
  const offset=pending.length,update=vm.runInContext('refreshAgent()',context);pending[offset].resolve(page('update','update'));await update;assert.equal(el('agent-primary').textContent,'Update');
  const action=el('agent-primary').onclick();assert.equal(pending[offset+1].path,path+'/update');assert.equal(pending[offset+1].body.revision,'update');if(claude)assert.equal(pending[offset+1].body.program_key,'held-program');pending[offset+1].resolve({outcome:'permission_pending'});await tick();pending[offset+2].resolve(page('after'));await action;assert.equal(el('agent-status').textContent,'Needs attention');
- for(const [outcome,notice] of [['permission_error','Permission review failed'],['cleanup_pending','Earlier permissions need cleanup'],['declined','Your permissions were not changed']]){const index=pending.length,change=vm.runInContext("agentChange('update')",context);assert.equal(el('agent-open').disabled,true);for(const control of el('agent-saved').querySelectorAll('button'))assert.equal(control.disabled,true);pending[index].resolve({outcome,permission_reason:'retained-fixture'});await tick();pending[index+1].resolve(page(outcome));await change;assert(el('agent-guidance').textContent.includes(notice));assert(el('agent-technical').textContent.includes('retained-fixture'));if(outcome!=='declined')assert.equal(el('agent-status').textContent,'Needs attention')}
+ for(const [outcome,notice] of [['permission_error','Permission review failed'],['cleanup_pending','Earlier permissions need cleanup'],['declined','Your permissions were not changed']]){const index=pending.length,change=vm.runInContext("agentChange('update')",context);assert.equal(el('agent-open').disabled,true);assert.equal(el('agent-disconnect').disabled,true,'Disconnect stays off while a change runs');for(const control of el('agent-saved').querySelectorAll('button'))assert.equal(control.disabled,true);pending[index].resolve({outcome,permission_reason:'retained-fixture'});await tick();pending[index+1].resolve(page(outcome));await change;assert(el('agent-guidance').textContent.includes(notice));assert(el('agent-technical').textContent.includes('retained-fixture'));if(outcome!=='declined')assert.equal(el('agent-status').textContent,'Needs attention')}
  const refreshed=vm.runInContext('refreshAgent()',context);pending[pending.length-1].resolve(page('confirmed'));await refreshed;assert.equal(el('agent-guidance').textContent,'Reopen Agent after changes.');
  assert.equal(el('agent-receiving').hidden,false);assert.equal(el('agent-answering').hidden,false);
  // A state that cannot be read hides the rows it would fill and says so once.
@@ -291,5 +296,50 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
  assert.equal(el('agent-status').textContent,'Needs attention');assert.equal(el('agent-primary').textContent,'Connect');assert(!el('agent-primary').disabled);
  assert.equal(el('agent-guidance').textContent,'Claude Code changed since you connected it. Connect again to use it.');
  el('agent-primary').onclick();assert.equal(pending[2].path,'/connections/claude/connect');
+})().catch(error=>{console.error(error);process.exit(1)});
+`
+
+// A page readback while the integration update waits for the app to close
+// keeps Update off and the waiting line shown.
+func TestAgentIntegrationUpdateStaysOffWhileWaiting(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is required for the Panel receiver")
+	}
+	page := installedConnection().page()
+	input, _ := json.Marshal(map[string]string{"script": agentConnectionScriptForTest(t, page, "OpenCode"), "markup": strings.Split(page, "<script>")[0]})
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, node, "-e", agentIntegrationWaitFixture)
+	command.Stdin = bytes.NewReader(input)
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("integration update wait: %v %s", err, output)
+	}
+}
+
+const agentIntegrationWaitFixture = `
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const input=JSON.parse(fs.readFileSync(0,'utf8')),nodes=new Map(),pending=[];
+function element(kind){return {kind,textContent:'',disabled:false,hidden:false,checked:false,children:[],replaceChildren(){this.children=[]},append(...items){this.children.push(...items)},querySelectorAll(){return []}}}
+for(const match of input.markup.matchAll(/\bid="([^"]+)"/g))nodes.set(match[1],element());
+const el=id=>{assert(nodes.has(id),'missing '+id);return nodes.get(id)};
+const context=vm.createContext({el,AbortController,JSON,document:{createElement:element},para(){},call(path,body,signal){return new Promise((resolve,reject)=>pending.push({path,body,signal,resolve,reject}))},addEventListener(){},fetch:()=>Promise.resolve({}),key:'fixture',oaReady(){},fail(id,error){el(id).textContent=String(error)}});
+const view={supported:true,outcome:'page',revision:'r',owned:true,available:true,registration:'saved',helper_state:'current',integration_update:true};
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+(async()=>{
+ vm.runInContext(input.script,context);
+ pending[0].resolve(view);await tick();
+ assert.equal(el('agent-integration').hidden,false);
+ const click=el('agent-integration-update').onclick();
+ assert.equal(pending[1].path,'/connections/opencode/integration-update');
+ pending[1].resolve({outcome:'waiting',integration_update:true});await tick();
+ assert.equal(JSON.stringify(pending[2].body),'{"wait":true}');
+ el('agent-refresh').onclick();pending[3].resolve(view);await tick();
+ assert.equal(el('agent-integration-update').disabled,true,'Update came back on while waiting');
+ assert.equal(el('agent-integration-status').textContent,'Update waits until OpenCode is closed.');
+ pending[2].resolve({outcome:'updated',integration_update:false});await tick();
+ pending[4].resolve(Object.assign({},view,{integration_update:false}));await click;
+ assert.equal(el('agent-integration').hidden,true);
+ assert.equal(el('agent-integration-update').disabled,false);
 })().catch(error=>{console.error(error);process.exit(1)});
 `

@@ -8,8 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,10 +22,8 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/client"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-provider-kit/go/box"
 	"github.com/openabstractions/abstraction-provider-kit/go/sandbox"
-	projectwire "github.com/openabstractions/abstractions/serve/go/opencode/session"
 )
 
 // The OpenCode stand-in is this test binary copied as opencode.exe and
@@ -44,13 +45,13 @@ func init() {
 type openCodeOrders struct {
 	// Read names files outside the box's grants the stand-in reads.
 	Read []string
-	// Second is the folder the stand-in asks the launcher for, through the
-	// plugin's SessionProject leaf, and then writes in. Empty asks nothing.
+	// Second is a folder the stand-in writes in without asking for it, when
+	// WriteSecond is set.
 	Second string
-	// WriteSecond writes in Second without asking for it.
+	// WriteSecond writes in Second.
 	WriteSecond bool
 	// Messages, when set, has the stand-in message Claude through the
-	// launcher's SessionMessages leaf as the plugin does and wait for an
+	// runtime's box-chats@1 leaf as the plugin does and wait for an
 	// answer (openCodeStandInMessages).
 	Messages *openCodeMessageOrders
 	// AskFolders are folders the stand-in asks for itself, one after the
@@ -73,11 +74,7 @@ type openCodeSeen struct {
 	AskID, Ask         string
 	WroteWorkspace     string
 	Reads              map[string]string
-	Receipt            string
-	ReceiptMessage     string
 	WroteSecond        string
-	SecondBeforeAnswer string
-	ProjectCalls       int
 	Messages           openCodeMessagesSeen
 	Folders            []openCodeFolderSeen
 	OtherBox           string
@@ -146,33 +143,6 @@ func openCodeStandIn() int {
 	if orders.WriteSecond {
 		seen.WroteSecond = outcome(os.WriteFile(filepath.Join(orders.Second, "after-remove.txt"), []byte("boxed"), 0o600))
 	}
-	if orders.Second == "" || orders.WriteSecond {
-		return 0
-	}
-	seen.SecondBeforeAnswer = outcome(os.WriteFile(filepath.Join(orders.Second, "before.txt"), []byte("boxed"), 0o600))
-	// The plugin's call: the generated client over the launcher's pipe,
-	// checking the launcher's identity as the plugin does.
-	server := &listen.ServerExpectation{Principal: identity.User{Kind: "windows", SID: os.Getenv("OA_OPENCODE_SESSION_ACCOUNT")},
-		Program: os.Getenv("OA_OPENCODE_SESSION_PROGRAM")}
-	leaf := projectwire.NewSessionProjectClient(listen.FrameClient{Endpoint: os.Getenv("OA_OPENCODE_SESSION_ENDPOINT"), Timeout: time.Minute, Server: server})
-	request := projectwire.ProjectRequest{RequestKey: "second-folder", Folder: orders.Second, SessionID: "ses_standin", MessageID: "msg_standin"}
-	for ctx.Err() == nil {
-		receipt, err := leaf.RequestProject(request)
-		if err != nil {
-			fail("request project", err)
-			return 0
-		}
-		seen.Receipt, seen.ReceiptMessage = receipt.Outcome.String(), receipt.Message
-		seen.ProjectCalls++
-		// The launcher holds a pending request on its question's Observe;
-		// a call that returns pending is followed by the next at once.
-		if receipt.Outcome != projectwire.ProjectOutcomePending {
-			break
-		}
-	}
-	if seen.Receipt == "granted" {
-		seen.WroteSecond = outcome(os.WriteFile(filepath.Join(orders.Second, "granted.txt"), []byte("boxed"), 0o600))
-	}
 	return 0
 }
 
@@ -213,6 +183,30 @@ func openCodeStandInFolders(ctx context.Context, app *askclient.Client, orders o
 		}
 		seen.Folders = append(seen.Folders, got)
 	}
+}
+
+// openCodeBoxOpen starts OpenCode in its box as the OpenCode installer's
+// launcher does: official-install.js writes the guest data from the plugin
+// and config, and `box open opencode` runs the program in the workspace.
+func openCodeBoxOpen(t *testing.T, options runtimeFlags, runtimeProgram, ws, program, plugin, config string, stdout, diag io.Writer) error {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed: ", err)
+	}
+	install, err := filepath.Abs(privateInput(t, "..", "adopters", "opencode", "official-install.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := `import {guestData, writeGuest} from ` + strconv.Quote(fileURL(install)) + `;
+const [plugin, config, out] = process.argv.slice(1);
+process.stdout.write(writeGuest(out, guestData({plugin, config})));`
+	out, err := exec.Command(node, "--input-type=module", "-e", script, plugin, config, t.TempDir()).Output()
+	if err != nil {
+		t.Fatalf("official-install.js guest data: %v", err)
+	}
+	return boxOpenCommand([]string{"opencode", "--workspace", ws, "--program", program, "--read-execute", plugin, "--guest", string(out),
+		"--state-dir", options.stateDir, "--endpoint", options.endpoint, "--runtime-program", runtimeProgram, "--", ws}, stdout, diag)
 }
 
 // TestOpenCodeRunsInItsWorkspaceBoxAndGetsASecondFolderLive is stage 2's
@@ -327,10 +321,10 @@ func TestOpenCodeRunsInItsWorkspaceBoxAndGetsASecondFolderLive(t *testing.T) {
 		select {
 		case err := <-done:
 			if err != nil {
-				t.Fatalf("opencode open: %v\n%s", err, diag())
+				t.Fatalf("box open: %v\n%s", err, diag())
 			}
 		case <-ctx.Done():
-			t.Fatalf("opencode open did not end\n%s", diag())
+			t.Fatalf("box open did not end\n%s", diag())
 		}
 		raw, err := os.ReadFile(filepath.Join(ws, openCodeStandInResult))
 		if err != nil {
@@ -343,10 +337,19 @@ func TestOpenCodeRunsInItsWorkspaceBoxAndGetsASecondFolderLive(t *testing.T) {
 		return seen
 	}
 
-	// 1. The first launch: the person answers the folder question as the
-	// operator while OpenCode waits.
+	// The runtime start retires the fixed profile of earlier releases.
+	retireEarlierOpenCode(options)
+	if _, err := os.Stat(manifest); !os.IsNotExist(err) || sandbox.ProfileExists(fixedSID) {
+		t.Errorf("the fixed profile or its manifest remain: %v exists=%v", err, sandbox.ProfileExists(fixedSID))
+	}
+	if holders, err := sandbox.Holders(held, fixedSID); err != nil || len(holders) != 0 {
+		t.Errorf("the fixed profile's grant on %s was not restored: %v %v", held, holders, err)
+	}
+
+	// 1. The first launch: the person answers the box's folder question as
+	// the operator while OpenCode waits.
 	var stdout, diag bytes.Buffer
-	orders := openCodeOrders{Read: []string{filepath.Join(other, "secret.txt"), filepath.Join(keys, "id_ed25519")}, Second: second}
+	orders := openCodeOrders{Read: []string{filepath.Join(other, "secret.txt"), filepath.Join(keys, "id_ed25519")}, AskFolders: []string{second}}
 	run := func(orders openCodeOrders) <-chan error {
 		raw, err := json.Marshal(orders)
 		if err != nil {
@@ -361,8 +364,7 @@ func TestOpenCodeRunsInItsWorkspaceBoxAndGetsASecondFolderLive(t *testing.T) {
 		diag.Reset()
 		done := make(chan error, 1)
 		go func() {
-			done <- openCodeSessionCommand([]string{"--project", ws, "--program", program, "--plugin", plugin, "--config", config,
-				"--state-dir", options.stateDir, "--endpoint", options.endpoint, "--runtime-program", runtimeProgram}, &stdout, &diag)
+			done <- openCodeBoxOpen(t, options, runtimeProgram, ws, program, plugin, config, &stdout, &diag)
 		}()
 		return done
 	}
@@ -371,7 +373,7 @@ func TestOpenCodeRunsInItsWorkspaceBoxAndGetsASecondFolderLive(t *testing.T) {
 	for question.ID == "" {
 		select {
 		case err := <-done:
-			t.Fatalf("opencode open ended before its folder question: %v\n%s", err, diag.String())
+			t.Fatalf("box open ended before its folder question: %v\n%s", err, diag.String())
 		case <-ctx.Done():
 			t.Fatalf("no folder question\n%s", diag.String())
 		case <-time.After(200 * time.Millisecond):
@@ -394,7 +396,7 @@ func TestOpenCodeRunsInItsWorkspaceBoxAndGetsASecondFolderLive(t *testing.T) {
 		t.Fatalf("question content %+v %v", content, err)
 	}
 	if pinned, ok := asks.BoxDisplayOf(content.Content.Slots); !ok || pinned.Subject != b.Subject || pinned.Name() != "OpenCode in site" && pinned.Name() != "opencode in site" ||
-		content.Content.Slots["folder"] != identity.CanonicalProgramPath(second) || !samePrograms(content.Question.Program, runtimeProgram) {
+		content.Content.Slots["folder"] != identity.CanonicalProgramPath(second) || content.Question.Program != b.Subject {
 		t.Fatalf("the folder question %+v names the wrong box, folder or asker", content)
 	}
 	if decision, err := operator.AnswerQuestionContext(ctx, question.ID, "allow"); err != nil || decision.Outcome.String() != "answered" {
@@ -402,15 +404,6 @@ func TestOpenCodeRunsInItsWorkspaceBoxAndGetsASecondFolderLive(t *testing.T) {
 	}
 	seen := finish(done, diag.String)
 	t.Logf("the first launch said:\n%s%s", diag.String(), stdout.String())
-	if !strings.Contains(diag.String(), "Removed the earlier OpenCode sandbox") {
-		t.Errorf("the launch did not say it retired the fixed profile:\n%s", diag.String())
-	}
-	if _, err := os.Stat(manifest); !os.IsNotExist(err) || sandbox.ProfileExists(fixedSID) {
-		t.Errorf("the fixed profile or its manifest remain: %v exists=%v", err, sandbox.ProfileExists(fixedSID))
-	}
-	if holders, err := sandbox.Holders(held, fixedSID); err != nil || len(holders) != 0 {
-		t.Errorf("the fixed profile's grant on %s was not restored: %v %v", held, holders, err)
-	}
 	if len(seen.Errors) != 0 {
 		t.Fatalf("the stand-in: %+v\n%s", seen, diag.String())
 	}
@@ -428,16 +421,8 @@ func TestOpenCodeRunsInItsWorkspaceBoxAndGetsASecondFolderLive(t *testing.T) {
 			t.Errorf("the box read %s", path)
 		}
 	}
-	if seen.SecondBeforeAnswer == "ok" {
-		t.Error("the box wrote the second folder before the person's Allow")
-	}
-	if seen.Receipt != "granted" || seen.ReceiptMessage != "You can use "+identity.CanonicalProgramPath(second)+" now." || seen.WroteSecond != "ok" {
-		t.Fatalf("the second folder: %+v", seen)
-	}
-	// The one request call was held on the question and ended on the
-	// person's answer (sweep 2026-11-26: the plugin re-sent every 250 ms).
-	if seen.ProjectCalls != 1 {
-		t.Errorf("the folder request took %d calls, want the one held call", seen.ProjectCalls)
+	if len(seen.Folders) != 1 || seen.Folders[0].Outcome != "answered" || seen.Folders[0].Option != "allow" || seen.Folders[0].Wrote != "ok" {
+		t.Fatalf("the second folder: %+v", seen.Folders)
 	}
 	if data, err := os.ReadFile(filepath.Join(second, "granted.txt")); err != nil || string(data) != "boxed" {
 		t.Fatalf("the live grant's write %q %v", data, err)

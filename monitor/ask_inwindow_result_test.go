@@ -92,7 +92,7 @@ func TestAskWindowHungCommitClosesAtBoundWithoutSuccess(t *testing.T) {
 }
 
 // Test 2 of the ticket: an answer given elsewhere while the window was open.
-// The window reports the recorded outcome and closes, and sends nothing.
+// The window closes at once with no line, and sends nothing.
 func TestAskWindowReportsAnswerGivenElsewhere(t *testing.T) {
 	for _, tc := range []struct {
 		name, recorded, want string
@@ -100,11 +100,11 @@ func TestAskWindowReportsAnswerGivenElsewhere(t *testing.T) {
 	}{
 		// Another answerer or the Questions page answered before the click
 		// was committed: the re-read finds the recorded option.
-		{"before the re-read", "refuse", "Claude's request was already declined elsewhere.", false},
-		{"before the re-read allowed", "allow", "Claude's request was already allowed elsewhere.", false},
+		{"before the re-read", "refuse", "", false},
+		{"before the re-read allowed", "allow", "", false},
 		// It landed between the re-read and the answer call: the answer
 		// conflicts, and the question's record still names the option.
-		{"after the re-read", "allow", "Claude's request was already allowed elsewhere.", true},
+		{"after the re-read", "allow", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			record, operator := messagePermissionPresenterFixture(t)
@@ -134,7 +134,7 @@ func TestAskWindowReportsAnswerGivenElsewhere(t *testing.T) {
 			if len(rules.applied) != 0 || !tc.race && len(operator.answers) != 0 {
 				t.Fatalf("an answer given elsewhere must change nothing: answers=%v rules=%v", operator.answers, rules.applied)
 			}
-			if !result.ShownInWindow || surface.windows != 1 {
+			if result.ShownInWindow || surface.windows != 1 {
 				t.Fatalf("shown=%t windows=%d result=%+v", result.ShownInWindow, surface.windows, result)
 			}
 			if report := presenterResultReport(result); report.Notice != nil || report.OpenQuestions {
@@ -168,32 +168,33 @@ func TestAskWindowTimeoutCloseOpensNoSecondDialog(t *testing.T) {
 	}
 }
 
-// The ruled Messages permission sentences show in the window, and the
-// window's sentence replaces the notice that followed an unsaved Allow.
+// The person's own answer closes the window at once with no answered state.
+// Only a click that changed nothing, an unsaved Allow, keeps its line, and
+// that line replaces the notice that followed an unsaved Allow.
 func TestAskWindowShowsMessagePermissionResult(t *testing.T) {
 	for _, tc := range []struct {
 		name, option string
 		rules        func(*fakePermissionOperator) *fakePermissionRules
 		want         string
 	}{
-		{"allowed", "allow", func(*fakePermissionOperator) *fakePermissionRules { return &fakePermissionRules{} }, "Claude can send messages to OpenCode."},
-		{"refused", "refuse", func(*fakePermissionOperator) *fakePermissionRules { return &fakePermissionRules{} }, "Claude can't send messages to OpenCode."},
+		{"allowed", "allow", func(*fakePermissionOperator) *fakePermissionRules { return &fakePermissionRules{} }, ""},
+		{"refused", "refuse", func(*fakePermissionOperator) *fakePermissionRules { return &fakePermissionRules{} }, ""},
 		{"not saved", "allow", func(o *fakePermissionOperator) *fakePermissionRules {
 			return &fakePermissionRules{outcome: rightsclient.PolicyEditOutcomeUnavailable, onApply: o.release}
 		}, "Claude will ask again because the permission couldn't be saved."},
 		{"unconfirmed", "allow", func(*fakePermissionOperator) *fakePermissionRules {
 			return &fakePermissionRules{err: context.DeadlineExceeded}
-		}, "Your answer for Claude is recorded, but the permission isn't confirmed yet."},
+		}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			record, operator := messagePermissionPresenterFixture(t)
 			surface := &resultWindowSurface{option: tc.option}
 			presenter := nativeTypedPresenter(unlockedSession(), surface, operator, tc.rules(operator))
 			result := presenter.present(t.Context(), record)
-			if surface.sentence != tc.want || !result.ShownInWindow || surface.windows != 1 {
+			if surface.sentence != tc.want || result.ShownInWindow != (tc.want != "") || surface.windows != 1 {
 				t.Fatalf("sentence=%q shown=%t windows=%d, want %q", surface.sentence, result.ShownInWindow, surface.windows, tc.want)
 			}
-			if report := presenterResultReport(result); report.Notice != nil || report.OpenQuestions {
+			if report := presenterResultReport(result); tc.want != "" && report.Notice != nil || report.OpenQuestions {
 				t.Fatalf("the window's sentence is the one report: %+v", report)
 			}
 			if len(operator.answers) != 1 || operator.answers[0] != record.ID+":"+tc.option {
@@ -211,19 +212,18 @@ func TestAskWindowOwnAnswerIsNotDismissedByTheWatch(t *testing.T) {
 	presenter := nativeTypedPresenter(unlockedSession(), surface, operator, &fakePermissionRules{})
 	operator.observedBy(presenter)
 	presenter.present(t.Context(), record)
-	if surface.sentence != "Claude can send messages to OpenCode." || surface.dismissals != 0 {
+	if surface.sentence != "" || surface.dismissals != 0 {
 		t.Fatalf("sentence=%q dismissals=%d", surface.sentence, surface.dismissals)
 	}
 }
 
-// An ordinary first-use question shows its result in the window too, naming
-// the app the question named.
+// An ordinary first-use answer closes the window at once with no line.
 func TestAskWindowShowsFirstUseResult(t *testing.T) {
 	record := pendingFixture()
 	details := typedPresenterDetails(t, record, askclient.PermissionTarget{Account: "S-1-5-21-test", Program: record.About, Action: "abstraction.model/lookup", Resource: "hf"})
 	for _, tc := range []struct{ option, want string }{
-		{"allow", "opencode is allowed and can try again."},
-		{"refuse", "opencode isn't allowed."},
+		{"allow", ""},
+		{"refuse", ""},
 	} {
 		t.Run(tc.option, func(t *testing.T) {
 			operator := &fakeOperator{records: []askclient.RecordMetadata{record}, details: map[string]askclient.QuestionDetails{record.ID: details}}
@@ -231,7 +231,7 @@ func TestAskWindowShowsFirstUseResult(t *testing.T) {
 			presenter := testPresenter(unlockedSession(), surface, operator, &fakeRules{})
 			presenter.operator = func(context.Context) (presenterOperator, error) { return answeredDetailsOperator{operator}, nil }
 			result := presenter.present(t.Context(), record)
-			if surface.sentence != tc.want || !result.ShownInWindow || len(operator.sent()) != 1 {
+			if surface.sentence != tc.want || result.ShownInWindow || len(operator.sent()) != 1 {
 				t.Fatalf("sentence=%q shown=%t sent=%v result=%+v", surface.sentence, result.ShownInWindow, operator.sent(), result)
 			}
 		})
@@ -282,21 +282,21 @@ func TestAnswerResultSentences(t *testing.T) {
 		result            presentResult
 		message, want     string
 	}{
-		{"allowed", "ComfyUI", "allow", typed("allow", applied), "", "ComfyUI is allowed and can try again."},
-		{"once", "OpenCode", "once", presentResult{Outcome: presentAnswered, Answered: grants.Answered{Decision: answered("once")}}, "", "OpenCode is allowed this once."},
-		{"refused", "ComfyUI", "refuse", typed("refuse", nil), "", "ComfyUI isn't allowed."},
-		{"not written", "ComfyUI", "allow", typed("allow", nil), "", "ComfyUI is allowed; the permission is saved on its next try."},
-		{"no app", "", "allow", typed("allow", applied), "", "The app is allowed and can try again."},
+		{"allowed", "ComfyUI", "allow", typed("allow", applied), "", ""},
+		{"once", "OpenCode", "once", presentResult{Outcome: presentAnswered, Answered: grants.Answered{Decision: answered("once")}}, "", ""},
+		{"refused", "ComfyUI", "refuse", typed("refuse", nil), "", ""},
+		{"not written", "ComfyUI", "allow", typed("allow", nil), "", ""},
+		{"no app", "", "allow", typed("allow", applied), "", ""},
 		{"no longer waiting", "ComfyUI", "allow", presentResult{Outcome: presentStale, Stale: askclient.OperatorDecisionOutcomeUnknown}, "", "ComfyUI's request is no longer waiting; nothing was changed."},
 		{"changed", "ComfyUI", "allow", presentResult{Outcome: presentStale, Stale: askclient.OperatorDecisionOutcomeConflict}, "", "ComfyUI's request changed while it was open; nothing was changed."},
 		{"unavailable", "ComfyUI", "allow", presentResult{Outcome: presentUnavailable, Err: context.DeadlineExceeded}, "", "Couldn't confirm your answer for ComfyUI."},
 		{"answer call failed", "ComfyUI", "allow", presentResult{Outcome: presentAnswered, Err: context.DeadlineExceeded}, "", "Couldn't confirm your answer for ComfyUI."},
-		{"conflict without record", "ComfyUI", "allow", presentResult{Outcome: presentAnswered, Answered: grants.Answered{Decision: askclient.OperatorDecision{Outcome: askclient.OperatorDecisionOutcomeConflict}}}, "", "ComfyUI's request was already answered elsewhere."},
+		{"conflict without record", "ComfyUI", "allow", presentResult{Outcome: presentAnswered, Answered: grants.Answered{Decision: askclient.OperatorDecision{Outcome: askclient.OperatorDecisionOutcomeConflict}}}, "", "ComfyUI's request changed while it was open; nothing was changed."},
 		{"deferred", "ComfyUI", "allow", presentResult{Outcome: presentDeferred}, "", ""},
 		{"other option", "ComfyUI", "repair", presentResult{Outcome: presentAnswered, Answered: grants.Answered{Decision: answered("repair")}}, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := answerResultSentence(tc.app, tc.option, tc.result, tc.message)
+			got := answerResultSentence(tc.app, tc.option, tc.result)
 			if got != tc.want {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}

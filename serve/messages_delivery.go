@@ -4,14 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
+	"time"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
+	identity "github.com/openabstractions/abstraction-identity"
 )
 
+// One chat's read state.
+// Owner names the receiving process a Wait answered with the live page, and
+// is empty while the page has not been answered. That process's next Wait
+// commits the page as read; a page whose process ended is offered again.
 type messageDelivery struct {
 	Profile, Owner, LastAck, Cursor string
 	Pointers                        []messagePointer
@@ -25,6 +34,29 @@ type messageDelivery struct {
 
 // messageAckedCursors bounds the acknowledged cursors a delivery file keeps.
 const messageAckedCursors = 8
+
+// messageOwnerProcess names one receiving process occurrence in a delivery
+// owner: its PID, start time and handle generation.
+func messageOwnerProcess(p identity.Process) string {
+	return fmt.Sprintf("%d/%s/%d", p.PID, p.StartTime.UTC().Format(time.RFC3339Nano), p.Generation)
+}
+
+// messageDeliveryOwner is the owner a body Wait records once it answered:
+// the inbox session and instance, then the receiving process.
+func messageDeliveryOwner(session, instance string, p identity.Process) string {
+	return session + "/" + instance + "/" + messageOwnerProcess(p)
+}
+
+// messageDeliveryRead is the one read rule. The live page a Wait answered to
+// a process is read once that process waits again, so the next Wait of that
+// process commits it and the header count leaves it out. For any other
+// process the page is still unread and its next Wait offers it again.
+func messageDeliveryRead(d messageDelivery, process string) []messagePointer {
+	if d.Cursor == "" || d.Owner == "" || messageOwnerProcessOf(d.Owner) != process {
+		return nil
+	}
+	return d.Pointers
+}
 
 type messageEarlierCursor struct {
 	Cursor string
@@ -153,13 +185,15 @@ func (s *messageStore) acknowledge(ctx context.Context, ref messagePointer) erro
 // The persisted page exists before it can be replied, and only its cursor can
 // acknowledge those exact records for this native occurrence.
 func (s *messageStore) bodyPage(ctx context.Context, account, receiver, contextName, owner, after string, permitted map[string]string) msg.Page {
-	page, _ := s.deliveryPage(ctx, account, receiver, contextName, owner, after, permitted, nil)
+	page, _ := s.deliveryPage(ctx, account, receiver, contextName, owner, after, true, permitted, nil)
 	return page
 }
 
-// deliveryPage also returns the incoming bodies the persisted page holds,
-// which the receiving Wait marks shown once it answers with the page.
-func (s *messageStore) deliveryPage(ctx context.Context, account, receiver, contextName, owner, after string, permitted map[string]string, outgoing []messageEventRef) (msg.Page, []messagePointer) {
+// deliveryPage also returns the incoming bodies the persisted page holds.
+// The receiving Wait records its owner once it answers with the page
+// (markAnswered). commit is set on a Wait's first read only: a reread inside
+// the same Wait never commits a page that Wait has not answered.
+func (s *messageStore) deliveryPage(ctx context.Context, account, receiver, contextName, owner, after string, commit bool, permitted map[string]string, outgoing []messageEventRef) (msg.Page, []messagePointer) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	page := msg.Page{Outcome: msg.OutcomeUnknown, Messages: []msg.Message{}, Headers: []msg.Header{}}
@@ -174,7 +208,11 @@ func (s *messageStore) deliveryPage(ctx context.Context, account, receiver, cont
 		// 2026-11-28, 3): inbox renewal, helper re-admission and runtime
 		// restart keep the live page, its earlier cursors and the
 		// acknowledged positions. The caller is the verified current owner.
-		d.Owner = owner
+		// Its process read the live page it was answered with: this Wait
+		// commits that page whatever after says.
+		if commit && len(messageDeliveryRead(d, messageOwnerProcessOf(owner))) > 0 {
+			after = d.Cursor
+		}
 		unknown := false
 		if after != "" {
 			// The live cursor acknowledges the whole page. An earlier cursor of
@@ -233,7 +271,7 @@ func (s *messageStore) deliveryPage(ctx context.Context, account, receiver, cont
 				if err = s.at("records_acknowledged"); err != nil {
 					return nil, err
 				}
-				d.LastAck, d.Cursor, d.Pointers, d.Earlier = after, "", []messagePointer{}, nil
+				d.LastAck, d.Cursor, d.Pointers, d.Earlier, d.Owner = after, "", []messagePointer{}, nil, ""
 				d.Acked = append(slices.DeleteFunc(d.Acked, func(c string) bool { return c == after }), after)
 				if len(d.Acked) > messageAckedCursors {
 					d.Acked = d.Acked[len(d.Acked)-messageAckedCursors:]
@@ -317,9 +355,9 @@ func (s *messageStore) deliveryPage(ctx context.Context, account, receiver, cont
 					if err != nil {
 						return nil, err
 					}
-					identity := "delivery-" + ref.Token
+					identity := ref.EventChange
 					if !seenMessages[identity] {
-						page.Messages = append(page.Messages, msg.Message{Header: *h, IdempotencyKey: ref.EventChange})
+						page.Messages = append(page.Messages, msg.Message{Header: *h, Body: messageDeliveryReportBody(h), IdempotencyKey: ref.EventChange})
 						seenMessages[identity] = true
 					}
 					selected = append(selected, ref)
@@ -377,6 +415,7 @@ func (s *messageStore) deliveryPage(ctx context.Context, account, receiver, cont
 				}
 			}
 			if len(selected) == 0 {
+				d.Owner = ""
 				if d.Cursor != "" {
 					d.Cursor, d.Pointers, d.Earlier = "", []messagePointer{}, nil
 					continue
@@ -410,6 +449,8 @@ func (s *messageStore) deliveryPage(ctx context.Context, account, receiver, cont
 					if err != nil {
 						return nil, err
 					}
+					// A new or grown page is unread until a Wait answers it.
+					d.Owner = ""
 				}
 				d.Pointers = selected
 			}
@@ -446,14 +487,90 @@ func (s *messageStore) deliveryPage(ctx context.Context, account, receiver, cont
 	return page, handed
 }
 
-// markHandedShown records that a body Wait answered its native owner with
-// these incoming bodies (architect ruling 2026-11-09). The receiving Wait
-// calls it only after its final recheck, so a page it drops wakes again.
-func (s *messageStore) markHandedShown(ctx context.Context, account, receiver, contextName string, handed []messagePointer) {
-	binding := messageWakeBinding(messageActor{Account: account, Program: receiver, Context: contextName})
-	for _, ref := range handed {
-		if err := s.markWakeShown(ctx, binding, ref.Key, ref.Token); err != nil {
-			return // Unmarked, the message can wake its chat once more.
+// markAnswered records that a body Wait answered owner with the live page
+// under cursor: that owner's process has read
+// it, and its next Wait commits it. A page the Wait dropped stays unanswered
+// and is offered again.
+func (s *messageStore) markAnswered(ctx context.Context, account, receiver, contextName, cursor, owner string) {
+	if cursor == "" || owner == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	err := cas.ChangeLimitContext(ctx, s.deliveryPath(account, receiver, contextName), messageDeliveryLimit, func(raw []byte) ([]byte, error) {
+		d, err := readMessageDelivery(raw)
+		if err != nil || raw == nil || d.Cursor != cursor || d.Owner == owner {
+			return raw, err
+		}
+		d.Owner = owner
+		return json.Marshal(d)
+	})
+	if err != nil && !errors.Is(err, cas.ErrNoValue) {
+		log.Printf("messages: answered page not recorded: %T", err)
+	}
+}
+
+// readOnNextWait is the live page the next Wait of process commits, for the
+// header count: the same rule deliveryPage applies.
+func (s *messageStore) readOnNextWait(ctx context.Context, account, receiver, contextName, process string) map[string]bool {
+	raw, err := cas.ReadLimitContext(ctx, s.deliveryPath(account, receiver, contextName), messageDeliveryLimit)
+	if err != nil || raw == nil {
+		return nil
+	}
+	d, err := readMessageDelivery(raw)
+	if err != nil {
+		return nil
+	}
+	read := map[string]bool{}
+	for _, ref := range messageDeliveryRead(d, process) {
+		read[ref.Key+"\x00"+ref.Token+"\x00"+ref.DeliveryReport] = true
+	}
+	return read
+}
+
+// seenByLiveTurn is the live page a Wait answered to a process that still
+// holds an inbox of this chat: a turn has seen it, so it wakes nobody. A page
+// whose process ended wakes the chat again.
+func (s *messageStore) seenByLiveTurn(ctx context.Context, account, receiver, contextName string, live func(process string) bool) map[string]bool {
+	raw, err := cas.ReadLimitContext(ctx, s.deliveryPath(account, receiver, contextName), messageDeliveryLimit)
+	if err != nil || raw == nil || live == nil {
+		return nil
+	}
+	d, err := readMessageDelivery(raw)
+	if err != nil || d.Cursor == "" || d.Owner == "" || !live(messageOwnerProcessOf(d.Owner)) {
+		return nil
+	}
+	seen := map[string]bool{}
+	for _, ref := range d.Pointers {
+		seen[ref.Key+"\x00"+ref.Token+"\x00"+ref.DeliveryReport] = true
+	}
+	return seen
+}
+
+// answeredOnLivePage reports that a Wait answered this acceptance to its
+// receiving process on the chat's live page.
+func (s *messageStore) answeredOnLivePage(ctx context.Context, account, receiver, contextName, key, token string) bool {
+	raw, err := cas.ReadLimitContext(ctx, s.deliveryPath(account, receiver, contextName), messageDeliveryLimit)
+	if err != nil || raw == nil {
+		return false
+	}
+	d, err := readMessageDelivery(raw)
+	if err != nil || d.Owner == "" {
+		return false
+	}
+	for _, ref := range d.Pointers {
+		if ref.Key == key && ref.Token == token && ref.EventVersion == 0 && ref.DeliveryReport == "" {
+			return true
 		}
 	}
+	return false
+}
+
+// messageOwnerProcessOf is the process part of a delivery owner.
+func messageOwnerProcessOf(owner string) string {
+	parts := strings.SplitN(owner, "/", 3)
+	if len(parts) != 3 {
+		return owner
+	}
+	return parts[2]
 }

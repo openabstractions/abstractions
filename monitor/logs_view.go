@@ -61,8 +61,8 @@ type logsRow struct {
 	Source     string            `json:"source"`
 	SourceName string            `json:"sourceName,omitempty"`
 	Program    string            `json:"program,omitempty"`
-	Provider   string            `json:"provider,omitempty"`
-	Tier       string            `json:"tier"`
+	Provider   string            `json:"writer,omitempty"`
+	Tier       string            `json:"store"`
 	Time       string            `json:"time"`
 	Level      int64             `json:"level"`
 	Message    string            `json:"message"`
@@ -262,7 +262,7 @@ func (p *servicePanel) logsView(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var resolution *facade.ResolutionError
 		if errors.As(err, &resolution) && (resolution.Status == "not_ready" || resolution.Status == "unavailable") {
-			http.Error(w, "The logging service is unavailable. Saved logs can't be shown right now.", http.StatusServiceUnavailable)
+			http.Error(w, "OpenAbstractions logging is unavailable. Saved logs can't be shown right now.", http.StatusServiceUnavailable)
 			return
 		}
 		panelAbsence(w, err)

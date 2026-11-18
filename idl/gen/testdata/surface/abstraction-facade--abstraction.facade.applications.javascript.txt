@@ -45,11 +45,16 @@ class ApplicationsClient
   receiveSetupRequest(after)
   reportSetupStep(receipt)
   declareLocalHost(host)
+  observeLocalHost(application, cursor, waitMs)
+  observeLocalHostPages(application, cursor, waitMs)
 class ApplicationsOperatorClient
   listModelOffers(cursor)
   readModelOffer(provider, model, engine)
   reserveOfferDownload(plan, key)
   expectConnect(expectation)
+  connect(request)
+  removeForPerson(request)
+  removalsForPerson(cursor)
   readBox(application)
   setBox(application, boxed)
   readPanel(application)
@@ -61,6 +66,13 @@ enum BoxSource
   None
   Declaration
   Person
+enum ConnectOutcome
+  Applied
+  Unchanged
+  Conflict
+  Invalid
+  Forbidden
+  Unavailable
 class DispatchError
 enum HostActivationOutcome
   Applied
@@ -124,10 +136,15 @@ function decodeChange(data)
 function decodeChangeRequest(data)
 function decodeCommandsResult(data)
 function decodeConnectExpectation(data)
+function decodeConnectResult(data)
 function decodeDeclareLocalHostResult(data)
 function decodeDescribeResult(data)
 function decodeHostActivationResult(data)
+function decodeIntegration(data)
+function decodeIntegrations(data)
+function decodeLocalHost(data)
 function decodeLocalHostDeclaration(data)
+function decodeLocalHostObservation(data)
 function decodeModelOfferDownloadPlan(data)
 function decodeModelOfferPage(data)
 function decodeModelOfferRow(data)
@@ -141,6 +158,8 @@ function decodePage(data)
 function decodePanelReading(data)
 function decodeQuery(data)
 function decodeRegisterRequest(data)
+function decodeRemoval(data)
+function decodeRemovalPage(data)
 function decodeSetupPresenterReceipt(data)
 function decodeSetupRequest(data)
 function decodeSetupRequestRead(data)
@@ -171,10 +190,15 @@ function encodeChange(v)
 function encodeChangeRequest(v)
 function encodeCommandsResult(v)
 function encodeConnectExpectation(v)
+function encodeConnectResult(v)
 function encodeDeclareLocalHostResult(v)
 function encodeDescribeResult(v)
 function encodeHostActivationResult(v)
+function encodeIntegration(v)
+function encodeIntegrations(v)
+function encodeLocalHost(v)
 function encodeLocalHostDeclaration(v)
+function encodeLocalHostObservation(v)
 function encodeModelOfferDownloadPlan(v)
 function encodeModelOfferPage(v)
 function encodeModelOfferRow(v)
@@ -188,6 +212,8 @@ function encodePage(v)
 function encodePanelReading(v)
 function encodeQuery(v)
 function encodeRegisterRequest(v)
+function encodeRemoval(v)
+function encodeRemovalPage(v)
 function encodeSetupPresenterReceipt(v)
 function encodeSetupRequest(v)
 function encodeSetupRequestRead(v)
@@ -298,6 +324,10 @@ function newConnectExpectation()
   application
   program
   sha256
+function newConnectResult()
+  outcome
+  revision
+  reason
 function newDeclareLocalHostResult()
   outcome
   reason
@@ -309,10 +339,34 @@ function newHostActivationResult()
   outcome
   reason
 function newIdempotencyKey()
+function newIntegration()
+  name
+  title
+  signer
+  selfRegisters
+  helperImages
+  download
+  coreMin
+  coreBelow
+  labels
+function newIntegrations()
+  integrations
+function newLocalHost()
+  base
+  profiles
+  wire
+  pid
 function newLocalHostDeclaration()
   base
   profiles
   job
+  wire
+  modelsWire
+function newLocalHostObservation()
+  outcome
+  cursor
+  host
+  reason
 function newModelOfferDownloadPlan()
   outcome
   reason
@@ -372,6 +426,18 @@ function newQuery()
 function newRegisterRequest()
   program
   expectedRevision
+function newRemoval()
+  application
+  title
+  program
+  revision
+  removedAt
+  publisher
+function newRemovalPage()
+  outcome
+  cursor
+  removals
+  reason
 function newSetupPresenterReceipt()
   outcome
   occurrence

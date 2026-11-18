@@ -16,6 +16,7 @@ enum EngineBindingKind
   HTTP_INHERITED = 'http-inherited'
   LOOPBACK = 'loopback'
   HTTP_PATH = 'http-path'
+  OA_ENGINE = 'oa-engine'
 dataclass EngineBuild
   os: str
   arch: str

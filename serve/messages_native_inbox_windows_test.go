@@ -455,9 +455,10 @@ func TestMessagesNativeInboxRenewalReplacesOccurrencePin(t *testing.T) {
 		t.Fatal(first)
 	}
 	// Keep the old watch snapshot while a normal authenticated renewal wins.
+	// The renewal carries its own time.
 	again := run.d.openNativeInbox(run.ctx, call, instance, "ctx", "ready")
 	renewed := messages1608Row(t, run.d)
-	if again.outcome != "opened" || again.revision != first.revision || !again.opened.Equal(first.opened) || renewed == old || renewed.pin == old.pin {
+	if again.outcome != "opened" || again.revision != first.revision || again.opened.Before(first.opened) || renewed == old || renewed.pin == old.pin {
 		t.Fatal("renewal did not replace retained occurrence", first, again)
 	}
 	if _, err := old.pin.Peer(); err == nil {
@@ -474,7 +475,7 @@ func TestMessagesNativeInboxRenewalReplacesOccurrencePin(t *testing.T) {
 		t.Fatal("stale watch removed renewal")
 	}
 	changed := run.d.openNativeInbox(run.ctx, call, instance, "ctx", "busy")
-	if changed.outcome != "opened" || changed.revision == first.revision || !changed.opened.Equal(first.opened) {
+	if changed.outcome != "opened" || changed.revision == first.revision || changed.opened.Before(first.opened) {
 		t.Fatal(changed)
 	}
 }

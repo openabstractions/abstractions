@@ -10,10 +10,11 @@ import (
 // These routes project the canonical native connection owner. The request
 // context owns the wait; closing the page leaves any native Keep with its owner.
 func (p *servicePanel) installedAgentConnectionRoutes(mux *http.ServeMux, key string) {
-	p.installedAgentConnectionRoutesWith(mux, key, readInstalledAgentConnection, connectInstalledAgentConnection)
+	p.installedAgentConnectionRoutesWith(mux, key, readInstalledAgentConnection, connectInstalledAgentConnection,
+		integrationUpdater{pending: p.integrationUpdatePending, update: p.updateIntegrations, wait: p.waitIntegrationApps})
 }
 
-func (p *servicePanel) installedAgentConnectionRoutesWith(mux *http.ServeMux, key string, read func(context.Context) (installedAgentConnectionView, error), connect func(context.Context, string) (installedAgentConnectionView, error)) {
+func (p *servicePanel) installedAgentConnectionRoutesWith(mux *http.ServeMux, key string, read func(context.Context) (installedAgentConnectionView, error), connect func(context.Context, string) (installedAgentConnectionView, error), integrations integrationUpdater) {
 	connection := installedConnection()
 	party := string(connection.party)
 	path := "/connections/" + party
@@ -28,9 +29,11 @@ func (p *servicePanel) installedAgentConnectionRoutesWith(mux *http.ServeMux, ke
 			view.Outcome, view.Reason = "unavailable", err.Error()
 			view.Guidance = installedAgentSentence(err, connection.title, "read")
 		}
+		view.IntegrationUpdate = integrations.pending(r.Context())
 		noteAgentAttention(party, view.Guidance)
 		panelJSON(w, view)
 	}))
+	mux.HandleFunc(path+"/integration-update", integrationUpdateRoute(key, integrations))
 	mux.HandleFunc(path+"/connect", guard(key, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "POST required", 405)

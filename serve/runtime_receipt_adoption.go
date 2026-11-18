@@ -53,13 +53,22 @@ func (r *runtimeRights) beginAutomaticPermissionAdoption(ctx context.Context) er
 	if err := resetSafePath(ctx, r.marker); err != nil {
 		return nil
 	}
+	// The integrity record lives outside the rights folder, so losing that
+	// whole folder, the marker and audit included, still reads as a lost
+	// policy and starts the outage (RIGHTS-MISSING-STATE-FAILS-CLOSED).
+	var resetStamp string
 	noPrior := func() bool {
-		return policyAbsent && adoptionPathAbsent(ctx, r.path) && noPriorProviderState(ctx, state, registry.dir)
+		if !policyAbsent || !adoptionPathAbsent(ctx, r.path) {
+			return false
+		}
+		none, stamp := noSavedPermissions(ctx, state, r.resetRoaming)
+		resetStamp = stamp
+		return none && noPriorProviderState(ctx, state, registry.dir)
 	}
 	// An unopened marker lock must not let an observed new account create
 	// policy or registration state before its marker is saved. The locked
 	// edit will repeat the same account checks before creating the marker.
-	freshBeforeLock := adoptionPathAbsent(ctx, r.marker) && noPrior() && !holdForUnfinishedReset(ctx, state, r.adoptionPrivateState)
+	freshBeforeLock := adoptionPathAbsent(ctx, r.marker) && noPrior() && !holdForUnfinishedReset(ctx, state, r.resetRoaming)
 	var adopted bool
 	var fresh bool
 	var checkedInLock bool
@@ -74,13 +83,13 @@ func (r *runtimeRights) beginAutomaticPermissionAdoption(ctx context.Context) er
 				// Only the first-start marker can precede the first policy save.
 				// Recheck the rest of the account while this marker is locked.
 				if len(data) < maxDefaultsMarker && len(current.Applied) == 1 && len(current.ConfigRemoved) == 0 && len(current.ProviderConfig) == 0 && noPrior() {
-					r.adoptionResetHeld = holdForUnfinishedReset(ctx, state, r.adoptionPrivateState)
+					r.adoptionResetHeld = holdForUnfinishedReset(ctx, state, r.resetRoaming)
 					r.adoptionInitialize = !r.adoptionResetHeld
 				}
 				return data, nil
 			}
 		}
-		if holdForUnfinishedReset(ctx, state, r.adoptionPrivateState) {
+		if holdForUnfinishedReset(ctx, state, r.resetRoaming) {
 			r.adoptionResetHeld = true
 			return data, nil
 		}
@@ -110,6 +119,9 @@ func (r *runtimeRights) beginAutomaticPermissionAdoption(ctx context.Context) er
 		r.adoptionInitialize = r.adoptionInitialize || fresh
 		if r.adoptionInitialize || r.adoptionReadPolicy {
 			r.automaticReceipts.adoptionPending.Store(false)
+		}
+		if r.adoptionInitialize && resetStamp != "" {
+			setAsideResetRecord(ctx, state, resetStamp)
 		}
 	}
 	// An already composed caller can verify its current policy here. Startup

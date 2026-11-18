@@ -30,37 +30,8 @@ func TestApplicationV3ContinuityComparesTheWholeSigner(t *testing.T) {
 	}
 }
 
-// Registration asks nothing (VISION 2026-10-06, amended 2026-11-10): an app
-// that registers itself waits unconfirmed with no question, and the Keep
-// question is raised only when the person acts on it in Apps
-// (AskConfirmation). A restart asks nothing either.
-func TestRegistrationAsksNothingUntilThePersonActsInApps(t *testing.T) {
-	run := newSelfRegisteredRun(t)
-	f, d, ctx := run.f, run.d, run.ctx
-	editor := wire.ApplicationDescriptor{Name: "editor", Program: f.comfy.Program, Title: "Editor", StartGuidance: "Open"}
-	if r := d.register(ctx, f.comfy, editor); r.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(r)
-	}
-	owner := &selfRegisteredQuestions{d: d}
-	if _, mark, ok := owner.selfEntry("editor"); !ok || mark.Question != "" {
-		t.Fatalf("the registration asked: %+v %t", mark, ok)
-	}
-	run.start(t)
-	d, ctx = run.d, run.ctx
-	owner = &selfRegisteredQuestions{d: d}
-	if _, mark, ok := owner.selfEntry("editor"); !ok || mark.Question != "" {
-		t.Fatalf("the restart asked: %+v %t", mark, ok)
-	}
-	if r := d.askConfirmation(ctx, f.panel, "editor"); r.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal("the person's Apps action", r)
-	}
-	q := selfRegisteredQuestion(t, f, d, "editor")
-	answer(t, f, q.ID, "keep")
-	waitDirectory(t, d, func() bool { _, unconfirmed := unconfirmedNow(d, "editor"); return !unconfirmed })
-}
-
 // Register is create-only. The same program registering its name again
-// updates the entry silently and keeps it kept; another program meets
+// updates the entry silently; another program meets
 // conflict and the entry stays as it was.
 func TestRegistrationSameProgramUpdatesSilentlyAndAnotherConflicts(t *testing.T) {
 	run := newSelfRegisteredRun(t)
@@ -69,19 +40,13 @@ func TestRegistrationSameProgramUpdatesSilentlyAndAnotherConflicts(t *testing.T)
 	if r := d.register(ctx, f.comfy, editor); r.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatal(r)
 	}
-	if r := d.askConfirmation(ctx, f.panel, "editor"); r.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(r)
-	}
-	answer(t, f, selfRegisteredQuestion(t, f, d, "editor").ID, "keep")
-	waitDirectory(t, d, func() bool { _, unconfirmed := unconfirmedNow(d, "editor"); return !unconfirmed })
-
 	renamed := editor
 	renamed.Title, renamed.StartGuidance = "Editor 2", "Open it from the Start menu"
 	if r := d.register(ctx, f.comfy, renamed); r.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatal("same program", r)
 	}
 	if registered, unconfirmed := unconfirmedNow(d, "editor"); !registered || unconfirmed {
-		t.Fatal("the update lost the kept state", registered, unconfirmed)
+		t.Fatal("the update lost the registration", registered, unconfirmed)
 	}
 	d.mu.Lock()
 	title := d.descriptors["editor"].Title

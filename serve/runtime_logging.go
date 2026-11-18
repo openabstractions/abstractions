@@ -14,6 +14,8 @@ import (
 	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
 	logservice "github.com/openabstractions/abstraction-logging/go/service"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
+	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 // runtimeSetupMilestones recognizes the two records owned by the installed
@@ -180,3 +182,54 @@ func servingHistory(history func(context.Context, *identity.Peer) error, program
 		return history(withCallerPeer(ctx, peer), peer)
 	}
 }
+
+// errRuntimeLogSharedGateway refuses the installed shared gateway image as a
+// reader of the runtime's records: that image serves every agent host, so a
+// rule on it would admit them all.
+var errRuntimeLogSharedGateway = fmt.Errorf("%w: the shared gateway image reads as no agent", logservice.ErrRuntimeLogRefused)
+
+// runtimeLogReads decides reading the runtime's records for a peer. A peer the agent
+// enrollment admits reads as its enrolled agent, whose kept image key the
+// admission matched. Any other peer reads as its own program, and the
+// installed shared gateway image is refused. A box is refused.
+func runtimeLogReads(directory *applicationDirectory, decide func(context.Context, rwire.Subject) error) func(context.Context, *identity.Peer) error {
+	if decide == nil {
+		return nil
+	}
+	return func(ctx context.Context, peer *identity.Peer) error {
+		if peer == nil || boxedPeer(peer) {
+			return errRuntimeLogBoxed
+		}
+		subject, err := enforce.SubjectFromPeer(peer)
+		if err != nil {
+			return errors.Join(logservice.ErrHistoryPolicyUnavailable, err)
+		}
+		if directory != nil {
+			// A peer the enrollment cannot admit reads as its own program.
+			admission, admitted, err := directory.captureApplicationAgent(ctx, peer, "")
+			if err == nil && admitted {
+				subject.Program = admission.Enrollment.Program
+				return decide(ctx, subject)
+			}
+			if directory.agentExcluded == nil {
+				return errRuntimeLogSharedGateway
+			}
+			held, err := fileid.Open(ctx, fileid.Self, subject.Program, fileid.Options{Links: fileid.RefuseLinks})
+			if err != nil {
+				return errors.Join(logservice.ErrHistoryPolicyUnavailable, err)
+			}
+			key := held.FileID().Key()
+			held.Close()
+			excluded, err := directory.agentExcluded(ctx, subject.Program, key)
+			if err != nil {
+				return errors.Join(logservice.ErrHistoryPolicyUnavailable, err)
+			}
+			if excluded {
+				return errRuntimeLogSharedGateway
+			}
+		}
+		return decide(ctx, subject)
+	}
+}
+
+var errRuntimeLogBoxed = fmt.Errorf("%w: a box reads no runtime records", logservice.ErrRuntimeLogRefused)

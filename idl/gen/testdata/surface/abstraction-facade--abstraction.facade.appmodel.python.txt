@@ -7,6 +7,7 @@ dataclass ApplicationListing
   reason: str
   open_verbs: list[ApplicationOpenVerbs]
   open: OpenHandle | None
+  states: list[ListedState]
 dataclass ApplicationOpenVerbs
   application: str
   verbs: list[ListedOpenVerb]
@@ -220,6 +221,10 @@ dataclass ListedApplication
   application: str
   title: str
   instances: list[ListedInstance]
+enum ListedApplicationState
+  DISABLED = 'disabled'
+  NOT_PERMITTED = 'not_permitted'
+  UNAVAILABLE = 'unavailable'
 dataclass ListedInstance
   instance: str
   interface: str
@@ -229,6 +234,9 @@ dataclass ListedOpenVerb
   name: str
   description: str
   input_schema: bytes | str
+dataclass ListedState
+  application: str
+  state: ListedApplicationState | str
 const META_KEYS
 dataclass OpenHandle
   handle: str
@@ -314,6 +322,7 @@ def decode_kind_field(data)
 def decode_listed_application(data)
 def decode_listed_instance(data)
 def decode_listed_open_verb(data)
+def decode_listed_state(data)
 def decode_open_handle(data)
 def decode_open_handle_query(data)
 def decode_read_request(data)
@@ -353,6 +362,7 @@ def encode_kind_field(v)
 def encode_listed_application(v)
 def encode_listed_instance(v)
 def encode_listed_open_verb(v)
+def encode_listed_state(v)
 def encode_open_handle(v)
 def encode_open_handle_query(v)
 def encode_read_request(v)

@@ -536,7 +536,8 @@ service instance, Restart Manager, a login Run value) launches a supervisor,
 and the claim makes concurrent launches one. Before each launch it refuses
 during an installer upgrade (exit 1) and exits cleanly when another runtime
 answers the account's endpoint. It contains the child in a kill-on-close Job Object and
-registers for restart with Restart Manager. To stop the child it closes the
+registers for restart with Restart Manager, through the windowless stub when
+it has no console window. To stop the child it closes the
 pipe and waits 5 seconds for the child to exit, then forces it and waits 2
 seconds more; both waits fit inside the 10 seconds the service manager waits
 for a stop. Held by: `serve/host_test.go`

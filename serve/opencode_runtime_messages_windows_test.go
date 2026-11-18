@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"maps"
 	"os"
 	"path/filepath"
@@ -28,7 +29,6 @@ import (
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-provider-kit/go/box"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	projectwire "github.com/openabstractions/abstractions/serve/go/opencode/session"
 )
 
 func boxedOpenCodeFixtureRuntime(t *testing.T) (runtimeFlags, *applicationsHost) {
@@ -355,40 +355,41 @@ func TestOpenCodeCoreRequiresExactCurrentKeep(t *testing.T) {
 
 func TestOpenCodeRuntimeRejectsOtherBoxOccurrenceAndStaleHelper(t *testing.T) {
 	ctx := context.Background()
-	caller := openCodeBoxCaller{entry: box.Entry{Subject: "box:opencode/0123456789abcdef"},
+	caller := boxChatCaller{entry: box.Entry{Subject: "box:opencode/0123456789abcdef"},
 		account: "account", session: "windows:7", proc: identity.Process{PID: 81, StartTime: time.Unix(1600, 0)}}
-	broker := &openCodeRuntimeMessages{boxes: map[string]*openCodeRuntimeBox{caller.entry.Subject: {caller: caller}}}
-	for _, other := range []openCodeBoxCaller{
+	broker := &boxChatsBroker{boxes: map[string]*boxChatsBox{caller.entry.Subject: {caller: caller}}}
+	for _, other := range []boxChatCaller{
 		{entry: box.Entry{Subject: "box:opencode/fedcba9876543210"}, account: caller.account, session: caller.session, proc: caller.proc},
 		{entry: caller.entry, account: caller.account, session: caller.session, proc: identity.Process{PID: caller.proc.PID, StartTime: caller.proc.StartTime.Add(time.Second)}},
 	} {
-		call := openCodeRuntimeMessagesCall{broker: broker, caller: other, ctx: ctx}
-		reply, err := call.Call(projectwire.MessagesCall{ChatID: "ses_exact", Tool: "oa_messages_wait", Arguments: "{}"})
-		if err != nil || reply.Outcome != projectwire.MessagesOutcomeRefused || reply.Message != "box_session" {
+		call := boxChatsHandler{broker: broker, caller: other, ctx: ctx}
+		reply, err := call.CallTool(msg.BoxChatCall{ChatID: "ses_exact", Tool: "oa_messages_wait", Arguments: "{}"})
+		if err != nil || reply.Outcome != msg.BoxChatOutcomeForbidden || reply.Message != "box_session" {
 			t.Fatalf("wrong box or occurrence entered the session: %+v %v", reply, err)
 		}
 	}
-	m := newOpenCodeMessaging(ctx, nil, nil, nil)
+	m := newBoxChatHelpers(ctx, nil, nil, nil)
+	m.app = openCodeBoxChats
 	defer m.Close()
-	request := projectwire.MessagesCall{ChatID: "ses_exact", Tool: "oa_messages_wait", Arguments: "{}"}
+	request := msg.BoxChatCall{ChatID: "ses_exact", Tool: "oa_messages_wait", Arguments: "{}"}
 	if got := m.call(ctx, request); got.Message != "helper_ended" || m.started != 0 {
 		t.Fatalf("Call without Open: %+v, %d starts", got, m.started)
 	}
-	h := &openCodeChatHelper{id: request.ChatID, adapterKey: strings.Repeat("a", 32), ready: make(chan struct{}), done: make(chan struct{})}
+	h := &boxChatHelper{id: request.ChatID, adapterKey: strings.Repeat("a", 32), ready: make(chan struct{}), done: make(chan struct{})}
 	close(h.ready)
 	m.chats[request.ChatID] = h
 	for _, key := range []string{"", strings.Repeat("b", 32)} {
-		request.AdapterKey = key
-		if got := m.call(ctx, request); got.Outcome != projectwire.MessagesOutcomeRefused || got.Message != "helper_occurrence" {
+		request.Helper = key
+		if got := m.call(ctx, request); got.Outcome != msg.BoxChatOutcomeForbidden || got.Message != "helper_occurrence" {
 			t.Fatalf("missing or stale helper key reached its tool: %+v", got)
 		}
 	}
 	if !h.admitsAdapter(h.adapterKey) {
 		t.Fatal("the live helper refused its exact adapter key")
 	}
-	m.checkOpen = func(context.Context, *openCodeChatHelper) error { return errMessageChatRetired }
-	request.AdapterKey = h.adapterKey
-	if got := m.call(ctx, request); got.Message != "retained_chat" || got.Outcome != projectwire.MessagesOutcomeRefused {
+	m.checkOpen = func(context.Context, *boxChatHelper) error { return errMessageChatRetired }
+	request.Helper = h.adapterKey
+	if got := m.call(ctx, request); got.Message != "retained_chat" || got.Outcome != msg.BoxChatOutcomeForbidden {
 		t.Fatalf("the archived chat's still-running helper kept authority: %+v", got)
 	}
 	if h.admitsAdapter(h.adapterKey) {
@@ -409,8 +410,8 @@ func TestOpenCodeSuspendedHelperRejectsRevokedEnrollment(t *testing.T) {
 	}
 	machine := client.NewVerified(options.endpoint, runtimeExpectation(t))
 	agent := keepBoxMessagingAgent(t, ctx, machine, buildBoxMessagingGateway(t), t.TempDir(), openCodeMessagingApplication, "OpenCode")
-	image, state := openCodeEnrollment(ctx, host.directory)
-	if state.Outcome != projectwire.MessagesOutcomeAnswered || image.Program == "" {
+	image, state := boxChatEnrollment(ctx, host.directory, openCodeBoxChats)
+	if state.Outcome != msg.BoxChatOutcomeAnswered || image.Program == "" {
 		t.Fatalf("fixed agent enrollment unavailable: %+v", state)
 	}
 	service, err := machine.ResolveService(ctx, "abstraction.facade/applications@3", local)
@@ -423,7 +424,7 @@ func TestOpenCodeSuspendedHelperRejectsRevokedEnrollment(t *testing.T) {
 		Args: []string{"-test.run=^TestOpenCodeSupervisedOutputChild$"},
 		Env:  append(os.Environ(), "OA_TEST_OPENCODE_OWNED_OUTPUT=1")}
 	called := false
-	record := func(*openCodeHelperJob) (func(), error) {
+	record := func(*boxChatHelperJob) (func(), error) {
 		called = true
 		read, err := apps.ReadAgentEnrollment(agent.name)
 		if err != nil || read.Enrollment == nil {
@@ -435,10 +436,12 @@ func TestOpenCodeSuspendedHelperRejectsRevokedEnrollment(t *testing.T) {
 		if err != nil || change.Outcome != applications.OutcomeApplied {
 			return nil, fmt.Errorf("revoke the exact fixture enrollment: %+v %v", change, err)
 		}
-		return nil, host.directory.checkOpenCodeHelperEnrollment(ctx, image)
+		return nil, host.directory.checkBoxChatHelperEnrollment(ctx, openCodeMessagingApplication, image)
 	}
-	h := &openCodeChatHelper{id: "ses_refused"}
-	err = h.launch(ctx, opts, nil, record, func() error { return host.directory.checkOpenCodeHelperEnrollment(ctx, image) })
+	h := &boxChatHelper{id: "ses_refused"}
+	err = h.launch(ctx, opts, nil, record, func() error {
+		return host.directory.checkBoxChatHelperEnrollment(ctx, openCodeMessagingApplication, image)
+	})
 	if !called || !errors.Is(err, errPresenceCallerRefused) {
 		t.Fatalf("the now-revoked suspended helper went past its receipt gate: called=%v err=%v", called, err)
 	}
@@ -455,7 +458,7 @@ func TestOpenCodeBoxRevocationEndsOwnedWaitAndLeavesReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	workspace := t.TempDir()
-	h := &openCodeChatHelper{id: "ses_waiting", ready: make(chan struct{})}
+	h := &boxChatHelper{id: "ses_waiting", ready: make(chan struct{})}
 	opts := supervision.Options{Executable: program, Dir: workspace, ForceTimeout: 5 * time.Second,
 		Args: []string{"-test.run=^TestOpenCodeRevocationHelperChild$"},
 		Env:  append(os.Environ(), "OA_TEST_OPENCODE_REVOKED_WAIT=1")}
@@ -466,12 +469,12 @@ func TestOpenCodeBoxRevocationEndsOwnedWaitAndLeavesReplacement(t *testing.T) {
 	defer h.close()
 
 	scope := "box:opencode/0123456789abcdef"
-	caller := openCodeBoxCaller{entry: box.Entry{Subject: scope}}
-	old := &openCodeRuntimeBox{caller: caller, messaging: newOpenCodeMessaging(ctx, nil, nil, nil)}
+	caller := boxChatCaller{entry: box.Entry{Subject: scope}}
+	old := &boxChatsBox{caller: caller, messaging: newBoxChatHelpers(ctx, nil, nil, nil)}
 	old.messaging.chats[h.id], old.messaging.live = h, 1
-	replacement := &openCodeRuntimeBox{caller: caller, messaging: newOpenCodeMessaging(ctx, nil, nil, nil)}
+	replacement := &boxChatsBox{caller: caller, messaging: newBoxChatHelpers(ctx, nil, nil, nil)}
 	defer replacement.close()
-	broker := &openCodeRuntimeMessages{ctx: ctx, boxes: map[string]*openCodeRuntimeBox{scope: old}}
+	broker := &boxChatsBroker{ctx: ctx, boxes: map[string]*boxChatsBox{scope: old}}
 
 	waiting := make(chan error, 1)
 	go func() {
@@ -487,11 +490,11 @@ func TestOpenCodeBoxRevocationEndsOwnedWaitAndLeavesReplacement(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	broker.checkBoxes(func(candidate *openCodeRuntimeBox) bool { return candidate == old })
+	broker.checkBoxes(func(candidate *boxChatsBox) bool { return candidate == old })
 	if h.ended() || broker.session(caller) != old {
 		t.Fatal("the current kept box lost its helper")
 	}
-	broker.checkBoxes(func(candidate *openCodeRuntimeBox) bool {
+	broker.checkBoxes(func(candidate *boxChatsBox) bool {
 		// Model replacement of the registry entry after this sweep took its
 		// snapshot. The old proof says it was revoked.
 		broker.mu.Lock()
@@ -501,7 +504,7 @@ func TestOpenCodeBoxRevocationEndsOwnedWaitAndLeavesReplacement(t *testing.T) {
 	})
 	select {
 	case err := <-waiting:
-		if !errors.Is(err, errOpenCodeHelperEnded) {
+		if !errors.Is(err, errBoxChatHelperEnded) {
 			t.Fatalf("the revoked helper's wait: %v", err)
 		}
 	case <-ctx.Done():
@@ -531,12 +534,12 @@ func TestOpenCodeRevocationHelperChild(t *testing.T) {
 }
 
 func TestBoxedOpenCodeHelperAcceptsOneValuePerEnvironmentName(t *testing.T) {
-	saved := openCodeHelperFixture
-	openCodeHelperFixture = []string{"USERPROFILE=fixture", "localappdata=isolated", "oa_opencode_host_chat_id=unexpected", "OA_OPENCODE_ADAPTER_KEY=unexpected"}
-	t.Cleanup(func() { openCodeHelperFixture = saved })
+	saved := boxChatHelperFixture
+	boxChatHelperFixture = []string{"USERPROFILE=fixture", "localappdata=isolated", "oa_opencode_host_chat_id=unexpected", "OA_OPENCODE_ADAPTER_KEY=unexpected"}
+	t.Cleanup(func() { boxChatHelperFixture = saved })
 
 	base := []string{"UserProfile=outside", "LOCALAPPDATA=outside", "OA_OPENCODE_HOST_CHAT_ID=outside", "Path=system", "OTHER=ignored"}
-	got := openCodeHelperEnvironment(base, []string{"OA_OPENCODE_HOST_CHAT_ID=verified", "OA_OPENCODE_ADAPTER_KEY=private"})
+	got := boxChatHelperEnvironment(base, []string{"OA_OPENCODE_HOST_CHAT_ID=verified", "OA_OPENCODE_ADAPTER_KEY=private"})
 	want := []string{"OA_OPENCODE_HOST_CHAT_ID=verified", "OA_OPENCODE_ADAPTER_KEY=private", "USERPROFILE=fixture", "localappdata=isolated", "Path=system"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("helper environment = %q, want %q", got, want)
@@ -545,9 +548,9 @@ func TestBoxedOpenCodeHelperAcceptsOneValuePerEnvironmentName(t *testing.T) {
 
 func TestBoxedOpenCodeFirstSendUsesOnlyStructuredPermissionRefusal(t *testing.T) {
 	access := []byte(`{"structuredContent":{"outcome":"forbidden","reason":"access:oa-claude-integration"}}`)
-	first := openCodeSendAccess(access, "ses_first")
-	again := openCodeSendAccess(access, "ses_first")
-	other := openCodeSendAccess(access, "ses_other")
+	first := boxChatSendAccess(access, "ses_first")
+	again := boxChatSendAccess(access, "ses_first")
+	other := boxChatSendAccess(access, "ses_other")
 	if first == nil || again == nil || other == nil || first.Receiver != "app:oa-claude-integration" ||
 		first.IdempotencyKey == "" || first.IdempotencyKey != again.IdempotencyKey || first.IdempotencyKey == other.IdempotencyKey {
 		t.Fatalf("first Send permission keys: %+v %+v %+v", first, again, other)
@@ -559,7 +562,7 @@ func TestBoxedOpenCodeFirstSendUsesOnlyStructuredPermissionRefusal(t *testing.T)
 		`{"structuredContent":{"outcome":"forbidden","reason":"access:app:other"}}`,
 		`{"isError":true,"structuredContent":{"outcome":"forbidden","reason":"access:oa-claude-integration"}}`,
 	} {
-		if got := openCodeSendAccess([]byte(refusal), "ses_first"); got != nil {
+		if got := boxChatSendAccess([]byte(refusal), "ses_first"); got != nil {
 			t.Fatalf("unrelated refusal requested access: %+v", got)
 		}
 	}
@@ -573,8 +576,8 @@ func TestOpenCodeBrokerParksUntilLifecycleWork(t *testing.T) {
 	fixture, finish := runtimeTestContext(t, t.Context())
 	defer finish()
 	ctx, cancel := context.WithCancel(fixture)
-	broker := &openCodeRuntimeMessages{ctx: ctx, boxes: make(map[string]*openCodeRuntimeBox),
-		receipts: make(map[openCodeProcessOccurrence]*openCodeBoxHelperReceipt), changed: make(chan struct{}, 1)}
+	broker := &boxChatsBroker{ctx: ctx, boxes: make(map[string]*boxChatsBox),
+		receipts: make(map[boxChatOccurrence]*boxChatHelperReceipt), changed: make(chan struct{}, 1)}
 	type wait struct {
 		due   time.Time
 		timer <-chan time.Time
@@ -626,13 +629,13 @@ func TestOpenCodeBrokerParksUntilLifecycleWork(t *testing.T) {
 
 	// End an otherwise live receipt at a recorded time. The real callback
 	// wakes the parked broker and supplies the receipt's existing deadline.
-	key := openCodeProcessOccurrence{pid: 81, started: 1}
-	receipt := &openCodeBoxHelperReceipt{}
+	key := boxChatOccurrence{pid: 81, started: 1}
+	receipt := &boxChatHelperReceipt{}
 	broker.mu.Lock()
 	broker.receipts[key] = receipt
 	broker.mu.Unlock()
 	due := time.Now().Add(openCodeEmptyQuietWindow)
-	broker.endReceipt(key, receipt, due.Add(-openCodeCallBound))
+	broker.endReceipt(key, receipt, due.Add(-boxChatCallBound))
 	if value := next(); !value.due.Equal(due) || value.timer == nil {
 		t.Fatalf("receipt end did not arm its exact deadline: got=%v want=%v", value.due, due)
 	}
@@ -650,8 +653,8 @@ func TestOpenCodeBrokerParksUntilLifecycleWork(t *testing.T) {
 		t.Fatal("the elapsed receipt was not retired")
 	}
 
-	entry := &openCodeRuntimeBox{caller: openCodeBoxCaller{entry: box.Entry{Subject: "fixture"}},
-		messaging: newOpenCodeMessaging(ctx, nil, nil, nil)}
+	entry := &boxChatsBox{caller: boxChatCaller{entry: box.Entry{Subject: "fixture"}},
+		messaging: newBoxChatHelpers(ctx, nil, nil, nil)}
 	if !broker.keepBox(entry) {
 		t.Fatal("the broker refused its fixture box")
 	}

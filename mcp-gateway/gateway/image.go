@@ -31,9 +31,9 @@ import (
 )
 
 // ToolImageGenerate makes one local picture from a prompt and saves it in the
-// person's Pictures folder (done/PICTURES-STORAGE.md rulings 2 and 4). It
-// has the same name and core arguments as the OpenCode plugin's tool, which
-// delegates here.
+// person's Pictures folder (done/PICTURES-STORAGE.md rulings 2 and 4). A
+// host plugin's picture tool of the same name and core arguments delegates
+// here.
 const ToolImageGenerate = "oa_image_generate"
 
 const (
@@ -84,8 +84,8 @@ func pictureHandleConflict(fields map[string]json.RawMessage) string {
 
 // ImageInput is one oa_image_generate call: a new picture from prompt, with
 // optional size, model or saved policy, and for an edit inputImage with an
-// optional mask; or a continuation that carries only handle. The argument
-// names are the OpenCode plugin's.
+// optional mask; or a continuation that carries only handle. Host plugins'
+// picture tools use the same argument names.
 type ImageInput struct {
 	Prompt          string `json:"prompt,omitempty" jsonschema:"what the picture shows; required for a new picture"`
 	Size            string `json:"size,omitempty" jsonschema:"auto (default): the model's own size; or WIDTHxHEIGHT such as 512x512"`

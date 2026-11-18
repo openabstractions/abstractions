@@ -682,9 +682,8 @@ func (r *messagesReceiver) remoteInboxSnapshot(query msg.InboxQuery, captured *[
 		} else if !ok || row.admission != nil && !sameNativeInboxAdmission(*row.admission, info) {
 			continue
 		}
-		watching := r.host.messageIsWatching(r.ctx, row.subject.Account, row.subject.Program, row.context)
 		starts[messageInboxStartKey("app:"+row.application, row.context)] = messageNativeInboxStart(r.host.messages, row)
-		rows = append(rows, msg.Inbox{Program: "app:" + row.application, Context: row.context, ChatTitle: row.title, Status: nativeMessageHeader(row.status), Revision: row.revision, LastSeenUnixMs: row.seen.UnixMilli(), Watching: watching, Reach: new(r.host.messageInboxReach(row.application, row.subject.Program, row.context, row.status, watching))})
+		rows = append(rows, msg.Inbox{Program: "app:" + row.application, Context: row.context, ChatTitle: row.title, Status: nativeMessageHeader(row.status), Revision: row.revision, LastSeenUnixMs: row.seen.UnixMilli(), Watching: true, Reach: new(msg.InboxReachOpen)})
 	}
 
 	for _, row := range rows {

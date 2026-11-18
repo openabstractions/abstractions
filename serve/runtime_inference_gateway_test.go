@@ -310,7 +310,7 @@ func gatewayProductReady(t *testing.T, options runtimeFlags, engine gatewayFixtu
 	eventually(t, time.Until(testWaitDeadline(t)), "verified fixture product", func() bool {
 		state := providerStates(t, endpoint)["lmstudio"]
 		last = fmt.Sprintf("%+v", state)
-		return state.DeclaredBy == router.DeclaredByLMStudio && state.Why == "host:presence_verified" &&
+		return state.DeclaredBy == "lmstudio" && state.Why == "host:presence_verified" &&
 			state.Declaration.Host != nil && state.Declaration.Host.Base == engine.base
 	})
 }
@@ -320,7 +320,7 @@ func gatewayCompletedProductRequest(t *testing.T, options runtimeFlags, engine g
 	record := gatewayRequest(t, options, program, "completed")
 	endpoint := []string{"--endpoint", options.endpoint, "--timeout", "10s"}
 	state := providerStates(t, endpoint)[record.Entry.Host]
-	if record.Entry.Host != "lmstudio" || state.DeclaredBy != router.DeclaredByLMStudio || state.Why != "host:presence_verified" ||
+	if record.Entry.Host != "lmstudio" || state.DeclaredBy != "lmstudio" || state.Why != "host:presence_verified" ||
 		state.Declaration.Host == nil || state.Declaration.Host.Base != engine.base {
 		t.Fatalf("completed request host lacks its verified product reading: %+v %+v", record, state)
 	}

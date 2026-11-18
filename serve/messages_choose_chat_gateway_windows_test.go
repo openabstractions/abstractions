@@ -11,7 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
+
 	"strings"
 	"testing"
 	"time"
@@ -26,9 +26,9 @@ import (
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
-// chooseChatInstructions is the server instructions' sentence on several
-// live chats (architect ruling 2026-11-28, decisions/RULING-2026-11-28-receiver-choice.md).
-const chooseChatInstructions = "One live chat receives directly. If several can, nothing is sent and the result lists them with hints: send again with receiver, body and one choice's context."
+// chooseChatInstructions is the server instructions' sentence on naming a
+// chat.
+const chooseChatInstructions = "If the result lists chats, pick the one the person means from your conversation and send again with its context; if you can't tell, ask the person, naming the listed chats."
 
 // chooseChatRig is a real runtime, registry and Messages store with live
 // Claude chats, and the actual gateway process of a sender the person has
@@ -209,68 +209,38 @@ func (r *chooseChatRig) storedKey(delivered msg.Message) string {
 	return stored.IdempotencyKey
 }
 
-// Architect ruling P3, 2026-11-22, end to end: the actual gateway process
-// sends by program name through the runtime to two live Claude chats. It
-// receives ambiguous_receiver with the ruling's result text and hints and
-// nothing is delivered; the resend with the chosen row's context and the
-// same idempotency key is delivered there under that key.
+// End to end: the actual gateway process sends by program name through the
+// runtime with two live Claude chats. The name alone sends nothing and lists
+// the chats; a send with the chosen chat's context reaches that chat under
+// the caller's idempotency key.
 func TestMessagesChooseChatThroughGatewayAndRuntime(t *testing.T) {
 	rig := newChooseChatRig(t, "oa-codex-integration", "Pictures", "Reports")
 	pictures, reports := rig.chats[0], rig.chats[1]
-	if !strings.Contains(rig.instructions, chooseChatInstructions) || strings.Contains(rig.instructions, "newest opened live inbox") {
+	if !strings.Contains(rig.instructions, chooseChatInstructions) || strings.Contains(rig.instructions, "latest chat") {
 		t.Fatal("gateway instructions", rig.instructions)
 	}
-
-	// The sender messaged Pictures before: it carries last_exchanged.
-	first, _ := rig.send(map[string]any{"receiver": "Claude", "context": pictures.context, "kind": "note", "body": "Earlier note."})
-	if first["outcome"] != "sent" || first["context"] != pictures.context {
-		t.Fatal("earlier note", first)
-	}
-
 	const key = "choose-chat-key"
 	body := "Please check the draft."
-	ambiguous, _ := rig.send(map[string]any{"receiver": "Claude", "kind": "note", "body": body, "idempotency_key": key})
-	if ambiguous["outcome"] != "ambiguous_receiver" || ambiguous["send_arguments"] != nil {
-		t.Fatal("program-only send to two live chats", ambiguous)
+	refused, text := rig.send(map[string]any{"receiver": "Claude", "kind": "note", "body": body, "idempotency_key": key})
+	choices, _ := refused["choices"].([]any)
+	if refused["outcome"] != "chat_required" || len(choices) != 2 || !strings.Contains(text, "Nothing was sent. Name the Claude chat:") {
+		t.Fatal("a program-only send did not ask for the chat", refused, text)
 	}
-	guidance, _ := ambiguous["guidance"].(string)
-	if !strings.HasPrefix(guidance, "Several Claude chats can receive: ") || !strings.Contains(guidance, `"Pictures" (last_exchanged)`) || !strings.Contains(guidance, "Nothing was sent.") {
-		t.Fatal("ambiguous_receiver result text", guidance)
+	if len(rig.inbox(pictures)) != 0 || len(rig.inbox(reports)) != 0 {
+		t.Fatal("a program-only send delivered a message")
 	}
-	choices, _ := ambiguous["choices"].([]any)
-	if len(choices) != 2 {
-		t.Fatal("choices", ambiguous)
-	}
-	rows := make([]map[string]any, len(choices))
-	for i, choice := range choices {
-		rows[i], _ = choice.(map[string]any)
-		if rows[i]["Program"] != "app:"+routingClaude {
-			t.Fatal("choice program", rows[i])
-		}
-	}
-	if rows[0]["Context"] != reports.context || rows[0]["ChatTitle"] != "Reports" || rows[0]["Hints"] != nil || rows[1]["Context"] != pictures.context || rows[1]["ChatTitle"] != "Pictures" {
-		t.Fatal("choices are not the live chats, most recently opened first", rows)
-	}
-	if hints, _ := rows[1]["Hints"].([]any); !slices.Equal(hints, []any{"last_exchanged"}) {
-		t.Fatal("last_exchanged hint", rows)
-	}
-	if got := rig.inbox(reports); len(got) != 0 {
-		t.Fatal("an ambiguous send delivered", got)
-	}
-	if got := rig.inbox(pictures); len(got) != 1 {
-		t.Fatal("an ambiguous send delivered", got)
-	}
-
-	// The agent resends with the chosen row's context and the same key.
-	resent, text := rig.send(map[string]any{"receiver": "Claude", "context": rows[0]["Context"], "kind": "note", "body": body, "idempotency_key": key})
-	if resent["outcome"] != "sent" || resent["context"] != reports.context || resent["chat_title"] != "Reports" || !strings.Contains(text, `Tell the person the chat title the result names: "Reports".`) {
-		t.Fatal("resend with the chosen context", resent, text)
+	sent, text := rig.send(map[string]any{"receiver": "Claude", "context": reports.context, "kind": "note", "body": body, "idempotency_key": key})
+	if sent["outcome"] != "sent" || sent["context"] != reports.context || sent["chat_title"] != "Reports" || !strings.Contains(text, `Tell the person the chat title the result names: "Reports".`) {
+		t.Fatal("a send naming its chat did not reach it", sent, text)
 	}
 	delivered := rig.inbox(reports)
 	if len(delivered) != 1 || delivered[0].Body != body {
-		t.Fatal("chosen chat inbox", delivered)
+		t.Fatal("named chat inbox", delivered)
 	}
 	if got := rig.storedKey(delivered[0]); got != key {
-		t.Fatal("the resend did not reuse the idempotency key", got)
+		t.Fatal("the send did not use the idempotency key", got)
+	}
+	if got := rig.inbox(pictures); len(got) != 0 {
+		t.Fatal("the other chat received the message", got)
 	}
 }

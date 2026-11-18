@@ -29,6 +29,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )
 
 // env is one isolated runtime with its Panel, owned by this run.
@@ -142,42 +143,29 @@ func (e *env) startRuntime(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	cmd := childproc.Hidden(exec.Command(e.runtime, "serve", "runtime", "--isolated", e.isolated, "--state-dir", e.state, "--operator-program", self))
-	errPipe, err := cmd.StderrPipe()
+	stdout := mustLog(e.work, "runtime.stdout.log")
+	if stdout != nil {
+		defer stdout.Close()
+	}
+	cmd, endpoint, err := plugtest.StartRuntime(ctx, plugtest.RuntimeStart{
+		Program: e.runtime, Isolated: e.isolated, StateDir: e.state, Operator: self,
+		Stdout: stdout, Stderr: mustLog(e.work, "runtime.stderr.log"),
+		Prepare: func(cmd *exec.Cmd) { childproc.Hidden(cmd) },
+	})
 	if err != nil {
-		return err
-	}
-	if out := mustLog(e.work, "runtime.stdout.log"); out != nil {
-		defer out.Close()
-		cmd.Stdout = out
-	}
-	if err := cmd.Start(); err != nil {
+		if ctx.Err() == nil {
+			return fmt.Errorf("%w (see runtime.stderr.log)", err)
+		}
 		return err
 	}
 	e.procs = append(e.procs, cmd)
 	e.runtimeCmd = cmd
 	own(cmd.Process.Pid)
-	found := make(chan string, 1)
-	go scanLines(errPipe, mustLog(e.work, "runtime.stderr.log"), func(line string) {
-		if m := endpointLine.FindStringSubmatch(line); m != nil {
-			select {
-			case found <- strings.TrimSpace(m[1]):
-			default:
-			}
-		}
-	})
-	select {
-	case endpoint := <-found:
-		if e.endpoint != "" && e.endpoint != endpoint {
-			return errors.New("isolated runtime restarted on a different endpoint")
-		}
-		e.endpoint = endpoint
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(60 * time.Second):
-		return errors.New("runtime printed no ABSTRACTION_RUNTIME_ENDPOINT within 60 s (see runtime.stderr.log)")
+	if e.endpoint != "" && e.endpoint != endpoint {
+		return errors.New("isolated runtime restarted on a different endpoint")
 	}
+	e.endpoint = endpoint
+	return nil
 }
 
 // Restart the real isolated runtime while the Panel and both agents keep their
@@ -576,7 +564,10 @@ type session struct {
 	*mcp.ClientSession
 	name  string
 	calls int
-	tools map[string]*mcp.Tool
+	// context is the chat's context as its session start answered it; an
+	// agent sending to this chat names it.
+	context string
+	tools   map[string]*mcp.Tool
 	// meta is the host's request metadata on every call: Codex's threadId.
 	meta mcp.Meta
 	logf func(string, ...any)

@@ -137,6 +137,8 @@ func TestSetupStepSettingsRowHasNoEmptyField(t *testing.T) {
 		{"declined", setup.StepState{Progress: "declined"}, nil, errors.New("down"), false, errors.New("down"), stepView{Model: "Not set up; you chose Not now", SignIn: "Sign-in start cannot be read now", ChatDefault: "The chat default cannot be read now", Action: "Set up"}},
 		{"in progress", setup.StepState{Progress: "approved", Title: "Qwen3.6 35B"}, &applications.SignInStart{Wanted: true}, nil, false, nil, stepView{Model: "Qwen3.6 35B: setting up", SignIn: "Starting at sign-in is being turned on", ChatDefault: "Apps choose their own model", Action: "Show progress"}},
 		{"default changed", ready, on, nil, false, nil, stepView{Model: "Qwen3.6 35B on this computer", SignIn: "Starts at sign-in", ChatDefault: "Not the chat default for apps", Action: "Make default", Ready: true}},
+		// An earlier release's model kept as the default says why.
+		{"kept", setup.StepState{Progress: "ready", Title: "Qwen3.6 35B", Family: "qwen3.6-35b-a3b", Kept: "Qwen4 35B needs more memory for models than this computer has."}, on, nil, true, nil, stepView{Model: "Qwen3.6 35B on this computer. Qwen4 35B needs more memory for models than this computer has.", SignIn: "Starts at sign-in", ChatDefault: "Chat default for apps", Action: "Check", Ready: true}},
 		{"served here", setup.StepState{Progress: "ready", Title: "Qwen3.6 35B", Served: true}, on, nil, false, nil, stepView{Model: "Qwen3.6 35B on this computer", SignIn: "Starts at sign-in", ChatDefault: "Not the chat default for apps", Action: "Make default", Ready: true}},
 	}
 	for _, c := range cases {
@@ -348,5 +350,28 @@ func TestSetupStepFailureNoticesAreSentences(t *testing.T) {
 	}
 	if _, ok := stepFailureNotice(errors.New("something else"), "OpenCode"); ok {
 		t.Fatal("an unknown error was mapped")
+	}
+}
+
+// An account the earlier Setup set up with Qwen3.6 35B, whose step journal
+// holds a Not now from before Qwen4 became the recommendation, reads one
+// row on arrival: the new recommended model and Switch, which runs the
+// step. The recommended model itself, or Not now with no earlier model,
+// keeps the usual row.
+func TestStepRowOffersTheSwitchToQwen4(t *testing.T) {
+	const qwen36 = "66bd7252ddae9808c545e9458b8edb7f856f37c9db4f7f09c13613059f1df472"
+	journal := []byte(`{"plan_id":"` + qwen36 + `","approved":true,"effects":{"coding":{"phase":"verified"}}}`)
+	declined := setup.StepState{Progress: "declined", Use: "code", At: "2026-11-28T08:28:27Z"}
+	on := &applications.SignInStart{Runtime: true, Presenter: true}
+	v := stepUpgradeView(stepViewOf(declined, on, nil, false, nil), declined, journal)
+	if v.Model != "Qwen4 35B is the new recommended model" || v.Action != "Switch" ||
+		stepClickSentence(v.Action, false) != "Answer the question in the window that opened." {
+		t.Fatalf("row %+v", v)
+	}
+	current := []byte(`{"plan_id":"` + setup.CodingModelPlan().ID + `","approved":true}`)
+	for name, raw := range map[string][]byte{"recommended": current, "none": nil} {
+		if v := stepUpgradeView(stepViewOf(declined, on, nil, false, nil), declined, raw); v.Action != "Set up" {
+			t.Fatalf("%s: row %+v", name, v)
+		}
 	}
 }

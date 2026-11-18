@@ -43,6 +43,9 @@ type messageExpirySchedule struct {
 	nextActive        *list.Element
 	progressSweep     *list.Element
 	progressSweepOwed bool
+	// Items whose delivery report waits for a slot in a full sender event
+	// log, by that log's directory. A dropped entry resumes them.
+	parked map[string][]messageExpiryItem
 }
 
 type messageExpiryIdentity struct{ key, token string }
@@ -295,6 +298,60 @@ func (q *messageExpirySchedule) finishScan(generation uint64) {
 // Ready work behind it remains eligible in the same pass.
 const messageExpiryRetry = time.Second
 
+// expiryBlockedOn names the full sender event log an unsettled expiry item
+// waits for: its record has nothing left but a pending delivery report, kept
+// because that log had no slot. Called under q.mu; it takes the progress lock
+// inside and reads no storage.
+func (s *messageStore) expiryBlockedOn(item messageExpiryItem, err error, publishing, reportOnly bool) string {
+	if err != nil || publishing || item.legacyStart || !reportOnly {
+		return ""
+	}
+	return s.progress.blockedOn(item.id)
+}
+
+// resumeRecord makes the parked expiry item of one record due now: its report
+// reached the sender's log by another path, a reservation or a fold.
+func (q *messageExpirySchedule) resumeRecord(id messageExpiryIdentity, now time.Time) {
+	resumed := false
+	q.mu.Lock()
+	for dir, items := range q.parked {
+		kept := items[:0]
+		for _, item := range items {
+			if item.id == id {
+				item.at = now
+				heap.Push(&q.due, item)
+				resumed = true
+				continue
+			}
+			kept = append(kept, item)
+		}
+		if len(kept) == 0 {
+			delete(q.parked, dir)
+		} else {
+			q.parked[dir] = kept
+		}
+	}
+	q.mu.Unlock()
+	if resumed {
+		q.signal()
+	}
+}
+
+// resumeBlocked makes every expiry item waiting for this event log due now.
+func (q *messageExpirySchedule) resumeBlocked(dir string, now time.Time) {
+	q.mu.Lock()
+	items := q.parked[dir]
+	delete(q.parked, dir)
+	for _, item := range items {
+		item.at = now
+		heap.Push(&q.due, item)
+	}
+	q.mu.Unlock()
+	if len(items) != 0 {
+		q.signal()
+	}
+}
+
 // Let already proved entries proceed when a later page cannot be read. An
 // ordinary startup still establishes the complete deadline order first.
 func (q *messageExpirySchedule) canExpire() bool {
@@ -390,18 +447,22 @@ func (s *messageStore) runExpiryStep(ctx context.Context, recoverStart func(cont
 		publishing := q.publishing[item.id] != 0
 		q.mu.Unlock()
 		ref := messagePointer{Key: item.id.key, Token: item.id.token, ExpiresUnixMs: item.expires}
-		var settled, allDone bool
+		var settled, allDone, reportOnly bool
 		var err error
+		if !publishing && !item.legacyStart {
+			s.progress.beginAttempt(item.id)
+		}
 		if !publishing {
 			if item.legacyStart {
 				settled, err = recoverStart(ctx, item.id)
 			} else {
-				settled, err = s.expireScheduledRecord(ctx, ref)
+				settled, reportOnly, err = s.expireScheduledRecord(ctx, ref)
 				if settled && err == nil {
 					allDone, err = s.markExpiryEntry(ctx, item)
 				}
 			}
 		}
+		unblocked := s.progress.endAttempt(item.id)
 		q.mu.Lock()
 		contradiction := item.legacyStart && errors.Is(err, errLegacyStartAuditContradiction)
 		completed := settled && err == nil
@@ -424,6 +485,18 @@ func (s *messageStore) runExpiryStep(ctx context.Context, recoverStart func(cont
 				q.removeActive(ref)
 				q.prune = q.prune || allDone
 			}
+		} else if dir := s.expiryBlockedOn(item, err, publishing, reportOnly); dir != "" && unblocked {
+			// The log made room or took the report during this attempt,
+			// before the block was recorded: the block may be stale.
+			item.at = s.now()
+			heap.Push(&q.due, item)
+		} else if dir != "" {
+			// The record waits for its sender's full event log. That log's
+			// dropped entry resumes it (resumeBlocked); no timer polls it.
+			if q.parked == nil {
+				q.parked = make(map[string][]messageExpiryItem)
+			}
+			q.parked[dir] = append(q.parked[dir], item)
 		} else {
 			if !errors.Is(err, context.Canceled) {
 				item.at = s.now().Add(messageExpiryRetry)

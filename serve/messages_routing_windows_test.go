@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"sync/atomic"
 	"testing"
@@ -100,41 +99,52 @@ func routingContexts(rows []msg.Inbox) map[string]bool {
 	return contexts
 }
 
-func TestMessagesProgramOnlySendNoLiveChatAnswersNoReachableChat(t *testing.T) {
+// routingChoiceContexts lists a chat_required answer's choices in order.
+func routingChoiceContexts(t *testing.T, out msg.PrepareResult) []string {
+	t.Helper()
+	if out.Outcome != msg.OutcomeInvalid || out.Reason != messageChatRequired || out.SendRequest != nil {
+		t.Fatal("a name alone did not answer chat_required", out)
+	}
+	var contexts []string
+	for _, choice := range out.Choices {
+		contexts = append(contexts, choice.Context)
+	}
+	return contexts
+}
+
+// A closed chat stays known and reachable: a name alone lists it, an explicit
+// context reaches it, and no_reachable_chat means the program has no known
+// chat.
+func TestMessagesProgramOnlySendListsClosedKnownChats(t *testing.T) {
 	r := newRoutingRun(t)
+	if out := r.prepare(""); out.Outcome != msg.OutcomeUnavailable || out.Reason != messageNoReachableChat || out.SendRequest != nil {
+		t.Fatal("a program without a known chat", out)
+	}
 	closedOne := r.closed("closed-one", "Old taxes")
 	closedTwo := r.closed("closed-two", "Old holiday")
-	// The closed chats stay listed and reachable by their context.
-	whole, _ := r.f.reader.inboxesListWhole(false)
-	if listed := routingContexts(whole.Inboxes); !listed[closedOne] || !listed[closedTwo] {
-		t.Fatal("closed chats are not listed", whole)
+	if listed := routingContexts(r.prepare("").Choices); len(listed) != 2 || !listed[closedOne] || !listed[closedTwo] {
+		t.Fatal("closed chats are not listed as choices", listed)
 	}
-	out := r.prepare("")
-	if out.Outcome != msg.OutcomeUnavailable || out.Reason != messageNoReachableChat || out.SendRequest != nil || len(out.Choices) != 0 || out.ChatTitle != "" {
-		t.Fatal("program-only send without a live chat", out)
-	}
-	// An explicit context still reaches a closed chat (rule 5).
 	if explicit := r.prepare(closedOne); explicit.Outcome != msg.OutcomePage || explicit.SendRequest == nil || explicit.SendRequest.Context != closedOne || explicit.ChatTitle != "Old taxes" {
 		t.Fatal("explicit closed chat lost", explicit)
 	}
 }
 
-func TestMessagesProgramOnlySendDeliversToTheOneLiveChat(t *testing.T) {
+// A prepared chat stays the destination when a second chat opens before the
+// send, and a retry answers the original result.
+func TestMessagesPreparedChatStaysWhenAnotherOpens(t *testing.T) {
 	r := newRoutingRun(t)
 	r.closed("closed-one", "Old taxes")
-	r.closed("closed-two", "Old holiday")
 	_, live := r.open("live-one", "Pictures")
-	prepared := r.prepare("")
-	if prepared.Outcome != msg.OutcomePage || prepared.SendRequest == nil || prepared.SendRequest.Context != live || prepared.ChatTitle != "Pictures" || len(prepared.Choices) != 0 {
-		t.Fatal("one live chat among closed ones was not selected", prepared)
+	prepared := r.prepare(live)
+	if prepared.Outcome != msg.OutcomePage || prepared.SendRequest == nil || prepared.SendRequest.Context != live || prepared.ChatTitle != "Pictures" {
+		t.Fatal("the named chat was not prepared", prepared)
 	}
-	// A second chat opens between prepare and send: the prepared chat stays.
 	_, second := r.open("live-two", "Reports")
 	sent := r.send(*prepared.SendRequest)
 	if sent.Outcome != msg.OutcomeSent || sent.Context != live || sent.ChatTitle != "Pictures" || sent.MessageID == "" {
 		t.Fatal("send did not reach and name the prepared chat", sent)
 	}
-	// The same idempotency key answers the original result.
 	retry := r.send(*prepared.SendRequest)
 	if retry.Outcome != msg.OutcomeSent || retry.MessageID != sent.MessageID || retry.Context != live || retry.ChatTitle != "Pictures" {
 		t.Fatal("retry re-resolved", sent, retry)
@@ -144,39 +154,44 @@ func TestMessagesProgramOnlySendDeliversToTheOneLiveChat(t *testing.T) {
 	}
 }
 
-// Several live chats list their choices most recently opened first; a renewal
-// keeps a chat's open time and a closed chat is no choice (ruling P3).
-func TestMessagesProgramOnlySendChoicesUseInboxOpenTime(t *testing.T) {
+// setDirectoryClock replaces the directory's clock under its lock, which the
+// inbox watch reads it under.
+func setDirectoryClock(d *applicationDirectory, now func() time.Time) {
+	d.mu.Lock()
+	d.now = now
+	d.mu.Unlock()
+}
+
+// With no exchange, choices list the chat seen last first, and a renewal
+// counts as activity.
+func TestMessagesProgramOnlyChoicesFollowLatestActivity(t *testing.T) {
 	r := newRoutingRun(t)
 	clock := r.f.run.d.now
 	var offset atomic.Int64
-	r.f.run.d.now = func() time.Time { return clock().Add(time.Duration(offset.Load())) }
+	setDirectoryClock(r.f.run.d, func() time.Time { return clock().Add(time.Duration(offset.Load())) })
 	firstInstance, first := messagesTypedChatAt(t, r.f, r.f.other, routingClaude, "live-one", "Pictures", "first-source")
 	offset.Add(int64(time.Second))
 	_, second := r.open("live-two", "Reports")
+	if got := routingChoiceContexts(t, r.prepare("")); len(got) != 2 || got[0] != second {
+		t.Fatal("the latest chat is not first", got)
+	}
 	offset.Add(int64(time.Second))
-	r.closed("newest-but-closed", "Old taxes")
 	if renewed, err := r.f.other.InboxOpenChat(firstInstance, "first-source", "", msg.ChatBinding{ChatID: "live-one", ChatTitle: "Pictures", SourceInstance: firstInstance}); err != nil || renewed.Outcome != msg.OutcomeOpened {
 		t.Fatal(renewed, err)
 	}
-	out := r.prepare("")
-	if out.Outcome != msg.OutcomeConflict || out.Reason != "ambiguous_receiver" || out.SendRequest != nil || len(out.Choices) != 2 || out.Choices[0].Context != second || out.Choices[1].Context != first {
-		t.Fatal("live choices lost open-time order to renewal or listed a closed chat", out)
-	}
-	if chosen := r.prepare(first); chosen.Outcome != msg.OutcomePage || chosen.SendRequest == nil || chosen.SendRequest.Context != first {
-		t.Fatal("exact context did not select its chat", chosen)
+	if got := routingChoiceContexts(t, r.prepare("")); len(got) != 2 || got[0] != first {
+		t.Fatal("a renewal did not count as activity", got)
 	}
 }
 
-func TestMessagesProgramOnlyChoicesBreakOpenTimeTiesByContext(t *testing.T) {
+func TestMessagesProgramOnlyTiesBreakByContext(t *testing.T) {
 	r := newRoutingRun(t)
 	opened := r.f.run.d.now()
-	r.f.run.d.now = func() time.Time { return opened }
+	setDirectoryClock(r.f.run.d, func() time.Time { return opened })
 	_, a := r.open("tie-a", "A")
 	_, b := r.open("tie-b", "B")
-	out := r.prepare("")
-	if out.Outcome != msg.OutcomeConflict || len(out.Choices) != 2 || out.Choices[0].Context != min(a, b) || out.Choices[1].Context != max(a, b) {
-		t.Fatal("tie order", out)
+	if got := routingChoiceContexts(t, r.prepare("")); len(got) != 2 || got[0] != min(a, b) {
+		t.Fatal("tie order", got)
 	}
 }
 
@@ -191,30 +206,13 @@ func TestMessagesAmbiguousChoicesAreBounded(t *testing.T) {
 	}
 }
 
-func TestMessagesInboxesListCountsChatsWithoutThreads(t *testing.T) {
+// The listing shows every chat of a permitted program by title, and marks
+// last_exchanged_unix_ms only on the chat that exchanged a message.
+func TestMessagesInboxesListShowsEveryPermittedChat(t *testing.T) {
 	r := newRoutingRun(t)
 	_, pictures := r.open("live-one", "Pictures")
 	r.open("live-two", "Reports")
 	r.closed("closed-one", "Old taxes")
-	page, err := r.f.reader.InboxesList(msg.InboxQuery{})
-	if err != nil || page.Outcome != msg.OutcomePage {
-		t.Fatal(page, err)
-	}
-	for _, row := range page.Inboxes {
-		if row.Program == "app:"+routingClaude {
-			t.Fatal("a chat without a thread is listed", row)
-		}
-	}
-	if len(page.OtherChats) != 1 || page.OtherChats[0].Program != "app:"+routingClaude || page.OtherChats[0].Chats != 3 {
-		t.Fatal("other chats are not counted per program", page.OtherChats)
-	}
-	raw := msg.EncodeInboxPage(&page)
-	for _, title := range []string{"Pictures", "Reports", "Old taxes"} {
-		if bytes.Contains(raw, []byte(title)) {
-			t.Fatal("listing discloses a foreign title", title, string(raw))
-		}
-	}
-	// A message makes a thread: that chat is listed with its title.
 	prepared := r.prepare(pictures)
 	if prepared.SendRequest == nil {
 		t.Fatal(prepared)
@@ -222,21 +220,18 @@ func TestMessagesInboxesListCountsChatsWithoutThreads(t *testing.T) {
 	if sent := r.send(*prepared.SendRequest); sent.Outcome != msg.OutcomeSent {
 		t.Fatal(sent)
 	}
-	page, err = r.f.reader.InboxesList(msg.InboxQuery{})
+	page, err := r.f.reader.InboxesList(msg.InboxQuery{})
 	if err != nil || page.Outcome != msg.OutcomePage {
 		t.Fatal(page, err)
 	}
-	threads := 0
+	titles := map[string]int64{}
 	for _, row := range page.Inboxes {
 		if row.Program == "app:"+routingClaude {
-			threads++
-			if row.Context != pictures || row.ChatTitle != "Pictures" {
-				t.Fatal("thread row", row)
-			}
+			titles[row.ChatTitle] = row.LastExchangedUnixMs
 		}
 	}
-	if threads != 1 || len(page.OtherChats) != 1 || page.OtherChats[0].Chats != 2 || bytes.Contains(msg.EncodeInboxPage(&page), []byte("Reports")) {
-		t.Fatal("thread disclosure", page)
+	if len(titles) != 3 || titles["Pictures"] == 0 || titles["Reports"] != 0 || titles["Old taxes"] != 0 || len(page.OtherChats) != 0 {
+		t.Fatal("listing", titles, page.OtherChats)
 	}
 }
 

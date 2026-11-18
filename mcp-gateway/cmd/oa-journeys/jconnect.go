@@ -3,6 +3,8 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/mcp-gateway/internal/peresource"
+
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -217,7 +219,7 @@ func connectorStandIn(bin string, manifest []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return withManifestResource(raw, "OA_APPLICATION_MANIFEST", manifest)
+	return peresource.WithNamedResource(raw, "OA_APPLICATION_MANIFEST", manifest)
 }
 
 type stepOutcome struct {

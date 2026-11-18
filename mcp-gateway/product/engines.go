@@ -24,6 +24,10 @@ const (
 	Lemonade = "lemonade-image"
 	// TheNoise is TheNoise's provider: pictures on the processor.
 	TheNoise = "thenoise-image"
+	// ModelHostMedia is the model host's picture server (modelhostd serve
+	// --media-package): the engine OA builds, which takes its model parts as
+	// loans.
+	ModelHostMedia = "modelhost-media"
 )
 
 // enginePresentation gives the upstream name and any specific short caption
@@ -60,9 +64,9 @@ func EngineTitles() map[string]string {
 }
 
 // pictureEngines is the order image@1 asks the picture engines for a model
-// more than one of them holds: Diffusers, then Lemonade, then TheNoise. A
-// provider is asked only for a model its declared set holds.
-var pictureEngines = []string{Diffusers, DiffusersModelsHost, Lemonade, TheNoise}
+// more than one of them holds, in the order of this list. A provider is
+// asked only for a model its declared set holds.
+var pictureEngines = []string{Diffusers, DiffusersModelsHost, Lemonade, ModelHostMedia, TheNoise}
 
 // PictureEngines is the picture engines' providers in preference order.
 func PictureEngines() []string { return slices.Clone(pictureEngines) }

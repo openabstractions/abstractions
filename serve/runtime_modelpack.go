@@ -18,11 +18,11 @@ import (
 	download "github.com/openabstractions/abstraction-download/go"
 	downloadserve "github.com/openabstractions/abstraction-download/go/serve"
 	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
-	"github.com/openabstractions/abstraction-provider-kit/go/modelfiles"
-	"github.com/openabstractions/abstraction-provider-kit/go/modelpack"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelplace"
 	router "github.com/openabstractions/abstraction-router/go"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
+	"github.com/openabstractions/abstraction-storage/go/modelfiles"
+	"github.com/openabstractions/abstraction-storage/go/modelpack"
 )
 
 // Pack on ingest, wired (rulings 2026-11-22 §2, "Store and catalogue";
@@ -99,6 +99,39 @@ func (p *runtimePacking) resultLinked(l acceptanceprovider.ResultLinked) {
 	default:
 		p.logf("runtime: model packing: the queue is full; %s is not recorded, and its file keeps its names", l.Destination)
 	}
+}
+
+// resultHeld is the job service's question before it collects a linked
+// result: the catalogue holds the file at path as a plain file of a model,
+// under that name or another. A catalogue not yet open, or one that cannot
+// be read, holds every result.
+func (p *runtimePacking) resultHeld(path string) bool {
+	if p == nil {
+		return false
+	}
+	s := p.store.Load()
+	if s == nil || s.catalogue == nil {
+		return true
+	}
+	entries, err := s.catalogue.Entries()
+	if err != nil {
+		return true
+	}
+	file, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		for _, r := range e.Representations {
+			if r.Kind != modelpack.KindPlain {
+				continue
+			}
+			if held, err := os.Stat(r.Path); err == nil && os.SameFile(held, file) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // maxUnrecordedNames bounds the linked names waiting for their file's pack

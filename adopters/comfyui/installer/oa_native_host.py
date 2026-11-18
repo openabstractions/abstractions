@@ -2617,6 +2617,7 @@ START_FAILURE_REASONS = {
     "desktop:listener_timeout": "ComfyUI's server did not begin listening before the startup deadline",
     "desktop:early_exit": "ComfyUI's server exited before it began listening",
     "desktop:server_exit": "ComfyUI's server exited",
+    "comfyui:unproven": "OpenAbstractions can use the ComfyUI it starts. Close this ComfyUI and open it from OpenAbstractions.",
 }
 
 

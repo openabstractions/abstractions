@@ -1,14 +1,19 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
+	"path/filepath"
+	"slices"
 
 	facade "github.com/openabstractions/abstraction-facade/go"
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	identity "github.com/openabstractions/abstraction-identity"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-storage/go/layout"
 )
 
 // The Permissions page's "Defaults for all apps" group (rights RIGHTS-R22,
@@ -76,6 +81,81 @@ type defaultView struct {
 	Action        string
 	Resource      string
 	EveryResource bool
+	KeptApps      []defaultKeptApp `json:",omitempty"`
+}
+
+type defaultKeptApp struct{ Name, Title string }
+
+func (d defaultView) coversConnectRule(rule rwire.PolicyRule) bool {
+	return !d.On && d.Action == rule.Action && (d.EveryResource || d.Resource == rule.Resource)
+}
+
+// An off switch can coexist with a saved Connect rule. Read its provenance
+// at the same policy revision and name the current registered apps it covers.
+func (p *servicePanel) showDefaultConnectApps(ctx context.Context, operator *rightsclient.Operator, runtimeProgram string, view *defaultsView) {
+	if !slices.ContainsFunc(view.Defaults, func(d defaultView) bool { return !d.On && d.Action != "" }) {
+		return
+	}
+	revision, all, outcome, err := listRules(ctx, operator)
+	if err != nil || outcome != "page" || revision != view.Revision {
+		return
+	}
+	var connected []rwire.PolicyRule
+	account := panelAccount(ctx)
+	for _, rule := range all {
+		if !rule.Permit || rule.Subject.Account != account || !slices.ContainsFunc(view.Defaults, func(d defaultView) bool { return d.coversConnectRule(rule) }) {
+			continue
+		}
+		actual, err := operator.ReadRuleContext(ctx, rule.Subject, rule.Action, rule.Resource)
+		if err == nil && actual.Revision == revision && actual.Outcome == rwire.RuleReadOutcomeFound && actual.Record != nil &&
+			actual.Record.Why == "connect" && actual.Record.SetBy.Account == account && identity.SameSubjectProgram(actual.Record.SetBy.Program, runtimeProgram) {
+			connected = append(connected, rule)
+		}
+	}
+	if len(connected) == 0 {
+		return
+	}
+	registry, err := p.appCommandCallers(ctx)
+	if err != nil {
+		return
+	}
+	publisherRules := slices.ContainsFunc(connected, func(r rwire.PolicyRule) bool { return identity.ValidPublisherSubject(r.Subject.Program) })
+	door, _ := appPanelDoor(ctx)
+	local, _ := layout.AccountData()
+	for _, app := range registry {
+		name := app.Descriptor.Name
+		programs := []string{app.Descriptor.Program}
+		if door != nil && filepath.IsAbs(local) {
+			reading, err := door.ReadPanel(name)
+			if err == nil && reading.Outcome == applications.OutcomePage {
+				if host, ok := declaredOfficialProgram(reading); ok {
+					path := filepath.Join(local, filepath.FromSlash(host.LocalAppData))
+					if _, _, publisher, err := identity.VerifyFilePublisher(path, nil); err == nil && publisher == host.Signer {
+						programs = append(programs, path)
+					}
+				}
+			}
+		}
+		if publisherRules {
+			for _, program := range programs {
+				if code, proof, err := identity.VerifyFile(program, nil); err == nil {
+					if publisher, ok := identity.PublisherSubject(program, code, proof); ok {
+						programs = append(programs, publisher)
+					}
+				}
+			}
+		}
+		for i := range view.Defaults {
+			d := &view.Defaults[i]
+			if slices.ContainsFunc(connected, func(rule rwire.PolicyRule) bool {
+				return d.coversConnectRule(rule) && slices.ContainsFunc(programs, func(program string) bool {
+					return program == rule.Subject.Program || identity.SameSubjectProgram(program, rule.Subject.Program)
+				})
+			}) {
+				d.KeptApps = append(d.KeptApps, defaultKeptApp{Name: name, Title: appEntryTitle(app)})
+			}
+		}
+	}
 }
 
 type defaultsView struct {
@@ -164,6 +244,9 @@ func (p *servicePanel) rightsDefaults(w http.ResponseWriter, r *http.Request) {
 		if page.Outcome == rwire.PolicyPageOutcomePage && process != nil {
 			view.BoxOwnLabel = configuredBoxOwnPermission(ctx, machine, operator, *process)
 			view.BoxOwn = view.BoxOwnLabel != ""
+		}
+		if page.Outcome == rwire.PolicyPageOutcomePage && transport.Server != nil && transport.Server.Program != "" {
+			p.showDefaultConnectApps(ctx, operator, transport.Server.Program, &view)
 		}
 		panelJSON(w, view)
 		return

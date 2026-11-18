@@ -3,6 +3,8 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/mcp-gateway/internal/peresource"
+
 	"context"
 	"encoding/json"
 	"fmt"
@@ -432,7 +434,7 @@ func installComfyStandIn(e *env, dir string) (string, error) {
 		`"offers":{"version":"appmodel@1","commands":[{"name":"workflow.list","class":"read"},{"name":"workflow.inputs","class":"read"}]},"host":{"arguments":["owned-host"],"readiness_deadline_ms":` + fmt.Sprint(comfyOpenReadiness.Milliseconds()) + `},` +
 		`"script_host":false,"requests":[],"network":{"hosts":[]},"needs":{"files":[],"models":[]},"purpose":"",` +
 		`"verbs":[{"name":"open","class":"reveal","input_schema":{"type":"object","properties":{},"additionalProperties":false}}],"choosers":{"entries":[]}}`
-	image, err := withManifestResource(raw, "OA_APPLICATION_MANIFEST", []byte(manifest))
+	image, err := peresource.WithNamedResource(raw, "OA_APPLICATION_MANIFEST", []byte(manifest))
 	if err != nil {
 		return "", err
 	}

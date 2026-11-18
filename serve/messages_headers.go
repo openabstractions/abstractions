@@ -294,10 +294,25 @@ func (o *messageObserver) headerSnapshot() (msg.Page, error) {
 		return msg.Page{}, err
 	}
 	r, store := o.r, o.r.host.messages
+	// Fail open: a held message that cannot be settled now stays held.
+	if err := r.host.releaseHeldMessages(r.ctx, o.actor.Account, o.actor.Program, o.actor.Context, nil); err != nil {
+		r.reportMessageError("held messages", err)
+	}
 	refs, err := store.headerQueueCandidates(r.ctx, o.actor.Account, o.actor.Program, o.actor.Context)
 	if err != nil {
 		return msg.Page{}, err
 	}
+	// The page a Wait answered to this process is read: its next Wait
+	// commits it. The count and the wake leave it out, so the count equals
+	// what the next Wait returns.
+	read := store.readOnNextWait(r.ctx, o.actor.Account, o.actor.Program, o.actor.Context, messageOwnerProcess(o.process))
+	// A page another live turn of this chat has seen wakes nobody: the wake
+	// is decided from the record when it would be sent.
+	seen := store.seenByLiveTurn(r.ctx, o.actor.Account, o.actor.Program, o.actor.Context, func(process string) bool {
+		return r.host.directory.chatProcessLive(o.actor.Account, o.actor.Context, process)
+	})
+	// A wake already covered up to this key is not offered again.
+	woken := store.chatWoken(r.ctx, o.actor.Account, o.actor.Program, o.actor.Context)
 	headers := map[string]msg.Header{}
 	incoming := map[string]bool{}
 	var pendingUntil, replyUntil, awaitedReplies int64
@@ -329,7 +344,7 @@ func (o *messageObserver) headerSnapshot() (msg.Page, error) {
 		if record == nil || record.Token != ref.Token {
 			return msg.Page{}, errors.New("messages: headers lost canonical acceptance")
 		}
-		if record.ExpiresUnixMs <= store.now().UnixMilli() || record.Acked || record.Alias {
+		if record.ExpiresUnixMs <= store.now().UnixMilli() || record.Acked || record.Alias || read[ref.Key+"\x00"+ref.Token+"\x00"] {
 			continue
 		}
 		state, err := store.currentState(r.ctx, ref.Key, record)
@@ -376,12 +391,15 @@ func (o *messageObserver) headerSnapshot() (msg.Page, error) {
 		}
 		// A message at the hop limit stays unread and keeps its expiry hint;
 		// it projects no wake, so no adapter reserves a pointer for it. A
-		// message a body page already handed to this inbox wakes nothing more.
+		// shown mark an earlier runtime wrote still suppresses its wake.
 		shown := store.wakeShown(r.ctx, messageWakeBinding(o.actor), ref.Key, record.Token)
-		if (pending > 0 || reply > 0) && messageChainWakes(record) && !shown {
+		if (pending > 0 || reply > 0) && messageChainWakes(record) && !shown && !seen[ref.Key+"\x00"+ref.Token+"\x00"] {
 			key, err := store.wakeForRecord(r.ctx, o.actor, ref.Key, record)
 			if err != nil {
 				return msg.Page{}, err
+			}
+			if key <= woken {
+				key = ""
 			}
 			if key != "" && reply > 0 && store.awaitedReply(r.ctx, o.actor, ref.Key, record, h.ReplyTo, observed) {
 				awaitedReplies++
@@ -406,19 +424,25 @@ func (o *messageObserver) headerSnapshot() (msg.Page, error) {
 	}
 	for _, ref := range events {
 		if ref.DeliveryReport != "" {
+			if read[ref.Key+"\x00"+ref.Token+"\x00"+ref.DeliveryReport] {
+				continue
+			}
 			header, err := decodeRetainedMessageHeader([]byte(ref.DeliveryReport))
 			if err != nil {
 				return msg.Page{}, err
 			}
-			headers["delivery-"+ref.Token] = *header
+			headers[ref.Change] = *header
 			timedChange(ref.ExpiresUnixMs)
 			unread++
 			// An undelivered report wakes its sender until its live body page
 			// holds it (architect ruling 2026-11-28, 2).
-			if header.Delivery != nil && *header.Delivery == msg.DeliveryUndelivered && !store.noticeOnLivePage(r.ctx, o.actor, ref) {
+			if header.Delivery != nil && (*header.Delivery == msg.DeliveryUndelivered || *header.Delivery == msg.DeliveryQueued) && !store.noticeOnLivePage(r.ctx, o.actor, ref) {
 				key, err := store.wakeForNotice(r.ctx, o.actor, ref)
 				if err != nil {
 					return msg.Page{}, err
+				}
+				if key <= woken {
+					key = ""
 				}
 				if key > wake {
 					wake = key

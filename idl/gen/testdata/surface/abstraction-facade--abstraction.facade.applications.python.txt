@@ -105,6 +105,7 @@ class Applications
   receive_setup_request(after: str) -> SetupRequestRead
   report_setup_step(receipt: SetupPresenterReceipt) -> SetupStepReport
   declare_local_host(host: LocalHostDeclaration) -> DeclareLocalHostResult
+  observe_local_host(application: str, cursor: str, wait_ms: int) -> LocalHostObservation
 class ApplicationsClient(Applications)
   __init__(transport)
   find_agent_update(request: AgentUpdateRequest) -> AgentUpdateResult
@@ -135,6 +136,8 @@ class ApplicationsClient(Applications)
   receive_setup_request(after: str) -> SetupRequestRead
   report_setup_step(receipt: SetupPresenterReceipt) -> SetupStepReport
   declare_local_host(host: LocalHostDeclaration) -> DeclareLocalHostResult
+  observe_local_host(application: str, cursor: str, wait_ms: int) -> LocalHostObservation
+  observe_local_host_pages(application: str, cursor: str, wait_ms: int)
 class ApplicationsDispatcher
   __init__(handler)
   service_contract()
@@ -147,6 +150,9 @@ class ApplicationsOperator
   read_model_offer(provider: str, model: str, engine: str) -> ModelOfferDownloadPlan
   reserve_offer_download(plan: str, key: str) -> _dependency_acceptance.SetAcceptance
   expect_connect(expectation: ConnectExpectation) -> _dependency_facade.ApplicationChange
+  connect(request: ChangeRequest) -> ConnectResult
+  remove_for_person(request: ChangeRequest) -> Change
+  removals_for_person(cursor: str) -> RemovalPage
   read_box(application: str) -> ApplicationBox
   set_box(application: str, boxed: bool) -> ApplicationBox
   read_panel(application: str) -> PanelReading
@@ -158,6 +164,9 @@ class ApplicationsOperatorClient(ApplicationsOperator)
   read_model_offer(provider: str, model: str, engine: str) -> ModelOfferDownloadPlan
   reserve_offer_download(plan: str, key: str) -> _dependency_acceptance.SetAcceptance
   expect_connect(expectation: ConnectExpectation) -> _dependency_facade.ApplicationChange
+  connect(request: ChangeRequest) -> ConnectResult
+  remove_for_person(request: ChangeRequest) -> Change
+  removals_for_person(cursor: str) -> RemovalPage
   read_box(application: str) -> ApplicationBox
   set_box(application: str, boxed: bool) -> ApplicationBox
   read_panel(application: str) -> PanelReading
@@ -221,6 +230,17 @@ dataclass ConnectExpectation
   application: str
   program: str
   sha256: str
+enum ConnectOutcome
+  APPLIED = 'applied'
+  UNCHANGED = 'unchanged'
+  CONFLICT = 'conflict'
+  INVALID = 'invalid'
+  FORBIDDEN = 'forbidden'
+  UNAVAILABLE = 'unavailable'
+dataclass ConnectResult
+  outcome: ConnectOutcome | None
+  revision: str
+  reason: str
 dataclass DeclareLocalHostResult
   outcome: Outcome | None
   reason: str
@@ -237,10 +257,34 @@ enum HostActivationOutcome
 dataclass HostActivationResult
   outcome: HostActivationOutcome | None
   reason: str
+dataclass Integration
+  name: str
+  title: str
+  signer: str
+  self_registers: bool
+  helper_images: dict[str, str]
+  download: str
+  core_min: str
+  core_below: str
+  labels: list[str]
+dataclass Integrations
+  integrations: list[Integration]
+dataclass LocalHost
+  base: str
+  profiles: list[str]
+  wire: str
+  pid: int
 dataclass LocalHostDeclaration
   base: str
   profiles: list[str]
   job: int | None
+  wire: str
+  models_wire: str
+dataclass LocalHostObservation
+  outcome: Outcome | None
+  cursor: str
+  host: LocalHost | None
+  reason: str
 dataclass ModelOfferDownloadPlan
   outcome: Outcome | None
   reason: str
@@ -315,6 +359,18 @@ class Refusal(ValueError)
 dataclass RegisterRequest
   program: str
   expected_revision: str
+dataclass Removal
+  application: str
+  title: str
+  program: str
+  revision: str
+  removed_at: str
+  publisher: str
+dataclass RemovalPage
+  outcome: Outcome | None
+  cursor: str
+  removals: list[Removal]
+  reason: str
 class ServiceError(Exception)
   __init__(code, message)
 enum ServiceErrorCode
@@ -388,10 +444,15 @@ def decode_change(data)
 def decode_change_request(data)
 def decode_commands_result(data)
 def decode_connect_expectation(data)
+def decode_connect_result(data)
 def decode_declare_local_host_result(data)
 def decode_describe_result(data)
 def decode_host_activation_result(data)
+def decode_integration(data)
+def decode_integrations(data)
+def decode_local_host(data)
 def decode_local_host_declaration(data)
+def decode_local_host_observation(data)
 def decode_model_offer_download_plan(data)
 def decode_model_offer_page(data)
 def decode_model_offer_row(data)
@@ -405,6 +466,8 @@ def decode_page(data)
 def decode_panel_reading(data)
 def decode_query(data)
 def decode_register_request(data)
+def decode_removal(data)
+def decode_removal_page(data)
 def decode_setup_presenter_receipt(data)
 def decode_setup_request(data)
 def decode_setup_request_read(data)
@@ -435,10 +498,15 @@ def encode_change(v)
 def encode_change_request(v)
 def encode_commands_result(v)
 def encode_connect_expectation(v)
+def encode_connect_result(v)
 def encode_declare_local_host_result(v)
 def encode_describe_result(v)
 def encode_host_activation_result(v)
+def encode_integration(v)
+def encode_integrations(v)
+def encode_local_host(v)
 def encode_local_host_declaration(v)
+def encode_local_host_observation(v)
 def encode_model_offer_download_plan(v)
 def encode_model_offer_page(v)
 def encode_model_offer_row(v)
@@ -452,6 +520,8 @@ def encode_page(v)
 def encode_panel_reading(v)
 def encode_query(v)
 def encode_register_request(v)
+def encode_removal(v)
+def encode_removal_page(v)
 def encode_setup_presenter_receipt(v)
 def encode_setup_request(v)
 def encode_setup_request_read(v)

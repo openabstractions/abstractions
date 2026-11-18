@@ -70,7 +70,7 @@ func TestRuntimeImageReadsTheRuntimeLogAsAnOrdinaryProgram(t *testing.T) {
 	asCLI := &runtimeRights{}
 	gateByRights(&options, r.decider())
 	options.LogApplicationHistoryPolicy.Person = asCLI.panelLogReads(options.LogHistoryPolicy)
-	options.LogApplicationHistoryPolicy.PersonTargets = runtimeLogTargets(runtimeLogEmitter, func(err error) { t.Fatal(err) })
+	options.LogApplicationHistoryPolicy.RuntimeTargets = runtimeLogTargets(runtimeLogEmitter, func(err error) { t.Fatal(err) })
 	if err := composeServingLog(&options, func(err error) { t.Fatal(err) }); err != nil {
 		t.Fatal(err)
 	}

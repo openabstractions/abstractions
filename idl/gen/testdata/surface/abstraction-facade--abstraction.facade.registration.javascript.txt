@@ -99,6 +99,7 @@ enum Verification
 function decode(data)
 function decodeActivationVerb(data)
 function decodeAgentHost(data)
+function decodeAgentWake(data)
 function decodeApplicationFacet(data)
 function decodeApplicationReading(data)
 function decodeBoxDeclaration(data)
@@ -141,9 +142,11 @@ function decodeScopedModel(data)
 function decodeServerFacet(data)
 function decodeServiceState(data)
 function decodeSettingDeclaration(data)
+function decodeTestedVersions(data)
 function encode(v)
 function encodeActivationVerb(v)
 function encodeAgentHost(v)
+function encodeAgentWake(v)
 function encodeApplicationFacet(v)
 function encodeApplicationReading(v)
 function encodeBoxDeclaration(v)
@@ -186,6 +189,7 @@ function encodeScopedModel(v)
 function encodeServerFacet(v)
 function encodeServiceState(v)
 function encodeSettingDeclaration(v)
+function encodeTestedVersions(v)
 function fromJson(kind, data)
 function newActivationVerb()
   name
@@ -195,6 +199,11 @@ function newAgentHost()
   program
   signer
   uninstallKey
+  tested
+  packageFamily
+  bundleId
+function newAgentWake()
+  limitsHostTools
 function newApplicationFacet()
   name
   manifest
@@ -311,6 +320,7 @@ function newPanelManifest()
   panel
   agentHost
   box
+  wake
 function newPanelPane()
   bundle
   sha256
@@ -431,6 +441,9 @@ function newSettingDeclaration()
   defaultBoolean
   defaultNumber
   defaultText
+function newTestedVersions()
+  lowest
+  highest
 string registryV3Contract
 function resolveRegistryV3(machine, options)
 function toJson(kind, value)

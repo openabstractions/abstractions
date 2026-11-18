@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/openabstractions/abstractions/mcp-gateway/cacheproducer"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/cacheproducer"
 )
 
 func TestSetupCopyInventoryProducerRepairAndReadback(t *testing.T) {

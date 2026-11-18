@@ -416,8 +416,8 @@ func TestStepNamesTheRequestingApp(t *testing.T) {
 	if outcome, err := s.Run(context.Background()); err != nil || outcome != stepAnsweredNotNow {
 		t.Fatalf("run = %q, %v", outcome, err)
 	}
-	if q := w.questions[0]; q.Title != "Set up the account's default chat model?" || q.Instruction != "About 1 GB to download." ||
-		!strings.HasPrefix(q.Details, "Quill Editor asked for this setup. ") {
+	if q := w.questions[0]; q.Title != "Quill Editor wants to set up a chat model for this account. Set it up?" || q.Instruction != "About 1 GB to download." ||
+		!strings.HasPrefix(q.Details, "Quill Editor can use this model. ") {
 		t.Fatalf("question = %+v", q)
 	}
 	if w.transfer.reserves != 0 || w.selects != 0 {

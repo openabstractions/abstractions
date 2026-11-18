@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	imageprovider "github.com/openabstractions/abstraction-provider-lemonade/go/server"
@@ -12,12 +13,23 @@ import (
 
 func TestCodingPlanBindsRetainedArtifactAndLicense(t *testing.T) {
 	p := CodingModelPlan()
-	if len(p.Assets) != 1 || p.DownloadBytes != 22853663008 || p.Revision != "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d" || p.Licenses[0] != "Apache-2.0" {
+	if len(p.Assets) != 1 || p.DownloadBytes != 36078191840 || p.Revision != "bfb8d610311d828f233e15a756c7e99210ec1bf2" || p.Licenses[0] != "Apache-2.0" || p.Title != "Qwen4 35B" {
 		t.Fatalf("wrong coding plan: %+v", p)
 	}
 	a := p.Assets[0]
-	if a.Download.SHA256 != "55983c5a75a1ab969824077b3bb3de4146e82a9234072b48ad4e8f92ad3fe9f1" || a.Download.validate() != nil {
+	if a.Download.SHA256 != "f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b" || a.Download.validate() != nil ||
+		a.Download.URL != "https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF/resolve/bfb8d610311d828f233e15a756c7e99210ec1bf2/Qwen4-35B-A3B-Q4_K_M.gguf" {
 		t.Fatalf("unusable fixed pin: %+v", a)
+	}
+	var options []string
+	for _, o := range OtherCodingModelPlans() {
+		if len(o.Assets) != 1 || o.Assets[0].Download.validate() != nil || o.ID == p.ID {
+			t.Fatalf("unusable option %+v", o)
+		}
+		options = append(options, o.Assets[0].Path)
+	}
+	if want := []string{"Qwen4-35B-A3B-Q6_K.gguf", "Qwen4-35B-A3B-Heretic-Q4_K_M.gguf", "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"}; !slices.Equal(options, want) {
+		t.Fatalf("options %q", options)
 	}
 	if p.ID == "" || p.ID != CodingModelPlan().ID {
 		t.Fatal("unstable consent identity")
@@ -272,5 +284,18 @@ func TestPictureOfferBindsTheModelDeclarationLicense(t *testing.T) {
 			asset.License != declaration.License.Name || asset.LicenseURL != declaration.License.URL {
 			t.Fatalf("asset %d did not preserve its reviewed file and adopt the declared terms: %+v", i, asset)
 		}
+	}
+}
+
+func TestUpgradeOfferHidesAfterNotNowToThisOffer(t *testing.T) {
+	earlier := codingPlan(codingModels[1], "Recommended coding model").ID
+	journal := []byte(`{"approved":true,"plan_id":"` + earlier + `"}`)
+	state := StepState{Progress: stepDeclined, DeclinedPlanID: earlier}
+	if _, ok := UpgradeOffer(state, journal); !ok {
+		t.Fatal("a Not now to an earlier offer hid the new one")
+	}
+	state.DeclinedPlanID = CodingModelPlan().ID
+	if _, ok := UpgradeOffer(state, journal); ok {
+		t.Fatal("the declined offer is still shown")
 	}
 }

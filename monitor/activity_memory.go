@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 	"log"
 	"net/http"
 	"strconv"
@@ -56,7 +57,7 @@ var memoryActivityTarget = func(ctx context.Context) (logwire.ApplicationLogTarg
 	}
 	t := binding.Transport()
 	if t.Server == nil || t.Server.Program == "" {
-		return logwire.ApplicationLogTarget{}, errors.New("the resource service's program is unknown")
+		return logwire.ApplicationLogTarget{}, errors.New("the resource program is unknown")
 	}
 	// The trusted installation expectation names the program, never a record.
 	return logwire.ApplicationLogTarget{Selection: logwire.ApplicationLogSelectionOneApp, Program: t.Server.Program}, nil
@@ -175,7 +176,7 @@ func (h *memoryHistory) add(record logwire.Record) {
 	private := func(key string) string { return a[key+".private"] }
 	switch a["oa_event"] {
 	case memoryEventLabel:
-		if lease := private("lease"); lease != "" {
+		if lease := a[resourceservice.LeaseAttribute]; lease != "" {
 			h.labels[lease] = private("label")
 			h.pruneLabels()
 		}
@@ -190,7 +191,7 @@ func (h *memoryHistory) add(record logwire.Record) {
 	}
 	amount, _ := strconv.ParseInt(private("amount"), 10, 64)
 	h.records = append(h.records, memoryRecord{At: at.UnixMilli(), Event: a["oa_event"], Asker: private("asker"), Holder: private("holder"),
-		Lease: private("lease"), Label: private("label"), AskerLease: private("asker_lease"), Amount: amount})
+		Lease: a[resourceservice.LeaseAttribute], Label: private("label"), AskerLease: a[resourceservice.AskerLeaseAttribute], Amount: amount})
 	if len(h.records) > 2*memoryActivityEvents {
 		h.records = append([]memoryRecord(nil), h.records[len(h.records)-memoryActivityEvents:]...)
 	}

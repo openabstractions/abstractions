@@ -50,7 +50,6 @@ const selfRegisteredWhy = "removed by the person when it added itself"
 // selfRegisteredQuestions admits and follows the questions for one runtime.
 type selfRegisteredQuestions struct {
 	programReview *shippedProgramReview
-	unsigned      *unsignedImageReviews
 	a             *runtimeAsks
 	d             *applicationDirectory
 	ctx           context.Context
@@ -84,16 +83,27 @@ func (a *runtimeAsks) keepSelfRegisteredWithProgramReview(ctx context.Context, d
 	}
 	k := &selfRegisteredQuestions{a: a, d: d, ctx: ctx, programReview: review, following: map[string]bool{}, removing: map[string]bool{}}
 	k.programRemovalReady.Store(!deferProgramRemovals)
+	a.retireKeepQuestions(d)
 	d.askKeep = k.ask
 	d.askKeepForReview = k.askReviewedProgram
 	d.keepConnected = k.keepConnected
-	k.unsigned = newUnsignedImageReviews(k)
-	d.reviewUnsigned = k.unsigned.review
-	d.unsignedHeldBack = k.unsigned.heldBack
-	d.unsignedLaunch = k.unsigned.launchAttempt
-	d.askMove = k.askMove
 	a.keepAgentEnrollments(ctx, d)
 	return k
+}
+
+// retireKeepQuestions retires the open Keep questions of the entries the
+// directory registered at open, with no synthesized answer; an answered one
+// stays readable in the history.
+func (a *runtimeAsks) retireKeepQuestions(d *applicationDirectory) {
+	d.mu.Lock()
+	retired := d.keepRetired
+	d.keepRetired = nil
+	d.unlock()
+	for _, id := range retired {
+		if _, _, err := a.book.RetirePendingApplicationAuthorized(id, func() error { return nil }); err != nil {
+			a.report(fmt.Errorf("asks: retiring the Keep question %s: %w", id, err))
+		}
+	}
 }
 
 // selfRegisteredRequestKey is a fresh request key for one question: each

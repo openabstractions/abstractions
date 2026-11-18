@@ -915,6 +915,9 @@ type ServedBy struct
   Place ServedPlace
   Server string
   Machine string
+  Engine string
+  EngineVersion string
+  Resources []string
 type ChatInputPart struct
   Kind PartKind
   Text string

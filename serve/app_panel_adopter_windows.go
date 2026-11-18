@@ -113,7 +113,7 @@ func (d *applicationDirectory) holdCatalogueBinding(ctx context.Context, name st
 		return nil, errors.New("applications: no kept declaration for the enrolled helper")
 	}
 	panel, err := parseApplicationPanel(snapshot.file.Panel, name, snapshot.file.Raw)
-	if err != nil || panel == nil || panel.AgentHost == nil || !panelHasAgentSection(panel) {
+	if err != nil || panel == nil || !pathAgentHost(panel.AgentHost) || !panelHasAgentSection(panel) {
 		return nil, errors.Join(err, errors.New("applications: the enrolled helper declares no host"))
 	}
 	declaring, err := holdPanelAdopterDeclaration(ctx, snapshot.file, key)

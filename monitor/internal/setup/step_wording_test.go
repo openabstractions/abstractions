@@ -28,7 +28,7 @@ func TestStepQuestionWordingMatchesFixture(t *testing.T) {
 	w := newStepWorld(t)
 	picture := newPictureFake(w)
 	chatPlan := CodingModelPlan()
-	pick := &StepPick{Title: "Qwen3.6 35B", Family: "qwen3.6-35b-a3b", License: strings.Join(chatPlan.Licenses, ", "), Digest: "sha256:" + chatPlan.Assets[0].Download.SHA256}
+	pick := &StepPick{Title: chatPlan.Title, Family: "qwen4-35b-a3b", License: strings.Join(chatPlan.Licenses, ", "), Digest: "sha256:" + chatPlan.Assets[0].Download.SHA256}
 	var fixtures []setupWordingFixture
 	add := func(name string, got StepQuestion) {
 		t.Helper()

@@ -157,7 +157,7 @@ func (p *questionPresenter) presentPermission(ctx context.Context, record askcli
 		stopWatch()
 		watching.Wait()
 		result := p.commitPermission(ctx, record, shown, option, revision, names)
-		return result, answerResultSentence(result.Requester, option, result, messagePermissionAnsweredSentence(names, shown, option))
+		return result, answerResultSentence(result.Requester, option, result)
 	})
 	occurrence = occurrence.withCommit(commit)
 	option, err := p.askPopup(ctx, occurrence)

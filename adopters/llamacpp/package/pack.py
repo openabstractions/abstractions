@@ -43,7 +43,10 @@ def build_files(work: Path, recipe, pin: dict, backend: str) -> list[str]:
     spec = engine["backends"][backend]
     folder = recipe.engine_build_dir(work, backend) / "bin"
     top = sorted(engine["outputs"] + spec["outputs"] + spec.get("runtime", {}).get("files", []))
-    present = sorted(p.name for p in folder.iterdir() if p.is_file() and p.suffix.lower() in (".exe", ".dll"))
+    # The recipe's prompt check is built beside the engines and runs at the
+    # build; the package leaves it out.
+    present = sorted(p.name for p in folder.iterdir()
+                     if p.is_file() and p.suffix.lower() in (".exe", ".dll") and p.name != engine["check"]["program"])
     if present != top:
         raise SystemExit("pack: the build's programs and libraries differ from the recipe: %s" % sorted(set(present) ^ set(top)))
     files = list(top)

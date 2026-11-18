@@ -21,6 +21,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-provider-kit/go/enginehttp"
+	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
 )
 
@@ -48,6 +49,14 @@ func TestWindowsRegisteredLocalHostUsesKeptSessionAndVerifiesListener(t *testing
 	stampApplicationManifestFixture(t, run.program, manifest)
 	run.register(t)
 	run.keep(t)
+	// An unsigned program in a user folder gets no announce default; the
+	// person's grant admits its declaration.
+	if err := run.f.a.rights.policy.RegisterAction(ActionApplicationAnnounce); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.f.a.rights.policy.Set(run.subject, ActionApplicationAnnounce, "app:comfyui", true); err != nil {
+		t.Fatal(err)
+	}
 
 	endpoint := mustProviderEndpoint(t, "windows-registered-local-host")
 	host, err := listenApplications(endpoint, run.d, run.d.owner, func(err error) { t.Log(err) })
@@ -55,6 +64,7 @@ func TestWindowsRegisteredLocalHostUsesKeptSessionAndVerifiesListener(t *testing
 		t.Fatal(err)
 	}
 	host.v3 = &applicationV3Gateway{directory: run.d}
+	run.d.connectRules = run.f.a.rights
 	serving := make(chan error, 1)
 	go func() { serving <- host.Serve(ctx) }()
 	t.Cleanup(func() {
@@ -150,6 +160,34 @@ func TestWindowsRegisteredLocalHostUsesKeptSessionAndVerifiesListener(t *testing
 		return value
 	}
 	base := readMarker("declared")
+	// A program with no standing for the app reads its server only with
+	// application.read; the read follows the declaration.
+	principal, err := identity.Self()
+	if err != nil {
+		t.Fatal(err)
+	}
+	readerSession, err := (listen.FrameClient{Endpoint: endpoint, Server: &listen.ServerExpectation{Principal: principal, Program: runtime}, MaxFrame: 1 << 20}).OpenSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readerSession.Close()
+	reader := applications.NewApplicationsClient(localHostFixtureExchange(func(frame []byte) ([]byte, error) {
+		return readerSession.ExchangeFrameContext(ctx, frame)
+	}))
+	if out, err := reader.ObserveLocalHost("comfyui", "", 0); err != nil || out.Outcome != applications.OutcomeForbidden || out.Host != nil {
+		t.Fatalf("a program with no standing read the server: %+v %v", out, err)
+	}
+	if err := run.f.a.rights.policy.RegisterAction(ActionApplicationRead); err != nil {
+		t.Fatal(err)
+	}
+	readerSubject := rwire.Subject{Account: run.d.owner, Program: identity.NormalizeSubjectProgram(runtime)}
+	if err := run.f.a.rights.policy.Set(readerSubject, ActionApplicationRead, "app:comfyui", true); err != nil {
+		t.Fatal(err)
+	}
+	observed, err := reader.ObserveLocalHost("comfyui", "", 0)
+	if err != nil || observed.Outcome != applications.OutcomePage || observed.Host == nil || observed.Host.Base != base || observed.Host.PID <= 0 {
+		t.Fatalf("the granted reader did not read the proved server: %+v %v", observed, err)
+	}
 	providerDir := t.TempDir()
 	providers := &runtimeProviders{dir: providerDir, disabledPath: filepath.Join(providerDir, "disabled.json"),
 		registrationDirectory: func() *applicationDirectory { return run.d }, report: func(err error) { t.Error(err) }}
@@ -178,10 +216,26 @@ func TestWindowsRegisteredLocalHostUsesKeptSessionAndVerifiesListener(t *testing
 	if err != nil || response.StatusCode != http.StatusOK || !strings.Contains(string(body), "fixture-chat:1b") {
 		t.Fatalf("the authenticated descendant listener did not answer: %d %q %v", response.StatusCode, body, err)
 	}
+	// Blocking announce withdraws the declaration and wakes the reader.
+	if err := run.f.a.rights.policy.Set(run.subject, ActionApplicationAnnounce, "app:comfyui", false); err != nil {
+		t.Fatal(err)
+	}
+	eventuallyInTest(t, "withdraw the declared host after announce is revoked", func() bool {
+		return run.d.localEngineHosts.current("comfyui") == nil
+	})
+	revoked, err := reader.ObserveLocalHost("comfyui", observed.Cursor, 0)
+	if err != nil || revoked.Outcome != applications.OutcomePage || revoked.Host != nil || revoked.Cursor == observed.Cursor {
+		t.Fatalf("revoking announce did not withdraw the server: %+v %v", revoked, err)
+	}
+	observed = revoked
 	if _, err := commands.Write([]byte{1}); err != nil {
 		t.Fatal(err)
 	}
 	readMarker("session-ended")
+	withdrawn, err := reader.ObserveLocalHost("comfyui", "", 0)
+	if err != nil || withdrawn.Outcome != applications.OutcomePage || withdrawn.Host != nil {
+		t.Fatalf("closing the declaring session did not wake the reader with no server: %+v %v", withdrawn, err)
+	}
 	eventuallyInTest(t, "withdraw the declared host after the actual session closes", func() bool {
 		return len(providers.hostFilesObserved(ctx, nil)) == 0
 	})
@@ -231,9 +285,17 @@ func TestWindowsRegisteredLocalHostFixtureProcess(t *testing.T) {
 	client := applications.NewApplicationsClient(localHostFixtureExchange(func(frame []byte) ([]byte, error) {
 		return session.ExchangeFrameContext(ctx, frame)
 	}))
-	declaration := applications.LocalHostDeclaration{Base: fixture.Impostor, Profiles: []string{router.ProfileImage}}
+	// The router builds no route for the app's own kind; a named wire it
+	// builds keeps the projected, connection-owned route under test.
+	declaration := applications.LocalHostDeclaration{Base: fixture.Impostor, Profiles: []string{router.ProfileImage}, Wire: "swarmui"}
 	if out, err := client.DeclareLocalHost(declaration); err != nil || out.Outcome != applications.OutcomeForbidden || out.Reason != "engine:unverified:comfyui" {
 		t.Fatalf("an unrelated listener claimed the kept app's session: %+v %v", out, err)
+	}
+	// The calling process may itself be the listener.
+	own := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	defer own.Close()
+	if out, err := client.DeclareLocalHost(applications.LocalHostDeclaration{Base: own.URL, Profiles: declaration.Profiles, Wire: declaration.Wire}); err != nil || out.Outcome != applications.OutcomeApplied {
+		t.Fatalf("the kept app could not report its own listener: %+v %v", out, err)
 	}
 	engine := startGatewayEngine(t)
 	declaration.Base = engine.base

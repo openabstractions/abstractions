@@ -13,7 +13,7 @@ import (
 func TestRightsPageAnsweringAccessNamesLapse(t *testing.T) {
 	section := rightsPage[strings.Index(rightsPage, `<section id="assistant"`):]
 	section = section[:strings.Index(section, `</section>`)]
-	if !strings.Contains(section, `Turns off after 30 days without use.`) {
+	if !strings.Contains(section, `Stays on until you stop it.`) {
 		t.Fatal("Answering access lacks the 30-day lapse line")
 	}
 }

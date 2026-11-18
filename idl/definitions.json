@@ -188,6 +188,15 @@
      ]
     },
     {
+     "path": "openabstractions-flat/abstraction-storage/lend2.thrift",
+     "mode": "service",
+     "languages": [
+      "go",
+      "cpp",
+      "python"
+     ]
+    },
+    {
      "path": "openabstractions-flat/abstraction-storage/loan.thrift",
      "mode": "service",
      "languages": [
@@ -205,6 +214,7 @@
       "openabstractions-flat/abstraction-storage/storage.thrift",
       "openabstractions-flat/abstraction-storage/content.thrift",
       "openabstractions-flat/abstraction-storage/lend.thrift",
+      "openabstractions-flat/abstraction-storage/lend2.thrift",
       "openabstractions-flat/abstraction-storage/loan.thrift"
      ],
      "binding": "Native provider/client integration requires separate evidence; modelbridge implements storage lending in Go; residency serves model loans in Go.",
@@ -214,19 +224,21 @@
      "generated": [
       "openabstractions-flat/abstraction-storage/storage.thrift",
       "openabstractions-flat/abstraction-storage/content.thrift",
+      "openabstractions-flat/abstraction-storage/lend2.thrift",
       "openabstractions-flat/abstraction-storage/loan.thrift"
      ],
      "binding": "Native provider/client integration requires separate evidence.",
-     "limitation": "Store, content and model-loan generation targets exist; lending has no C++ target or native binding."
+     "limitation": "Store, content and model-loan generation targets exist; lend@1 has no C++ target; lend@2 has generated C++ and C receivers."
     },
     "python": {
      "generated": [
       "openabstractions-flat/abstraction-storage/storage.thrift",
       "openabstractions-flat/abstraction-storage/content.thrift",
+      "openabstractions-flat/abstraction-storage/lend2.thrift",
       "openabstractions-flat/abstraction-storage/loan.thrift"
      ],
      "binding": "Native provider/client integration requires separate evidence.",
-     "limitation": "Store, content and model-loan generation targets exist; lending has no Python target or native binding."
+     "limitation": "Store, content and model-loan generation targets exist; lend@1 has no Python target; lend@2 has a generated Python surface."
     },
     "rust": {
      "generated": [],
@@ -763,6 +775,36 @@
       "javascript"
      ],
      "no_ipc": true
+    },
+    {
+     "path": "openabstractions-flat/abstraction-inference/models.thrift",
+     "mode": "service",
+     "languages": [
+      "go",
+      "cpp",
+      "python",
+      "rust",
+      "javascript"
+     ]
+    },
+    {
+     "path": "openabstractions-flat/abstraction-inference/speeds.thrift",
+     "mode": "service",
+     "languages": [
+      "go",
+      "cpp",
+      "python",
+      "rust",
+      "javascript"
+     ]
+    },
+    {
+     "path": "openabstractions-flat/abstraction-inference/engine-types.thrift",
+     "mode": "direct",
+     "languages": [
+      "go",
+      "cpp"
+     ]
     }
    ],
    "descriptor_status": "defined",
@@ -771,7 +813,10 @@
     "go": {
      "generated": [
       "openabstractions-flat/abstraction-inference/inference.thrift",
-      "openabstractions-flat/abstraction-inference/job.thrift"
+      "openabstractions-flat/abstraction-inference/job.thrift",
+      "openabstractions-flat/abstraction-inference/models.thrift",
+      "openabstractions-flat/abstraction-inference/speeds.thrift",
+      "openabstractions-flat/abstraction-inference/engine-types.thrift"
      ],
      "binding": "Native provider/client integration requires separate evidence.",
      "limitation": "chat@1 generated; client.Chat Complete and Stream (iter.Seq2); facade Machine.ResolveInference. Provider behaviour is the Go runtime provider."
@@ -779,7 +824,10 @@
     "cpp": {
      "generated": [
       "openabstractions-flat/abstraction-inference/inference.thrift",
-      "openabstractions-flat/abstraction-inference/job.thrift"
+      "openabstractions-flat/abstraction-inference/job.thrift",
+      "openabstractions-flat/abstraction-inference/models.thrift",
+      "openabstractions-flat/abstraction-inference/speeds.thrift",
+      "openabstractions-flat/abstraction-inference/engine-types.thrift"
      ],
      "binding": "Native provider/client integration requires separate evidence.",
      "limitation": "chat@1 generated; inference::Chat complete and callback stream; facade resolve_inference. Provider behaviour is the Go runtime provider."
@@ -787,7 +835,9 @@
     "python": {
      "generated": [
       "openabstractions-flat/abstraction-inference/inference.thrift",
-      "openabstractions-flat/abstraction-inference/job.thrift"
+      "openabstractions-flat/abstraction-inference/job.thrift",
+      "openabstractions-flat/abstraction-inference/models.thrift",
+      "openabstractions-flat/abstraction-inference/speeds.thrift"
      ],
      "binding": "Native provider/client integration requires separate evidence.",
      "limitation": "chat@1 generated; abstraction.inference.client.Chat complete and generator stream; facade Machine.resolve_inference. Provider behaviour is the Go runtime provider."
@@ -795,7 +845,9 @@
     "rust": {
      "generated": [
       "openabstractions-flat/abstraction-inference/inference.thrift",
-      "openabstractions-flat/abstraction-inference/job.thrift"
+      "openabstractions-flat/abstraction-inference/job.thrift",
+      "openabstractions-flat/abstraction-inference/models.thrift",
+      "openabstractions-flat/abstraction-inference/speeds.thrift"
      ],
      "binding": "Native provider/client integration requires separate evidence.",
      "limitation": "chat@1 generated; abstraction-facade-inference Chat complete and Iterator stream; InferenceMachine::resolve_inference. Provider behaviour is the Go runtime provider."
@@ -803,7 +855,9 @@
     "javascript": {
      "generated": [
       "openabstractions-flat/abstraction-inference/inference.thrift",
-      "openabstractions-flat/abstraction-inference/job.thrift"
+      "openabstractions-flat/abstraction-inference/job.thrift",
+      "openabstractions-flat/abstraction-inference/models.thrift",
+      "openabstractions-flat/abstraction-inference/speeds.thrift"
      ],
      "binding": "Native provider/client integration requires separate evidence.",
      "limitation": "chat@1 generated; Chat complete and async generator stream; resolveInferenceChat(machine). Provider behaviour is the Go runtime provider."
@@ -1229,24 +1283,34 @@
       "rust",
       "javascript"
      ]
+    },
+    {
+     "path": "openabstractions-flat/abstraction-provider-kit/engine_base.thrift",
+     "mode": "direct",
+     "languages": [
+      "go",
+      "cpp"
+     ]
     }
    ],
    "descriptor_status": "defined",
-   "reason": "Provider kit document definition (KIT-PK1): one engine package's oa-engine.json manifest, generated as records in every language.",
+   "reason": "Provider kit definitions: one engine package's oa-engine.json manifest (KIT-PK1), generated as records in every language, and the shared engine base (KIT-EI1), whose records and engine handlers are generated in Go and C++ for OA's engine SDK.",
    "language_obligations": {
     "go": {
      "generated": [
-      "openabstractions-flat/abstraction-provider-kit/engine.thrift"
+      "openabstractions-flat/abstraction-provider-kit/engine.thrift",
+      "openabstractions-flat/abstraction-provider-kit/engine_base.thrift"
      ],
-     "binding": "Generated manifest codec; the provider kit launcher reads it in Go.",
-     "limitation": "Records only; the definition declares no service."
+     "binding": "Generated manifest codec, which the provider kit launcher reads in Go, and the engine base's records and handler interfaces.",
+     "limitation": "The manifest is records only. The engine base declares engine handlers; OA's engine SDK serves them over OA IPC."
     },
     "cpp": {
      "generated": [
-      "openabstractions-flat/abstraction-provider-kit/engine.thrift"
+      "openabstractions-flat/abstraction-provider-kit/engine.thrift",
+      "openabstractions-flat/abstraction-provider-kit/engine_base.thrift"
      ],
-     "binding": "Generated manifest codec; the provider kit launcher reads it in Go.",
-     "limitation": "Records only; the definition declares no service."
+     "binding": "Generated manifest codec, which the provider kit launcher reads in Go, and the engine base's records and handler interfaces.",
+     "limitation": "The manifest is records only. The engine base declares engine handlers; OA's engine SDK serves them over OA IPC."
     },
     "python": {
      "generated": [
@@ -1272,7 +1336,7 @@
    },
    "interface_generation": {
     "status": "described",
-    "reason": "Provider kit document definition (KIT-PK1): one engine package's oa-engine.json manifest, generated as records in every language."
+    "reason": "Provider kit definitions: one engine package's oa-engine.json manifest (KIT-PK1), generated as records in every language, and the shared engine base (KIT-EI1), whose records and engine handlers are generated in Go and C++ for OA's engine SDK."
    }
   }
  ]

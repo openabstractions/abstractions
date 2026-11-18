@@ -388,7 +388,7 @@ func operatorSiblings(exe, isolatedPanel string) ([]string, panelRoster) {
 // filename spellings. This input rule can only withhold the Panel role.
 func reservedIsolatedPanelName(program string) bool {
 	stem := programFileStem(identity.NormalizeSubjectProgram(program))
-	for _, reserved := range oaProgramStems {
+	for _, reserved := range append(oaProgramStems, oaWindowlessStem) {
 		if reserved != oaPanelProgramStem && strings.EqualFold(stem, reserved) {
 			return true
 		}

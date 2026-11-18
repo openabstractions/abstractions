@@ -165,10 +165,21 @@ var (
 	// fileSigner is a file's verified embedded signer key, "" for none; a
 	// test replaces it.
 	fileSigner = verifiedSigner
+	// heldSigner is fileSigner for a file the caller holds open; a test
+	// replaces it.
+	heldSigner = verifiedHeldSigner
 )
 
 func verifiedSigner(program string) string {
 	code, _, key, err := identity.VerifyFilePublisher(program, nil)
+	if err != nil || !code.Trusted {
+		return ""
+	}
+	return key
+}
+
+func verifiedHeldSigner(f *os.File) string {
+	code, _, key, err := identity.VerifyHeldFilePublisher(f, nil)
 	if err != nil || !code.Trusted {
 		return ""
 	}
@@ -215,20 +226,10 @@ func SameSigner(program string) bool {
 	}
 	now := time.Now()
 	cacheKey := signerCacheKey(program)
+	self := selfSigner(now)
 	signerMu.Lock()
-	self := runningSigner
 	known, ok := fileSigners[cacheKey]
 	signerMu.Unlock()
-	if self == nil || now.Sub(self.at) >= signerAge {
-		key := ""
-		if exe, err := executable(); err == nil {
-			key = fileSigner(exe)
-		}
-		self = &signerAnswer{at: now, key: key}
-		signerMu.Lock()
-		runningSigner = self
-		signerMu.Unlock()
-	}
 	if self.key == "" {
 		return false
 	}
@@ -242,4 +243,36 @@ func SameSigner(program string) bool {
 		signerMu.Unlock()
 	}
 	return known.key == self.key
+}
+
+// SameSignerHeld is SameSigner for a regular file the caller holds open. It
+// verifies the bytes the handle names, without SameSigner's per-file cache,
+// so the answer covers that file and no other a path could name before or
+// after. A caller that records the file's identity reads it from the same
+// handle.
+func SameSignerHeld(f *os.File) bool {
+	if runtime.GOOS != "windows" || f == nil {
+		return false
+	}
+	self := selfSigner(time.Now())
+	return self.key != "" && heldSigner(f) == self.key
+}
+
+// selfSigner is the running program's own signer key, kept for signerAge.
+func selfSigner(now time.Time) *signerAnswer {
+	signerMu.Lock()
+	self := runningSigner
+	signerMu.Unlock()
+	if self != nil && now.Sub(self.at) < signerAge {
+		return self
+	}
+	key := ""
+	if exe, err := executable(); err == nil {
+		key = fileSigner(exe)
+	}
+	self = &signerAnswer{at: now, key: key}
+	signerMu.Lock()
+	runningSigner = self
+	signerMu.Unlock()
+	return self
 }

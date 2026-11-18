@@ -49,7 +49,7 @@ const settingsJobFields=[
 // settingsDelegates names the download delegates this build registers
 // (abstraction-download/go/bits, an init() RegisterTier call). A key Off
 // already carries that names none keeps its row, labelled by the raw name,
-// so a value nothing here recognizes is never dropped. The retired job-folder
+// so a value nothing here recognizes is never dropped. The removed job-folder
 // delegate's name stays hidden; its Off value is still sent back as read.
 // The download archive is the one network folder downloads use.
 const settingsDelegates=[['bits','Windows Background Transfer (BITS)']];
@@ -136,10 +136,13 @@ function renderSettingsRows(){
 // shown with a folder.
 let archiveState=null,archiveBusy=false,archiveProbeRun=0,archiveFollowRun=0;
 function archiveNumber(n){return Number(n||0).toLocaleString('en-US')}
-function archiveCaption(s){if(!s||!s.folder)return s&&s.offer?'Not set · Use takes the share your network job folder was on':'Not set';let c=s.network?'Network folder':'Folder on this PC';if(s.looking)c+=' · looking…';else if(s.walked_at)c+=s.found?' · '+archiveNumber(s.found)+(s.found===1?' model found':' models found'):' · no models found';if(s.reachable===false)c+=' · not reachable now';return c}
+// archivePlace names the folder in words: its share or drive and its last
+// folder, never a full address.
+function archivePlace(f){const parts=String(f||'').split(/[\\/]+/).filter(Boolean);if(parts.length<2)return parts[0]||'';return parts[parts.length-2]+' › '+parts[parts.length-1]}
+function archiveCaption(s){if(!s||!s.folder)return s&&s.offer?'Not set · Use takes the share your network job folder was on':'Not set';let c=archivePlace(s.folder)||(s.network?'Network folder':'Folder on this PC');if(s.reachable===false)c+=' · can\'t reach it';else if(s.reachable===true)c+=' · connected';const n=Number(s.found||0)+Number(s.other||0);if(s.looking)c+=' · checking…';else if(s.walked_at)c+=n?' · '+(s.incomplete?'at least ':'')+archiveNumber(n)+(n===1?' model':' models'):' · no models found';return c}
 function archiveKeepSentence(s){return s&&s.keep===false?'Downloads check this folder first.':'Downloads check this folder first and keep a copy there.'}
 function archiveFoundSentence(s){
- if(s.unanswered)return 'The folder did not answer. Open it once in File Explorer, then Look again.';
+ if(s.unanswered)return 'The folder did not answer. Open it once in File Explorer, then Check.';
  if(s.incomplete&&s.stopped==='files')return 'Stopped after 50,000 files. Choose the folder that holds the models.';
  let t=s.found?'Found '+archiveNumber(s.found)+(s.found===1?' model':' models')+' Setup can use.':'Found no models Setup can use.';
  if(s.other)t+=' '+archiveNumber(s.other)+(s.other===1?' other model file here is':' other model files here are')+" not in the Catalog.";
@@ -147,13 +150,13 @@ function archiveFoundSentence(s){
 function archiveRow(){
  let row=el('settings-archive').children[0];if(row)return row;
  const button=(text,onclick)=>{const b=document.createElement('button');b.type='button';b.textContent=text;b.onclick=onclick;return b};
- const choose=button('Choose folder…',archiveChoose),look=button('Look again',archiveLook),stop=button('Stop using',()=>archiveSave('')),use=button('Use',()=>archiveState&&archiveState.offer&&archiveSave(archiveState.offer));use.hidden=true;
- const keepBox=document.createElement('input');keepBox.type='checkbox';keepBox.className='switch';if(keepBox.setAttribute)keepBox.setAttribute('aria-label','Keep a copy of new downloads here');keepBox.onchange=()=>archiveKeep(keepBox.checked);
- const keep=settingsRowShell('Keep a copy of new downloads here','',null,[keepBox],'settings-archive-keep-status');keep.children[0].children[1].hidden=true;
+ const choose=button('Choose folder…',archiveChoose),look=button('Check',archiveLook),stop=button('Stop using',()=>archiveSave('')),use=button('Use',()=>archiveState&&archiveState.offer&&archiveSave(archiveState.offer));use.hidden=true;
+ const keepBox=document.createElement('input');keepBox.type='checkbox';keepBox.className='switch';if(keepBox.setAttribute)keepBox.setAttribute('aria-label','Save new downloads to the archive too');keepBox.onchange=()=>archiveKeep(keepBox.checked);
+ const keep=document.createElement('label');keep.className='oa-row-caption';keep.append(keepBox,' Save new downloads to the archive too');
  const input=document.createElement('input');input.type='text';input.hidden=true;if(input.setAttribute){input.setAttribute('aria-label','Download archive folder');input.setAttribute('data-oa-other','')}
  const save=button('Save',()=>{const v=input.value.trim();if(!v){oaSetStatus('settings-archive-status','error','Enter a folder for the download archive.');return}return archiveSave(v)});save.hidden=true;
- row=settingsRowShell('Download archive','',null,[use,choose,look,stop,input,save],'settings-archive-status');Object.assign(row,{use,choose,look,stop,keep,keepBox,input,save});
- el('settings-archive').append(row,keep);return row}
+ row=settingsRowShell('Download archive','',null,[use,choose,look,stop,input,save,keep],'settings-archive-status');Object.assign(row,{use,choose,look,stop,keep,keepBox,input,save});
+ el('settings-archive').append(row);return row}
 function renderArchive(){const row=archiveRow(),c=row.children[0].children[1],s=archiveState||{},set=!!s.folder;c.textContent=archiveCaption(s);c.title=s.folder||s.offer||'';row.use.hidden=set||!s.offer;row.look.hidden=row.stop.hidden=row.keep.hidden=!set;row.look.disabled=!!s.looking;row.keepBox.checked=s.keep!==false}
 async function archiveProbe(){const run=++archiveProbeRun;if(!archiveState||!archiveState.folder)return;try{const probed=await call('/settings/archive?probe=1');if(run===archiveProbeRun&&archiveState&&probed.folder===archiveState.folder){archiveState=probed;renderArchive()}}catch(e){}}
 // archiveFollow rereads the row each second while a listing runs; say
@@ -174,8 +177,8 @@ async function archiveLook(){
  try{archiveState=await call('/settings/archive',{look:true});renderArchive();oaSetStatus('settings-archive-status','loading','');await archiveFollow(true)}
  catch(e){fail('settings-archive-status',e)}}
 async function archiveKeep(on){
- try{archiveState=await call('/settings/archive',{keep:on});renderArchive();oaSetStatus('settings-archive-keep-status','ok',archiveKeepSentence(archiveState))}
- catch(e){renderArchive();fail('settings-archive-keep-status',e)}}
+ try{archiveState=await call('/settings/archive',{keep:on});renderArchive();oaSetStatus('settings-archive-status','ok',archiveKeepSentence(archiveState))}
+ catch(e){renderArchive();fail('settings-archive-status',e)}}
 async function archiveChoose(){
  if(archiveBusy)return;archiveBusy=true;const row=archiveRow();
  try{oaSetStatus('settings-archive-status','loading','Choosing a folder…');const picked=await call('/settings/archive/folder',{});

@@ -165,8 +165,8 @@ func genGoResolve(root string, rs []resolved, names *sdkNames) (string, error) {
 			}
 			fmt.Fprintf(&methods, "\n// %s binds %s.%s\nfunc (m *Machine) %s(ctx context.Context, need Requirements) (*%s%s, error) {\n", rname, r.Svc.WireName, doc, rname, qual, call.result)
 			if call.binding {
-				fmt.Fprintf(&methods, "\ttransport, reference, err := m.resolveReference(ctx, %q, %s, need)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n", r.Capability, cname)
-				fmt.Fprintf(&methods, "\treturn %s%s(Binding{transport: transport, reference: reference}, need)\n}\n", qual, call.fn)
+				fmt.Fprintf(&methods, "\tbinding, err := m.ResolveService(ctx, %s, need)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n", cname)
+				fmt.Fprintf(&methods, "\treturn %s%s(binding, need)\n}\n", qual, call.fn)
 				continue
 			}
 			fmt.Fprintf(&methods, "\ttransport, err := m.resolve(ctx, %q, %s, need)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n", r.Capability, cname)

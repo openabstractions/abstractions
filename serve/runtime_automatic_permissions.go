@@ -141,13 +141,69 @@ func (r *runtimeRights) recordAutomaticPermissionRemoval(ctx context.Context, re
 	if len(receipts) == 0 {
 		return
 	}
-	r.rememberAutomaticReceipts(receipts)
-	if err := r.flushAutomaticReceipts(ctx); err != nil {
+	var err error
+	if rights.AuditCause(ctx) == rights.AuditCauseImage {
+		// An image revocation is not the person's removal: its receipts go,
+		// so the next sweep writes the rule for the new image again.
+		err = r.forgetAutomaticReceipts(ctx, receipts)
+	} else {
+		r.rememberAutomaticReceipts(receipts)
+		err = r.flushAutomaticReceipts(ctx)
+	}
+	if err != nil {
 		if capture, _ := ctx.Value(hostPermitRemovalKey{}).(*hostPermitRemovals); capture != nil && capture.abort != nil {
 			// The Rights CAS checks cancellation again before replacement.
 			capture.abort(err)
 		}
 	}
+}
+
+// forgetAutomaticReceipts drops targets' receipts from the pending snapshot
+// and the marker. It runs inside the rights transaction that removes them.
+func (r *runtimeRights) forgetAutomaticReceipts(ctx context.Context, targets []appliedRule) error {
+	if r.policyOutage {
+		return nil
+	}
+	for {
+		previous := r.automaticReceipts.pending.Load()
+		if previous == nil {
+			break
+		}
+		next := slices.DeleteFunc(slices.Clone(*previous), func(receipt appliedRule) bool {
+			return containsPermissionReceipt(targets, receipt)
+		})
+		if r.automaticReceipts.pending.CompareAndSwap(previous, &next) {
+			break
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, rights.DecisionReadBudget)
+	defer cancel()
+	err := cas.ChangeLimitContext(ctx, r.marker, maxDefaultsMarker, func(cur []byte) ([]byte, error) {
+		if cur == nil {
+			return cur, nil
+		}
+		current, err := r.decodeMarker(cur)
+		if err != nil {
+			return nil, err
+		}
+		kept := map[appliedRule]bool{}
+		for _, receipt := range current.Applied {
+			if !containsPermissionReceipt(targets, receipt) {
+				kept[receipt] = true
+			}
+		}
+		if len(kept) == len(current.Applied) {
+			return cur, nil
+		}
+		return markerBytesWithConfig(kept, current.ConfigRemoved, current.ProviderConfig)
+	})
+	if err != nil {
+		// The rules still leave with the re-pin; their receipts stay and the
+		// sweep skips them until someone clears the receipts.
+		slog.Warn("rights: an image revocation's automatic permission receipts could not be cleared; those permissions stay off",
+			"rules", len(targets), "error", err)
+	}
+	return err
 }
 
 func (r *runtimeRights) reportAutomaticReceiptFailure() {

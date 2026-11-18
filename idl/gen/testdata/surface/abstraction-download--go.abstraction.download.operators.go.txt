@@ -115,6 +115,8 @@ type DownloadRow struct
   Label string
   Failure *oaImported2
   Refusal string
+  UpdatedAt string
+  Digest string
 type DownloadPage struct
   Outcome oaImported3
   Rows []DownloadRow

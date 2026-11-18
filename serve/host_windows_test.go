@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openabstractions/abstractions/serve/internal/knownfolders"
 	"github.com/openabstractions/abstractions/serve/internal/personfolders"
 	"github.com/openabstractions/abstractions/serve/internal/runtimehost"
 	"golang.org/x/sys/windows"
@@ -72,6 +73,23 @@ func TestMain(m *testing.M) {
 			io.Copy(io.Discard, os.Stdin)
 			fmt.Fprintln(os.Stderr, "owned runtime joined diagnostic")
 			os.Exit(0)
+		case "await-ready-child":
+			// The closed control pipe stops the child before and after READY.
+			go func() {
+				io.Copy(io.Discard, os.Stdin)
+				os.Exit(0)
+			}()
+			if err := os.WriteFile(os.Args[5]+".started", nil, 0o600); err != nil {
+				os.Exit(18)
+			}
+			for {
+				if _, err := os.Stat(os.Args[5]); err == nil {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			fmt.Print("READY 1\n")
+			select {}
 		case "rm-test-child":
 			fmt.Print("READY 1\n")
 			if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
@@ -106,7 +124,7 @@ func TestMain(m *testing.M) {
 		}
 	}
 	setFixtureDeadline()
-	os.Exit(withInstalledStoresPinned(func() int { return personfolders.Main(m) }))
+	os.Exit(withInstalledStoresPinned(func() int { return personfolders.Main(knownfolders.Pinned(m)) }))
 }
 
 func TestInstalledRuntimeDiagnosticsPreserveReadinessAndStartupFailure(t *testing.T) {
@@ -181,6 +199,65 @@ func TestInstalledRuntimeWithoutDiagnosticsKeepsReadiness(t *testing.T) {
 		if err = h.Wait(); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// TestInstalledRuntimeReadinessFollowsTheCaller starts the installed runtime
+// options with a child that is not ready: once the child runs, the caller's
+// context alone ends the wait, and a later start under a live context waits
+// until the child is ready.
+func TestInstalledRuntimeReadinessFollowsTheCaller(t *testing.T) {
+	gate := filepath.Join(t.TempDir(), "ready")
+	start := func(ctx context.Context) (*runtimehost.Host, error) {
+		o := installedRuntimeOptions(nil)
+		if o.StartupTimeout != 0 {
+			t.Errorf("installed runtime sets its own readiness limit %s", o.StartupTimeout)
+		}
+		bound := o
+		loadBoundRuntime(t, &bound)
+		o.ShutdownTimeout, o.ForceTimeout = bound.ShutdownTimeout, bound.ForceTimeout
+		o.Executable, o.Args = os.Args[0], []string{"await-ready-child", gate}
+		return runtimehost.Start(ctx, o)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		h, err := start(ctx)
+		if h != nil {
+			h.Close()
+		}
+		done <- err
+	}()
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		if _, err := os.Stat(gate + ".started"); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("start ended by %v before its child ran", err)
+		case <-t.Context().Done():
+			t.Fatal(t.Context().Err())
+		case <-poll.C:
+		}
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("start ended by %v, want the caller's cancellation", err)
+	}
+	go func() {
+		h, err := start(t.Context())
+		if err == nil {
+			err = h.Close()
+		}
+		done <- err
+	}()
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
 

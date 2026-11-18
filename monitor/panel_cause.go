@@ -19,7 +19,7 @@ const (
 	causeInProgress      = "in_progress"
 	causeChanged         = "changed"
 	causeStopped         = "stopped"
-	causeTimeout         = "timeout"
+	causeDeadline         = "deadline"
 )
 
 // panelErrorCause is err's cause word, read from the error chain's types; ""
@@ -33,7 +33,7 @@ func panelErrorCause(err error) string {
 	case err == nil:
 		return ""
 	case errors.Is(err, context.DeadlineExceeded):
-		return causeTimeout
+		return causeDeadline
 	case errors.As(err, &pending), errors.Is(err, setup.ErrAgentUpdateRestartRequired):
 		return causeRestartRequired
 	case errors.Is(err, setup.ErrAgentChangeInProgress):

@@ -11,6 +11,7 @@ import (
 	logservice "github.com/openabstractions/abstraction-logging/go/service"
 	watch "github.com/openabstractions/abstraction-watch/go"
 	"io"
+	"maps"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -494,6 +495,14 @@ type runtimeProviders struct {
 	registrationsDisabledLogged *string
 	hostBindings                *runtimeHostBindings
 	startupEngineSurvey         atomic.Pointer[startupHostSurveyScope]
+	// managedBindings holds, by binding ID, the managed standing of each
+	// native router host the last complete nativeInferenceHosts pass built.
+	// Each complete pass replaces the whole map, so a removed or changed
+	// declaration stops answering. managedHost reads it without p.mu: the
+	// first-use tier is read while the applications directory validates a
+	// manifest, and a router survey can hold p.mu while it waits for that
+	// directory.
+	managedBindings atomic.Pointer[map[string]bool]
 
 	// packagesByPath is set on the isolated runtime engine check starts
 	// (--engine-check), the one runtime that serves an engine package by
@@ -551,9 +560,14 @@ type runtimeProviders struct {
 	installation string
 	// disabledPath records the names an operator withdrew.
 	disabledPath string
+	// liveReadings keeps each live-models provider's last reading.
+	liveReadings *liveReadings
 	// removedPath records the models a person removed from the model host
 	// (models_discovered.go), which the reconciler leaves out.
 	removedPath string
+	// withdrawnPath records that the person withdrew the model host
+	// (models_standing.go).
+	withdrawnPath string
 	// routerHostStates reads the router's latest survey of its hosts; nil
 	// before the router exists.
 	routerHostStates func() []router.HostState
@@ -562,9 +576,6 @@ type runtimeProviders struct {
 	// conversationContext answers the context one conversation gets for a
 	// curated family the model host serves; nil reports none.
 	conversationContext conversationContext
-	// hostAliases is published once before watchers start. The native
-	// inference adapter owns discovery/readiness; this directory owns binding.
-	hostAliases func(context.Context, string, string, string) ([]string, error)
 	// ownWindows reports whether a local base is a window this runtime
 	// answers at itself; nil reports none. The product survey leaves those
 	// out: they are this runtime, and its own handlers read the survey.
@@ -583,6 +594,9 @@ type runtimeProviders struct {
 	productHas        bool
 	product           []providerFile
 	report            func(error)
+	// unbuilt holds the host declarations whose kind the router builds no
+	// host for, each logged once per runtime start.
+	unbuilt sync.Map
 	// crashRecord writes a provider's crash under its program (LOG-S18);
 	// nil writes none. Guarded by mu.
 	crashRecord func(program string, crash logservice.ObservedCrash)
@@ -614,6 +628,7 @@ type runtimeProviders struct {
 	// outside p.mu, so the router reads the remote hosts again.
 	remotesChanged      func() error
 	pairedHostSource    func() ([]*router.Host, error)
+	pairedReach         func(context.Context, *router.Host, bool) inference.PairedConsent
 	checkedPairedHosts  func(context.Context) ([]*router.Host, error)
 	pairedCandidates    func() []resolution.Candidate
 	pairedRefresh       func() error
@@ -640,6 +655,29 @@ func (p *runtimeProviders) setPairedHostsWithContext(source func() ([]*router.Ho
 	p.pairedHostSource = source
 	p.checkedPairedHosts = checked
 	p.mu.Unlock()
+}
+
+// setPairedReach supplies the pairing owner's answer for running this
+// computer's requests on a paired runtime.
+func (p *runtimeProviders) setPairedReach(reach func(context.Context, *router.Host, bool) inference.PairedConsent) {
+	p.mu.Lock()
+	p.pairedReach = reach
+	p.mu.Unlock()
+}
+
+// pairedReachFor is inference.Config.PairedReach. Without a pairing owner no
+// paired runtime serves a request that lacks hosted-allowed@1.
+func (p *runtimeProviders) pairedReachFor(ctx context.Context, host *router.Host, ask bool) inference.PairedConsent {
+	if p == nil {
+		return inference.PairedRefused
+	}
+	p.mu.Lock()
+	reach := p.pairedReach
+	p.mu.Unlock()
+	if reach == nil {
+		return inference.PairedRefused
+	}
+	return reach(ctx, host, ask)
 }
 
 type pairedReadOutcome uint8
@@ -779,9 +817,10 @@ func openProvidersLimited(state string, declared bool, report func(error), endpo
 	if err != nil {
 		return nil, err
 	}
-	p := &runtimeProviders{dir: dir, disabledPath: filepath.Join(state, disabledDeclarationsFile), removedPath: filepath.Join(state, modelHostRemovalsFile),
+	p := &runtimeProviders{dir: dir, disabledPath: filepath.Join(state, disabledDeclarationsFile), removedPath: filepath.Join(state, modelHostRemovalsFile), withdrawnPath: filepath.Join(state, modelHostWithdrawnFile),
 		report: report, principal: principal, endpointFor: endpointFor, packagesByPath: packagesByPath, nativeLimit: nativeLimit, handoffRuntime: handoffRuntime,
 		supervisors: map[string]*providerSupervisor{}, timing: defaultProviderTiming, changes: make(chan struct{}), mediated: map[string]mediatedProvider{}}
+	p.liveReadings = &liveReadings{path: filepath.Join(state, liveReadingsFile), report: report}
 	if declared {
 		p.products = func(ctx context.Context) []providerFile {
 			files, observed := productHostFiles(ctx, report, p.routerHostSnapshot, p.ownWindow)
@@ -1169,8 +1208,8 @@ func (p *runtimeProviders) readCachedObservedContext(ctx context.Context, eviden
 	if err != nil {
 		evidence.markIncomplete()
 	}
-	if err != nil && ctx.Err() == nil {
-		p.invalidateHostBindings()
+	if err != nil && ctx.Err() == nil && p.invalidateHostBindings() {
+		p.report(fmt.Errorf("providers: registry read failed; host bindings republish on the next change: %w", err))
 	}
 	return files, revision, err
 }
@@ -1370,7 +1409,7 @@ func (p *runtimeProviders) Candidates() []resolution.Candidate {
 	}
 	for _, s := range p.servingSupervisors() {
 		d := s.file.Declaration
-		if d.remote() || len(d.Models) == 0 || len(d.mediatedInferenceProfiles()) == 0 || s.programUnavailable() {
+		if d.remote() || len(d.Models) == 0 && !d.liveModels() || len(d.mediatedInferenceProfiles()) == 0 || s.programUnavailable() {
 			continue
 		}
 		mediation, ok := p.mediatedEndpoint(s.file.bindingID())
@@ -1448,6 +1487,8 @@ func (p *runtimeProviders) nativeInferenceHostsObserved(ctx context.Context, evi
 	var out []*router.Host
 	rank := map[*router.Host]int{}
 	survey := startupHostSurveyFrom(ctx)
+	managed := map[string]bool{}
+	defer func() { p.publishManagedBindings(managed, ctx.Err() == nil) }()
 	for _, s := range p.sortedSupervisors(ctx, false) {
 		if ctx.Err() != nil {
 			break
@@ -1457,9 +1498,13 @@ func (p *runtimeProviders) nativeInferenceHostsObserved(ctx context.Context, evi
 		ready := s.state().Readiness == wire.DeclarationReadinessReady
 		onDemand := d.Activation == wire.ActivationOnDemand.String()
 		profiles := d.mediatedInferenceProfiles()
-		if d.remote() || len(profiles) == 0 || len(models) == 0 {
+		if d.remote() || len(profiles) == 0 || len(models) == 0 && !d.liveModels() {
 			continue
 		}
+		// A declaration this pass does not build a host for keeps its
+		// standing, so a router host an earlier pass built still answers
+		// without the providers lock.
+		managed[s.file.bindingID()] = p.managedFile(s.file)
 		if s.endpointErr != nil {
 			evidence.markIncomplete()
 		}
@@ -1469,6 +1514,12 @@ func (p *runtimeProviders) nativeInferenceHostsObserved(ctx context.Context, evi
 		var surveyOptions []router.NativeOption
 		if onDemand {
 			surveyOptions = append(surveyOptions, router.WithSurveyReady(s.ready))
+		}
+		if d.liveModels() {
+			surveyOptions = append(surveyOptions, router.WithLiveModels(readLiveModels))
+			if onDemand {
+				surveyOptions = append(surveyOptions, p.lastReadingOption(s), router.WithSurveyReady(s.surveyReadyReading))
+			}
 		}
 		h, err := router.NewNative(d.Name, s.endpoint, listen.ServerExpectation{Principal: p.principal, Program: d.Program}, models, profiles, surveyOptions...)
 		if err != nil {
@@ -1558,6 +1609,8 @@ func (p *runtimeProviders) shippedProvider(f providerFile) bool {
 		return true
 	case product.SetupInventoryProvider(d.Program, d.Name):
 		return true
+	case standingDeclaration(f):
+		return true
 	case product.ListsDeclarer(d.Program, d.Name, p.declarerComponent(f)):
 		return true
 	}
@@ -1638,16 +1691,46 @@ func (p *runtimeProviders) standing(f providerFile) wire.ProductStanding {
 // managedHost reports whether h is a provider OpenAbstractions runs: its
 // declaration, found by binding, is no observed product server and has
 // product standing (shippedProvider). ASK-R6 reads it for the routine tier.
+// A native host nativeInferenceHosts built answers from managedBindings and
+// takes no lock; any other host is looked up among the supervisors.
 func (p *runtimeProviders) managedHost(h *router.Host) bool {
 	if p == nil || h == nil || h.BindingID == "" {
 		return false
 	}
+	if bindings := p.managedBindings.Load(); bindings != nil {
+		if managed, ok := (*bindings)[h.BindingID]; ok {
+			return managed
+		}
+	}
 	for _, s := range p.sorted() {
 		if s.file.bindingID() == h.BindingID {
-			return s.file.Source != declarationSourceProduct && p.shippedProvider(s.file)
+			return p.managedFile(s.file)
 		}
 	}
 	return false
+}
+
+// publishManagedBindings makes managed the bindings managedHost answers
+// from. A complete pass replaces the earlier map; a pass its context cut
+// short adds its entries to the earlier map.
+func (p *runtimeProviders) publishManagedBindings(managed map[string]bool, complete bool) {
+	for {
+		old := p.managedBindings.Load()
+		next := managed
+		if !complete && old != nil {
+			next = make(map[string]bool, len(*old)+len(managed))
+			maps.Copy(next, *old)
+			maps.Copy(next, managed)
+		}
+		if p.managedBindings.CompareAndSwap(old, &next) {
+			return
+		}
+	}
+}
+
+// managedFile is managedHost's standing of one declaration.
+func (p *runtimeProviders) managedFile(f providerFile) bool {
+	return f.Source != declarationSourceProduct && p.shippedProvider(f)
 }
 
 // standingInstallFolders, standingUserInstallFolder and standingSameSigner
@@ -1656,6 +1739,7 @@ var (
 	standingInstallFolders    = product.InstallFolders
 	standingUserInstallFolder = product.UserInstallFolder
 	standingSameSigner        = product.SameSigner
+	standingSameSignerHeld    = product.SameSignerHeld
 	standingOriginalName      = product.VerifiedOriginalName
 )
 
@@ -1797,6 +1881,9 @@ func (p *runtimeProviders) notifyWatchersContext(ctx context.Context, mediationO
 		p.inventoryChanges = make(chan struct{})
 	}
 	p.mu.Unlock()
+	// A view withdrawn after a failed read is read again on this change;
+	// a published view ignores the request.
+	p.hostBindings.requestRecovery()
 	p.observers().Advance()
 	if p.registrationDirectory != nil {
 		if directory := p.registrationDirectory(); directory != nil && directory.gate != nil {

@@ -49,7 +49,7 @@ async function storageUsage(){
   storageBudgetShow(u.budget||0);
  }catch(e){show('storage-free-size','Unavailable');show('storage-floor-size','Unavailable');oaShowError('storage-disk-status',e.message);oaShowError('storage-apps-status',e.message)}}
 // The per-app limit is the person's storage_app_budget setting, off by
-// default (STO-W15); the select writes it through the settings service.
+// default (STO-W15); the select writes it through OpenAbstractions settings.
 let storageBudgetRevision=null;
 function storageBudgetShow(budget){const sel=el('storage-budget');if(storageBudgetBusy)return;const value=budget?String(budget):'';if(![...(sel.options||[])].some(o=>o.value===value)&&value){const o=document.createElement('option');o.value=value;o.textContent=oaBytes(budget);sel.append(o)}sel.value=value}
 let storageBudgetBusy=false;

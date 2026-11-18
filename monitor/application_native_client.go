@@ -67,6 +67,7 @@ type nativeApplications struct {
 	disabled    bool
 	scriptHost  bool                   // private @3 metadata; the closed @2 descriptor stays unchanged
 	requestKey  func() (string, error) // focused failure-control seam
+	manifest    *registration.Manifest
 }
 
 // applicationDisplayEqual compares the listed entry with Setup's own: the
@@ -110,10 +111,6 @@ type contextApplications struct{ c *fwire.ApplicationsClient }
 
 func (a contextApplications) Register(ctx context.Context, d fwire.ApplicationDescriptor) (fwire.ApplicationChange, error) {
 	return a.c.WithContext(ctx).Register(d)
-}
-
-func (a contextApplications) AskConfirmation(ctx context.Context, name string) (fwire.ApplicationChange, error) {
-	return a.c.WithContext(ctx).AskConfirmation(name)
 }
 
 func (a contextApplications) Remove(ctx context.Context, application string) (fwire.ApplicationChange, error) {
@@ -251,8 +248,10 @@ func (n *nativeApplications) ExpectConnect(ctx context.Context, name, program, s
 	return applications.NewApplicationsOperatorClient(n.transport(ctx)).ExpectConnect(applications.ConnectExpectation{Application: name, Program: program, SHA256: sha256})
 }
 
-func (n *nativeApplications) AskConfirmation(ctx context.Context, name string) (fwire.ApplicationChange, error) {
-	return n.client(ctx).AskConfirmation(name)
+func (n *nativeApplications) connect(ctx context.Context, revision string) (applications.ConnectResult, error) {
+	return applications.NewApplicationsOperatorClient(n.transport(ctx)).Connect(applications.ChangeRequest{
+		Application: n.application, ExpectedRevision: revision,
+	})
 }
 
 func (n *nativeApplications) Remove(ctx context.Context, name string) (fwire.ApplicationChange, error) {
@@ -270,11 +269,27 @@ func (n *nativeApplications) Remove(ctx context.Context, name string) (fwire.App
 	return fwire.ApplicationChange{Outcome: o, Reason: r.Reason}, nil
 }
 
+// RemoveForPerson is the person's Remove from Apps, on operator@1.
+func (n *nativeApplications) RemoveForPerson(ctx context.Context, name string) (fwire.ApplicationChange, error) {
+	if name != n.application || n.revision == "" {
+		return fwire.ApplicationChange{}, fmt.Errorf("native removal has no observed revision")
+	}
+	r, err := applications.NewApplicationsOperatorClient(n.transport(ctx)).RemoveForPerson(applications.ChangeRequest{Application: name, ExpectedRevision: n.revision})
+	if err != nil {
+		return fwire.ApplicationChange{}, err
+	}
+	o, ok := fwire.ParseApplicationOutcome(r.Outcome.String())
+	if !ok {
+		return fwire.ApplicationChange{}, fmt.Errorf("native remove outcome %s", r.Outcome)
+	}
+	return fwire.ApplicationChange{Outcome: o, Reason: r.Reason}, nil
+}
+
 func (n *nativeApplications) Observe(ctx context.Context, cursor string, wait int64) (fwire.ApplicationPage, error) {
 	if wait < 0 || wait > 30000 {
 		return fwire.ApplicationPage{}, fmt.Errorf("native observe wait outside bound")
 	}
-	n.revision, n.owned, n.canOpen, n.scriptHost, n.disabled = "", false, false, false, false
+	n.revision, n.owned, n.canOpen, n.scriptHost, n.disabled, n.manifest = "", false, false, false, false, nil
 	r, err := n.client(ctx).Observe(applications.Query{Application: n.application, Cursor: cursor, Limit: 1, WaitMs: int32(wait)})
 	if err == nil && r.Outcome == applications.OutcomeStale && cursor != "" {
 		// One fresh read honors the existing @3 restart contract. Never inspect
@@ -289,13 +304,13 @@ func (n *nativeApplications) Observe(ctx context.Context, cursor string, wait in
 		return fwire.ApplicationPage{}, fmt.Errorf("native observe outcome %s", r.Outcome)
 	}
 	page := fwire.ApplicationPage{Outcome: o, Cursor: r.Cursor}
-	n.revision, n.owned, n.canOpen, n.scriptHost, n.disabled = "", false, false, false, false
 	for _, row := range r.Registrations {
 		manifest, reading, found := nativeApplicationFacet(&row, n.application)
 		if !found || row.Spec.Program == "" {
 			return fwire.ApplicationPage{}, fmt.Errorf("unexpected native registration")
 		}
 		n.revision = row.Revision
+		n.manifest = manifest
 		n.disabled = row.State == registration.StateDisabled
 		var instances []fwire.ApplicationInstance
 		if reading != nil {

@@ -191,7 +191,7 @@ func TestSharedChoiceResponderIsOffOverIPC(t *testing.T) {
 	if view := choiceAs(t, assistant, options, "list"); view.Outcome != "page" || len(view.IDs) != 0 {
 		t.Fatalf("a program never enrolled was offered %+v", view)
 	}
-	set(requester, asks.AnswerAction, rights.MetaScopeApps, rights.MetaRuleLapse)
+	set(requester, asks.AnswerAction, rights.MetaScopeApps, 0)
 	if view := choiceAs(t, requester, options, "list"); view.Outcome != "page" || len(view.IDs) != 0 {
 		t.Fatalf("the requester was offered its own choice %+v", view)
 	}

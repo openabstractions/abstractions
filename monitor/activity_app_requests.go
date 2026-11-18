@@ -15,8 +15,7 @@ import (
 
 // The Activity timeline's installer requests: what an installer's or
 // uninstaller's run did without asking (application_native.go), such as an
-// app removed by its uninstaller or one refused for a reserved title, and
-// the apps the person's Set up answer kept, with Undo (setup_step_keep.go).
+// app removed by its uninstaller or one refused for a reserved title.
 // The Panel owns this record; it keeps the latest applicationActivityLimit
 // lines in one small file.
 
@@ -30,15 +29,6 @@ type applicationActivity struct {
 	Outcome string `json:"outcome"`
 	// EventKey suppresses a repeat of the same background Activity event.
 	EventKey string `json:"event_key,omitempty"`
-	// Undo names the apps Setup kept that the line's Undo asks about again;
-	// empty once undone, and for every other line.
-	Undo []string `json:"undo,omitempty"`
-	// UndoRemoves makes the line's Undo remove the registration of each app
-	// it names: the line of a Keep the person's Connect click made.
-	UndoRemoves bool `json:"undo_removes,omitempty"`
-	// UndoRestores makes the line's Undo install the integration an update
-	// replaced and re-pin the app to that integration.
-	UndoRestores bool `json:"undo_restores,omitempty"`
 }
 
 // applicationActivityLog is the Panel's record of installer requests.
@@ -125,41 +115,6 @@ func (l *applicationActivityLog) append(ctx context.Context, line applicationAct
 	return written, err
 }
 
-// find is the line recorded at at.
-func (l *applicationActivityLog) find(at int64) (applicationActivity, bool) {
-	for _, line := range l.lines() {
-		if line.At == at {
-			return line, true
-		}
-	}
-	return applicationActivity{}, false
-}
-
-// clearUndo drops the Undo of the line recorded at at; a record that cannot
-// be written is logged.
-func (l *applicationActivityLog) clearUndo(at int64) {
-	path, err := l.file()
-	if err == nil {
-		err = cas.ChangeLimit(path, applicationActivityBytes, func(current []byte) ([]byte, error) {
-			var lines []applicationActivity
-			if err := json.Unmarshal(current, &lines); err != nil {
-				return nil, err
-			}
-			for i := range lines {
-				if lines[i].At == at {
-					lines[i].Undo = nil
-				}
-			}
-			return json.Marshal(lines)
-		})
-	}
-	if err != nil {
-		log.Printf("apps: the Activity line could not be updated: %v", err)
-		return
-	}
-	panelChanges.bump()
-}
-
 // lines reads the record; a missing or unreadable one lists nothing.
 func (l *applicationActivityLog) lines() []applicationActivity {
 	path, err := l.file()
@@ -178,15 +133,10 @@ func (l *applicationActivityLog) lines() []applicationActivity {
 }
 
 // activityAppRequests is the timeline's read of the installer requests, one
-// complete page, newest first; POST is the Undo of a Setup Keep line or of a
-// Connect line.
+// complete page, newest first.
 func (p *servicePanel) activityAppRequests(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodPost {
-		p.undoSetupKeeps(w, r)
-		return
-	}
 	if r.Method != http.MethodGet {
-		http.Error(w, "GET or POST required", http.StatusMethodNotAllowed)
+		http.Error(w, "GET required", http.StatusMethodNotAllowed)
 		return
 	}
 	out := activityPage{Outcome: "page", Events: []activityEvent{}, Complete: true}
@@ -194,9 +144,6 @@ func (p *servicePanel) activityAppRequests(w http.ResponseWriter, r *http.Reques
 	for i := len(lines) - 1; i >= 0; i-- {
 		line := lines[i]
 		event := activityEvent{At: line.At, App: line.App, Program: line.Program, What: line.What, Result: line.Outcome}
-		if len(line.Undo) > 0 {
-			event.Undo = &activityUndo{At: line.At, Apps: line.Undo}
-		}
 		out.Events = append(out.Events, event)
 	}
 	w.Header().Set("Cache-Control", "no-store")

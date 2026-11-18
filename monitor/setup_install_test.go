@@ -155,7 +155,7 @@ func TestInstallStartsOnlyItsExplicitCodingChoiceAndReopensWork(t *testing.T) {
 	choice.CodingModelPlanID = model.ID
 	choice.Selected = nil
 	review = call(panel, "/setup/plan", choice)
-	if review.Code != 200 || json.Unmarshal(review.Body.Bytes(), &plan) != nil || plan.CodingModel == nil || plan.CodingModel.ID != model.ID || plan.CodingModel.DownloadBytes != 22853663008 {
+	if review.Code != 200 || json.Unmarshal(review.Body.Bytes(), &plan) != nil || plan.CodingModel == nil || plan.CodingModel.ID != model.ID || plan.CodingModel.DownloadBytes != 36078191840 {
 		t.Fatalf("coding review: %d %s", review.Code, review.Body.String())
 	}
 	choice.PlanID = plan.ID

@@ -1,0 +1,146 @@
+type Refusal struct
+  Word string
+  Offset int
+func (Refusal) Error() string
+func AppendFrame(out []byte, v interface{ AppendCompact([]byte) []byte }) []byte
+func ReadFrame(r io.Reader, buf []byte, limit int) ([]byte, error)
+const EngineService
+const InlineLimit
+const FrameReserve
+const RegionAlignment
+type DoneReason int32
+const DoneReasonFinished
+const DoneReasonCancelled
+const DoneReasonRefused
+const DoneReasonFailed
+const DoneReasonUnsupported
+func (DoneReason) String() string
+func (DoneReason) Known() bool
+type FaultKind int32
+const FaultKindDeviceLost
+const FaultKindOutOfMemory
+const FaultKindInternal
+func (FaultKind) String() string
+func (FaultKind) Known() bool
+type FrameKind int32
+const FrameKindReady
+const FrameKindCall
+const FrameKindChunk
+const FrameKindEnd
+const FrameKindCancel
+const FrameKindEvent
+const FrameKindReply
+const FrameKindFault
+func (FrameKind) String() string
+func (FrameKind) Known() bool
+type ServiceReadiness int32
+const ServiceReadinessReady
+const ServiceReadinessNotReady
+const ServiceReadinessUnknown
+func (ServiceReadiness) String() string
+func (ServiceReadiness) Known() bool
+type DeviceMemory struct
+  Device int32
+  Used int64
+  Free *int64
+  Cache *int64
+func (DeviceMemory) AppendCompact(out []byte) []byte
+func (DeviceMemory) UnmarshalCompact(data []byte) error
+func (DeviceMemory) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type Setting struct
+  Key string
+  Integer *int64
+  Text *string
+  Flag *bool
+func (Setting) AppendCompact(out []byte) []byte
+func (Setting) UnmarshalCompact(data []byte) error
+func (Setting) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type Load struct
+  Model string
+  Settings []Setting
+func (Load) AppendCompact(out []byte) []byte
+func (Load) UnmarshalCompact(data []byte) error
+func (Load) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type Loaded struct
+  Resident []DeviceMemory
+  LoadMs int64
+func (Loaded) AppendCompact(out []byte) []byte
+func (Loaded) UnmarshalCompact(data []byte) error
+func (Loaded) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type LoadAdapter struct
+  Model string
+  Adapter string
+func (LoadAdapter) AppendCompact(out []byte) []byte
+func (LoadAdapter) UnmarshalCompact(data []byte) error
+func (LoadAdapter) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type AdapterLoaded struct
+  LoadMs int64
+func (AdapterLoaded) AppendCompact(out []byte) []byte
+func (AdapterLoaded) UnmarshalCompact(data []byte) error
+func (AdapterLoaded) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type MemoryUse struct
+  Devices []DeviceMemory
+func (MemoryUse) AppendCompact(out []byte) []byte
+func (MemoryUse) UnmarshalCompact(data []byte) error
+func (MemoryUse) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type Done struct
+  Reason DoneReason
+  Detail string
+func (Done) AppendCompact(out []byte) []byte
+func (Done) UnmarshalCompact(data []byte) error
+func (Done) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type Fault struct
+  Kind FaultKind
+  Device *int32
+  Detail string
+func (Fault) AppendCompact(out []byte) []byte
+func (Fault) UnmarshalCompact(data []byte) error
+func (Fault) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type Arg struct
+  Param int32
+  Value []byte
+func (Arg) AppendCompact(out []byte) []byte
+func (Arg) UnmarshalCompact(data []byte) error
+func (Arg) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type ServiceState struct
+  Contract string
+  Readiness ServiceReadiness
+  Why string
+func (ServiceState) AppendCompact(out []byte) []byte
+func (ServiceState) UnmarshalCompact(data []byte) error
+func (ServiceState) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type Frame struct
+  Kind FrameKind
+  Request int64
+  Service string
+  Method string
+  Args []Arg
+  Param *int32
+  Bytes []byte
+  Done *Done
+  Fault *Fault
+  Services []ServiceState
+func (Frame) AppendCompact(out []byte) []byte
+func (Frame) UnmarshalCompact(data []byte) error
+func (Frame) DecodeCompactPrefix(data []byte, depth int) (int, error)
+type Model struct
+  Parts []ModelPart
+type ModelPart struct
+  Role string
+  Bytes []byte
+func (Model) Part(role string) []byte
+type Base interface
+  Load(ctx context.Context, request *Load, model Model) (Loaded, error)
+  Unload(ctx context.Context, model string) error
+  LoadAdapter(ctx context.Context, request *LoadAdapter, adapter Model) (AdapterLoaded, error)
+  UnloadAdapter(ctx context.Context, model string, adapter string) error
+  Memory(ctx context.Context) (MemoryUse, error)
+type Channel interface
+  Call(ctx context.Context, service, method string, args, records map[int32][][]byte, in map[int32]io.Reader, out map[int32]io.Writer, event func([]byte) error) ([]byte, error)
+type BaseClient struct
+  Channel Channel
+func (BaseClient) Load(ctx context.Context, request *Load, model int64) (*Loaded, error)
+func (BaseClient) Unload(ctx context.Context, model string) error
+func (BaseClient) LoadAdapter(ctx context.Context, request *LoadAdapter, adapter int64) (*AdapterLoaded, error)
+func (BaseClient) UnloadAdapter(ctx context.Context, model string, adapter string) error
+func (BaseClient) Memory(ctx context.Context) (*MemoryUse, error)

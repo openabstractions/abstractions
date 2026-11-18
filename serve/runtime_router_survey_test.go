@@ -68,7 +68,7 @@ func TestRuntimeRouterReadShowsPulledModelAndIdleReadsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer credentials.close()
-	composed, err := composeInference(options, credentials, nil, report)
+	composed, err := composeInference(t.Context(), options, credentials, nil, report)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,46 @@ func TestGatewayModelListDemandRequiresHostAdmissionAndCallerContext(t *testing.
 	if got := o.windowModelNames(ctx, allow); len(got) != 0 || reads.Load() != 0 {
 		t.Fatal("canceled model listing touched its source", got, reads.Load())
 	}
-	if got := o.windowModelNames(t.Context(), allow); !slices.Equal(got, []string{"fixture-chat:1b"}) || reads.Load() != 1 {
+	var decisions atomic.Int32
+	countedAllow := func(string) bool { decisions.Add(1); return true }
+	if got := o.windowModelNames(t.Context(), countedAllow); !slices.Equal(got, []string{"fixture-chat:1b"}) || reads.Load() != 1 {
 		t.Fatal("admitted model listing did not demand the source once", got, reads.Load())
+	}
+	if decisions.Load() != 1 {
+		t.Fatalf("one listing decided its one host %d times", decisions.Load())
+	}
+}
+
+// On a fresh installation the first store read declares the standing model
+// host. The caller is decided for that host before the read, and the read
+// lists its models.
+func TestGatewayModelListOnAFreshInstallationListsTheStandingHostsModels(t *testing.T) {
+	var reads atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/tags", func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		fmt.Fprint(w, `{"models":[{"name":"smollm2-135m"}]}`)
+	})
+	mux.HandleFunc("/api/ps", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"models":[]}`)
+	})
+	upstream := httptest.NewServer(mux)
+	defer upstream.Close()
+	r := router.New()
+	r.SetHeldRead(func(context.Context) {
+		host := router.Ollama(upstream.URL)
+		host.Name = modelHostName
+		r.SetHosts(host)
+	})
+	o := &inferenceOperator{router: r}
+	var asked []string
+	if got := o.windowModelNames(t.Context(), func(host string) bool { asked = append(asked, host); return false }); len(got) != 0 || reads.Load() != 0 {
+		t.Fatal("a caller refused the standing host touched the stores", got, reads.Load())
+	}
+	if !slices.Equal(asked, []string{modelHostName}) {
+		t.Fatalf("decided hosts %v, want the standing host", asked)
+	}
+	if got := o.windowModelNames(t.Context(), func(string) bool { return true }); !slices.Equal(got, []string{"smollm2-135m"}) {
+		t.Fatalf("a fresh installation lists %v, want the standing host's model", got)
 	}
 }

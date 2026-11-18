@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/url"
 	"runtime"
 	"slices"
@@ -17,7 +18,9 @@ import (
 	"github.com/openabstractions/abstraction-identity/fileid"
 	wire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	"github.com/openabstractions/abstraction-provider-kit/go/enginehttp"
+	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
+	watch "github.com/openabstractions/abstraction-watch/go"
 )
 
 func localHostPlatformRefusal() string {
@@ -51,6 +54,11 @@ type applicationLocalHost struct {
 	connection <-chan struct{}
 	retired    chan struct{}
 	jobValue   int64
+	// caller is the declaring process when it is the listener itself.
+	caller identity.Process
+	// declarer is the rights subject announce was decided for; its later
+	// rechecks decide for the same subject.
+	declarer rights.Subject
 
 	mu     sync.Mutex
 	job    applicationEngineJob
@@ -85,6 +93,45 @@ func (h *applicationLocalHost) close() error {
 type applicationLocalHosts struct {
 	mu    sync.Mutex
 	hosts map[string]*applicationLocalHost
+	// seq counts each app's declaration changes for ObserveLocalHost
+	// cursors; epoch names this runtime's counters.
+	seq   map[string]uint64
+	epoch string
+	gate  *watch.Gate
+}
+
+// observation returns the cursor epoch and the waiter readers share.
+func (s *applicationLocalHosts) observation() (string, *watch.Gate) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.initLocked()
+	return s.epoch, s.gate
+}
+
+func (s *applicationLocalHosts) initLocked() {
+	if s.gate == nil {
+		s.gate = watch.NewGate(watch.DefaultWaiters)
+		s.seq = make(map[string]uint64)
+		s.epoch, _ = applicationToken()
+		if s.epoch == "" {
+			s.epoch = "0"
+		}
+	}
+}
+
+// changedLocked advances name's counter and wakes every reader.
+func (s *applicationLocalHosts) changedLocked(name string) {
+	s.initLocked()
+	s.seq[name]++
+	s.gate.Advance()
+}
+
+// read returns name's change counter and its current declaration.
+func (s *applicationLocalHosts) read(name string) (uint64, *applicationLocalHost) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.initLocked()
+	return s.seq[name], s.hosts[name]
 }
 
 func (s *applicationLocalHosts) replace(h *applicationLocalHost) *applicationLocalHost {
@@ -95,6 +142,13 @@ func (s *applicationLocalHosts) replace(h *applicationLocalHost) *applicationLoc
 	}
 	prior := s.hosts[h.owner.name]
 	s.hosts[h.owner.name] = h
+	s.changedLocked(h.owner.name)
+	if host := h.file.Declaration.Host; host != nil {
+		if _, err := router.NewLocal(host.Kind, host.Base); err != nil {
+			// The declaration stays readable and builds no route.
+			slog.Info("application host builds no route", "app", h.owner.name, "kind", host.Kind, "error", err.Error())
+		}
+	}
 	return prior
 }
 
@@ -107,6 +161,7 @@ func (s *applicationLocalHosts) withdraw(h *applicationLocalHost) bool {
 	}
 	refreshDeferred := h.directory.hostBindingOwner.Load().recordApplicationHostLoss()
 	delete(s.hosts, h.owner.name)
+	s.changedLocked(h.owner.name)
 	return !refreshDeferred
 }
 
@@ -121,6 +176,11 @@ func (s *applicationLocalHosts) files() []providerFile {
 	defer s.mu.Unlock()
 	files := make([]providerFile, 0, len(s.hosts))
 	for _, h := range s.hosts {
+		// The router lists only a server whose kind it builds; others stay
+		// declared and readable.
+		if _, err := router.NewLocal(h.file.Declaration.Host.Kind, h.file.Declaration.Host.Base); err != nil {
+			continue
+		}
 		if h.live() {
 			file := h.file
 			file.applicationHost = h
@@ -131,8 +191,8 @@ func (s *applicationLocalHosts) files() []providerFile {
 }
 
 // keptEngineOwner derives the app and the exact kept generation and epoch
-// from its independently captured caller program. Only the two composeable
-// application-host adapters use this path.
+// from its independently captured caller program: the one kept, enabled
+// registration whose program is the caller.
 func (d *applicationDirectory) keptEngineOwner(ctx context.Context, program string) (keptEngineApplication, <-chan struct{}, error) {
 	if !d.lock(ctx) {
 		return keptEngineApplication{}, nil, ctx.Err()
@@ -151,7 +211,12 @@ func (d *applicationDirectory) keptEngineOwnerLocked(ctx context.Context, progra
 		if err != nil {
 			return err
 		}
-		for _, name := range []string{"comfyui", "swarmui"} {
+		names := make([]string, 0, len(d.v3.entries))
+		for name := range d.v3.entries {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		for _, name := range names {
 			entry, ok := d.v3.entries[name]
 			file := d.v3.files[name]
 			source := file.Source
@@ -180,7 +245,7 @@ func (d *applicationDirectory) keptEngineOwnerLocked(ctx context.Context, progra
 	return owner, d.changed, err
 }
 
-func localApplicationHostEntry(name, base string, profiles []string) (wire.HostEntry, error) {
+func localApplicationHostEntry(name, kind, base string, profiles []string) (wire.HostEntry, error) {
 	target, err := url.Parse(base)
 	if err != nil || target.Scheme != "http" || target.Hostname() != "127.0.0.1" ||
 		target.User != nil || target.Path != "" || target.RawQuery != "" || target.ForceQuery ||
@@ -194,10 +259,10 @@ func localApplicationHostEntry(name, base string, profiles []string) (wire.HostE
 	if len(profiles) != 1 || profiles[0] != router.ProfileImage {
 		return wire.HostEntry{}, errors.New("invalid local engine profiles")
 	}
-	return wire.HostEntry{Name: name, Kind: name, Base: base, Profiles: slices.Clone(profiles)}, nil
+	return wire.HostEntry{Name: name, Kind: kind, Base: base, Profiles: slices.Clone(profiles)}, nil
 }
 
-func (d *applicationDirectory) declareApplicationLocalHost(ctx, lifetime context.Context, caller applicationV3Caller, connection <-chan struct{}, base string, profiles []string, job *int64) (applications.Outcome, string) {
+func (d *applicationDirectory) declareApplicationLocalHost(ctx, lifetime context.Context, caller applicationV3Caller, connection <-chan struct{}, base string, profiles []string, job *int64, hostWire, modelsWire string) (applications.Outcome, string) {
 	if !caller.valid(d.owner) || identity.ValidOneBoxSubject(caller.subject.Program) {
 		return applications.OutcomeForbidden, "caller"
 	}
@@ -217,7 +282,18 @@ func (d *applicationDirectory) declareApplicationLocalHost(ctx, lifetime context
 	if err != nil {
 		return applications.OutcomeForbidden, "registration:kept"
 	}
-	entry, err := localApplicationHostEntry(owner.name, base, profiles)
+	if out := d.authorized(ctx, caller.subject, ActionApplicationAnnounce, "app:"+owner.name); out != legacy.ApplicationOutcomeApplied {
+		return applications.OutcomeForbidden, "rights"
+	}
+	// The host's kind is named after the app. An empty wire means that
+	// kind's wire from the catalogue; a named wire, with its models wire,
+	// becomes the app's own kind. A kind the router cannot build leaves the
+	// declaration readable with no route.
+	kind := owner.name
+	if hostWire != "" {
+		router.DeclareHostKind(router.HostKind{Kind: kind, Title: kind, Wire: hostWire, ModelsWire: modelsWire})
+	}
+	entry, err := localApplicationHostEntry(owner.name, kind, base, profiles)
 	if err != nil || job != nil && *job <= 0 {
 		return applications.OutcomeInvalid, "host"
 	}
@@ -237,7 +313,7 @@ func (d *applicationDirectory) declareApplicationLocalHost(ctx, lifetime context
 		return applications.OutcomeUnavailable, "host"
 	}
 	host := &applicationLocalHost{
-		owner: owner, account: d.owner, directory: d, connection: connection, retired: make(chan struct{}), jobValue: value,
+		owner: owner, account: d.owner, directory: d, connection: connection, retired: make(chan struct{}), jobValue: value, declarer: caller.subject,
 		file: providerFile{Version: providerFileVersion, Generation: generation, Declaration: hostDeclaration(entry),
 			DeclaredBy: owner.name, DeclaredAt: d.clock().UnixMilli(), Source: declarationSourceProduct,
 			ProductPresence: "verified", ProductProgram: owner.source.Program},
@@ -253,6 +329,15 @@ func (d *applicationDirectory) declareApplicationLocalHost(ctx, lifetime context
 		host.job, err = duplicateApplicationEngineJob(caller.peer, d.owner, value)
 		if err != nil {
 			return applications.OutcomeForbidden, "engine:unverified:" + owner.name
+		}
+	}
+	if job == nil {
+		if self, err := engineProcessOf(caller.peer, d.owner); err == nil && !self.StartTime.IsZero() {
+			if listener, err := enginehttp.InspectListener(ctx, base); err == nil {
+				if process, err := engineProcessOf(listener, d.owner); err == nil && process.PID == self.PID && process.StartTime.Equal(self.StartTime) {
+					host.caller = self
+				}
+			}
 		}
 	}
 	if err := host.observe(ctx); err != nil || !host.live() || caller.recheck() != nil {
@@ -330,7 +415,14 @@ func (h *applicationLocalHost) prepareProof(ctx context.Context, peer *identity.
 		return h.job.contains(process)
 	}
 	var releasePins func()
-	if !hasJob {
+	if !hasJob && h.caller.PID != 0 {
+		checkNative = func() error {
+			if process.PID != h.caller.PID || process.StartTime.IsZero() || !process.StartTime.Equal(h.caller.StartTime) {
+				return identity.ErrNotProven
+			}
+			return nil
+		}
+	} else if !hasJob {
 		checkNative, releasePins, err = pinEngineDescent(ctx, peer, h.account, owner.source.Program)
 		if err != nil {
 			return refuse(err)
@@ -401,6 +493,18 @@ func (h *applicationLocalHost) watch(ctx context.Context, changed <-chan struct{
 			notify()
 		}
 	}()
+	// A change of rules rechecks the declarer's announce; its loss
+	// withdraws the declaration.
+	rules := make(chan struct{}, 1)
+	if r := h.directory.connectRules; r != nil && r.policy != nil {
+		stop := r.policy.OnChange(func() {
+			select {
+			case rules <- struct{}{}:
+			default:
+			}
+		})
+		defer stop()
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -409,6 +513,10 @@ func (h *applicationLocalHost) watch(ctx context.Context, changed <-chan struct{
 			return
 		case <-h.retired:
 			return
+		case <-rules:
+			if h.directory.authorized(ctx, h.declarer, ActionApplicationAnnounce, "app:"+h.owner.name) != legacy.ApplicationOutcomeApplied {
+				return
+			}
 		case <-changed:
 			read, cancel := context.WithTimeout(ctx, 2*time.Second)
 			owner, next, err := h.directory.keptEngineOwner(read, h.owner.source.Program)

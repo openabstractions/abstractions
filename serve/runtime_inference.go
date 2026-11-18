@@ -296,6 +296,10 @@ func routerHostsObserved(providers *runtimeProviders, evidence *providerReadEvid
 	return routerHostsObservedContext(context.Background(), providers, evidence)
 }
 
+// errPairedDiscovery marks a failed read of paired hosts. The local hosts
+// read with it stay complete.
+var errPairedDiscovery = errors.New("inference: paired discovery")
+
 func routerHostsObservedContext(ctx context.Context, providers *runtimeProviders, evidence *providerReadEvidence) ([]*router.Host, error) {
 	if providers == nil {
 		return nil, nil
@@ -320,7 +324,7 @@ func routerHostsObservedContext(ctx context.Context, providers *runtimeProviders
 		if err != nil {
 			// A failed paired read supplies no peer hosts. Independently read
 			// registrations remain useful; the caller must retain this error.
-			pairedErr = fmt.Errorf("inference: paired discovery: %w", err)
+			pairedErr = fmt.Errorf("%w: %w", errPairedDiscovery, err)
 		} else {
 			hosts = append(hosts, extra...)
 		}
@@ -376,7 +380,10 @@ func inferenceLogRecord(rec inference.Record, at time.Time) logstore.Record {
 	if rec.ChatVersion == 3 {
 		attrs["gen_ai.operation.name"] = "chat"
 		attrs["gen_ai.provider.name"] = "openabstractions"
-		attrs["gen_ai.request.model"] = rec.Model
+		attrs["gen_ai.request.model"], attrs["gen_ai.response.model"] = rec.Model, rec.Model
+		if rec.Preferred != "" {
+			attrs["gen_ai.request.model"] = rec.Preferred
+		}
 		delete(attrs, "tokens_in")
 		delete(attrs, "tokens_out")
 		if rec.ChatUsage != nil {
@@ -519,7 +526,7 @@ func (p *runtimeProviders) hostProgram(host string) string {
 // composeInference needs the composed credentials: its policy decides and its
 // holder applies. Without a state directory there is neither, and inference is
 // omitted.
-func composeInference(options runtimeFlags, c *runtimeCredentials, sink logstore.Sink, report func(error)) (*runtimeInference, error) {
+func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCredentials, sink logstore.Sink, report func(error)) (*runtimeInference, error) {
 	if c == nil {
 		if options.gateway != "" {
 			return nil, errors.New("--gateway needs the runtime's credentials and rights state; give --state-dir")
@@ -667,16 +674,19 @@ func composeInference(options runtimeFlags, c *runtimeCredentials, sink logstore
 		}
 	}
 	rightsRecovery, stopRightsRecovery := startInferenceRightsRecovery(c.runtimeRights, c.hostBindings)
+	if c.runtimeRights != nil {
+		c.runtimeRights.rightsRecovery = rightsRecovery
+	}
 	recoveryOwned := false
 	defer func() {
 		if !recoveryOwned {
 			stopRightsRecovery()
 		}
 	}()
-	cfg := inference.Config{Router: r, Ceilings: ceilings, OnError: report, ResolveContent: content.read, PrepareContentWrite: content.prepareWrite,
-		SingleSend:          true,
-		LocalHTTP:           providers.localInferenceHTTP,
-		ValidateHostBinding: providers.currentHostBinding,
+	cfg := inference.Config{Router: r, Ceilings: ceilings, SpeedsPath: filepath.Join(dir, "speeds.json"), OnError: report, ResolveContent: content.read, PrepareContentWrite: content.prepareWrite,
+		SingleSend:  true,
+		PairedReach: providers.pairedReachFor,
+		LocalHTTP:   providers.localInferenceHTTP,
 		// A model only a declaration waiting for the person's Keep names
 		// answers approval:pending, never not-here.
 		Waiting:            providers.waitingReason,
@@ -743,7 +753,6 @@ func composeInference(options runtimeFlags, c *runtimeCredentials, sink logstore
 		return nil, err
 	}
 	if providers != nil {
-		bindHostDiscovery(providers, provider)
 		if err := operator.refreshHostsContext(context.Background(), false); err != nil {
 			report(err)
 		}
@@ -788,6 +797,10 @@ func composeInference(options runtimeFlags, c *runtimeCredentials, sink logstore
 	h.ConfirmAllowedQuestions = c.runtimeRights.confirmNativeAllowedQuestions
 	h.PendingQuestions = c.runtimeRights.pendingNativeQuestions
 	h.Operator = operator
+	// speeds@1 admits the callers operator@1 admits.
+	h.SpeedsAdmit = func(ctx context.Context, caller inference.Subject) string {
+		return operator.gate(ctx, caller, inference.ActionHostManage)
+	}
 	h.SelectionOperatorV2 = operator
 	remoteEndpoint, err := inferenceRemoteEndpoint(options)
 	if err != nil {
@@ -847,7 +860,10 @@ func composeInference(options runtimeFlags, c *runtimeCredentials, sink logstore
 			return c.runtimeRights.decide(ctx, rwire.Subject{Account: c.owner, Program: program}, action, resource).Outcome == rwire.DecisionOutcomePermitted
 		}
 		if move, ok := providers.installMove(); ok {
-			c.runtimeRights.repairMovedInstall(move, report)
+			// Receipts move first; the rules, which read every rule, are
+			// carried beside readiness.
+			c.runtimeRights.carryMovedReceipts(move)
+			go c.runtimeRights.repairMovedRules(ctx, move, report)
 		}
 		providers.remotesChanged = operator.refreshHosts
 		composed.providers = providers
@@ -957,12 +973,6 @@ func (r *runtimeInference) runRouterObserver(stop <-chan struct{}, done chan<- s
 	}
 	// operator@1 ObserveOperator reads again after each renewal.
 	r.operator.followRouter(stop, renewed)
-}
-
-// bindHostDiscovery publishes adapter-owned eligible-name discovery before
-// watchers start. The declaration directory supplies current binding identity.
-func bindHostDiscovery(providers *runtimeProviders, provider *inference.Provider) {
-	providers.hostAliases = provider.ReadyHostAliases
 }
 
 // configure publishes chat@1, its router as router@1 and the resource table as

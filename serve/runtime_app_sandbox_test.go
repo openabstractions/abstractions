@@ -26,7 +26,7 @@ func TestRuntimeAppAdmissionUsesConfiguredListenerNames(t *testing.T) {
 		options.endpoint + "-model", options.endpoint + "-credentials", options.endpoint + "-rights", options.endpoint + "-inference",
 		options.endpoint + "-inference-remote", options.endpoint + "-asks", options.endpoint + "-router", options.endpoint + "-resource-table",
 		options.endpoint + "-registry", options.endpoint + "-lend", options.endpoint + "-applications", options.endpoint + "-content",
-		options.endpoint + "-opencode-session-messages"} {
+		options.endpoint + "-box-chats"} {
 		if !slices.Contains(endpoints, endpoint) {
 			t.Fatalf("missing actual configured listener %s from %v", endpoint, endpoints)
 		}

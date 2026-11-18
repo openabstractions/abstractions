@@ -182,8 +182,8 @@ func TestStarterDeclarationsDropped(t *testing.T) {
 		"never declared":     {plain, plain, false},
 		"undecodable before": {[]byte("{}"), plain, false},
 	} {
-		if got := starterDeclarationsDropped(tc.older, tc.newer); got != tc.dropped {
-			t.Errorf("%s: starterDeclarationsDropped = %v", name, got)
+		if got := commandRestrictionsDropped(tc.older, tc.newer); got != tc.dropped {
+			t.Errorf("%s: commandRestrictionsDropped = %v", name, got)
 		}
 	}
 }

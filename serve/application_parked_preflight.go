@@ -53,7 +53,7 @@ func (h *applicationsHost) exchangeParkedApplicationFrame(call *listen.FramedCal
 	}
 	setupReceive := contract == "abstraction.facade/applications@3" && method == "ReceiveSetupRequest"
 	observation := setupReceive || contract == "abstraction.facade/applications@2" && method == "Observe" ||
-		contract == "abstraction.facade/applications@3" && (method == "Observe" || method == "ObserveOwn")
+		contract == "abstraction.facade/applications@3" && (method == "Observe" || method == "ObserveOwn" || method == "ObserveLocalHost")
 	admit := call.AdmitParkedWait
 	if observation {
 		admit = call.AdmitParkedObservation

@@ -156,7 +156,7 @@ last used the model; UNTIL is when the host unloads it, and reads - for a
 model kept loaded with no time limit.
 
 models lend:
-  --to ENGINE    the engine to lend to: lmstudio, lemonade or comfyui
+  --to ENGINE    the registered engine to lend to, such as lmstudio
   --copy         make a copy where no link can be placed; it is counted and
                  listed as a copy, never as a link
 

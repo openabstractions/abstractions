@@ -50,12 +50,16 @@ type resetManifest struct {
 }
 type resetRoots struct{ Local, Roaming string }
 
+// resetStampLayout names one reset: its backups' suffix and its journal's
+// created time, in UTC.
+const resetStampLayout = "20060102T150405.000000000Z"
+
 func fixedSettingsPaths(state, roaming string) []string {
 	var paths []string
 	if roaming != "" {
 		paths = append(paths, filepath.Join(roaming, "abstraction", "config.json"), filepath.Join(roaming, "Abstraction Panel"))
 	}
-	for _, name := range []string{"config/config.json", "rights/decisions.json", "rights/defaults-applied", "asks/application.json", "asks/first-use-effects.json", "applications/descriptors.json", "applications/self-registered.json", "applications/" + applicationMessageStartsFile, "applications/" + applicationMessageStartsSchemaFile, "messages/" + messageLoopSettingsFile, "declarations-disabled.json", installedHashesFile, "inference/hosts.json", "inference/selection.json", "inference/gateway.json", pairingStateFile} {
+	for _, name := range []string{"config/config.json", "rights/decisions.json", "rights/defaults-applied", "asks/application.json", "asks/first-use-effects.json", "applications/descriptors.json", "applications/self-registered.json", "applications-v3/" + applicationRemovalsFile, "applications/" + applicationMessageStartsFile, "applications/" + applicationMessageStartsSchemaFile, "messages/" + messageLoopSettingsFile, "declarations-disabled.json", installedHashesFile, "inference/hosts.json", "inference/selection.json", "inference/gateway.json", pairingStateFile, integrityRecordFile} {
 		paths = append(paths, filepath.Join(state, filepath.FromSlash(name)))
 	}
 	return paths
@@ -249,7 +253,7 @@ func factoryResetCommandWithRoots(args []string, out io.Writer, roots func(bool)
 			return err
 		}
 	}
-	if err := moveSettings(ctx, paths, time.Now().UTC().Format("20060102T150405.000000000Z"), os.Rename, out); err != nil {
+	if err := moveSettings(ctx, paths, time.Now().UTC().Format(resetStampLayout), os.Rename, out); err != nil {
 		return err
 	}
 	if all {

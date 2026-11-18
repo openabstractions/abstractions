@@ -27,6 +27,7 @@ func TestActivityWordsEveryCatalogueQuestionWithoutRawValues(t *testing.T) {
 		asks.ApplicationCommandOnceKey: program, asks.AgentEnrollmentKey: program, asks.AgentUpdateKey: code, asks.SetupModelsKey: code, asks.RightsChangeKey: code, asks.MessagesFullToolsKey: code}
 	title := map[string]string{
 		asks.PairingKey:                "Pair these computers? Check code " + code,
+		asks.PairedRunModelsKey:        "Run models on studio-pc too?",
 		"content.replace":              "coder.exe requests a one-time replacement of output:image/" + digest + " with " + digest + ". Request " + code + " expires 10:00.",
 		"rights.register":              "coder.exe wants to: abstraction.storage/content.write on output:image, abstraction.model/lookup on hf",
 		"opencode.project.edit":        "OpenCode requests permission to read, run, create, edit and delete files throughout " + folder + ", including its subfolders, until this sandbox session exits. Request " + code + " expires 10:00.",
@@ -68,7 +69,7 @@ func TestActivityWordsEveryCatalogueQuestionWithoutRawValues(t *testing.T) {
 		}
 	}
 	for key, want := range map[string]string{"opencode.project.edit": "Asked to change files in site", asks.BoxFolderChangeKey: "Asked to change files in site", "content.replace": "Asked to replace stored content once",
-		"download.reach": "Asked to fetch from huggingface.co", "rights.register": "Asked for permissions", asks.PairingKey: "Asked to pair computers", "unknown.question": "Asked a question",
+		"download.reach": "Asked to fetch from huggingface.co", "rights.register": "Asked for permissions", asks.PairingKey: "Asked to pair computers", asks.PairedRunModelsKey: "Asked to run models on a paired computer", "unknown.question": "Asked a question",
 		asks.ApplicationCommandOnceKey: "Asked a question", asks.AgentEnrollmentKey: "Asked a question", asks.AgentUpdateKey: "Asked a question", asks.SetupModelsKey: "Asked a question", asks.ProgramReviewKey: "Asked to review updated programs", asks.RightsChangeKey: "Asked to change permissions", asks.MessagesFullToolsKey: "Asked for full tool use in one conversation", asks.EngineInstallKey: "Asked to install an engine"} {
 		if got := answerEvent(askclient.AnswerContent{Answer: askclient.AnswerEntry{Key: key, Asker: "coder.exe", About: about[key], Title: title[key], Option: "once", AnsweredBy: askclient.AnswererOperator}}, names).What; got != want {
 			t.Errorf("%s: %q, want %q", key, got, want)

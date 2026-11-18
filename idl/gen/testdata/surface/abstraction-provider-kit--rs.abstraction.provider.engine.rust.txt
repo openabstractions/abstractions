@@ -4,7 +4,8 @@ pub enum EngineBindingKind
   HttpInherited
   Loopback
   HttpPath
-  pub const ALL: [Self; 4]
+  OaEngine
+  pub const ALL: [Self; 5]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
 pub enum Kit

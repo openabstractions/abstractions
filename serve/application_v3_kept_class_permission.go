@@ -24,7 +24,7 @@ import (
 )
 
 // A kept application asks for the kept-class permission
-// (grants.KeptApplicationClassProfile) for one of its edit-class commands
+// (grants.KeptApplicationClassProfile) for one of its declared commands
 // with a RequestedPermission in its signed manifest (ruling 49.4):
 //
 //	{"action": "abstraction.facade/command.edit", "resource": {"command": "<kind>.<verb>"}, "purpose": "..."}
@@ -61,7 +61,7 @@ func decodeKeptClassResource(raw string) (string, bool) {
 // tool in class: its offers declare tool in that class, and one of its
 // requests names the class's command action with tool as its resource.
 func keptClassCommand(m *registrationwire.Manifest, tool string, class appmodel.CommandClass) bool {
-	if m == nil || class != appmodel.CommandClassEdit {
+	if m == nil || !class.Known() || applicationV3BindingTool(tool) {
 		return false
 	}
 	if !slices.ContainsFunc(m.Offers.Commands, func(c appmodel.DeclaredCommand) bool { return c.Name == tool && c.Class == class }) {
@@ -253,15 +253,13 @@ func (g *applicationV3Gateway) keptClassAuthorization(ctx context.Context, c app
 		if err := k.recheck(ctx); err != nil {
 			return err
 		}
-		action, _ := grants.ApplicationCommandAction(v.class.String(), "app:"+k.manifest.Name)
-		decision := g.policy.decide(ctx, c.subject, action, "app:"+k.manifest.Name)
-		if !enforce.PermittedOrNotGranted(decision.Outcome) {
+		if !enforce.PermittedOrNotGranted(g.commandRule(ctx, c, k, v.class, call.Tool)) {
 			return errors.New("application kept edit: class blocked")
 		}
 		return ctx.Err()
 	}
-	r := applicationV3ConsentRequest{caller: c, application: k.manifest.Name, title: k.manifest.Title, program: k.program, revision: k.revision, instance: call.Instance, tool: call.Tool, key: key, bodyDigest: applicationV3BodyDigest(body), method: "Call", class: v.class, context: v.context, replay: replay, recheck: locked}
-	if k.keepIdentity == "" {
+	r := applicationV3ConsentRequest{caller: c, application: k.manifest.Name, title: k.manifest.Title, program: k.program, revision: k.revision, instance: call.Instance, tool: call.Tool, key: key, bodyDigest: applicationV3BodyDigest(body), method: "Call", class: v.class, context: v.context, replay: replay, recheck: locked, manifestRestricted: true}
+	if k.keepIdentity == "" || v.class != appmodel.CommandClassEdit {
 		return g.asks.applicationV3OneCall(ctx, r)
 	}
 	agent, ok, err := g.directory.captureApplicationAgent(ctx, c.peer, catalogueAgentApplication)

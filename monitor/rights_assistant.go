@@ -100,7 +100,7 @@ func newAssistantWarning() assistantWarning {
 	w := assistantWarning{Answers: []string{}, StaysWithYou: []string{},
 		Choices: "It also picks among the options an app shares with it in the app's own question, such as which model to use. Its answer to an app's question cannot be undone, since the app may already have acted on it.",
 		Caution: "runs an AI model. It can make mistakes, and text in a web page or a file could try to steer it. If it started the work that led an app to ask, it can still answer that app. You can see every answer it gives below, and undo the permissions it gave.",
-		Ends:    "It stays on until you stop it here, and ends by itself after 30 days without an answer."}
+		Ends:    "It stays on until you stop it here."}
 	for _, class := range grants.FirstUseTierClasses {
 		if class.Tier.Answerable() {
 			w.Answers = append(w.Answers, class.Words)
@@ -279,7 +279,7 @@ func (p *servicePanel) assistant(w http.ResponseWriter, r *http.Request) {
 	}
 	p.logAction(ctx, "rights.assistant_enroll", map[string]string{"program": edit.Program})
 	rule := rightsclient.PolicyRule{Subject: subject, Action: asks.AnswerAction, Resource: rights.MetaScopeApps, Permit: true}
-	result, err := rules.SetRuleForContext(ctx, edit.Revision, rule, rights.MetaRuleLapse, grants.EnrollmentWhy(programReasonName(p.programTitler(ctx), edit.Program)))
+	result, err := rules.SetRuleForContext(ctx, edit.Revision, rule, 0, grants.EnrollmentWhy(programReasonName(p.programTitler(ctx), edit.Program)))
 	if err != nil {
 		panelError(w, err)
 		return

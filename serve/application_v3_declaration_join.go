@@ -15,7 +15,8 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-storage/go/layout"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 // The adjacent stage records the authorized next revision and exact
@@ -61,8 +62,8 @@ func entriesWithoutDeclarationStages(entries map[string]applicationV3Registratio
 
 func (d *applicationDirectory) overlappingLegacyRows(legacy map[string]wire.ApplicationDescriptor) int {
 	count := 0
-	for _, base := range nativecli.AgentApplicationBases() {
-		for _, name := range []string{nativecli.AgentDeclarationName(base), base} {
+	for _, base := range integrations.Helpers() {
+		for _, name := range []string{integrations.NameOf(base), base} {
 			entry, registered := d.v3.entries[name]
 			if _, exists := legacy[name]; exists && registered && !entry.servesApplication(name) {
 				count++
@@ -229,7 +230,7 @@ func (p *declarationJoinProof) Close() error {
 // vendor Desktop outside the descriptor CAS. A rollover also compares the
 // held Desktop against the actual legacy image and captures its descriptor.
 func (d *applicationDirectory) holdDeclarationJoin(ctx context.Context, file applicationV3ManifestFile, legacy wire.ApplicationDescriptor) (_ *declarationJoinProof, err error) {
-	name := nativecli.AgentDeclarationName(nativecli.AgentApplicationName(filepath.Base(file.Source.Program)))
+	name := integrations.NameOf(nativecli.AgentApplicationName(filepath.Base(file.Source.Program)))
 	if !rosterSignedSelf(name) || legacy.Name != "" && legacy.Name != name || d.agentExcluded == nil {
 		return nil, errors.New("applications: no dedicated declaration join")
 	}
@@ -241,7 +242,7 @@ func (d *applicationDirectory) holdDeclarationJoin(ctx context.Context, file app
 		return nil, errApplicationAgentSharedGateway
 	}
 	panel, err := parseApplicationPanel(file.Panel, name, file.Raw)
-	if err != nil || panel == nil || panel.AgentHost == nil || !panelHasAgentSection(panel) {
+	if err != nil || panel == nil || !pathAgentHost(panel.AgentHost) || !panelHasAgentSection(panel) {
 		return nil, errors.New("applications: missing declared agent host")
 	}
 	data, err := layout.AccountData()

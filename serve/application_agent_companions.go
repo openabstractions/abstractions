@@ -13,7 +13,7 @@ import (
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/cacheproducer"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/cacheproducer"
 )
 
 // The producer owns the opaque declaration codec, recipe and native readback.

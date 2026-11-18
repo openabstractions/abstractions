@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"time"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
+	"github.com/openabstractions/abstraction-facade/go/grants"
 	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
@@ -24,6 +26,10 @@ import (
 const (
 	elevatedActivityEvent = "rights.elevated.session"
 	elevatedActivityPages = 8
+	repinActivityEvent    = "application.repinned"
+	connectRulesEvent     = grants.ConnectActivityEvent
+	connectRemovedEvent   = "application.connect.rules.removed"
+	commandAllowedEvent   = "application.command.allowed"
 )
 
 // activityElevated reads retained runtime events for the timeline.
@@ -43,7 +49,10 @@ func (p *servicePanel) activityElevated(w http.ResponseWriter, r *http.Request) 
 	names := p.programTitler(ctx)
 	cursor := ""
 	edits := map[[2]string]bool{}
+	connect := newConnectUndoHistory()
 	noticeFailures := map[string]bool{}
+	rebuilds := map[[3]string]activityRebuild{}
+	commands := map[[4]string]activityRebuild{}
 	changes := &appChangeLister{ctx: ctx, names: names, listings: map[[2]string]map[string]appmodel.CommandSpec{}}
 	for range elevatedActivityPages {
 		page, err := reader.Read(target, cursor, 64, 65536)
@@ -57,6 +66,7 @@ func (p *servicePanel) activityElevated(w http.ResponseWriter, r *http.Request) 
 			break
 		}
 		for _, record := range page.Records {
+			connect.observe(record)
 			if event, ok := elevatedActivityLine(record, names); ok {
 				out.Events = append(out.Events, event)
 			} else if event, ok := setAsideActivityLine(record); ok {
@@ -70,6 +80,12 @@ func (p *servicePanel) activityElevated(w http.ResponseWriter, r *http.Request) 
 			} else if event, ok := hostBindingMismatchActivityLine(record, names); ok {
 				out.Events = append(out.Events, event)
 			} else if event, ok := rightsStateActivityLine(record); ok {
+				out.Events = append(out.Events, event)
+			} else if record.Attrs["oa_event"] == repinActivityEvent {
+				out.Events = appendActivityRebuild(out.Events, rebuilds, record, names)
+			} else if record.Attrs["oa_event"] == commandAllowedEvent {
+				out.Events = appendActivityAllowedCommand(out.Events, commands, record, names)
+			} else if event, ok := activityConnectLine(record, names); ok {
 				out.Events = append(out.Events, event)
 			} else if event, ok := waitingNoticeFailureActivityLine(record); ok {
 				id := record.Attrs["event_id"]
@@ -87,7 +103,96 @@ func (p *servicePanel) activityElevated(w http.ResponseWriter, r *http.Request) 
 		}
 		cursor = page.Next
 	}
+	for i := range out.Events {
+		event := &out.Events[i]
+		if event.Undo == nil || !event.Undo.Connect {
+			continue
+		}
+		if _, reason := connect.keys(connectUndoRef{at: event.At, line: event.Undo.Line}); reason != "" {
+			event.Undo = nil
+			event.Result = reason
+		}
+	}
 	panelJSON(w, out)
+}
+
+type activityRebuild struct {
+	index int
+	count int
+}
+
+func activityConnectLine(record logwire.Record, names *programTitler) (activityEvent, bool) {
+	program := record.Attrs["program"]
+	at, err := time.Parse(time.RFC3339Nano, record.Time)
+	if err != nil || !rightsText(program, 4096) {
+		return activityEvent{}, false
+	}
+	event := activityEvent{At: at.UnixMilli(), App: names.name(program), Program: program}
+	switch record.Attrs["oa_event"] {
+	case connectRulesEvent:
+		event.What = "Connected the app"
+		if line := record.Attrs["line"]; line != "" && record.Attrs[grants.ConnectActivityDigest] != "" {
+			event.Undo = &activityUndo{At: event.At, Line: line, Connect: true}
+		}
+		if record.Attrs["migration"] == "true" {
+			event.What = "Kept what " + event.App + " could do before the update"
+		}
+	case connectRemovedEvent:
+		event.What = "Removed the permissions granted by Connect"
+	default:
+		return activityEvent{}, false
+	}
+	return event, true
+}
+
+func appendActivityAllowedCommand(events []activityEvent, days map[[4]string]activityRebuild, record logwire.Record, names *programTitler) []activityEvent {
+	app, program, command := record.Attrs["app"], record.Attrs["program"], record.Attrs["command"]
+	at, err := time.Parse(time.RFC3339Nano, record.Time)
+	if err != nil || !validApplicationName(app) || !rightsText(program, 4096) || !rightsText(command, 128) {
+		return events
+	}
+	day := [4]string{app, program, command, at.Local().Format(time.DateOnly)}
+	group := days[day]
+	if group.count == 0 {
+		title := record.Attrs["title"]
+		if !rightsText(title, 256) {
+			title = app
+		}
+		group.index = len(events)
+		events = append(events, activityEvent{App: names.name(program), Program: program,
+			What: "Used " + command + " in " + title + " with your permission"})
+	}
+	group.count++
+	days[day] = group
+	event := &events[group.index]
+	event.At = max(event.At, at.UnixMilli())
+	if group.count > 1 {
+		event.Result = fmt.Sprintf("%d calls", group.count)
+	}
+	return events
+}
+
+func appendActivityRebuild(events []activityEvent, days map[[3]string]activityRebuild, record logwire.Record, names *programTitler) []activityEvent {
+	app, program := record.Attrs["app"], record.Attrs["program"]
+	at, err := time.Parse(time.RFC3339Nano, record.Time)
+	if err != nil || app == "" || len(app) > 64 || program == "" || len(program) > 4096 {
+		return events
+	}
+	day := [3]string{app, program, at.Local().Format(time.DateOnly)}
+	group, found := days[day]
+	if !found {
+		group.index = len(events)
+		events = append(events, activityEvent{App: names.name(program), Program: program, What: "Updated the registered app"})
+	}
+	group.count++
+	days[day] = group
+	event := &events[group.index]
+	event.At = max(event.At, at.UnixMilli())
+	event.Result = "1 update at the same path"
+	if group.count > 1 {
+		event.Result = fmt.Sprintf("%d updates at the same path", group.count)
+	}
+	return events
 }
 
 // elevatedActivityLine is one administrator line, or false for any other
@@ -230,7 +335,7 @@ func (c *appChangeLister) command(app, instance, name string) (appmodel.CommandS
 			var listed applications.CommandsResult
 			listed, err = applications.NewApplicationsClient(transport).Commands(appmodel.CommandsQuery{Application: app, Instance: instance})
 			if err == nil && (listed.Outcome != applications.OutcomePage || listed.Answer == nil || listed.Answer.Outcome != appmodel.ReadingOutcomePage) {
-				err = errors.New("the gateway answered " + listed.Outcome.String() + " " + listed.Reason)
+				err = errors.New("the app connection answered " + listed.Outcome.String() + " " + listed.Reason)
 			}
 			if err == nil {
 				for _, spec := range listed.Answer.Commands {

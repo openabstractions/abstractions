@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,14 +36,13 @@ import (
 // The existing answering services refuse a native MCP connector even when
 // the runtime proves its launcher and the person enrolled that launcher.
 // The copied test executable has no signer, so this fixture recognizes that
-// exact launcher through the signer seam after native identity capture.
+// exact launcher through the signer seam. The connector's own identity
+// refuses it before any launcher read.
 func TestMessagesAsksNativeMCPRefusesAnEnrolledConnector(t *testing.T) {
 	launcherProgram := copyTestBinary(t, "fixture-agent")
-	var provenLauncher atomic.Bool
 	identified := launcherIdentified
 	launcherIdentified = func(parent *identity.Peer, program string) bool {
 		if samePrograms(program, launcherProgram) {
-			provenLauncher.Store(true)
 			return true
 		}
 		return identified(parent, program)
@@ -213,9 +211,6 @@ func TestMessagesAsksNativeMCPRefusesAnEnrolledConnector(t *testing.T) {
 		watch.Outcome != "page" || watch.AsksWake != "" || watch.OldestAsksWake != "" || watch.WaitingAsksWake != "" ||
 		watch.AnswerableAsks == nil || *watch.AnswerableAsks != 0 || watch.WaitingAsks == nil || *watch.WaitingAsks != 0 {
 		t.Fatalf("connector Messages watch did not report empty Asks wake state: %s (%v)", watchPage, err)
-	}
-	if !provenLauncher.Load() {
-		t.Fatal("native responder never proved the enrolled launcher")
 	}
 
 	_, bookAfter, err := a.book.ApplicationHistoryScoped()

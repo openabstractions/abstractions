@@ -246,11 +246,13 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 	target := *targetResult.Enrollment
 	var err error
 	if !messageSendTargetEligibleTo(actor, senderInfo, target, receiver, request.Context) {
+		result.Reason = messageIneligibleReason(target, receiver)
 		return result, nil
 	}
 	contextID := ""
 	var question *messageRecord
 	questionKey := ""
+	var answeredNote messagePointer
 	if request.Kind == msg.KindReply {
 		question, questionKey, err = store.readByID(r.ctx, request.ReplyTo)
 		if err != nil {
@@ -276,12 +278,12 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 	} else if request.ReplyTo != "" {
 		// A note may answer a note addressed to this chat, in its thread:
 		// back to the note's sender chat, under the note's thread ID.
-		threadID, outcome := r.noteReplyThread(actor, sourceContext, request, receiver)
+		threadID, note, outcome := r.noteReplyThread(actor, sourceContext, request, receiver)
 		if outcome != msg.OutcomeSent {
 			result.Outcome = outcome
 			return result, nil
 		}
-		contextID = threadID
+		contextID, answeredNote = threadID, note
 	}
 	held := false
 	r.host.messageRights.prepareAgentMessageClass(r.ctx)
@@ -310,16 +312,23 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 	// Resolved only once the direction's message permit admits the Send, or
 	// holds it for the person: an unpermitted sender never starts a discovery.
 	var discovered *applicationAttachSession
+	// A retired chat answers as an unknown one, except to a sender with a
+	// settled permit that may reach that chat.
+	mayLearnRetired := func() bool {
+		return !held && (messageSendTargetEligible(actor, senderInfo, target, receiver) ||
+			r.host.messageSameAppInProject(r.ctx, actor, receiver.Program, request.Context))
+	}
 	if request.Kind != msg.KindReply && messageCanonicalChatContext(request.Context) {
 		known := false
 		if requestToLauncherChat(&request) {
 			row, err := store.launcherDeliveryTarget(r.ctx, actor.Account, receiver.Program, request.Context)
 			if err != nil {
 				result.Outcome = msg.OutcomeUnavailable
-				if !held && errors.Is(err, errMessageChatRetired) &&
-					(messageSendTargetEligible(actor, senderInfo, target, receiver) ||
-						r.host.messageSameAppInProject(r.ctx, actor, receiver.Program, request.Context)) {
-					result.Reason = string(msg.UndeliveredReasonReceiverGone)
+				if errors.Is(err, errMessageChatRetired) {
+					result.Reason = "session_unknown"
+					if mayLearnRetired() {
+						result.Reason = string(msg.UndeliveredReasonReceiverGone)
+					}
 				}
 				return result, nil
 			}
@@ -330,6 +339,12 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 			known, found, err := r.host.messageChatKnown(r.ctx, actor, strings.TrimPrefix(request.To, "app:"), request.Context, !held)
 			if err != nil {
 				result.Outcome = msg.OutcomeUnavailable
+				if errors.Is(err, errMessageChatArchived) {
+					result.Reason = "session_unknown"
+					if mayLearnRetired() {
+						result.Reason = string(msg.UndeliveredReasonContextClosed)
+					}
+				}
 				return result, nil
 			}
 			if !known && found == nil {
@@ -365,6 +380,10 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 	} else if !allowed {
 		result.Outcome = msg.OutcomeForbidden
 	}
+	if result.Outcome == msg.OutcomeUnavailable && result.Reason == string(msg.UndeliveredReasonReceiverGone) && !mayLearnRetired() {
+		// The launcher chat retired after the check above.
+		result.Reason = "session_unknown"
+	}
 	// The accepted message's records and its receipt's audit flush finish
 	// even when the caller leaves now.
 	r, finished := r.finishing()
@@ -380,6 +399,13 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 		// question answered with a reply expired as undelivered).
 		if err = store.finishDelivery(r.ctx, questionKey, question.Token, msg.DeliveryDelivered, ""); err != nil && r.host.report != nil {
 			r.host.report(fmt.Errorf("messages: replied question delivery unavailable"))
+		}
+	}
+	// A note answered by its own receiver reached that receiver, also when
+	// the receiver never acknowledged the body page it read.
+	if result.Outcome == msg.OutcomeSent && !result.AwaitingPermission && answeredNote.Key != "" {
+		if err = store.finishDelivery(r.ctx, answeredNote.Key, answeredNote.Token, msg.DeliveryDelivered, ""); err != nil && r.host.report != nil {
+			r.host.report(fmt.Errorf("messages: replied note delivery unavailable"))
 		}
 	}
 	// A question to a discovered conversation promotes it to a retained
@@ -423,6 +449,17 @@ func messageSendTargetEligibleTo(actor messageActor, sender applicationAgentAdmi
 	return contextName == "" || messageCanonicalChatContext(contextName) && !messageOwnContext(actor, contextName)
 }
 
+// messageIneligibleReason names why a receiver cannot take this sender's
+// message: its kept connector is not the file at its path now
+// (receiver_not_enrolled), or it is the sender's own program or chat
+// (receiver_is_sender). Display data; it grants nothing.
+func messageIneligibleReason(target applications.AgentEnrollment, receiver applicationAgentImage) string {
+	if target.State != applications.AgentEnrollmentStateEnrolled || receiver.Program == "" {
+		return "receiver_not_enrolled"
+	}
+	return "receiver_is_sender"
+}
+
 // messageOwnContext reports the sender's own conversation.
 func messageOwnContext(actor messageActor, contextName string) bool {
 	return contextName == actor.returnContext() || contextName == actor.Context
@@ -461,10 +498,14 @@ func (r *messagesReceiver) Wait(instance, contextName string, view msg.View, aft
 	}()
 	waiting, endWait := r.host.directory.nativeWaitContext(r.ctx)
 	defer endWait()
+	// Only this Wait's first read commits the page its process was answered
+	// with before; a reread never commits a page this Wait has not answered.
+	commit := true
 	outcome, err := r.host.messages.gate.Wait(waiting, time.Duration(waitMs)*time.Millisecond, watch.Probe{
 		Read: func() (bool, error) {
 			var e error
-			page, e = r.bodySnapshot(instance, contextName, after, &handed)
+			page, e = r.bodySnapshot(instance, contextName, after, commit, &handed)
+			commit = false
 			return len(page.Messages) > 0 || page.Outcome != msg.OutcomePage, e
 		},
 		Recheck: func() error {
@@ -504,12 +545,11 @@ func (r *messagesReceiver) Wait(instance, contextName string, view msg.View, aft
 	if err != nil || watchErr != nil || outcome == watch.Busy || outcome == watch.Failed {
 		return messageEmptyPage(msg.OutcomeUnavailable), nil
 	}
-	// Read state belongs to the service (architect ruling 2026-11-09): the
-	// bodies this answered page hands its native owner are shown for waking,
-	// whether or not its model later passes after. ACK stays with after.
-	// A gap page carries the live page and marks it as an ok page does.
-	if (page.Outcome == msg.OutcomePage || page.Outcome == msg.OutcomeGap) && len(handed.refs) > 0 {
-		r.host.messages.markHandedShown(r.ctx, handed.account, handed.program, handed.context, handed.refs)
+	// Read state belongs to the service: the
+	// page this Wait answered is read by its process, whose next Wait commits
+	// it. A gap page carries the live page and is answered as an ok page is.
+	if page.Outcome == msg.OutcomePage || page.Outcome == msg.OutcomeGap {
+		r.host.messages.markAnswered(r.ctx, handed.account, handed.program, handed.context, page.Cursor, handed.owner)
 	}
 	return page, nil
 }
@@ -517,14 +557,14 @@ func (r *messagesReceiver) Wait(instance, contextName string, view msg.View, aft
 // messageHandedPage is the incoming bodies one body snapshot persisted for
 // its native owner; Wait marks them shown once it answers with that page.
 type messageHandedPage struct {
-	account, program, context string
-	refs                      []messagePointer
+	account, program, context, owner string
+	refs                             []messagePointer
 }
 
 // messageWaitRecheckFault is an inert test seam: a failing final recheck.
 var messageWaitRecheckFault func() error
 
-func (r *messagesReceiver) bodySnapshot(instance, contextName, after string, handed *messageHandedPage) (msg.Page, error) {
+func (r *messagesReceiver) bodySnapshot(instance, contextName, after string, commit bool, handed *messageHandedPage) (msg.Page, error) {
 	*handed = messageHandedPage{}
 	page := messageEmptyPage(msg.OutcomeUnavailable)
 	actor, _, _, ok := r.owner(instance, contextName)
@@ -536,14 +576,18 @@ func (r *messagesReceiver) bodySnapshot(instance, contextName, after string, han
 	if store == nil || r.host.messageRights == nil {
 		return page, nil
 	}
+	// One snapshot reads each sender's and receiver's enrollment once.
+	pass := newMessageProgressPass()
+	// Fail open: a held message that cannot be settled now stays held.
+	if err := r.host.releaseHeldMessages(r.ctx, actor.Account, actor.Program, contextName, pass); err != nil {
+		r.reportMessageError("held messages", err)
+	}
 	refs, err := store.queueCandidates(r.ctx, actor.Account, actor.Program, contextName)
 	if err != nil {
 		r.reportMessageError("incoming queue", err)
 		return page, nil
 	}
 	permitted := map[string]string{}
-	// One snapshot reads each sender's and receiver's enrollment once.
-	pass := newMessageProgressPass()
 	for _, ref := range refs {
 		record, e := store.readRecord(r.ctx, ref.Key)
 		if e != nil {
@@ -594,10 +638,10 @@ func (r *messagesReceiver) bodySnapshot(instance, contextName, after string, han
 		}
 	}
 	owned, e := r.host.directory.withNativeMessageOwner(r.ctx, r.call, instance, contextName, nil, func(row *nativeInbox) error {
-		owner := fmt.Sprintf("%s/%s/%d/%s/%d", row.session, row.instance, row.process.PID, row.process.StartTime.UTC().Format(time.RFC3339Nano), row.process.Generation)
+		owner := messageDeliveryOwner(row.session, row.instance, row.process)
 		var refs []messagePointer
-		page, refs = store.deliveryPage(r.ctx, actor.Account, actor.Program, contextName, owner, after, permitted, outgoing)
-		*handed = messageHandedPage{account: actor.Account, program: actor.Program, context: contextName, refs: refs}
+		page, refs = store.deliveryPage(r.ctx, actor.Account, actor.Program, contextName, owner, after, commit, permitted, outgoing)
+		*handed = messageHandedPage{account: actor.Account, program: actor.Program, context: contextName, owner: owner, refs: refs}
 		return nil
 	})
 	if e != nil {

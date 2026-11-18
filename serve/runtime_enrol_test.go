@@ -78,9 +78,8 @@ func TestAnAssistantAsksForItsEnrollmentLikeAnyRight(t *testing.T) {
 	if read.Record == nil || !read.Record.Rule.Permit || !samePrograms(read.Record.SetBy.Program, f.panel.Program) || read.Record.Why != grants.EnrollmentWhy("opencode") {
 		t.Fatalf("the enrollment %+v", read.Record)
 	}
-	expires, err := time.Parse(time.RFC3339Nano, read.Record.Expires)
-	if err != nil || time.Until(expires) < rights.MetaRuleLapse-time.Hour || time.Until(expires) > rights.MetaRuleLapse+time.Hour {
-		t.Fatalf("the enrollment does not lapse as the Panel's does: %q %v", read.Record.Expires, err)
+	if read.Record.Expires != "" {
+		t.Fatalf("the enrollment expires: %q", read.Record.Expires)
 	}
 	if d := f.a.askForAnswering(ctx, f.me()); d.Outcome != rwire.DecisionOutcomePermitted {
 		t.Fatalf("after the Allow %v", d.Outcome)
@@ -191,7 +190,7 @@ func TestStopQuietensTheEnrollmentAskAndStopForeverEndsIt(t *testing.T) {
 		f := newAnswererFixture(t)
 		f.enrolByPrompt(t)
 		f.stopAs(t, true)
-		f.advance(rights.MetaRuleLapse + time.Hour)
+		f.advance(31 * 24 * time.Hour)
 		if d := f.a.askForAnswering(ctx, f.me()); d.Outcome != rwire.DecisionOutcomeDenied {
 			t.Fatalf("after don't ask again %v", d.Outcome)
 		}

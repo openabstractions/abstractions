@@ -20,7 +20,7 @@ var planIdentities = map[string]string{
 	"FLUX.2 Klein 4B compact":          "fb55c30b3a2033b9d15f2c3b892110684189c0381cd33110532dc585736ef707",
 	"FLUX.2 Klein 4B full precision":   "efce852a5085946e4eb4d4f61e520b81e5dbb3bef8c5d3d042f39bb89e572553",
 	"Z-Image-Turbo":                    "abe1df7d66d0f02cd06db171475efa8a2b2ac5627ae3910b5e350e8da3d049a5",
-	"coding":                           "66bd7252ddae9808c545e9458b8edb7f856f37c9db4f7f09c13613059f1df472",
+	"coding":                           "678865df96616504052636db39d95b3e8e2819ab39f55ce9ba192824e5fe238b",
 	"lemonade starter":                 "11e0b867586694b78900ab8ecba79f824b8370e7dd096a3fa71e1bf107ed5aeb",
 	"thenoise starter":                 "055c5c156bb3f1610b956b33357c78a0eac86945ecbb29778562bab8f4836a11",
 }

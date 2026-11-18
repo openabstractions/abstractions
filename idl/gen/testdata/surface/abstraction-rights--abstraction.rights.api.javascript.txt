@@ -130,6 +130,7 @@ class SelectorAuthorizationClient
   checkBatchFor(subject, request)
   checkLegacyOperationFor(subject, request)
 class SelectorAuthorizationOperatorClient
+  editSelectorRules(edit)
   listSelectorRules(cursor, limit)
   readSelectorRule(subject, selection)
   setSelectorRule(expectedRevision, rule, ttlMs, why)
@@ -195,9 +196,12 @@ function decodeRuleRecord(data)
 function decodeSelectorEdit(data)
 function decodeSelectorPermissionDefinition(data)
 function decodeSelectorRule(data)
+function decodeSelectorRuleKey(data)
 function decodeSelectorRulePage(data)
 function decodeSelectorRuleRead(data)
 function decodeSelectorRuleRecord(data)
+function decodeSelectorRulesEdit(data)
+function decodeSelectorRulesResult(data)
 function decodeSubject(data)
 function encode(v)
 function encodeAccountDefault(v)
@@ -245,9 +249,12 @@ function encodeRuleRecord(v)
 function encodeSelectorEdit(v)
 function encodeSelectorPermissionDefinition(v)
 function encodeSelectorRule(v)
+function encodeSelectorRuleKey(v)
 function encodeSelectorRulePage(v)
 function encodeSelectorRuleRead(v)
 function encodeSelectorRuleRecord(v)
+function encodeSelectorRulesEdit(v)
+function encodeSelectorRulesResult(v)
 function encodeSubject(v)
 function fromJson(kind, data)
 const knownRights
@@ -494,6 +501,10 @@ function newSelectorRule()
   subject
   selection
   permit
+function newSelectorRuleKey()
+  subject
+  selection
+  origin
 function newSelectorRulePage()
   outcome
   revision
@@ -511,6 +522,18 @@ function newSelectorRuleRecord()
   why
   expires
   bundleOrigin
+function newSelectorRulesEdit()
+  expectedRevision
+  set
+  remove
+  why
+function newSelectorRulesResult()
+  outcome
+  revision
+  set
+  removed
+  kept
+  origin
 function newSubject()
   account
   program

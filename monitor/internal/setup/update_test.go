@@ -63,7 +63,9 @@ func choicesFor(componentID string) []AppID {
 // approves a plan of a second release that pins 2.0.0, built from v2.
 func newUpdateFixture(t *testing.T, componentID string, v2 []archiveEntry) *updateFixture {
 	t.Helper()
-	ctx := context.Background()
+	// The test's context carries go test's deadline, as a caller's does: a
+	// scanner holding a fresh stage is waited out until then.
+	ctx := t.Context()
 	standInHome(t)
 	catalog := fixtureCatalog()
 	index := -1

@@ -193,6 +193,42 @@ def client_inventory(lines):
     return exports
 
 
+ALIAS = re.compile(r'(?m)^type\s+(\w+)\s*=\s*(\w+)\.(\w+)\s*$')
+IMPORT = re.compile(r'(?m)^\s*(?:import\s+)?(\w+\s+)?"(github\.com/openabstractions/([^/"]+)/([^"]+))"')
+
+
+def alias_targets(root, paths):
+    """Type aliases in Go files to a type of a package in this repository.
+
+    Returns (alias, target type, package files): an alias keeps every method
+    of its target, so those methods stay part of the aliasing package."""
+    found = []
+    for path in paths:
+        text = Path(path).read_text(encoding='utf-8')
+        imports = {}
+        for name, _, repository, rest in IMPORT.findall(text):
+            folder = root/'openabstractions-flat'/repository/rest
+            imports[name.strip() or rest.rsplit('/', 1)[-1]] = folder
+        for alias, package, target in ALIAS.findall(text):
+            folder = imports.get(package)
+            if folder is not None and folder.is_dir():
+                files = sorted(f for f in folder.glob('*.go') if not f.name.endswith('_test.go'))
+                found.append((alias, target, files))
+    return found
+
+
+def alias_methods(aliases, surfaces):
+    """The methods an aliased type brings, named under the alias."""
+    lines = []
+    for alias, target, files in aliases:
+        for path in files:
+            for line in surfaces[str(path)]['lines'] or []:
+                match = re.match(r'func \(\*?' + re.escape(target) + r'\) (.*)', line)
+                if match:
+                    lines.append(f'func ({alias}) {match[1]}')
+    return lines
+
+
 def read_client_surfaces(inventory_tool, files, run=subprocess.run):
     """Read every distinct file with the existing AST tool in bounded batches."""
     # CreateProcessW allows 32,767 UTF-16 units including the trailing NUL.
@@ -389,8 +425,9 @@ def check_clients(root):
                 old.append(path)
             if old:
                 current = sorted(path for path in client.glob('*.go') if not path.name.endswith('_test.go'))
-                pairs.append((repository, revision, old, current))
-                files.extend(old + current)
+                aliases = alias_targets(root, current)
+                pairs.append((repository, revision, old, current, aliases))
+                files.extend(old + current + [f for _, _, targets in aliases for f in targets])
         if not pairs:
             return code, lines
         inventory_tool = scratch/'idiom-surface.exe'
@@ -402,9 +439,10 @@ def check_clients(root):
         for path, surface in surfaces.items():
             if surface['lines'] is None and surface['problems']:
                 raise ValueError(f'cannot read Go client inventory {path}: ' + '; '.join(surface['problems']))
-        for repository, revision, old, current in pairs:
+        for repository, revision, old, current, aliases in pairs:
             inventory = lambda paths: client_inventory(line for path in paths for line in (surfaces[str(path)]['lines'] or []))
-            before, after = inventory(old), inventory(current)
+            before = inventory(old)
+            after = {**client_inventory(alias_methods(aliases, surfaces)), **inventory(current)}
             listed = ledger.get(repository, {})
             problems = [name for name, signature in before.items() if after.get(name) != signature and name not in listed]
             stale = sorted(name for name in listed if name in before and after.get(name) == before[name])
@@ -423,7 +461,7 @@ def check_clients(root):
                 removed = sum(1 for name in listed if name in before)
                 note = f', {removed} removed under {LEDGER}' if removed else ''
                 lines.append(f'ok   {repository}/go/client against {revision[:12]} ({len(before)} published exports{note})')
-    compared = {repository for repository, _, _, _ in pairs}
+    compared = {repository for repository, *_ in pairs}
     for repository, names in sorted(ledger.items()):
         if repository not in compared:
             code = 1

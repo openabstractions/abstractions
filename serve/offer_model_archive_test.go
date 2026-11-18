@@ -35,13 +35,9 @@ func (w archiveWriterWitness) KeepBounded(operation, path, digest string, bounds
 	w.Service.KeepBounded(operation, path, digest, bounds)
 }
 
-func (w archiveWriterWitness) StageModelKeep(ctx context.Context, operation, source, digest string, size int64, bounds []download.Bound, automatic bool,
-	clone func(source, destination string) error, reserve func(folder string, size int64) error, progress func(int64)) error {
-	if err := w.Service.StageModelKeep(ctx, operation, source, digest, size, bounds, automatic, clone, reserve, progress); err != nil {
-		return err
-	}
+func (w archiveWriterWitness) KeepModelMember(operation, path, digest string, bounds []download.Bound, automatic bool) {
+	w.Service.KeepModelMember(operation, path, digest, bounds, automatic)
 	w.chosen <- digest
-	return nil
 }
 
 func TestConfirmedModelMembersWriteBackAndColdRestore(t *testing.T) {

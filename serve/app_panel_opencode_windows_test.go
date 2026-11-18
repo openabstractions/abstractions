@@ -20,7 +20,7 @@ import (
 // adopter's installer/test_core_copies.py keeps equal) register through the real
 // applications@3 registration and schema. The name opencode admits only an
 // OA-signed declaring image (A5-IDENTITY 2), so this unsigned fixture
-// registers the same documents under a fixture name. The kept
+// registers the same documents under a fixture name and title. The kept
 // Panel manifest carries the agent section, agent_host and the box with the
 // widenings the unsigned runtime's preview entry compiles. This unsigned
 // fixture image has no OA release proof, so ReadPanel and ReadBox ignore
@@ -37,20 +37,20 @@ func TestOpenCodeDeclarationRegistersThroughTheRegistry(t *testing.T) {
 	}
 	for _, doc := range []*[]byte{&app, &panel} {
 		named := bytes.Replace(*doc, []byte(`"name": "opencode"`), []byte(`"name": "`+openCodeFixtureApp+`"`), 1)
-		*doc = bytes.Replace(named, []byte(`"name":"opencode"`), []byte(`"name":"`+openCodeFixtureApp+`"`), 1)
+		named = bytes.Replace(named, []byte(`"name":"opencode"`), []byte(`"name":"`+openCodeFixtureApp+`"`), 1)
+		*doc = bytes.Replace(named, []byte(`"title":"OpenCode"`), []byte(`"title":"Declaration fixture"`), 1)
 		if bytes.Contains(*doc, []byte(`"opencode"`)) {
 			t.Fatalf("the fixture still names opencode: %s", *doc)
 		}
 	}
 	run, subject, program := newPanelRun(t)
+	useCatalogueDecoder(t, run.d)
 	if err := os.WriteFile(program, namedResourcesPE(true, []string{applicationManifestResourceName, applicationPanelResourceName}, [][]byte{app, panel}), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if out := run.d.registerApplicationV3(run.ctx, subject, fileid.Self, program, ""); out.Outcome != legacy.ApplicationOutcomeApplied {
 		t.Fatalf("registration: %+v", out)
 	}
-	q := selfRegisteredQuestion(t, run.f, run.d, openCodeFixtureApp)
-	answer(t, run.f, q.ID, "keep")
 	waitDirectory(t, run.d, func() bool {
 		run.d.mu.RLock()
 		defer run.d.mu.RUnlock()
@@ -99,8 +99,6 @@ func TestUnprovenBoxDeclarationIsIgnored(t *testing.T) {
 	if out := run.d.registerApplicationV3(run.ctx, subject, fileid.Self, program, ""); out.Outcome != legacy.ApplicationOutcomeApplied {
 		t.Fatalf("registration: %+v", out)
 	}
-	q := selfRegisteredQuestion(t, run.f, run.d, fixturePanelApp)
-	answer(t, run.f, q.ID, "keep")
 	waitDirectory(t, run.d, func() bool {
 		run.d.mu.RLock()
 		defer run.d.mu.RUnlock()

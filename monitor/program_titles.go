@@ -15,7 +15,8 @@ import (
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
@@ -146,8 +147,8 @@ func programCacheKey(program string) string {
 // names.
 var agentConnectors = func() []struct{ name, title string } {
 	var connectors []struct{ name, title string }
-	for _, base := range nativecli.AgentApplicationBases() {
-		title, _ := nativecli.AgentTitle(base)
+	for _, base := range integrations.Helpers() {
+		title, _ := integrations.TitleOf(base)
 		connectors = append(connectors, struct{ name, title string }{base, title})
 	}
 	return connectors
@@ -169,12 +170,11 @@ func agentConnectorTitle(name string) (string, bool) {
 }
 
 // registeredConnectorTitle is the agent a registration names when Setup made
-// it: a local entry its own program did not register (SelfRegistered), whose
-// program is a connector image in Setup's folder (agentConnectorImage) and
-// whose name is that image's routing name. A program that registered itself
-// under a connector name reads by its own title and "(added itself)".
+// it: a local entry whose program is a connector image in Setup's folder
+// (agentConnectorImage) and whose name is that image's routing name. A
+// program registers no connector name itself (applications refuses it).
 func registeredConnectorTitle(entry fwire.ApplicationEntry) (string, bool) {
-	if entry.SelfRegistered || entry.Scope != fwire.ScopeLocal {
+	if entry.Scope != fwire.ScopeLocal {
 		return "", false
 	}
 	application, title, ok := agentConnectorImage(entry.Descriptor.Program)

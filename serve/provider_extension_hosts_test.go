@@ -1,82 +1,13 @@
 package main
 
 import (
-	"context"
 	"os"
-	"path/filepath"
 	"testing"
-	"time"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-inference/go"
-	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	"github.com/openabstractions/abstraction-router/go"
 )
-
-func TestCurrentComfyBindingReadsDisabledProductAndRejectsStaleIdentity(t *testing.T) {
-	file := newHostFile(iwire.HostEntry{Name: "comfyui", Kind: "comfyui", Base: "http://127.0.0.1:12345"}, "fixture-product")
-	file.Generation = "first"
-	file.Source = declarationSourceProduct
-	available := true
-	probes := 0
-	p := &runtimeProviders{dir: t.TempDir(), disabledPath: filepath.Join(t.TempDir(), "disabled.json"), report: func(err error) { t.Error(err) }, products: func(context.Context) []providerFile {
-		probes++
-		if available {
-			return []providerFile{file}
-		}
-		return nil
-	}}
-	ctx := context.Background()
-	if p.currentHostBinding(ctx, file.bindingID(), "ollama", file.Declaration.Host.Base) {
-		t.Fatal("wrong engine kind admitted")
-	}
-	if !p.currentHostBinding(ctx, file.bindingID(), "comfyui", file.Declaration.Host.Base) {
-		t.Fatal("enabled product binding unavailable")
-	}
-	if p.currentHostBinding(ctx, file.bindingID(), "comfyui", "http://127.0.0.1:54321") || p.currentHostBinding(ctx, "other-generation", "comfyui", file.Declaration.Host.Base) {
-		t.Fatal("foreign base or binding accepted")
-	}
-	available = false
-	if !p.currentHostBinding(ctx, file.bindingID(), "comfyui", file.Declaration.Host.Base) || probes != 1 {
-		t.Fatal("product withdrawal bypassed shared discovery snapshot")
-	}
-	if err := p.disable("comfyui"); err != nil {
-		t.Fatal(err)
-	}
-	if p.currentHostBinding(ctx, file.bindingID(), "comfyui", file.Declaration.Host.Base) {
-		t.Fatal("disabled product stayed admitted")
-	}
-	if err := p.enable("comfyui"); err != nil {
-		t.Fatal(err)
-	}
-	if !p.currentHostBinding(ctx, file.bindingID(), "comfyui", file.Declaration.Host.Base) {
-		t.Fatal("enabled product did not recover")
-	}
-	p.forgetProducts()
-	if p.currentHostBinding(ctx, file.bindingID(), "comfyui", file.Declaration.Host.Base) || probes != 2 {
-		t.Fatal("forgotten product snapshot retained withdrawn declaration")
-	}
-	available = true
-	p.forgetProducts()
-	if !p.currentHostBinding(ctx, file.bindingID(), "comfyui", file.Declaration.Host.Base) {
-		t.Fatal("refreshed product unavailable")
-	}
-	available = false
-	p.productsMu.Lock()
-	p.productAt = time.Now().Add(-productDeclarationAge - time.Second)
-	p.productsMu.Unlock()
-	if p.currentHostBinding(ctx, file.bindingID(), "comfyui", file.Declaration.Host.Base) || probes != 4 {
-		t.Fatal("expired product snapshot retained withdrawn declaration")
-	}
-	cancelled, cancel := context.WithCancel(ctx)
-	cancel()
-	if p.currentHostBinding(cancelled, file.bindingID(), "comfyui", file.Declaration.Host.Base) {
-		t.Fatal("cancelled binding lookup admitted")
-	}
-	if (*runtimeProviders)(nil).currentHostBinding(ctx, file.bindingID(), "comfyui", file.Declaration.Host.Base) {
-		t.Fatal("absent directory admitted")
-	}
-}
 
 func TestSelectedNativeProviderExtensionsStayBoundToTheirRegistration(t *testing.T) {
 	principal, err := currentPrincipal()

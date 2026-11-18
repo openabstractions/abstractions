@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/openabstractions/abstraction-identity/fileid"
+	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
+	jobwire "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -31,7 +33,7 @@ import (
 // resolution. Every other method, and any frame that names none, is refused.
 var (
 	loopbackReadPrefixes = []string{"List", "Read", "Observe", "Decide", "Check", "Resolve"}
-	loopbackReads        = []string{"Describe", "ExplainFor", "Find", "Gateway", "GetHistoryWindow", "Holders", "Hosts", "InboxesList",
+	loopbackReads        = []string{"Describe", "ExplainFor", "Find", "Holders", "Hosts", "InboxesList",
 		"Keys", "Lends", "Metadata", "Modalities", "Models", "ProgramBudgets", "Registrations", "Requests", "Resources", "Snapshot",
 		"Sources", "Unheld", "Usage", "Declarations", "DeclarationsPinned", "Commands"}
 )
@@ -63,8 +65,25 @@ func loopbackRead(method string) bool {
 			return true
 		}
 	}
-	return false
+	return loopbackGeneratedReads[method]
 }
+
+// loopbackGeneratedReads are the inference and job methods their definitions
+// class as reads, such as the gateway and history-window reads the page sends.
+var loopbackGeneratedReads = func() map[string]bool {
+	reads := map[string]bool{}
+	for _, m := range iwire.MCPMethods() {
+		if m.Class == "read" {
+			reads[m.Method] = true
+		}
+	}
+	for _, m := range jobwire.MCPMethods() {
+		if m.Class == "read" {
+			reads[m.Method] = true
+		}
+	}
+	return reads
+}()
 
 // panelInstallFolders are the folders an installed Panel sits in: the
 // per-machine and per-user install folders, and elsewhere the per-user

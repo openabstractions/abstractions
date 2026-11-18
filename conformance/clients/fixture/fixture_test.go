@@ -83,7 +83,11 @@ func TestSameExecutableResolvesLinksAndCase(t *testing.T) {
 	if SameExecutable(real, other) || SameExecutable(real, filepath.Join(dir, "absent.exe")) {
 		t.Fatal("different or absent executables matched")
 	}
-	link := filepath.Join(dir, "python3")
+	linkName := "python3"
+	if runtime.GOOS == "windows" {
+		linkName += ".exe" // exec.LookPath accepts only PATHEXT names on Windows
+	}
+	link := filepath.Join(dir, linkName)
 	if err := os.Symlink(real, link); err != nil {
 		t.Logf("symlink unavailable here (%v); link resolution runs where symlinks are permitted", err)
 		return

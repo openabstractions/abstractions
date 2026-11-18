@@ -264,7 +264,7 @@ func memoryLogsRuntime(t *testing.T, person bool) (*logstore.FileSink, logstore.
 		o.LogApplicationHistoryPolicy = host.ApplicationHistoryPolicyFromRights(policy)
 		if person {
 			o.LogApplicationHistoryPolicy.Person = host.HistoryPolicyFromRights(policy)
-			o.LogApplicationHistoryPolicy.PersonTargets = func(context.Context) []logwire.ApplicationLogResource {
+			o.LogApplicationHistoryPolicy.RuntimeTargets = func(context.Context) []logwire.ApplicationLogResource {
 				return []logwire.ApplicationLogResource{runtimeImage}
 			}
 		}

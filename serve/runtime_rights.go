@@ -53,7 +53,17 @@ const (
 // the in-process decision point its resource services ask, the operator
 // programs that administer it, and the installation rules those programs hold.
 type runtimeRights struct {
-	adoptionPrivateState     bool
+	// rolesRefreshFailed is the last logged outcome of the application
+	// roles refresh, under rolesRefreshMu.
+	rolesRefreshMu     sync.Mutex
+	rolesRefreshFailed bool
+	// rightsRecovery wakes a caller whose decision met an unpublished host
+	// binding or a policy change; nil without inference.
+	rightsRecovery       *inferenceRightsRecovery
+	adoptionPrivateState bool
+	// fixtureRoaming is the roaming folder a private runtime's reset checks
+	// read (resetRoaming); empty outside fixtures.
+	fixtureRoaming           string
 	adoptionReadPolicy       bool
 	adoptionInitialize       bool
 	adoptionReadPredecessor  bool
@@ -205,7 +215,7 @@ func composeRightsBeforeLoad(start context.Context, options runtimeFlags) (retai
 	if err != nil {
 		return nil, err
 	}
-	r := &runtimeRights{owner: account.Uid, kind: "posix", endpoint: endpoint, operators: operators, panels: panels, adoptionPrivateState: options.stateDir != "",
+	r := &runtimeRights{owner: account.Uid, kind: "posix", endpoint: endpoint, operators: operators, panels: panels, adoptionPrivateState: options.stateDir != "", fixtureRoaming: options.resetRoaming,
 		path: filepath.Join(state, "rights", "decisions.json"), marker: filepath.Join(state, "rights", defaultsMarkerFile)}
 	defer func() {
 		if retained == nil {
@@ -276,7 +286,15 @@ func composeRightsBeforeLoad(start context.Context, options runtimeFlags) (retai
 		r.policy.UseIntegrityRecord(integrityRecordPath(state))
 	}
 	r.policy.MetaHolder = r.refuseAnswerer
+	if start != nil && !r.policyOutage {
+		// Answering rights persist; enrollments written with the
+		// former 30-day lapse lose it. A failed repair is retried next start.
+		if repairErr := r.policy.PersistAnsweringRights(start); repairErr != nil {
+			slog.Warn("rights: answering rights repair failed", "error", repairErr)
+		}
+	}
 	r.policy.BeforeRemoval = r.recordAutomaticPermissionRemoval
+	r.policy.NewImageKeepsRules = newImageKeepsRules
 	r.serving = runtimeServingProcess(func(err error) { slog.Warn(err.Error()) })
 	// Account-wide defaults (rights RIGHTS-R22, VISION 2026-10-07): every
 	// program of this account may register itself, ask, announce, notify and
@@ -338,11 +356,17 @@ func (r *runtimeRights) ownProgramPeer(peer *identity.Peer) bool {
 // shipped runtime never sets it; nothing outside this package's tests can.
 var testOperatorDirect func(*identity.Peer) bool
 
-// defaultExcluded is the one program rule for account-wide defaults: a script
-// host (asks ASK-A8), whose grant would cover every script it runs, never
-// receives one.
+// defaultExcluded is the one program rule for account-wide defaults, read
+// from identity alone: a program identity reads as running foreign code
+// (ClassifyProgram's RunsForeignCode), whose grant would cover every script
+// it runs, receives none. Shared interpreters are among them, and so is an
+// image carrying an interpreter's command-line entry point, such as python3
+// copied under another name. A shared command-line client on identity's
+// reviewed list (curl, wget) acts for whoever runs it and receives none
+// either (ScriptHostProgram).
 func defaultExcluded(s rwire.Subject) bool {
-	return asks.ScriptHostSubject(s, asks.Publisher{})
+	return identity.ClassifyProgram(s.Program, identity.Code{}).RunsForeignCode ||
+		identity.ScriptHostProgram(s.Program, identity.Code{})
 }
 
 // accountDefaults is the facade's runtime defaults, the agent-messages
@@ -474,17 +498,42 @@ func (r *runtimeRights) requireApplicationRoles() {
 }
 
 func (r *runtimeRights) refreshApplicationRoles(ctx context.Context) error {
+	err := r.readApplicationRoles(ctx)
+	if ctx.Err() == nil {
+		r.noteRolesRefresh(err)
+	}
+	return err
+}
+
+func (r *runtimeRights) readApplicationRoles(ctx context.Context) error {
 	if r.applications == nil {
 		return rights.ErrMetaHolderUnavailable
 	}
 	if err := r.applications.refreshRoles(ctx); err != nil {
-		return err
+		return fmt.Errorf("application roles: %w", err)
 	}
 	if err := r.applications.refreshMessageParties(ctx); err != nil {
-		return err
+		return fmt.Errorf("message parties: %w", err)
 	}
 	r.refreshMessagePeerFacts(ctx)
 	return nil
+}
+
+// noteRolesRefresh writes one log line each time the application roles
+// refresh changes between failing and succeeding.
+func (r *runtimeRights) noteRolesRefresh(err error) {
+	r.rolesRefreshMu.Lock()
+	defer r.rolesRefreshMu.Unlock()
+	failed := err != nil
+	if failed == r.rolesRefreshFailed {
+		return
+	}
+	r.rolesRefreshFailed = failed
+	if failed {
+		slog.Warn("rights: application roles refresh failed", "error", err)
+	} else {
+		slog.Info("rights: application roles refresh recovered")
+	}
 }
 
 // answererRule is the asks answerer rule composed with this runtime's facts:
@@ -1213,8 +1262,15 @@ func (r *runtimeRights) configure(o *host.Options, actions []string) error {
 			return fmt.Errorf("rights: initialize the new policy: %w", err)
 		}
 		r.policy.StateRequired = true
-		if err := r.policy.CheckState(context.Background()); err != nil {
+		ctx := context.Background()
+		if err := r.policy.CheckState(ctx); err != nil {
 			return fmt.Errorf("rights: read the new policy: %w", err)
+		}
+		// The integrity record now shows the account has saved permissions,
+		// before the person can set a Block. A failed save is written by the
+		// policy watch's next check.
+		if err := r.policy.CheckIntegrity(ctx); err != nil {
+			slog.Warn("rights: the new policy's integrity record was not saved", "error", err)
 		}
 	} else if err != nil && o.OnError != nil {
 		o.OnError(err)

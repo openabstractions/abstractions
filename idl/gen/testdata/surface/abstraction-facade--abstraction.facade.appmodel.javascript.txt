@@ -37,6 +37,10 @@ enum FieldRole
 enum InvokeMode
   Propose
   Apply
+enum ListedApplicationState
+  Disabled
+  NotPermitted
+  Unavailable
 enum OpenHandleState
   Pending
   Opened
@@ -94,6 +98,7 @@ function decodeKindField(data)
 function decodeListedApplication(data)
 function decodeListedInstance(data)
 function decodeListedOpenVerb(data)
+function decodeListedState(data)
 function decodeOpenHandle(data)
 function decodeOpenHandleQuery(data)
 function decodeReadRequest(data)
@@ -133,6 +138,7 @@ function encodeKindField(v)
 function encodeListedApplication(v)
 function encodeListedInstance(v)
 function encodeListedOpenVerb(v)
+function encodeListedState(v)
 function encodeOpenHandle(v)
 function encodeOpenHandleQuery(v)
 function encodeReadRequest(v)
@@ -152,6 +158,7 @@ function newApplicationListing()
   reason
   openVerbs
   open
+  states
 function newApplicationOpenVerbs()
   application
   verbs
@@ -331,6 +338,9 @@ function newListedOpenVerb()
   name
   description
   inputSchema
+function newListedState()
+  application
+  state
 function newOpenHandle()
   handle
   application

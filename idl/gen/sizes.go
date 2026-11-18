@@ -276,6 +276,17 @@ func runSizes(args []string, stdout io.Writer) (bool, error) {
 		return true, fmt.Errorf("%s: %w", args[1], err)
 	}
 	var lines []string
+	if def.Encoding.Compact() {
+		for _, st := range compactStructs(def) {
+			if size := compactSize(def, st, st.Name, 0); size.open != "" {
+				lines = append(lines, fmt.Sprintf("%s\tunbounded\t%s", st.Name, size.open))
+			} else {
+				lines = append(lines, fmt.Sprintf("%s\t%d", st.Name, size.bytes))
+			}
+		}
+		_, err = io.WriteString(stdout, strings.Join(lines, "\n")+"\n")
+		return true, err
+	}
 	for _, st := range def.sizedRecords() {
 		size := def.recordSize(&st, 0, st.Name, map[*Struct]bool{})
 		mark := ""

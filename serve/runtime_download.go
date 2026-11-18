@@ -156,9 +156,25 @@ var downloadRaises = &download.Raises{}
 // apps from, once the runtime composed it [DL-O2].
 var downloadTitles atomic.Pointer[applicationDirectory]
 
-// downloadAppTitle is the directory's title for program, or false before
-// the directory is composed or when it does not name the program.
+// downloadPanels is the runtime's rights, whose admitted Panel images read
+// as the Panel's product name in the download operator's rows.
+var downloadPanels atomic.Pointer[runtimeRights]
+
+// downloadPanelTitle is the Panel's product name.
+const downloadPanelTitle = "OpenAbstractions Panel"
+
+// downloadAppTitle is the Panel's product name for an admitted Panel image,
+// the directory's title for program, or false before the directory is
+// composed or when it does not name the program.
 func downloadAppTitle(program string) (string, bool) {
+	if kept, ok := downloadTitleCache.Load(program); ok && time.Since(kept.(downloadTitleEntry).at) < 30*time.Second {
+		e := kept.(downloadTitleEntry)
+		return e.title, e.ok
+	}
+	if r := downloadPanels.Load(); r != nil && r.isPanel(program) {
+		downloadTitleCache.Store(program, downloadTitleEntry{title: downloadPanelTitle, ok: true, at: time.Now()})
+		return downloadPanelTitle, true
+	}
 	d := downloadTitles.Load()
 	if d == nil {
 		return "", false

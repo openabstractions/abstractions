@@ -2,10 +2,33 @@
   "schema": 1,
   "release_tag": "v0.9.0",
   "apps": [],
+  "integrations": [
+    {
+      "upgrade_code": "{E850FD30-7D24-59C1-8625-AD2F515808B9}",
+      "app": "comfyui",
+      "version": "0.8.0",
+      "min_core": "0.8.0",
+      "core_below": "0.9.1"
+    },
+    {
+      "upgrade_code": "{E850FD30-7D24-59C1-8625-AD2F515808B9}",
+      "app": "comfyui",
+      "version": "0.8.1",
+      "min_core": "0.8.1",
+      "core_below": "0.9.1"
+    },
+    {
+      "upgrade_code": "{8E0B8005-0E00-5720-9556-E5B984F15A96}",
+      "app": "opencode",
+      "version": "0.9.0",
+      "min_core": "0.9.0",
+      "core_below": "0.9.1"
+    }
+  ],
   "release_admission": {
     "schema": 1,
     "version": "0.9.0",
-    "scope_sha256": "66a6412dc1ee07ff54f057856cbc61ee7e70ccf9369385566b21cc6a78fb1991",
+    "scope_sha256": "e44fbaf696fac2f52a09b7efb9a167eea80ae1a4599b798fe7e0c0dc12325304",
     "delivery_accepted": false,
     "outcomes": {
       "adopters": [],
@@ -88,6 +111,6 @@
       ]
     },
     "selections": [],
-    "capsule_sha256": "f47956401b3ab612e08b3e291d08909c31c67078c1f95dd2d0570ad576f3659b"
+    "capsule_sha256": "95612b0003080c3ebfe6279ab81e58158e39585b937176cbd313a98cd1102ba7"
   }
 }

@@ -77,6 +77,7 @@ const credentialConsumers
 function decode(data)
 function encode(v)
 function fromJson(kind, data)
+const modelsWires
 function newAlias()
   host
   name
@@ -134,6 +135,27 @@ function newFamily()
   offered
 function newHostAllowance()
   hosts
+function newHostKind()
+  kind
+  title
+  wire
+  defaultBase
+  paths
+  speechFormats
+  probes
+  modelsWire
+function newHostKinds()
+  kinds
+function newHostProbe()
+  os
+  path
+  jsonPointer
+  env
+  portPointer
+  hostPointer
+  whenPointer
+  whenEquals
+  requires
 function newHostState()
   host
   base

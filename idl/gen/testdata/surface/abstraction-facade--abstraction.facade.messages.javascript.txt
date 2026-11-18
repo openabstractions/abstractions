@@ -1,3 +1,23 @@
+enum BoxChatOutcome
+  Answered
+  NotConnected
+  ConnectPending
+  Forbidden
+  Unavailable
+  Invalid
+class BoxChatsClient
+  open(chatId)
+  retainChats(chats, complete)
+  callTool(call)
+  close(chatId)
+enum BoxChatsOutcome
+  Page
+  Forbidden
+  Unavailable
+  Invalid
+  Exhausted
+  Unknown
+object BoxChatsService {wireName, Client}
 enum ChatMode
   Plan
   ReadOnly
@@ -127,8 +147,26 @@ enum UndeliveredReason
 enum View
   Body
   Headers
+enum WakeBlocked
+  HelperUnsigned
+  HelperOtherPublisher
+  HelperMissing
+  WakeFailed
+  WakeUnsupported
+enum WakeOutcome
+  Accepted
+  Unsupported
+  NotFound
+  Unavailable
+  Invalid
+  Forbidden
+string boxChatsContract
 function decode(data)
 function decodeAgentApplication(data)
+function decodeBoxChat(data)
+function decodeBoxChatCall(data)
+function decodeBoxChatReply(data)
+function decodeBoxChatsResult(data)
 function decodeChatBinding(data)
 function decodeChatInboxChange(data)
 function decodeChatLaunch(data)
@@ -158,8 +196,14 @@ function decodeSendRequest(data)
 function decodeSendResult(data)
 function decodeStopResult(data)
 function decodeTurnWakeResult(data)
+function decodeWakeRequest(data)
+function decodeWakeResult(data)
 function encode(v)
 function encodeAgentApplication(v)
+function encodeBoxChat(v)
+function encodeBoxChatCall(v)
+function encodeBoxChatReply(v)
+function encodeBoxChatsResult(v)
 function encodeChatBinding(v)
 function encodeChatInboxChange(v)
 function encodeChatLaunch(v)
@@ -189,11 +233,30 @@ function encodeSendRequest(v)
 function encodeSendResult(v)
 function encodeStopResult(v)
 function encodeTurnWakeResult(v)
+function encodeWakeRequest(v)
+function encodeWakeResult(v)
 function fromJson(kind, data)
 string messagesContract
 function newAgentApplication()
   program
   title
+function newBoxChat()
+  chatId
+  title
+function newBoxChatCall()
+  chatId
+  helper
+  tool
+  arguments
+function newBoxChatReply()
+  outcome
+  result
+  message
+  helper
+function newBoxChatsResult()
+  outcome
+  retained
+  retired
 function newChatBinding()
   chatId
   chatTitle
@@ -284,6 +347,8 @@ function newInbox()
   chatTitle
   mine
   hints
+  lastExchangedUnixMs
+  wakeBlocked
 function newInboxChange()
   outcome
   revision
@@ -406,11 +471,21 @@ function newSendResult()
   context
   chatTitle
   loopReplies
+  wakeBlocked
 function newStopResult()
   outcome
   reason
 function newTurnWakeResult()
   outcome
   reason
+function newWakeRequest()
+  context
+  pointer
+  chat
+  limitHostTools
+function newWakeResult()
+  outcome
+  reason
+function resolveBoxChats(machine, options)
 function resolveMessages(machine, options)
 function toJson(kind, value)

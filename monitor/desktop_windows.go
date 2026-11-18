@@ -68,8 +68,9 @@ var errNoWebView2 = errors.New("The Panel window needs the Microsoft Edge WebVie
 const panelScreenshotReadyPath = "/native-panel-screenshot-ready"
 const panelScreenshotReadySignal = "oa-panel-page-ready"
 
-// The installed screenshot waits for the page's actual readiness marker and
-// leaves a paint opportunity before announcing it through its own host.
+// The installed screenshot waits for the page's readiness marker. The host
+// then announces it once WebView2 has composited the page and DWM has
+// presented that frame (BindPainted).
 const panelScreenshotReadyScript = `<script>(function(){
  if(window.top!==window)return;
  var root=document.documentElement;
@@ -100,6 +101,7 @@ func runResourceWindow(run *panelRun, quiet bool) error {
 	var screenshotMu sync.Mutex
 	var screenshotLanding string
 	var screenshotDocument bool
+	var screenshotPainted func(context.Context) error
 	// A Start-menu GUI launch has no console. Its optional announcement must
 	// leave window creation independent of that missing output handle.
 	//unchecked: the native window is the result; stdout is an optional announcement
@@ -111,6 +113,11 @@ func runResourceWindow(run *panelRun, quiet bool) error {
 		title = panelWindowTitle
 	}
 	serve := &win.Resources{Origin: panelResourceOriginWindows, Headers: panelResourceHeaders,
+		BindPainted: func(painted func(context.Context) error) {
+			screenshotMu.Lock()
+			screenshotPainted = painted
+			screenshotMu.Unlock()
+		},
 		BindDirectoryPicker: func(window context.Context, pick func(context.Context) (string, error)) {
 			control := run.panel.claudeConnectionsForPanel()
 			run.panel.mu.Lock()
@@ -132,6 +139,12 @@ func runResourceWindow(run *panelRun, quiet bool) error {
 				if !fromLanding || r.Method != http.MethodPost || (origin != "" && origin != panelResourceOriginWindows) ||
 					subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Panel-Key")), []byte(run.key)) != 1 {
 					return win.ResourceResponse{Status: http.StatusForbidden}
+				}
+				screenshotMu.Lock()
+				painted := screenshotPainted
+				screenshotMu.Unlock()
+				if painted == nil || painted(ctx) != nil {
+					return win.ResourceResponse{Status: http.StatusServiceUnavailable}
 				}
 				screenshotReady.Do(func() {
 					//unchecked: the screenshot caller's closed pipe ends its own observation

@@ -212,6 +212,9 @@ type Catalog struct {
 	// DesktopIntegration pins the per-user package the Catalog can apply to
 	// the existing official desktop app, independently of the core bundle.
 	DesktopIntegration *DesktopIntegration `json:"-"`
+	// IntegrationReleases are the released app integrations Setup keeps
+	// working across a core upgrade (MaintainIntegrations).
+	IntegrationReleases []IntegrationRelease `json:"-"`
 	// PictureEngines are the picture engine choices the setup step ranks
 	// for this computer, strongest first: it takes the first that fits the
 	// graphics card and the last everywhere else (Runner.StepPictureEngine).

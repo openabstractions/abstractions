@@ -34,21 +34,14 @@ func TestComfyUIPanelManifestRegistersThroughTheRegistry(t *testing.T) {
 		t.Fatal(err)
 	}
 	run, subject, program := newPanelRun(t)
-	// The manifest asks for the kept-class permission for graph.edit; the
-	// production decoder reads it against the real rights catalogue.
-	catalog, err := grants.SelectorPermissionDefinitions(grants.SelectorServices{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	run.d.v3.decode = (&applicationV3Gateway{policy: &runtimeRights{policy: &rights.DecisionPolicy{Definitions: catalog}}}).decoder
+	// The manifest asks for the kept-class permission for graph.edit.
+	useCatalogueDecoder(t, run.d)
 	if err := os.WriteFile(program, namedResourcesPE(true, []string{applicationManifestResourceName, applicationPanelResourceName}, [][]byte{app, panel}), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if out := run.d.registerApplicationV3(run.ctx, subject, fileid.Self, program, ""); out.Outcome != legacy.ApplicationOutcomeApplied {
 		t.Fatalf("registration: %+v", out)
 	}
-	q := selfRegisteredQuestion(t, run.f, run.d, "comfyui")
-	answer(t, run.f, q.ID, "keep")
 	waitDirectory(t, run.d, func() bool {
 		run.d.mu.Lock()
 		defer run.d.mu.Unlock()
@@ -56,7 +49,7 @@ func TestComfyUIPanelManifestRegistersThroughTheRegistry(t *testing.T) {
 	})
 	got := run.d.readPanel(run.ctx, "comfyui")
 	if got.Outcome != applications.OutcomePage || got.Manifest == nil || got.Manifest.Panel == nil || len(got.Manifest.Panel.Sections) != 2 {
-		t.Fatalf("ReadPanel after Keep: %+v", got)
+		t.Fatalf("ReadPanel after registration: %+v", got)
 	}
 	status, hosts := got.Manifest.Panel.Sections[0], got.Manifest.Panel.Sections[1]
 	if status.Kind != registrationwire.PanelSectionKindStatus || status.Context != "integration" || !status.Setup {
@@ -78,4 +71,15 @@ func TestComfyUIPanelManifestRegistersThroughTheRegistry(t *testing.T) {
 			t.Fatalf("the hosts input %d is %+v, not %+v", i, hosts.Inputs[i], want[i])
 		}
 	}
+}
+
+// useCatalogueDecoder installs the production manifest decoder, which reads
+// a manifest's requests against the real rights catalogue.
+func useCatalogueDecoder(t *testing.T, d *applicationDirectory) {
+	t.Helper()
+	catalog, err := grants.SelectorPermissionDefinitions(grants.SelectorServices{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.v3.decode = (&applicationV3Gateway{policy: &runtimeRights{policy: &rights.DecisionPolicy{Definitions: catalog}}}).decoder
 }

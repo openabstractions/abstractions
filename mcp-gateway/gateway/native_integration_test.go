@@ -17,10 +17,10 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/openabstractions/abstraction-facade/go/oatest"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
-	"github.com/openabstractions/abstractions/mcp-gateway/fixture"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
 )
 
@@ -62,7 +62,7 @@ func fixtureStderr(t *testing.T, cmd *exec.Cmd, stderr *os.File, started time.Ti
 
 func callFixture[Out any](t *testing.T, binary, endpoint, state, claimedClient, tool string, args any) (*mcp.CallToolResult, Out) {
 	t.Helper()
-	ctx, cancel := fixture.TestContext(t)
+	ctx, cancel := oatest.TestContext(t)
 	defer cancel()
 	stderr, err := os.Create(filepath.Join(t.TempDir(), "fixture-stderr.log"))
 	if err != nil {
@@ -99,7 +99,7 @@ func callFixture[Out any](t *testing.T, binary, endpoint, state, claimedClient, 
 
 func dropSubmitReply(t *testing.T, binary, endpoint, state string, args any) {
 	t.Helper()
-	ctx, cancel := fixture.TestContext(t)
+	ctx, cancel := oatest.TestContext(t)
 	defer cancel()
 	stderr, err := os.Create(filepath.Join(t.TempDir(), "fixture-stderr.log"))
 	if err != nil {
@@ -132,9 +132,9 @@ func TestNativePrincipalsAndDurableRecoveryThroughMCP(t *testing.T) {
 		t.Skipf("native Program proof unavailable: %v", err)
 	}
 	dir := t.TempDir()
-	a := fixture.BuildGateway(t, dir, "principal-a")
-	b := fixture.BuildGateway(t, dir, "principal-b")
-	denied := fixture.BuildGateway(t, dir, "denied")
+	a := buildGateway(t, dir, "principal-a")
+	b := buildGateway(t, dir, "principal-b")
+	denied := buildGateway(t, dir, "denied")
 	var gets, posts atomic.Int64
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
@@ -153,7 +153,7 @@ func TestNativePrincipalsAndDurableRecoveryThroughMCP(t *testing.T) {
 	var executorEnabled atomic.Bool
 	var recordMu sync.Mutex
 	var records []inference.Record
-	cfg := fixture.NewConfig("native")
+	cfg := oatest.NewConfig("native")
 	cfg.JobRoot, cfg.Allowed, cfg.Prepares, cfg.ExecutorEnabled, cfg.Upstream = filepath.Join(dir, "jobs"), []string{a, b}, &prepares, &executorEnabled, upstream.URL
 	cfg.Applications = map[string]string{a: "visible-a", b: "visible-b"}
 	cfg.Record = func(record inference.Record) {
@@ -162,7 +162,7 @@ func TestNativePrincipalsAndDurableRecoveryThroughMCP(t *testing.T) {
 		records = append(records, record)
 	}
 	state := filepath.Join(dir, "gateway-state")
-	first := fixture.Start(t, cfg)
+	first := oatest.Start(t, cfg)
 	defer first.Stop(t)
 	_, applicationsA := callFixture[gateway.ApplicationsOutput](t, a, cfg.RuntimeEndpoint, state, "principal-b", gateway.ToolApplications, map[string]any{})
 	_, applicationsB := callFixture[gateway.ApplicationsOutput](t, b, cfg.RuntimeEndpoint, filepath.Join(dir, "state-b"), "principal-a", gateway.ToolApplications, map[string]any{})
@@ -202,7 +202,7 @@ func TestNativePrincipalsAndDurableRecoveryThroughMCP(t *testing.T) {
 		t.Fatalf("denied inference reached provider: isError=%v posts=%d", deniedResult.IsError, posts.Load())
 	}
 	visible, _ := json.Marshal([]any{models, completed, deniedCompletion, deniedResult.StructuredContent})
-	if strings.Contains(string(visible), fixture.Secret) {
+	if strings.Contains(string(visible), oatest.Secret) {
 		first.Stop(t)
 		t.Fatalf("credential leaked into MCP response: %s", visible)
 	}
@@ -211,14 +211,14 @@ func TestNativePrincipalsAndDurableRecoveryThroughMCP(t *testing.T) {
 	recordMu.Unlock()
 	var permittedAttributed, refusedAttributed bool
 	for _, record := range observedRecords {
-		if fixture.Program(record.Program) == fixture.Program(a) && record.Outcome == "completed" {
+		if oatest.Program(record.Program) == oatest.Program(a) && record.Outcome == "completed" {
 			permittedAttributed = true
 		}
-		if fixture.Program(record.Program) == fixture.Program(denied) && record.Outcome != "completed" {
+		if oatest.Program(record.Program) == oatest.Program(denied) && record.Outcome != "completed" {
 			refusedAttributed = true
 		}
 		raw, _ := json.Marshal(record)
-		if strings.Contains(string(raw), fixture.Secret) {
+		if strings.Contains(string(raw), oatest.Secret) {
 			first.Stop(t)
 			t.Fatalf("credential leaked into attributed audit record: %s", raw)
 		}
@@ -278,7 +278,7 @@ func TestNativePrincipalsAndDurableRecoveryThroughMCP(t *testing.T) {
 	}
 	first.Stop(t)
 
-	second := fixture.Start(t, cfg)
+	second := oatest.Start(t, cfg)
 	defer second.Stop(t)
 	var status gateway.JobStatusOutput
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {

@@ -18,7 +18,7 @@ func TestSetupInstallPinsReturnsACopy(t *testing.T) {
 }
 
 func TestPictureEnginesPreferDiffusersThenLemonadeThenTheNoise(t *testing.T) {
-	want := []string{"pytorch-image", "pytorch", "lemonade-image", "thenoise-image"}
+	want := []string{"pytorch-image", "pytorch", "lemonade-image", "modelhost-media", "thenoise-image"}
 	if got := PictureEngines(); !slices.Equal(got, want) {
 		t.Fatalf("PictureEngines() = %q, want %q", got, want)
 	}

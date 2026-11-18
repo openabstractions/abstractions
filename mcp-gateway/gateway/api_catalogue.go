@@ -7,6 +7,7 @@ import (
 	asks "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
 	downloads "github.com/openabstractions/abstraction-download/go/abstraction/download/operators"
 	inference "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
+	speeds "github.com/openabstractions/abstraction-inference/go/abstraction/inference/speeds"
 	job "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 	logging "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
@@ -27,7 +28,9 @@ func buildAPIMethods() []apiMethod {
 		routerGuide := contract == "abstraction.router/router@1" && (method == "Models" || method == "Hosts" || method == "ObserveHosts")
 		// A program reads its own storage room; the store-wide view stays with the Panel.
 		storageRoom := contract == "abstraction.storage/content-writer@1" && method == "Usage"
-		if class != "read" || !(routerGuide || storageRoom || operator || strings.HasPrefix(contract, "abstraction.rights/") || strings.HasPrefix(contract, "abstraction.logging/")) {
+		// Model speeds are read under the inference operator's admission.
+		speedsRead := contract == "abstraction.inference/speeds@1"
+		if class != "read" || !(routerGuide || storageRoom || operator || speedsRead || strings.HasPrefix(contract, "abstraction.rights/") || strings.HasPrefix(contract, "abstraction.logging/")) {
 			return
 		}
 		out = append(out, apiMethod{Contract: contract, Method: method, Class: class, Trait: trait, IdempotencyKey: key, Documentation: doc, ArgumentsSchema: json.RawMessage(args), ResultSchema: json.RawMessage(result), invoke: invoke, serviceError: serviceError})
@@ -47,6 +50,9 @@ func buildAPIMethods() []apiMethod {
 	}
 	for _, m := range inference.MCPMethods() {
 		add(m.Contract, m.Method, m.Class, m.Trait, m.IdempotencyKey, m.Documentation, m.ArgumentsSchema, m.ResultSchema, func(t apiTransport, c, m string, a []byte) ([]byte, error) { return inference.MCPInvoke(t, c, m, a) }, inference.MCPServiceError)
+	}
+	for _, m := range speeds.MCPMethods() {
+		add(m.Contract, m.Method, m.Class, m.Trait, m.IdempotencyKey, m.Documentation, m.ArgumentsSchema, m.ResultSchema, func(t apiTransport, c, m string, a []byte) ([]byte, error) { return speeds.MCPInvoke(t, c, m, a) }, speeds.MCPServiceError)
 	}
 	for _, m := range job.MCPMethods() {
 		add(m.Contract, m.Method, m.Class, m.Trait, m.IdempotencyKey, m.Documentation, m.ArgumentsSchema, m.ResultSchema, func(t apiTransport, c, m string, a []byte) ([]byte, error) { return job.MCPInvoke(t, c, m, a) }, job.MCPServiceError)

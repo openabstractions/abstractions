@@ -70,16 +70,16 @@ const auditEmpty = { Outcome: 'page', Entries: [], Next: 11, AtEnd: true };
 // assistant's answer, then on the next page the person's own answers.
 const answerPages = {
  '': { outcome: 'page', next: 'n1', complete: false, events: [
-  { at: now - 5 * 60e3, app: 'Coder', program: coder, what: 'Coder wants to look up models in the model registry.', result: 'Allowed by Helper' },
+  { at: now - 5 * 60e3, app: 'Coder', program: coder, what: 'Coder wants to look up models in the model registry.', outcome: 'Allowed by Helper' },
  ] },
  n1: { outcome: 'page', complete: true, events: [
-  { at: now - 2 * 3600e3, app: 'Painter', program: painter, what: 'Asked: “Which size?”', result: 'Large, chosen' },
-  { at: now - 3 * 86400e3, app: 'Coder', program: coder, what: 'Added itself to OpenAbstractions', result: 'Kept' },
+  { at: now - 2 * 3600e3, app: 'Painter', program: painter, what: 'Asked: “Which size?”', outcome: 'Large, chosen' },
+  { at: now - 3 * 86400e3, app: 'Coder', program: coder, what: 'Added itself to OpenAbstractions', outcome: 'Kept' },
  ] },
 };
 // /activity/starts pages the application start log.
 const startsPage = { outcome: 'page', complete: true, events: [
- { at: now - 2 * 60e3, app: 'Coder', program: coder, what: 'Became available', result: '' },
+ { at: now - 2 * 60e3, app: 'Coder', program: coder, what: 'Became available', outcome: '' },
 ] };
 // /activity/setup-grants lists the chat permissions Setup wrote; Undo
 // removes one (activity_setup_grants.go).
@@ -91,7 +91,6 @@ const undoCalls = [];
 const appRequestsPage = { outcome: 'page', complete: true, events: [] };
 const elevatedPage = { outcome: 'page', complete: true, events: [] };
 const memoryPage = { outcome: 'page', complete: true, events: [] };
-const keepUndoCalls = [];
 // unit is one row of downloads and background work: a unit of work
 // (abstraction-job JOB-Y10), here one job.
 const unit = (id, label, state, extra) => ({ Head: id, Label: label, State: state, Operations: 1, Complete: true, Progress: { Done: 0, Total: 0 }, ...extra });
@@ -119,8 +118,8 @@ const calls = [];
 const downloaded = [];
 const storagePage={outcome:'page',events:[]}, restoreCalls=[];
 const agentRuns={
- claude:{outcome:'page',complete:true,events:[{at:now-5000,result:'Claude finished'}]},
- codex:{outcome:'page',complete:true,events:[{at:now-1000,result:'Codex finished'}]},
+ claude:{outcome:'page',complete:true,events:[{at:now-5000,outcome:'Claude finished'}]},
+ codex:{outcome:'page',complete:true,events:[{at:now-1000,outcome:'Codex finished'}]},
 };
 const followedAgents=[];
 // The page follows /activity/changes (activity_changes.go): the first answer
@@ -154,13 +153,12 @@ const context = {
    return reply(grantsPage);
   }
   if (path === '/activity/app-requests') {
-   if (opts && opts.body) { keepUndoCalls.push(JSON.parse(opts.body)); appRequestsPage.events = []; return reply({ message: 'Undone: OpenAbstractions asks whether to keep OpenCode.' }); }
    return reply(appRequestsPage);
   }
   if (path === '/activity/elevated') return reply(elevatedPage);
   if (path === '/activity/memory') return reply(memoryPage);
   if (path === '/activity/storage') {
-   if (opts && opts.body) {restoreCalls.push(JSON.parse(opts.body));delete storagePage.events[0].restore;storagePage.events[0].result='Restoring from the download archive';return reply({outcome:'queued'})}
+   if (opts && opts.body) {restoreCalls.push(JSON.parse(opts.body));delete storagePage.events[0].restore;storagePage.events[0].outcome='Restoring from the download archive';return reply({outcome:'queued'})}
    return reply(storagePage);
   }
   if (path.startsWith('/activity/messages?cursor=')) return reply({outcome:'page',events:[],next:'',atEnd:true});
@@ -207,7 +205,7 @@ const changed = async (sections) => {
  assert.strictEqual(element('agent-exit-status').textContent,'');
  assert.strictEqual(element('agent-exit-results').hidden,false);
  assert.strictEqual(followedAgents[0],'all','Activity follows both enrolled programs on arrival');
- agentRuns.codex.events=[{at:now,result:'Another Codex run'}];
+ agentRuns.codex.events=[{at:now,outcome:'Another Codex run'}];
  await changed(['exits']);
  assert.deepStrictEqual(agentResults(),[['Codex','Another Codex run'],['Claude','Claude finished']]);
  element('agent-exit-agent').value='claude';
@@ -384,7 +382,7 @@ const changed = async (sections) => {
  // Undo removes exactly that rule and the row goes with it.
  const setupWhat = 'Setup let it use the coding model on this computer';
  const undo = { program: coder, action: 'abstraction.inference/complete', resource: 'host:modelhost' };
- grantsPage.events = [{ at: now - 60e3, app: 'Coder', program: coder, what: setupWhat, result: 'Allowed', undo }];
+ grantsPage.events = [{ at: now - 60e3, app: 'Coder', program: coder, what: setupWhat, outcome: 'Allowed', undo }];
  const RealDate = Date;
  context.Date = class extends RealDate { static now() { return RealDate.now() + 31e3; } };
  await changed(['grants']);
@@ -397,23 +395,9 @@ const changed = async (sections) => {
  assert.deepStrictEqual(undoCalls, [undo], 'Undo names exactly that rule');
  assert.strictEqual(element('timeline-status').textContent, 'Undone: the app asks before its next chat.');
  assert(!element('timeline-table').tbody.children.some(tr => tr.children[2].textContent === setupWhat), 'the row goes with the rule');
- // The apps the person's Set up answer kept are one line with Undo; Undo
- // posts that line to its own route and the line loses its Undo.
- const keptWhat = 'Setup kept it when you chose Set up';
- const keepUndo = { at: now - 30e3, apps: ['opencode'] };
- appRequestsPage.events = [{ at: now - 30e3, app: 'OpenCode', program: coder, what: keptWhat, result: 'Kept', undo: keepUndo }];
- context.Date = class extends RealDate { static now() { return RealDate.now() + 62e3; } };
- await changed(['app-requests']);
- const keepLineRow = element('timeline-table').tbody.children.find(tr => tr.children[2].textContent === keptWhat);
- assert(keepLineRow, 'the Setup Keep is a timeline row');
- assert.strictEqual(keepLineRow.children[3].undoButton.textContent, 'Undo');
- await keepLineRow.children[3].undoButton.onclick(); await settle();
- assert.deepStrictEqual(keepUndoCalls, [keepUndo], 'Undo names the line and its apps');
- assert.deepStrictEqual(undoCalls.length, 1, 'a Keep Undo removes no Setup permission');
- assert.strictEqual(element('timeline-status').textContent, 'Undone: OpenAbstractions asks whether to keep OpenCode.');
  // A program run as administrator is one line: it ran as administrator and
  // OpenAbstractions didn't ask (rights RIGHTS-R27).
- elevatedPage.events = [{ at: now - 20e3, app: 'Tool', program: coder, what: 'Ran as administrator', result: "OpenAbstractions didn't ask" }];
+ elevatedPage.events = [{ at: now - 20e3, app: 'Tool', program: coder, what: 'Ran as administrator', outcome: "OpenAbstractions didn't ask" }];
  context.Date = class extends RealDate { static now() { return RealDate.now() + 124e3; } };
  await changed(['elevated']);
  const adminRow = element('timeline-table').tbody.children.find(tr => tr.children[2].textContent === 'Ran as administrator');
@@ -422,7 +406,7 @@ const changed = async (sections) => {
  // A Memory line is one sentence under the source title Memory; the app
  // filter finds it by either program it names (ruling 3).
  const freed = 'OpenAbstractions freed memory in Painter (Wan 2.2) for LTX-2.5, which Coder asked for.';
- memoryPage.events = [{ at: now - 10e3, app: 'Memory', program: coder, also: painter, what: freed, result: '' }];
+ memoryPage.events = [{ at: now - 10e3, app: 'Memory', program: coder, also: painter, what: freed, outcome: '' }];
  context.Date = class extends RealDate { static now() { return RealDate.now() + 186e3; } };
  await changed(['memory']);
  const memoryRow = element('timeline-table').tbody.children.find(tr => tr.children[2].textContent === freed);
@@ -494,8 +478,8 @@ const changed = async (sections) => {
  assert.strictEqual(requests().length,0,'whole-page unavailability clears old request disclosure');
  assert.strictEqual(element('request-details').textContent,'','oversize/unavailable page keeps no partial details');
  const selection='a'.repeat(32)+'.'+'b'.repeat(64);
- storagePage.events=[{at:Date.now()-100,app:'Storage',what:'Removed one',result:'Removed',restore:selection},
-  {at:Date.now()-200,app:'Storage',what:'Removed another',result:'Removed'}];
+ storagePage.events=[{at:Date.now()-100,app:'Storage',what:'Removed one',outcome:'Removed',restore:selection},
+  {at:Date.now()-200,app:'Storage',what:'Removed another',outcome:'Removed'}];
  vm.runInNewContext('answersAt=0; appFilter=""',context);
  await context.timeline();
  const storageRows=element('timeline-table').tbody.children.filter(tr=>tr.children[1].textContent==='Storage');
@@ -509,7 +493,7 @@ const changed = async (sections) => {
  const restoreResult=()=>element('timeline-table').tbody.children.find(tr=>tr.children[2].textContent==='Removed one').children[3];
  assert.strictEqual(restoreResult().undoButton,null,'the queued restore no longer offers its action');
  assert.strictEqual(restoreResult().textContent,'Restoring from the download archive');
- storagePage.events[0].result='Restored from the download archive';
+ storagePage.events[0].outcome='Restored from the download archive';
  vm.runInNewContext('answersAt=0',context);
  await context.timeline();
  assert.strictEqual(restoreResult().textContent,'Restored from the download archive');

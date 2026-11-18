@@ -62,7 +62,7 @@ func startOwnedApplication(ctx context.Context, image ownedApplicationImage, bin
 	}
 	cmd := exec.Command(image.program, args...)
 	cmd.Dir = filepath.Dir(image.program)
-	cmd.Env = childEnvironment(os.Environ(), nil)
+	cmd.Env = image.env
 	// The null device is a file: Wait copies nothing and returns on the
 	// launcher's exit, even while a process it started holds the device.
 	cmd.Stderr = nil

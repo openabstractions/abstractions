@@ -4,15 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"github.com/openabstractions/abstraction-identity/listen"
-	"io"
+	"log/slog"
 	"os"
-	"os/exec"
+	"path/filepath"
 
-	"github.com/openabstractions/abstraction-facade/go-core/childproc"
-	"github.com/openabstractions/abstraction-facade/go/supervision"
 	"runtime"
 	"slices"
 	"time"
@@ -22,8 +19,7 @@ import (
 )
 
 // defaultDeclarationEnv reads the product declaration probes' real evidence:
-// this account's environment, home directory and product records, and
-// Foundry Local's own status command when it is on PATH. declarationEnv
+// this account's environment, home directory and product records. declarationEnv
 // starts bound to it, and the package-wide test stub
 // (runtime_inference_declared_test.go's init) rebinds declarationEnv to a
 // fixture for this test binary's whole run, so no test reads a real product
@@ -35,59 +31,11 @@ func defaultDeclarationEnv(report func(error)) router.ProbeEnv {
 	home, _ := os.UserHomeDir()
 	return router.ProbeEnv{GOOS: runtime.GOOS, Home: home, AppData: os.Getenv("APPDATA"), Getenv: os.Getenv, ReadFile: os.ReadFile,
 		Stat: func(path string) bool { _, err := os.Stat(path); return err == nil },
-		Status: func(ctx context.Context, program string, args ...string) ([]byte, error) {
-			path, err := exec.LookPath(program)
-			if err != nil {
-				return nil, err
-			}
-			return runDeclarationProbe(ctx, path, args)
-		},
 		Log: func(product, reason string) {
 			if report != nil {
 				report(fmt.Errorf("inference: %s declaration unused, default kept: %s", product, reason))
 			}
 		}}
-}
-
-// declarationProbeStart starts a declaration status probe. Tests replace it
-// to see that the probe goes through supervision.
-var declarationProbeStart = supervision.Start
-
-// runDeclarationProbe runs one status command inside its own supervision job
-// and returns its standard output, read through a pipe. Where supervision is
-// unavailable (outside Windows) it runs the command directly.
-func runDeclarationProbe(ctx context.Context, path string, args []string) ([]byte, error) {
-	r, w, err := os.Pipe()
-	if err != nil {
-		return nil, err
-	}
-	defer r.Close()
-	p, err := declarationProbeStart(ctx, supervision.Options{Executable: path, Args: args, Stdout: w, ForceTimeout: 5 * time.Second})
-	w.Close()
-	if errors.Is(err, supervision.ErrUnsupported) {
-		return childproc.Hidden(exec.CommandContext(ctx, path, args...)).Output()
-	}
-	if err != nil {
-		return nil, err
-	}
-	//unchecked: Stop's error only says the tree was already gone
-	stop := context.AfterFunc(ctx, func() { _ = p.Stop() })
-	defer stop()
-	out, readErr := io.ReadAll(r)
-	code, err := p.Wait()
-	if err != nil {
-		return out, err
-	}
-	if err := ctx.Err(); err != nil {
-		return out, err
-	}
-	if readErr != nil {
-		return out, readErr
-	}
-	if code != 0 {
-		return out, fmt.Errorf("%s exited with code %d", path, code)
-	}
-	return out, nil
 }
 
 // declarationEnv is what the product declaration probes read. See
@@ -98,6 +46,7 @@ var declarationEnv = defaultDeclarationEnv
 // configuration contributes no implicit account products. Explicit hosts,
 // registrations and the selected carrier's packaged declarations still load.
 func openRuntimeProviders(options runtimeFlags, state string, config inferenceHosts, report func(error)) (*runtimeProviders, error) {
+	loadHostKinds()
 	declared := config.usesDeclarations()
 	if options.privateState && config.Declared == nil {
 		declared = false
@@ -146,4 +95,21 @@ func declaredLocalHosts(ctx context.Context, report func(error), snapshot func()
 // responding-server evidence before catalogue promotion.
 func liveProductHosts(ctx context.Context, candidates []*router.Host, snapshot func() ([]router.HostState, time.Time)) ([]modelobserver.Reading, time.Time) {
 	return modelobserver.Observe(ctx, candidates, snapshot, productDeclarationAge)
+}
+
+// hostKindsPath is the host-kinds.json installed beside this runtime.
+var hostKindsPath = func() string {
+	self, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(self), router.HostKindsFile)
+}
+
+// loadHostKinds reads the installed host kinds at start. A missing or bad
+// catalogue writes one line and leaves no declared host routed.
+func loadHostKinds() {
+	if err := router.LoadHostKinds(hostKindsPath()); err != nil {
+		slog.Warn("inference: no host kinds; declared local hosts get no route", "error", err.Error())
+	}
 }

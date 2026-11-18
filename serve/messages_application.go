@@ -8,7 +8,8 @@ import (
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 var errMessageApplicationUnknown = errors.New("message application unregistered")
@@ -25,7 +26,7 @@ func (d *applicationDirectory) resolveMessageApplication(ctx context.Context, na
 }
 
 func (d *applicationDirectory) resolveMessageApplicationWith(ctx context.Context, name string, family func(string) string, imageName func(string) string) (string, error) {
-	name = nativecli.AgentReceiverName(name)
+	name = integrations.ReceiverOf(name)
 	if !d.lock(ctx) {
 		return "", ctx.Err()
 	}

@@ -153,6 +153,9 @@ func (p *servicePanel) stepRequestedPictures() (*setup.StepPictures, error) {
 	}
 	o := stepPictureOwners{model: model, live: p.stepPictureLive, check: p.stepPictureCheck, routeWait: stepRouteWait}
 	pictures := p.stepPictureDefault(model)
+	pictures.Installed = func(ctx context.Context) (string, error) {
+		return p.stepInstalledPicture(ctx, journal)
+	}
 	pictures.Offer = func(ctx context.Context) (setup.StepPictureOffer, error) {
 		feature, err := p.engineFeatureState(engine)
 		if err != nil {
@@ -185,6 +188,37 @@ func (p *servicePanel) stepRequestedPictures() (*setup.StepPictures, error) {
 		return err
 	}
 	return pictures, nil
+}
+
+// stepInstalledPicture is a picture model the router routes on this
+// computer now: the account's picture default, or, when the account has no
+// picture default, the model the PyTorch engine serves. It answers "" when
+// neither is routed.
+func (p *servicePanel) stepInstalledPicture(ctx context.Context, journal setup.Journal) (string, error) {
+	var defaults []string
+	if _, read, err := stepAccountDefault(ctx, imagePolicy); err == nil && read.Policy != nil {
+		for _, c := range read.Policy.Candidates {
+			defaults = append(defaults, c.Model)
+		}
+	}
+	served, _ := setup.PyTorchServedModel(ctx, journal)
+	return installedPictureChoice(defaults, served, func(model string) error { return stepPictureRouted(ctx, model) }), nil
+}
+
+// installedPictureChoice picks the first routed model of the account's
+// picture defaults. The served model is a choice only on an account with no
+// picture default, so an app's request never replaces the person's default.
+func installedPictureChoice(defaults []string, served string, routed func(string) error) string {
+	candidates := slices.DeleteFunc(slices.Clone(defaults), func(model string) bool { return model == "" })
+	if len(candidates) == 0 && served != "" {
+		candidates = []string{served}
+	}
+	for _, model := range candidates {
+		if routed(model) == nil {
+			return model
+		}
+	}
+	return ""
 }
 
 // stepPictureDefault reads and writes the account's picture default for

@@ -79,7 +79,7 @@ const el=id=>document.getElementById(id);function show(id,x){oaSetStatus(id,"ok"
 // title, never as page text.
 function listRow(label,title,caption,control){const r=document.createElement('div');r.className='oa-row';const t=document.createElement('div');t.className='oa-row-text';const l=document.createElement('span');l.className='oa-row-label';l.textContent=label;if(title)l.title=title;const c=document.createElement('span');c.className='oa-row-caption';c.textContent=caption;t.append(l,c);r.append(t);if(control){const box=document.createElement('div');box.className='oa-row-control';box.append(control);r.append(box)}return r}
 function list(x){return (x||[]).join(', ')}
-// servicePlain reads a service contract ("abstraction.inference/chat@1") as
+// servicePlain reads a contract ("abstraction.inference/chat@1") as
 // its layer and name ("inference chat"); the contract itself stays on the
 // row's title, since an id is never visible page text (owner, 2026-10-06).
 function servicePlain(c){const m=/^abstraction\.([a-z0-9_-]+)\/([a-z0-9_.-]+)@\d+$/.exec(c);if(!m)return c;const name=m[2].replace(/[._-]+/g,' ');return m[1]===m[2]?m[1]:m[1]+' '+name}
@@ -115,7 +115,7 @@ function providersTable(decls,revision,titles){
    b=document.createElement('button');b.type='button';b.textContent='Turn on';
    b.onclick=()=>editProvider({edit:'turn_on',revision,name:d.Name});
   }else{
-   if(off)reason=provider?'The current provider registration could not be confirmed.':'This page can turn on local providers only.';
+   if(off)reason=provider?'The current registration could not be confirmed.':'This page can turn on local engines only.';
    if(provider&&!preparing&&(!off||revision&&d.Name&&providerVerb(p)==='Remove')){
     b=document.createElement('button');b.type='button';b.textContent=providerVerb(p);
     b.onclick=()=>withdrawProvider(d.Name,revision,providerVerb(p));
@@ -135,8 +135,8 @@ function providersTable(decls,revision,titles){
 // refused, by its outcome and reason (owner report R20c, 2026-11-10: "This
 // didn't work." with "unknown: name" behind it).
 function providerRefusal(outcome,reason){
- if(outcome==='unknown')return 'This provider is no longer registered.';
- if(outcome==='conflict')return reason==='retiring'?'This provider is still stopping. Try again in a moment.':'The provider list changed before this was saved. Try again.';
+ if(outcome==='unknown')return 'This engine is no longer registered.';
+ if(outcome==='conflict')return reason==='retiring'?'This engine is still stopping. Try again in a moment.':'The engine list changed before this was saved. Try again.';
  if(outcome==='forbidden')return 'OpenAbstractions did not permit this Panel to change providers.';
  if(outcome==='invalid')return 'OpenAbstractions rejected this change.';
  if(outcome==='unavailable'&&reason==='registration_review')return 'This provider needs a registration and your approval before it can be turned on.';
@@ -148,10 +148,10 @@ function providerRefusal(outcome,reason){
 // outcome and reason, or the HTTP status and body, with the provider name.
 async function editProvider(payload){show('provider-edit-status','Saving registration…');const what=payload.edit+' '+payload.name;let result;
  try{const r=await fetch('/registry/providers',{method:'POST',headers:{'X-Panel-Key':key,'Content-Type':'application/json'},body:JSON.stringify(payload)});const body=await r.text();if(!r.ok)throw Error('HTTP '+r.status+(body.trim()?': '+body.trim():' with no message')+' ('+what+')');result=JSON.parse(body)}
- catch(e){const text=String(e&&e.message||e||'no response');const p=oaPlain(text);if(oaRuntimeDownText(text))oaShowError('provider-edit-status',text);else showDenial('provider-edit-status',"The service wasn't changed. "+p.line,text.includes(what)?text:text+' ('+what+')');await read();return}
+ catch(e){const text=String(e&&e.message||e||'no response');const p=oaPlain(text);if(oaRuntimeDownText(text))oaShowError('provider-edit-status',text);else showDenial('provider-edit-status',"The registration wasn't changed. "+p.line,text.includes(what)?text:text+' ('+what+')');await read();return}
  const outcome=String(result&&result.Outcome||'');
- if(outcome==='applied')show('provider-edit-status',payload.edit==='turn_on'?'Turned on.':result.Reason==='disabled'?'Service turned off.':'Service removed.');
- else showDenial('provider-edit-status',"The service wasn't changed. "+providerRefusal(outcome,result&&result.Reason),'outcome: '+(outcome||'none')+(result&&result.Reason?'\nreason: '+result.Reason:'')+'\nprovider: '+payload.name+(result&&result.Revision?'\nrevision: '+result.Revision:''));
+ if(outcome==='applied')show('provider-edit-status',payload.edit==='turn_on'?'Turned on.':result.Reason==='disabled'?'Turned off.':'Removed.');
+ else showDenial('provider-edit-status',"The registration wasn't changed. "+providerRefusal(outcome,result&&result.Reason),'outcome: '+(outcome||'none')+(result&&result.Reason?'\nreason: '+result.Reason:'')+'\nprovider: '+payload.name+(result&&result.Revision?'\nrevision: '+result.Revision:''));
  await read()}
 // providerVerb is the button word for a registration: a product's own
 // provider turns off, an app's registration is removed.

@@ -411,6 +411,22 @@ pub struct SelectorEdit
   revision: ::std::string::String
   current: ::std::vec::Vec<SelectorRuleRecord>
   bundle_origin: ::std::option::Option<BundleOrigin>
+pub struct SelectorRuleKey
+  subject: Subject
+  selection: PermissionSelection
+  origin: ::std::string::String
+pub struct SelectorRulesEdit
+  expected_revision: ::std::string::String
+  set: ::std::vec::Vec<SelectorRule>
+  remove: ::std::vec::Vec<SelectorRuleKey>
+  why: ::std::string::String
+pub struct SelectorRulesResult
+  outcome: PolicyEditOutcome
+  revision: ::std::string::String
+  set: i64
+  removed: i64
+  kept: i64
+  origin: ::std::string::String
 pub struct LegacyOperationRequest
   legacy_action: ::std::string::String
   legacy_resource: ::std::string::String
@@ -479,6 +495,7 @@ pub struct SelectorAuthorizationClient<T>
   pub fn transport(&self) -> &T
 pub trait SelectorAuthorizationOperator
   type Error
+  fn edit_selector_rules(&self, edit: SelectorRulesEdit) -> ::std::result::Result<SelectorRulesResult, Self::Error>
   fn list_selector_rules(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<SelectorRulePage, Self::Error>
   fn read_selector_rule(&self, subject: Subject, selection: PermissionSelection) -> ::std::result::Result<SelectorRuleRead, Self::Error>
   fn set_selector_rule(&self, expected_revision: ::std::string::String, rule: SelectorRule, ttl_ms: i64, why: ::std::string::String) -> ::std::result::Result<SelectorEdit, Self::Error>
@@ -586,6 +603,12 @@ pub fn encode_selector_rule_read_document(v: &SelectorRuleRead) -> ::std::result
 pub fn decode_selector_rule_read_document(data: &[u8]) -> ::std::result::Result<SelectorRuleRead, Refusal>
 pub fn encode_selector_edit_document(v: &SelectorEdit) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_selector_edit_document(data: &[u8]) -> ::std::result::Result<SelectorEdit, Refusal>
+pub fn encode_selector_rule_key_document(v: &SelectorRuleKey) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_selector_rule_key_document(data: &[u8]) -> ::std::result::Result<SelectorRuleKey, Refusal>
+pub fn encode_selector_rules_edit_document(v: &SelectorRulesEdit) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_selector_rules_edit_document(data: &[u8]) -> ::std::result::Result<SelectorRulesEdit, Refusal>
+pub fn encode_selector_rules_result_document(v: &SelectorRulesResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_selector_rules_result_document(data: &[u8]) -> ::std::result::Result<SelectorRulesResult, Refusal>
 pub fn encode_legacy_operation_request_document(v: &LegacyOperationRequest) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_legacy_operation_request_document(data: &[u8]) -> ::std::result::Result<LegacyOperationRequest, Refusal>
 pub mod internal
@@ -733,6 +756,15 @@ pub mod internal
   pub fn decode_selector_edit_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SelectorEdit, usize), super::Refusal>
   pub fn check_selector_edit(v: &super::SelectorEdit, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_selector_edit_at(v: &super::SelectorEdit, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_selector_rule_key_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SelectorRuleKey, usize), super::Refusal>
+  pub fn check_selector_rule_key(v: &super::SelectorRuleKey, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_selector_rule_key_at(v: &super::SelectorRuleKey, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_selector_rules_edit_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SelectorRulesEdit, usize), super::Refusal>
+  pub fn check_selector_rules_edit(v: &super::SelectorRulesEdit, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_selector_rules_edit_at(v: &super::SelectorRulesEdit, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_selector_rules_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::SelectorRulesResult, usize), super::Refusal>
+  pub fn check_selector_rules_result(v: &super::SelectorRulesResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_selector_rules_result_at(v: &super::SelectorRulesResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_legacy_operation_request_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::LegacyOperationRequest, usize), super::Refusal>
   pub fn check_legacy_operation_request(v: &super::LegacyOperationRequest, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_legacy_operation_request_at(v: &super::LegacyOperationRequest, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

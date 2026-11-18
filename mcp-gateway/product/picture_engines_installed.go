@@ -19,13 +19,15 @@ func PictureEngineMissing(provider string) bool {
 }
 
 func pictureEngineMissing(folders []string, provider string) bool {
-	if provider != "" && !slices.Contains(pictureEngines, provider) {
+	if provider != "" && !slices.Contains(pictureEngines, provider) || provider == ModelHostMedia {
 		return false
 	}
+	// The model host's picture server ships inside modelhostd, which every
+	// core installation carries; its program says nothing about pictures.
 	var programs []string
 	for _, component := range providerComponents {
 		if slices.ContainsFunc(component.Names, func(name string) bool {
-			return (provider == "" || name == provider) && slices.Contains(pictureEngines, name)
+			return (provider == "" || name == provider) && name != ModelHostMedia && slices.Contains(pictureEngines, name)
 		}) {
 			programs = append(programs, component.Program+".exe")
 		}

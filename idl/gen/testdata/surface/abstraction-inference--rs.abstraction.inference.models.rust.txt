@@ -1,0 +1,87 @@
+pub type Raw
+pub enum ModelListOutcome
+  Listed
+  Forbidden
+  Unavailable
+  Invalid
+  Gap
+  pub const ALL: [Self; 5]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub enum ModelListObservationOutcome
+  Changed
+  Unchanged
+  Forbidden
+  Unavailable
+  Invalid
+  pub const ALL: [Self; 5]
+  pub fn as_str(self) -> &'static str
+  pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub mod service_error_code
+  pub const HANDLER_ERROR: &str
+  pub const INVALID_RESULT: &str
+  pub const UNKNOWN_VERSION: &str
+  pub const UNKNOWN_SERVICE: &str
+  pub const UNKNOWN_METHOD: &str
+  pub const WRONG_MODE: &str
+  pub const INTERNAL: &str
+  pub const ALL: [&str; 7]
+pub struct ServedModel
+  modality: ::std::string::String
+  model: ::std::string::String
+pub struct ModelList
+  outcome: ModelListOutcome
+  models: ::std::vec::Vec<ServedModel>
+  next: ::std::string::String
+  version: ::std::string::String
+  refusal: ::std::option::Option<OAImported0>
+  reason: ::std::string::String
+pub struct ModelListObservation
+  outcome: ModelListObservationOutcome
+  version: ::std::string::String
+  refusal: ::std::option::Option<OAImported0>
+  reason: ::std::string::String
+pub fn encode(v: &ModelList) -> ::std::vec::Vec<u8>
+pub struct Refusal
+  word: &'static str
+  offset: usize
+pub fn decode(data: &[u8]) -> ::std::result::Result<ModelList, Refusal>
+pub trait JsonRecord: ::std::marker::Sized
+  fn to_json(&self) -> ::std::vec::Vec<u8>
+  fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal>
+pub trait FrameTransport
+  type Error
+  fn write_frame(&self, frame: &[u8]) -> ::std::result::Result<(), Self::Error>
+  fn exchange_frame(&self, frame: &[u8]) -> ::std::result::Result<::std::vec::Vec<u8>, Self::Error>
+pub struct ServiceError
+  code: ::std::string::String
+  message: ::std::string::String
+pub enum CallError<E>
+  Transport(E)
+  Refusal(Refusal)
+  Dispatch(&'static str)
+  Service(ServiceError)
+pub trait Models
+  type Error
+  fn list(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<ModelList, Self::Error>
+  fn observe(&self, version: ::std::string::String, wait_ms: i64) -> ::std::result::Result<ModelListObservation, Self::Error>
+pub struct ModelsClient<T>
+  pub fn new(transport: T) -> Self
+  pub fn transport(&self) -> &T
+  pub fn observe_pages(&self, version: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<ModelListObservation,CallError<T::Error>>> + '_
+pub fn encode_served_model_document(v: &ServedModel) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_served_model_document(data: &[u8]) -> ::std::result::Result<ServedModel, Refusal>
+pub fn encode_model_list_document(v: &ModelList) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_model_list_document(data: &[u8]) -> ::std::result::Result<ModelList, Refusal>
+pub fn encode_model_list_observation_document(v: &ModelListObservation) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_model_list_observation_document(data: &[u8]) -> ::std::result::Result<ModelListObservation, Refusal>
+pub mod internal
+  pub fn decode_served_model_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ServedModel, usize), super::Refusal>
+  pub fn check_served_model(v: &super::ServedModel, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_served_model_at(v: &super::ServedModel, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_model_list_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ModelList, usize), super::Refusal>
+  pub fn check_model_list(v: &super::ModelList, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_model_list_at(v: &super::ModelList, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_model_list_observation_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ModelListObservation, usize), super::Refusal>
+  pub fn check_model_list_observation(v: &super::ModelListObservation, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_model_list_observation_at(v: &super::ModelListObservation, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

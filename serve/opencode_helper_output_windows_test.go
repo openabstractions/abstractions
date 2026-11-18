@@ -32,8 +32,8 @@ func TestAChatHelpersStandardErrorBecomesLauncherRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	output := newOpenCodeHelperOutput(ctx, client.New(options.Endpoint))
-	h := &openCodeChatHelper{id: "ses_output", ready: make(chan struct{})}
+	output := newBoxChatHelperOutput(ctx, client.New(options.Endpoint))
+	h := &boxChatHelper{id: "ses_output", ready: make(chan struct{})}
 	launch, stop := context.WithTimeout(ctx, 20*time.Second)
 	defer stop()
 	// The stand-in answers no MCP initialize: its launch fails once its
@@ -42,7 +42,7 @@ func TestAChatHelpersStandardErrorBecomesLauncherRecords(t *testing.T) {
 	opts := supervision.Options{Executable: self, Dir: dir,
 		Args: []string{"-test.run=^TestOpenCodeSupervisedOutputChild$"},
 		Env:  append(os.Environ(), "OA_TEST_OPENCODE_OWNED_OUTPUT=1"), ForceTimeout: 5 * time.Second}
-	record := func(job *openCodeHelperJob) (func(), error) {
+	record := func(job *boxChatHelperJob) (func(), error) {
 		observed = true
 		started := time.Unix(0, job.occurrence.started)
 		if !job.contains(job.occurrence.pid, started) || job.contains(job.occurrence.pid, started.Add(time.Second)) {

@@ -765,7 +765,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/openabstractions/abstraction-facade/go/client"
+	"github.com/openabstractions/abstraction-facade/go-core/resolution"
 	wire "{{wire}}"
 )
 
@@ -801,10 +801,10 @@ type Options struct {
 	Job string
 	// Claim overrides the computed hop-0 attestation, for tests.
 	Claim *{{Attestation}}
-	// Machine is the facade Machine a handler bound through the facade
+	// Machine is the service resolver a handler bound through the facade
 	// (Default, NewDefaultHandler, Resolve) resolves {{contract}} through.
-	// Nil is client.Discover(), the installed runtime. Other handlers ignore it.
-	Machine *client.Machine
+	// Nil is resolution.Discover(), the installed runtime. Other handlers ignore it.
+	Machine resolution.ServiceResolver
 	// OnFailure, OnRecovery and OnOverflow receive the transitions of a handler
 	// bound through the facade (Default, NewDefaultHandler, Resolve); see
 	// AsyncOptions. With none set, each transition is one line on standard
@@ -1014,7 +1014,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/openabstractions/abstraction-facade/go/client"
+	facadewire "github.com/openabstractions/abstraction-facade/go-core/go/abstraction/facade"
+	"github.com/openabstractions/abstraction-facade/go-core/resolution"
 	wire "{{wire}}"
 )
 
@@ -1023,7 +1024,7 @@ import (
 // runtime and starts it when it is stopped; the Machine remembers a failed
 // start for every resolver it serves [LOG-S11, LOG-S12].
 type resolvedSink struct {
-	machine *client.Machine
+	machine resolution.ServiceResolver
 	mu      sync.Mutex
 	bound   *wire.{{Client}}
 	flight  *bindFlight // the resolution in progress
@@ -1039,11 +1040,11 @@ type bindFlight struct {
 	err   error
 }
 
-// newResolvedSink resolves through machine, or through client.Discover() when
+// newResolvedSink resolves through machine, or through resolution.Discover() when
 // machine is nil.
-func newResolvedSink(machine *client.Machine) *resolvedSink {
+func newResolvedSink(machine resolution.ServiceResolver) *resolvedSink {
 	if machine == nil {
-		machine = client.Discover()
+		machine = resolution.Discover()
 	}
 	return &resolvedSink{machine: machine}
 }
@@ -1110,8 +1111,8 @@ func (s *resolvedSink) resolve(ctx context.Context, flight *bindFlight) {
 
 // resolveContract binds one contract of the capability, local to this
 // machine, through the sink's Machine.
-func (s *resolvedSink) resolveContract(ctx context.Context, contract string) (client.Binding, error) {
-	return s.machine.ResolveService(ctx, contract, client.Requirements{Scope: client.ScopeLocal})
+func (s *resolvedSink) resolveContract(ctx context.Context, contract string) (resolution.Binding, error) {
+	return s.machine.ResolveService(ctx, contract, resolution.Requirements{Scope: facadewire.ScopeLocal})
 }
 
 // {{Write}}Context binds within ctx and writes within ctx.

@@ -21,9 +21,9 @@ import (
 func TestInstallerKeepReservationBindsPublishedPredecessorAndCandidate(t *testing.T) {
 	run := repinMessageRun(t)
 	run.register(t)
-	pending, _, _ := run.entry()
-	run.keep(t)
 	predecessor, _, _ := run.entry()
+	pending := predecessor
+	pending.State = "pending"
 	program := repinUpdate(t, run, "0.8.0-r39")
 	held, err := openSignedApplicationManifest(run.ctx, fileid.Self, program)
 	if err != nil {

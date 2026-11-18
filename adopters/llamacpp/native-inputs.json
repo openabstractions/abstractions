@@ -1,32 +1,32 @@
 {
   "schema": 1,
-  "status": "OA build of llama-server b10825 with oa-loan model input; ModelHost's chat package pins an unsigned build; signing and the security review addendum pending (README.md)",
+  "status": "OA build of llama-server b13171 with oa-loan model input and --prefill-share; built and repinned 2026-12-14 on Windows x64 Vulkan; signing pending (README.md)",
   "upstream": {
     "url": "https://github.com/ggml-org/llama.cpp",
-    "release": "b10825",
-    "commit": "9e0e220594af405a62835dc3a27495729fd8506b",
-    "tree": "ffc0e3ec249e6c8311eb3ada8703fe824e0af103",
+    "release": "b13171",
+    "commit": "88405c1afe4557e6e90e078650d94d61a3a568aa",
+    "tree": "961e89b72077a359535d7dea44f357d213753e17",
     "tag_authenticity": "lightweight upstream tag; the commit, its tree and the archive's SHA-256 are pinned",
     "source_archive": {
-      "url": "https://github.com/ggml-org/llama.cpp/archive/refs/tags/b10825.tar.gz",
-      "name": "llama.cpp-b10825.tar.gz",
-      "top": "llama.cpp-b10825",
-      "size": 37332575,
-      "sha256": "f2b086348632c7a1d44c3a219f1d328f3a98173c16ae74bc7919fbd71524733e"
+      "url": "https://github.com/ggml-org/llama.cpp/archive/refs/tags/b13171.tar.gz",
+      "name": "llama.cpp-b13171.tar.gz",
+      "top": "llama.cpp-b13171",
+      "size": 40689219,
+      "sha256": "87436fb8d5c089eb4949cb6cc5374108dfb30617b9f57cf4f886295cc4133499"
     },
-    "shipped_binary": "llama-b10825-bin-win-vulkan-x64.zip, sha256:8907e5f3b74cb57d93fd94e187a87d85be24dc64e3b0ff2bc1b287da17b31446, the same commit"
+    "shipped_binary": "llama-b13171-bin-win-vulkan-x64.zip, sha256:71436f810fce3195ce5f90603184cc14da31f5401c60d1624ef8c723ff74a0cd, the same commit"
   },
   "oa_delta": {
     "file": "oa-native.patch",
-    "sha256": "0c7e468fc630f03ae4e0b4285fc40ee28926cc6cede8488102bb25c30821bbd0",
-    "expected_tree": "16deba149dbe7e36f4dec63d2fb8ee1f770779ae",
-    "files_changed": 14,
-    "scope": "oa-loan:<N> model input through OA's generated loan receiver; memory-backed llama_file and llama_mmap; GGUF element-count overflow refused; ggml-vulkan imports lent device memory and the loader places weights in it (KIT-MB8); llama-server slot save and restore carry the draft (MTP) context's state in <file>.draft; cpp-httplib's Windows accept loop blocks in accept()"
+    "sha256": "994b31ae026f839ad9c87a9e0fcea7c072a4d7faea6361daa56eb2bfaa0e57ef",
+    "expected_tree": "0c468d59722c6bbc1510828d9e43c004983c4d8d",
+    "files_changed": 17,
+    "scope": "oa-loan:<N> model input through OA's generated loan receiver; memory-backed llama_file and llama_mmap; an engine on OA's SDK loads a lent part by llama_oa_view_set; ggml-vulkan imports lent device memory and the loader places weights in it (KIT-MB8); cpp-httplib's Windows accept loop blocks in accept(); llama-server's --prefill-share shares engine steps between a prompt and the other slots' replies"
   },
   "oa_inputs": [
     {
-      "source": "openabstractions-flat/abstraction-storage/c/abstraction/storage/loan/rec.h",
-      "dest": "oa-include/abstraction/storage/loan/rec.h"
+      "source": "openabstractions-flat/abstraction-storage/c/abstraction/storage/lend2/rec.h",
+      "dest": "oa-include/abstraction/storage/lend2/rec.h"
     },
     {
       "source": "openabstractions-flat/abstraction-provider-kit/go/modelbytes/oa_model_bytes.h",
@@ -99,7 +99,7 @@
     ]
   },
   "oa_engine": {
-    "scope": "llama-oa-engine: chat@3, embed@1 and preload@1 over OA IPC on the inherited endpoint, built by oa-engine/CMakeLists.txt against the patched tree unchanged",
+    "scope": "llama-oa-engine: chat@3, embed@1 and preload@1 over OA IPC on the inherited endpoint, built by oa-engine/CMakeLists.txt against the patched tree unchanged; llama-chat-engine: the engine base and chat-engine@1 on OA's engine SDK, on the channel its launcher hands it",
     "inputs": [
       {
         "source": "adopters/llamacpp/oa-engine/CMakeLists.txt",
@@ -108,6 +108,14 @@
       {
         "source": "adopters/llamacpp/oa-engine/engine.cpp",
         "dest": "oa-engine/engine.cpp"
+      },
+      {
+        "source": "adopters/llamacpp/oa-engine/prompt_tokens.h",
+        "dest": "oa-engine/prompt_tokens.h"
+      },
+      {
+        "source": "adopters/llamacpp/oa-engine/prompt_check.cpp",
+        "dest": "oa-engine/prompt_check.cpp"
       },
       {
         "source": "openabstractions-flat/abstraction-identity/cpp/include/abstraction/ipc/receiver.hpp",
@@ -144,11 +152,36 @@
       {
         "source": "openabstractions-flat/abstraction-rights/cpp/abstraction/rights/api/rec.h",
         "dest": "oa-engine/include/abstraction/rights/api/rec.h"
+      },
+      {
+        "source": "adopters/llamacpp/oa-engine/chat_engine.cpp",
+        "dest": "oa-engine/chat_engine.cpp"
+      },
+      {
+        "source": "adopters/llamacpp/oa-engine/llama_chat.h",
+        "dest": "oa-engine/llama_chat.h"
+      },
+      {
+        "source": "openabstractions-flat/abstraction-provider-kit/cpp/abstraction/provider/engine/base/rec.h",
+        "dest": "oa-engine/include/abstraction/provider/engine/base/rec.h"
+      },
+      {
+        "source": "openabstractions-flat/abstraction-inference/cpp/abstraction/inference/engine/rec.h",
+        "dest": "oa-engine/include/abstraction/inference/engine/rec.h"
+      },
+      {
+        "source": "openabstractions-flat/abstraction-storage/cpp/abstraction/storage/lend2/rec.h",
+        "dest": "oa-engine/include/abstraction/storage/lend2/rec.h"
+      },
+      {
+        "source": "openabstractions-flat/abstraction-provider-kit/go/modelbytes/oa_model_bytes.h",
+        "dest": "oa-engine/include/oa_model_bytes.h"
       }
     ],
     "program": "llama-oa-engine.exe",
     "targets": [
       "llama-oa-engine",
+      "llama-chat-engine",
       "ggml-cpu-x64",
       "ggml-cpu-sse42",
       "ggml-cpu-sandybridge",
@@ -159,6 +192,12 @@
       "ggml-cpu-cannonlake",
       "ggml-cpu-cascadelake"
     ],
+    "check": {
+      "target": "llama-oa-engine-prompt-check",
+      "program": "llama-oa-engine-prompt-check.exe",
+      "vocabulary": "models/ggml-vocab-qwen35.gguf",
+      "note": "runs after every engine build: message text never parses as chat-template tokens"
+    },
     "outputs": [
       "ggml-base.dll",
       "ggml-cpu-alderlake.dll",
@@ -172,6 +211,7 @@
       "ggml-cpu-x64.dll",
       "ggml.dll",
       "llama-common.dll",
+      "llama-chat-engine.exe",
       "llama-oa-engine.exe",
       "llama.dll"
     ],

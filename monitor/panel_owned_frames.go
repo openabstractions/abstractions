@@ -198,7 +198,7 @@ func (p *panelOwnedFrames) retire() {
 		p.modelMu.Lock()
 		if p.model != nil {
 			if err := p.model.Retire(); err != nil {
-				log.Printf("panel: the App Model presence was not retired: %v", err)
+				log.Printf("panel: the App Model presence was not removed: %v", err)
 			}
 		}
 		p.modelMu.Unlock()

@@ -62,7 +62,7 @@ var desktopUpgradeKept = func(ctx context.Context, p *servicePanel, pin setup.De
 		return false, errors.New("the installed integration could not be checked")
 	}
 	for _, entry := range page.Applications {
-		if entry.Descriptor.Name != string(app) || entry.SelfRegistered || entry.Scope != fwire.ScopeLocal {
+		if entry.Descriptor.Name != string(app) || entry.Scope != fwire.ScopeLocal {
 			continue
 		}
 		same, err := identity.SameFile(expected, entry.Descriptor.Program)
@@ -135,7 +135,9 @@ func runInstallerDesktopUpgrade(later bool, chain string) int {
 	if later {
 		mode = desktopUpgradeDefer
 	}
-	code := p.upgradeDesktopIntegration(ctx, setupDeclaredCatalog(ctx, journal.Catalog()).DesktopIntegration, home.Config, mode)
+	catalog := setupDeclaredCatalog(ctx, journal.Catalog())
+	code := p.upgradeDesktopIntegration(ctx, catalog.DesktopIntegration, home.Config, mode)
+	p.maintainIntegrations(ctx, catalog)
 	if code == desktopUpgradeRunning {
 		return code
 	}
@@ -201,7 +203,7 @@ func (p *servicePanel) upgradeDesktopIntegrationWithHost(ctx context.Context, pi
 		return desktopUpgradeSettled
 	}
 	transfer := setup.PublicTransfer{Machine: panelMachine(), LocalOnly: true}
-	if mode == desktopUpgradeDefer {
+	stage := func() int {
 		if err := stageDesktopUpgrade(*pin, ctx, dir, transfer); err != nil {
 			return fail(err)
 		}
@@ -211,6 +213,9 @@ func (p *servicePanel) upgradeDesktopIntegrationWithHost(ctx context.Context, pi
 	running, err := hostRunning(*pin)
 	if err != nil {
 		return fail(err)
+	}
+	if running && mode == desktopUpgradeDefer {
+		return stage()
 	}
 	if running {
 		return desktopUpgradeRunning
@@ -234,6 +239,9 @@ func (p *servicePanel) upgradeDesktopIntegrationWithHost(ctx context.Context, pi
 	} else {
 		err = applyKeptDesktopUpgrade(*pin, ctx, transfer, keep)
 	}
+	if errors.Is(err, setup.ErrDesktopIntegrationRunning) && mode == desktopUpgradeDefer {
+		return stage()
+	}
 	if errors.Is(err, setup.ErrDesktopIntegrationRunning) {
 		return desktopUpgradeRunning
 	}
@@ -251,6 +259,26 @@ func desktopUpgradeRecoveryDelay(previous time.Duration, retry bool, stagedErr e
 	return extensionPendingRecoveryDelay(previous, retry && stagedErr == nil)
 }
 
+// startupDesktopUpgradePass runs the non-blocking update once at start while
+// the catalog lists an update and nothing is staged yet. It applies the
+// update when the host is closed and stages it when the host is running.
+func startupDesktopUpgradePass(ctx context.Context, p *servicePanel, pin *setup.DesktopIntegration, config string) int {
+	staged := filepath.Join(config, "deferred-desktop-integration-"+pin.SHA256, pin.File)
+	if _, err := os.Lstat(staged); err == nil {
+		return desktopUpgradeLater
+	}
+	release, acquired, err := claimDesktopUpgradeStart()
+	if err != nil || !acquired {
+		return desktopUpgradeRefused
+	}
+	defer release()
+	ctx, cancel := context.WithTimeout(ctx, desktopIntegrationTimeout)
+	defer cancel()
+	return p.upgradeDesktopIntegration(ctx, pin, config, desktopUpgradeDefer)
+}
+
+var claimDesktopUpgradeStart = claimDesktopUpgrade
+
 func startDesktopIntegrationDuty(lifetime context.Context) {
 	go func() {
 		home, err := setup.CurrentHome()
@@ -266,6 +294,7 @@ func startDesktopIntegrationDuty(lifetime context.Context) {
 			return
 		}
 		p := new(servicePanel)
+		startupDesktopUpgradePass(lifetime, p, pin, home.Config)
 		stageDir := filepath.Join(home.Config, "deferred-desktop-integration-"+pin.SHA256)
 		staged := filepath.Join(stageDir, pin.File)
 		refused := false

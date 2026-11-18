@@ -255,3 +255,10 @@ func (d *applicationDirectory) appSettingDescriptor(ctx context.Context, key str
 	}
 	return configwire.KeyDescriptor{}, false
 }
+
+// pathAgentHost reports a declared host named by a path under the account's
+// local application data. A package or bundle host is found by its package
+// matcher, and the path readers report it absent.
+func pathAgentHost(h *registrationwire.AgentHost) bool {
+	return h != nil && h.PackageFamily == "" && h.BundleID == ""
+}

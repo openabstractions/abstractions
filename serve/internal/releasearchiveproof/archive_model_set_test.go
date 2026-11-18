@@ -26,6 +26,7 @@ import (
 	downloadrec "github.com/openabstractions/abstraction-download/go/rec"
 	job "github.com/openabstractions/abstraction-job/go"
 	"github.com/openabstractions/abstraction-storage/go/digest"
+	"github.com/openabstractions/abstractions/serve/internal/knownfolders"
 	"github.com/openabstractions/abstractions/serve/internal/personfolders"
 )
 
@@ -69,7 +70,7 @@ func TestMain(m *testing.M) {
 			proofAccount = accountLayout{config.UserPath(), config.MachinePath(), legacy}
 		}
 	}
-	os.Exit(personfolders.Main(m))
+	os.Exit(personfolders.Main(knownfolders.Pinned(m)))
 }
 
 func TestArchiveOnlyModelSetRelease(t *testing.T) {

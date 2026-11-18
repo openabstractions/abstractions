@@ -1,0 +1,11 @@
+{
+  "name": "claude",
+  "panel": {"sections": [
+    {"id": "assistant", "title": "Assistant", "kind": "agent"}
+  ]},
+  "agent_host": {
+    "program": "app/claude.exe",
+    "signer": "authenticode-dn-sha256:a9cec3ad6811fea0ba15f22adabc730c5fc0bf918bdf21d8aa2ae7c679b2b937",
+    "package_family": "Claude_pzs8sxrjxfjjc"
+  }
+}

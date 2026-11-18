@@ -1702,7 +1702,7 @@ function writeTimestamp(s) {
 // path or a package family, and a Windows SID or POSIX uid. amount is bytes.
 // lease is set when the hold is a lease of lease@1; grant names the rights rule
 // it sits under and is empty for a holder that never asked. detail is what the
-// holder says it holds, such as a host's model name; it is a claim.
+// holder says it holds, such as a model server's model name; it is a claim.
 export function newHolder() {
   return { program: "", account: "", amount: 0n, evidence: "", lease: "", grant: "", since: "", detail: "" };
 }

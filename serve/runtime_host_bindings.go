@@ -337,10 +337,16 @@ func (b *runtimeHostBindings) recover(ctx context.Context, refresh func(context.
 	}
 }
 
-func (p *runtimeProviders) invalidateHostBindings() {
-	if p != nil && p.hostBindings != nil {
-		p.hostBindings.fence(0)
+// invalidateHostBindings withdraws the published view after a failed read
+// and reports whether a published view was withdrawn. The next provider
+// change asks for a refresh (notifyWatchersContext).
+func (p *runtimeProviders) invalidateHostBindings() bool {
+	if p == nil || p.hostBindings == nil {
+		return false
 	}
+	prior := p.hostBindings.current.Load()
+	p.hostBindings.fence(0)
+	return prior != nil && prior.view != nil
 }
 
 func (b *runtimeHostBindings) fence(delta int) *hostBindingPublication {
@@ -485,6 +491,15 @@ func (p *runtimeProviders) recordDirectHostWrite(ctx context.Context) {
 	b := p.hostBindings
 	if prior := b.current.Load(); prior != nil && prior.adopted {
 		b.fenceWithWrite(0, &hostAuthorityEdit{bindings: b})
+	}
+}
+
+// republishHostBindings asks for the host binding view again after a direct
+// write ends. recordDirectHostWrite withdrew the view before the write; no
+// Registry edit is left to publish it.
+func (p *runtimeProviders) republishHostBindings() {
+	if p != nil {
+		p.hostBindings.requestSourceRecovery()
 	}
 }
 
@@ -859,8 +874,38 @@ func (p *runtimeProviders) reconcileHostBindingsRead(ctx context.Context, startu
 	next, err := p.reconcileHostBindingsOnce(ctx, startup, false, checkedRefresh)
 	if err == nil && next != (hostBindingRetry{}) {
 		p.requestHostBindingStartupRetry(next)
+		return nil
+	}
+	if err == nil {
+		p.reportUnpublishedHostBindings()
 	}
 	return err
+}
+
+// reportUnpublishedHostBindings logs a reconciliation that ended with no
+// published view and no edit left to publish one. The next provider change
+// asks for a refresh (notifyWatchersContext). Before the runtime starts
+// reconciling, and after it stops, no view is expected and nothing is logged.
+func (p *runtimeProviders) reportUnpublishedHostBindings() {
+	b := p.hostBindings
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	running := b.started && !b.startupStopped.Load()
+	b.mu.Unlock()
+	if !running {
+		return
+	}
+	current := b.current.Load()
+	if current == nil || current.view != nil || current.pending != 0 || current.adopting {
+		return
+	}
+	reason := "a newer edit withdrew it"
+	if b.routerFailed.Load() {
+		reason = "the last router read was incomplete"
+	}
+	p.report(fmt.Errorf("host permissions: the binding view waits for the next change: %s", reason))
 }
 
 // Every startup attempt hands off to the same owner until Rights has an exact

@@ -1,0 +1,73 @@
+package main
+
+import (
+	"slices"
+	"testing"
+
+	inference "github.com/openabstractions/abstraction-inference/go"
+	router "github.com/openabstractions/abstraction-router/go"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
+)
+
+// TestManagedBindingsDropRemovedDeclaration checks that a binding the last
+// host pass no longer builds stops answering as managed.
+func TestManagedBindingsDropRemovedDeclaration(t *testing.T) {
+	f := newDeclarerFixture(t)
+	stale := &router.Host{BindingID: "binding-removed"}
+	f.p.publishManagedBindings(map[string]bool{stale.BindingID: true}, true)
+	if !f.p.managedHost(stale) {
+		t.Fatal("the published binding does not answer")
+	}
+	f.p.nativeInferenceHosts()
+	if f.p.managedHost(stale) {
+		t.Fatal("a binding with no declaration still answers as managed after a complete pass")
+	}
+}
+
+// TestManagedBindingsKeepADeclarationThePassSkips checks that a router host
+// an earlier pass built still answers without the providers lock after a
+// later pass builds no host for its declaration, as while its program is
+// missing.
+func TestManagedBindingsKeepADeclarationThePassSkips(t *testing.T) {
+	f := newDeclarerFixture(t)
+	d := setupDeclaration(product.ModelHost, f.program("modelhostd.exe"), t.TempDir())
+	d.Contracts = []string{inference.Contract}
+	d.Models = []string{"model"}
+	d.Resources = []string{"card:0", "profile:chat"}
+	f.declare(t, f.program("Abstraction Panel.exe"), d)
+	f.p.mu.Lock()
+	supervisor := f.p.supervisors[product.ModelHost]
+	if supervisor != nil {
+		supervisor.endpoint = `\\.\pipe\modelhost-managed-skip`
+	}
+	f.p.mu.Unlock()
+	if supervisor == nil {
+		t.Fatal("the declared model host has no supervisor")
+	}
+	hosts := f.p.nativeInferenceHosts()
+	i := slices.IndexFunc(hosts, func(h *router.Host) bool { return h.Name == product.ModelHost })
+	if i < 0 {
+		t.Fatalf("the declared model host built no native router host: %v", hosts)
+	}
+	built := hosts[i]
+	supervisor.mu.Lock()
+	supervisor.missing = true
+	supervisor.mu.Unlock()
+	if slices.ContainsFunc(f.p.nativeInferenceHosts(), func(h *router.Host) bool { return h.Name == product.ModelHost }) {
+		t.Fatal("the pass still built the model host while its program is missing")
+	}
+
+	f.p.mu.Lock()
+	answered := make(chan bool, 1)
+	go func() { answered <- f.p.managedHost(built) }()
+	select {
+	case managed := <-answered:
+		f.p.mu.Unlock()
+		if !managed {
+			t.Fatal("the model host no longer answers as managed")
+		}
+	case <-testWait(t):
+		f.p.mu.Unlock()
+		t.Fatal("managedHost waited for the providers lock")
+	}
+}

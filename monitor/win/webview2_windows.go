@@ -507,6 +507,8 @@ type webView2Window struct {
 	newWinHandler   *newWindowRequestedHandler
 	scriptHandler   *addScriptCompletedHandler
 	failHandler     *processFailedHandler
+	paintHandler    *capturePreviewCompletedHandler
+	paintDone       chan uintptr
 	ready           bool
 	failed          error
 }
@@ -601,6 +603,9 @@ func OpenWebView2(title string, width, height, minWidth, minHeight int, pageURL 
 					return visible
 				}
 			})
+		}
+		if resources != nil && resources.BindPainted != nil {
+			resources.BindPainted(w.painted)
 		}
 		win.useModernFrame()
 		w.useBackdrop()

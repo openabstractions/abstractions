@@ -94,16 +94,9 @@ func TestWindowsConfirmedApplicationsDriveOwnedLoginAndRetainInstallation(t *tes
 	if result := d.announce(ctx, app, wire.ApplicationPresence{Application: "editor", LeaseMs: 1000}); result.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatal(result)
 	}
-	state, err := d.loginState(ctx)
-	if err != nil || state.enabled {
-		t.Fatal("pending Keep or presence enabled login", state, err)
-	}
-	if !d.setQuestion(ctx, "editor", app.Program, "keep-editor") || !d.keepOwned(ctx, "editor", app.Program, "keep-editor") {
-		t.Fatal("confirmation did not commit")
-	}
 	receiveLogin(t, calls, true)
 	if len(f.values) != 2 {
-		t.Fatal("confirmed application did not enable owned login entries", f.values)
+		t.Fatal("a registered application did not enable owned login entries", f.values)
 	}
 	if result := d.remove(ctx, operator, "editor"); result.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatal(result)
@@ -353,12 +346,64 @@ func TestWindowsLogonMigratesPanelBackgroundEntryToPresenter(t *testing.T) {
 	}
 
 	f = newLogonFixture(t, true)
-	other, err := runtimeLogonCommand(filepath.Join(t.TempDir(), "Abstraction Panel.exe"), "--background")
+	otherPanel := filepath.Join(t.TempDir(), "Abstraction Panel.exe")
+	if err := os.WriteFile(otherPanel, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	other, err := runtimeLogonCommand(otherPanel, "--background")
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.values[presenterLogonName] = other
 	if err := reconcileWindowsLogon(context.Background(), true, f.ops); err == nil || f.writes+f.removes != 0 {
 		t.Fatal("another folder's Panel entry was taken over", err)
+	}
+}
+
+// An owned Run entry naming one of its programs in a folder that no longer
+// exists is an earlier installation's leftover: reconciling replaces it or
+// removes it. An entry naming an existing program of another installation,
+// or another product's program, is refused before any change.
+func TestWindowsLogonLeftoverOfMissingProgramIsReplacedOrRemoved(t *testing.T) {
+	command := func(program, arguments string) logonValue {
+		value, err := runtimeLogonCommand(program, arguments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	for _, enabled := range []bool{true, false} {
+		f := newLogonFixture(t, true)
+		gone := filepath.Join(t.TempDir(), "old install", "tools")
+		f.values[runtimeLogonName] = command(filepath.Join(gone, windowlessName), "serve supervisor")
+		f.values[presenterLogonName] = command(filepath.Join(gone, "Abstraction Panel.exe"), "--background")
+		if err := reconcileWindowsLogon(context.Background(), enabled, f.ops); err != nil {
+			t.Fatalf("enabled=%v: %v", enabled, err)
+		}
+		runtime, presenter, err := readWindowsLogon(context.Background(), f.ops)
+		if err != nil || runtime != enabled || presenter != enabled || (len(f.values) == 2) != enabled || (len(f.values) == 0) == enabled {
+			t.Fatalf("enabled=%v: leftover not reconciled: %v %v %v %v", enabled, runtime, presenter, f.values, err)
+		}
+	}
+	for _, mode := range []string{"existing-installation", "other-product"} {
+		f := newLogonFixture(t, true)
+		other := t.TempDir()
+		program := filepath.Join(other, windowlessName)
+		if mode == "existing-installation" {
+			if err := os.WriteFile(program, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			program = filepath.Join(other, "gone", "other.exe")
+		}
+		f.values[runtimeLogonName] = command(program, "serve supervisor")
+		for _, enabled := range []bool{true, false} {
+			if err := reconcileWindowsLogon(context.Background(), enabled, f.ops); err == nil || !strings.Contains(err.Error(), "foreign") {
+				t.Fatalf("%s enabled=%v accepted: %v", mode, enabled, err)
+			}
+			if f.writes+f.removes != 0 {
+				t.Fatalf("%s mutated", mode)
+			}
+		}
 	}
 }

@@ -151,6 +151,9 @@ func TestTheComfyExtensionRowIsPassive(t *testing.T) {
 	for _, document := range []string{good, connector} {
 		c := catalogForTarget("windows", "amd64")
 		before := catalogForTarget("windows", "amd64")
+		// The document's integration entries replace the catalog's; this
+		// one declares none.
+		before.IntegrationReleases = nil
 		if err := projectAdopterAssets(&c, "windows", "amd64", []byte(document)); err != nil {
 			t.Fatal(err)
 		}
@@ -298,6 +301,11 @@ func TestNativeDesktopCatalogIsPassive(t *testing.T) {
 	for _, target := range [][2]string{{"windows", "amd64"}, {"linux", "amd64"}, {"windows", "arm64"}} {
 		c := catalogForTarget(target[0], target[1])
 		before := catalogForTarget(target[0], target[1])
+		if target == [2]string{"windows", "amd64"} {
+			// The document's integration entries replace the catalog's;
+			// this one declares none.
+			before.IntegrationReleases = pins.Integrations
+		}
 		if err := projectAdopterAssets(&c, target[0], target[1], raw); err != nil {
 			t.Fatal(err)
 		}

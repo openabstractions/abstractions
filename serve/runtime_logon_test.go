@@ -3,9 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
 type loginFixture struct {
@@ -115,10 +120,82 @@ func TestRuntimeLogonFailureIsReportedAndNotApplied(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("failure not reported")
 	}
-	f.set(false) // A new notification retries the failed desired state.
-	receiveLogin(t, calls, false)
+	f.set(false) // An unchanged enabled waits for its next change.
 	f.set(true)
 	receiveLogin(t, calls, true)
+}
+
+// A refused platform operation runs once per change of enabled. The real
+// directory notifies on every presence heartbeat; 1,000 of them with enabled
+// unchanged run no further operation and report nothing new.
+func TestRuntimeLogonRefusalWaitsForEnabledChangeAcrossHeartbeats(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	account := "S-1-5-21-123"
+	d, err := openApplications(t.TempDir(), account, func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := rights.Subject{Account: account, Program: filepath.Join(dir, "editor.exe")}
+	// Each snapshot the watcher reads is signalled after its change channel
+	// was taken, so a heartbeat sent after one signal must cause another read.
+	observed := make(chan struct{}, 1)
+	read := func(ctx context.Context) (applicationLoginState, error) {
+		state, err := d.loginState(ctx)
+		select {
+		case observed <- struct{}{}:
+		default:
+		}
+		return state, err
+	}
+	calls := make(chan bool, 1)
+	var applies, reports atomic.Int64
+	refused := errors.New(`runtime login refuses foreign value "OpenAbstractions runtime"`)
+	stop := watchRuntimeLogon(ctx, read, func(_ context.Context, enabled bool) error {
+		applies.Add(1)
+		select {
+		case calls <- enabled:
+		default:
+		}
+		return refused
+	}, func(err error) {
+		if !errors.Is(err, refused) {
+			t.Errorf("report: %v", err)
+		}
+		reports.Add(1)
+	})
+	defer stop()
+	receiveLogin(t, calls, false)
+	var expired <-chan time.Time
+	if deadline, ok := t.Deadline(); ok {
+		expired = time.After(time.Until(deadline) / 2)
+	}
+	waitRead := func() {
+		t.Helper()
+		select {
+		case <-observed:
+		case <-expired:
+			t.Fatal("directory notification was not observed")
+		}
+	}
+	waitRead()
+	if result := d.register(ctx, app, wire.ApplicationDescriptor{Name: "editor", Program: app.Program, Title: "Editor", StartGuidance: "Open Editor"}); result.Outcome != wire.ApplicationOutcomeApplied {
+		t.Fatal(result)
+	}
+	receiveLogin(t, calls, true)
+	instance := ""
+	for range 1000 {
+		change := d.announce(ctx, app, wire.ApplicationPresence{Application: "editor", Instance: instance, LeaseMs: 60_000})
+		if change.Outcome != wire.ApplicationOutcomeApplied {
+			t.Fatal(change)
+		}
+		instance = change.Instance
+		waitRead()
+	}
+	stop()
+	if applies.Load() != 2 || reports.Load() != 2 {
+		t.Fatalf("after 1000 heartbeats: %d operations, %d reports", applies.Load(), reports.Load())
+	}
 }
 
 func TestRuntimeLogonPartialFailureRestoresPreviousDesiredState(t *testing.T) {

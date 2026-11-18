@@ -90,7 +90,9 @@ func TestBoxWhoseAdmissionCannotBeWithdrawnIsStopped(t *testing.T) {
 // TestABoxTheRuntimeCannotAdmitEndsItsStartsWait: the server queries of a
 // new box cannot be admitted and its endpoint admission is withdrawn. The
 // runtime records the box as failed, and a box's start returns at once with
-// ErrAdmissionFailed instead of waiting.
+// ErrAdmissionFailed instead of waiting. A later pass tries the box again
+// with its server queries first: the endpoints never admit it without a
+// lease.
 func TestABoxTheRuntimeCannotAdmitEndsItsStartsWait(t *testing.T) {
 	state := t.TempDir()
 	root := filepath.Join(state, "boxes")
@@ -103,7 +105,27 @@ func TestABoxTheRuntimeCannotAdmitEndsItsStartsWait(t *testing.T) {
 	savedLog, savedAdmit := boxAdmissionLog, admitServerQueries
 	t.Cleanup(func() { boxAdmissionLog, admitServerQueries = savedLog, savedAdmit })
 	boxAdmissionLog = func(v ...any) { t.Log(v...) }
-	admitServerQueries = func(...string) (func() error, error) { return nil, errors.New("server queries refused") }
+	var tries sync.Mutex
+	var calls int
+	var admittedWhileTried []string
+	retried := make(chan struct{}, 1)
+	admitServerQueries = func(sids ...string) (func() error, error) {
+		tries.Lock()
+		defer tries.Unlock()
+		calls++
+		for _, sid := range sids {
+			if calls > 1 && slices.Contains(admission.Containers(), sid) {
+				admittedWhileTried = append(admittedWhileTried, sid)
+			}
+		}
+		if calls > 1 {
+			select {
+			case retried <- struct{}{}:
+			default:
+			}
+		}
+		return nil, errors.New("server queries refused")
+	}
 	release := admitRuntimeBoxes(runtimeFlags{stateDir: state}, admission)
 	defer release()
 	ws := filepath.Join(t.TempDir(), "workspace")
@@ -128,5 +150,20 @@ func TestABoxTheRuntimeCannotAdmitEndsItsStartsWait(t *testing.T) {
 	}
 	if slices.Contains(admission.Containers(), known[0].SID) {
 		t.Fatal("the endpoints still admit the box")
+	}
+	// Another folder under the root starts another pass, which tries the
+	// failed box again.
+	if err := os.MkdirAll(filepath.Join(root, "another-pass"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-retried:
+	case <-ctx.Done():
+		t.Fatal("the failed box was not tried again")
+	}
+	tries.Lock()
+	defer tries.Unlock()
+	if len(admittedWhileTried) != 0 || slices.Contains(admission.Containers(), known[0].SID) {
+		t.Fatal("the endpoints admitted the failed box without a lease", admittedWhileTried)
 	}
 }

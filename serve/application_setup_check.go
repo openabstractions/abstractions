@@ -99,7 +99,7 @@ func imageSetupCheck(selected func(context.Context, inference.Subject, string) i
 // when this platform has no reviewed engine for it or the memory free for
 // models (catalog@1 Fit's pool) is below the set's need. A served set that
 // is not selected and a Fit that cannot be read leave the person to answer.
-func videoSetupCheck(set modelhost.VideoModelSet, engine bool, served func(context.Context, string) bool, selected func(context.Context, string) iwire.SelectionReadV2, fit func(context.Context, modelwire.CatalogUse) modelwire.FitResult) setupCheck {
+func videoSetupCheck(set modelhost.ModelSet, engine bool, served func(context.Context, string) bool, selected func(context.Context, string) iwire.SelectionReadV2, fit func(context.Context, modelwire.CatalogUse) modelwire.FitResult) setupCheck {
 	title, _, _ := strings.Cut(set.DisplayTitle(), " (")
 	return func(ctx context.Context, caller rights.Subject, use string) (applications.SetupOutcome, string, bool) {
 		if use != "video" {

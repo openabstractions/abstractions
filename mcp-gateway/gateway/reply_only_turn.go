@@ -1,0 +1,447 @@
+package gateway
+
+import (
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
+)
+
+// A turn OA starts in a chat because another agent's message arrived is a
+// reply-only turn until the person allows more. ReplyOnlyTurn is one inbox's
+// mark of such a turn; the host's helper starts and ends it from its wake and
+// turn signals, and its ReplyOnlyGate refuses the tools the mark withholds.
+
+// ReplyOnlyLease bounds a mark no turn signal ends: the wake ticket lease.
+const ReplyOnlyLease = 30 * time.Minute
+
+// ReplyOnlyReason is the refusal the ruling words. limitsHostTools is the
+// host's declaration that a woken turn's own tools are limited as well;
+// without it OA limits only its own tools and says so.
+func ReplyOnlyReason(sender string, limitsHostTools bool) string {
+	if sender == "" {
+		sender = "another agent"
+	}
+	if !limitsHostTools {
+		return "OpenAbstractions is limiting this chat after a message from " + sender + ". To do more, call oa_messages_request_full_tools to ask the person."
+	}
+	return "This turn was started by a message from " + sender + ". Ask the person to allow more for this conversation. Call oa_messages_request_full_tools to ask."
+}
+
+// replyOnlyKept are OA's tools a reply-only turn keeps: reading and replying
+// in the thread and the read-only tools (models, apps, app state, job status,
+// OA's own API description). oa_messages_reply and
+// oa_applications_command_call have their own checks.
+var replyOnlyKept = map[string]bool{
+	ToolMessagesWait:                  true,
+	ToolMessagesRead:                  true,
+	"oa_messages_watch":               true,
+	ToolMessagesInboxOpen:             true,
+	ToolMessagesInboxesList:           true,
+	"oa_models_list":                  true,
+	"oa_applications_list":            true,
+	"oa_applications_describe":        true,
+	"oa_applications_commands_list":   true,
+	"oa_applications_enrollment_read": true,
+	"oa_api_describe":                 true,
+	"oa_api_read":                     true,
+	"oa_inference_job_status":         true,
+	"oa_inference_job_diagnose":       true,
+	"oa_jobs_follow":                  true,
+	"oa_asks_watch":                   true,
+	"oa_asks_list_answerable":         true,
+	"oa_asks_list_choices":            true,
+	ToolToolsMore:                     true,
+	// Prepare sends nothing; the send it prepares is checked as a send.
+	ToolMessagesPrepare: true,
+	// Asking the person for full use is the refused turn's way out (S5).
+	ToolMessagesRequestFullTools: true,
+}
+
+// ReplyOnlyKeeps reports one of OA's tools a reply-only turn keeps. A host
+// keeps its own adapter's lifecycle tools beside these.
+func ReplyOnlyKeeps(tool string) bool { return replyOnlyKept[tool] }
+
+// replyOnlyAppTools are the app-model binding tools a command call may name
+// that only read an open app.
+var replyOnlyAppTools = map[string]bool{"app_describe": true, "app_contexts": true, "app_read": true, "app_changes": true, "app_job": true}
+
+// ReplyOnlyReadsApp reports an app-model binding tool that only reads an
+// open app, which a reply-only turn's command call may name.
+func ReplyOnlyReadsApp(tool string) bool { return replyOnlyAppTools[tool] }
+
+// ReplyOnlyTurn is one inbox's mark. The zero value has no mark.
+type ReplyOnlyTurn struct {
+	mu         sync.Mutex
+	until      time.Time
+	generation uint64
+	senders    []string
+	// Earlier reads are local, bounded, and hold no message text. Only
+	// paired messages read in the current mark can use the paired route.
+	localReads    []replyOnlyRead
+	pairedReplies map[string]bool
+	// resend holds the receiver chats of undelivered reports the turn read:
+	// program and context. The turn may send there to resend or replace the
+	// lost message (architect ruling 2026-11-28, 2(b)).
+	resend map[string]bool
+	// threads holds the sender chats of the local peer messages the turn
+	// read: program and context. The turn may send there, in that thread
+	// (S5: only sends to anyone other than the thread's sender are refused).
+	threads map[string]bool
+	// Now is the mark's clock; nil reads time.Now.
+	Now func() time.Time
+}
+
+const replyOnlyReadLimit = 256
+
+type replyOnlyRead struct {
+	id, program, context string
+}
+
+func replyOnlyResendKey(program, contextName string) string {
+	return program + "\x00" + contextName
+}
+
+func (t *ReplyOnlyTurn) clock() time.Time {
+	if t.Now != nil {
+		return t.Now()
+	}
+	return time.Now()
+}
+
+// mark starts or extends the mark with the turn's senders (application
+// names) and the IDs of the messages it read, which it may answer.
+func (t *ReplyOnlyTurn) Mark(senders []string, read []wire.Message) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.markLocked(senders, read)
+}
+
+// markLocked adds to a mark. The caller holds t.mu.
+func (t *ReplyOnlyTurn) markLocked(senders []string, read []wire.Message) {
+	now := t.clock()
+	if !now.Before(t.until) {
+		t.clearLocked()
+	}
+	t.generation++
+	t.until = now.Add(ReplyOnlyLease)
+	for _, s := range senders {
+		if s != "" && !slices.Contains(t.senders, s) {
+			t.senders = append(t.senders, s)
+		}
+	}
+	for _, m := range read {
+		if m.Header.Kind != wire.KindNote && m.Header.Kind != wire.KindQuestion && m.Header.Kind != wire.KindReply {
+			continue
+		}
+		// An undelivered report names the chat the lost message was for: its
+		// From and FromContext. Its own ID answers nothing.
+		if d := m.Header.Delivery; d != nil {
+			if *d == wire.DeliveryUndelivered && m.Header.RemoteOrigin == nil && m.Header.Reference == nil && strings.HasPrefix(m.Header.From, "app:") && m.Header.FromContext != "" {
+				if t.resend == nil {
+					t.resend = map[string]bool{}
+				}
+				t.resend[replyOnlyResendKey(m.Header.From, m.Header.FromContext)] = true
+			}
+			continue
+		}
+		sender, ok := ReplyOnlySender(m.Header.From, m.Header.RemoteOrigin != nil)
+		if !ok {
+			continue
+		}
+		if !slices.Contains(t.senders, sender) {
+			t.senders = append(t.senders, sender)
+		}
+		if m.Header.RemoteOrigin != nil && m.Header.MessageID != "" {
+			if t.pairedReplies == nil {
+				t.pairedReplies = map[string]bool{}
+			}
+			t.pairedReplies[m.Header.MessageID] = true
+		}
+		if m.Header.RemoteOrigin == nil && m.Header.Reference == nil && m.Header.FromContext != "" {
+			t.rememberLocked(m.Header)
+			if t.threads == nil {
+				t.threads = map[string]bool{}
+			}
+			t.threads[replyOnlyResendKey(m.Header.From, m.Header.FromContext)] = true
+		}
+	}
+}
+
+// rememberLocked keeps one record per local message ID in read order.
+func (t *ReplyOnlyTurn) rememberLocked(header wire.Header) {
+	if header.MessageID == "" {
+		return
+	}
+	index := slices.IndexFunc(t.localReads, func(read replyOnlyRead) bool { return read.id == header.MessageID })
+	if index >= 0 {
+		copy(t.localReads[index:], t.localReads[index+1:])
+		t.localReads = t.localReads[:len(t.localReads)-1]
+	} else if len(t.localReads) == replyOnlyReadLimit {
+		copy(t.localReads, t.localReads[1:])
+		t.localReads = t.localReads[:replyOnlyReadLimit-1]
+	}
+	t.localReads = append(t.localReads, replyOnlyRead{header.MessageID, header.From, header.FromContext})
+}
+
+func (t *ReplyOnlyTurn) rememberedLocked(id string) (replyOnlyRead, bool) {
+	for _, read := range t.localReads {
+		if read.id == id {
+			return read, true
+		}
+	}
+	return replyOnlyRead{}, false
+}
+
+func (t *ReplyOnlyTurn) clearLocked() {
+	t.until, t.senders, t.pairedReplies, t.resend, t.threads = time.Time{}, nil, nil, nil, nil
+	t.generation++
+}
+
+// begin marks a new keyed reservation. The earlier turn's sender chats,
+// paired replies and resends do not carry into it.
+func (t *ReplyOnlyTurn) Begin(senders []string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.clearLocked()
+	t.markLocked(senders, nil)
+}
+
+// read remembers local body reads in any turn. A live mark also records
+// the senders and routes of the current read.
+func (t *ReplyOnlyTurn) Read(messages []wire.Message) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.clock().Before(t.until) {
+		t.markLocked(nil, messages)
+		return
+	}
+	for _, message := range messages {
+		h := message.Header
+		if h.Delivery == nil && h.Reference == nil && h.RemoteOrigin == nil && h.FromContext != "" &&
+			(h.Kind == wire.KindNote || h.Kind == wire.KindQuestion || h.Kind == wire.KindReply) {
+			if _, ok := ReplyOnlySender(h.From, false); ok {
+				t.rememberLocked(h)
+			}
+		}
+	}
+}
+
+func (t *ReplyOnlyTurn) End() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.clearLocked()
+}
+
+// replyOnlyPrograms are the programs a send names: the prepared form's to and
+// the one-call form's receiver, each as app:<name>. Empty when it names none.
+func replyOnlyPrograms(names AgentNames, in MessagesSendInput) []string {
+	programs := []string{}
+	if in.To != "" {
+		programs = append(programs, in.To)
+	}
+	if in.Receiver != "" {
+		name := ReceiverName(names, in.Receiver)
+		if !strings.HasPrefix(name, "app:") {
+			name = "app:" + name
+		}
+		programs = append(programs, name)
+	}
+	return programs
+}
+
+// threadChats are the contexts of program's sender chats the turn read. The
+// caller holds t.mu.
+func (t *ReplyOnlyTurn) threadChats(program string) []string {
+	var chats []string
+	for key := range t.threads {
+		if p, c, _ := strings.Cut(key, "\x00"); p == program {
+			chats = append(chats, c)
+		}
+	}
+	return chats
+}
+
+// canSendInThread reports a send to the sender chat of a peer message this
+// turn read: the prepared form's to and context, or the one-call form's
+// receiver and context. The one-call form may leave out the context when the
+// turn read from exactly one chat of that program; Prepare then picks it. A
+// reply_to must name a local message from the exact destination chat. Withdrawals and paired routes stay
+// refused. The backend checks the exact chat again before it sends.
+func (t *ReplyOnlyTurn) CanSendInThread(names AgentNames, in MessagesSendInput) bool {
+	if t == nil || in.Withdraw != "" || in.WithdrawReference != nil || in.PeerKey != "" || in.ReplyReference != nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.clock().Before(t.until) || len(t.threads) == 0 {
+		return false
+	}
+	var reply replyOnlyRead
+	if in.ReplyTo != "" || in.Kind == "reply" {
+		var ok bool
+		reply, ok = t.rememberedLocked(in.ReplyTo)
+		if !ok || !t.threads[replyOnlyResendKey(reply.program, reply.context)] {
+			return false
+		}
+	}
+	programs := replyOnlyPrograms(names, in)
+	if len(programs) == 0 {
+		return false
+	}
+	for _, program := range programs {
+		if reply.id != "" && (reply.program != program || in.Context != "" && reply.context != in.Context) {
+			return false
+		}
+		if in.Context != "" {
+			if !t.threads[replyOnlyResendKey(program, in.Context)] {
+				return false
+			}
+		} else if in.To != "" || len(t.threadChats(program)) != 1 {
+			return false
+		}
+	}
+	return true
+}
+
+// threadContext is the one sender chat of program the turn read, for a
+// Prepare that names no chat; "" when there is none or more than one.
+func (t *ReplyOnlyTurn) ThreadContext(program string) string {
+	if t == nil {
+		return ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.clock().Before(t.until) {
+		return ""
+	}
+	if chats := t.threadChats(program); len(chats) == 1 {
+		return chats[0]
+	}
+	return ""
+}
+
+// canResend reports a send to the exact chat of an undelivered report this
+// turn read: the prepared form's to and context, or the one-call form's
+// receiver and context. It holds only in a turn no peer message started or
+// joined: a turn with senders stays within S5, so a peer cannot steer it to
+// the chat of an older unacknowledged report (security review 2026-11-28).
+// Replies, withdrawals and paired routes stay refused.
+func (t *ReplyOnlyTurn) CanResend(names AgentNames, in MessagesSendInput) bool {
+	if t == nil || in.Context == "" || in.ReplyTo != "" || in.ReplyReference != nil || in.Withdraw != "" || in.WithdrawReference != nil || in.PeerKey != "" || in.Kind == "reply" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.clock().Before(t.until) || len(t.resend) == 0 || len(t.senders) != 0 {
+		return false
+	}
+	programs := replyOnlyPrograms(names, in)
+	if len(programs) == 0 {
+		return false
+	}
+	for _, program := range programs {
+		if !t.resend[replyOnlyResendKey(program, in.Context)] {
+			return false
+		}
+	}
+	return true
+}
+
+func (t *ReplyOnlyTurn) Active() bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.clock().Before(t.until)
+}
+
+// state is the live mark's senders; ok is false without one.
+func (t *ReplyOnlyTurn) State() ([]string, bool) {
+	senders, _, live := t.VersionedState()
+	return senders, live
+}
+
+func (t *ReplyOnlyTurn) VersionedState() ([]string, uint64, bool) {
+	if t == nil {
+		return nil, 0, false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.clock().Before(t.until) {
+		return nil, t.generation, false
+	}
+	return slices.Clone(t.senders), t.generation, true
+}
+
+func (t *ReplyOnlyTurn) Current(version uint64) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.generation == version && t.clock().Before(t.until)
+}
+
+func (t *ReplyOnlyTurn) CanReply(id string) bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if id == "" || !t.clock().Before(t.until) {
+		return false
+	}
+	if t.pairedReplies[id] {
+		return true
+	}
+	read, ok := t.rememberedLocked(id)
+	return ok && t.threads[replyOnlyResendKey(read.program, read.context)]
+}
+
+func (t *ReplyOnlyTurn) KnowsReply(id string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	_, known := t.rememberedLocked(id)
+	return known || t.pairedReplies[id]
+}
+
+// senderChats are the chats of one local sender the turn read.
+func (t *ReplyOnlyTurn) SenderChats(sender string) []string {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.clock().Before(t.until) {
+		return nil
+	}
+	return t.threadChats("app:" + sender)
+}
+
+// ReplyOnlyRemote prefixes a sender on a paired computer in a mark. No
+// local pair rule names it, so its turn never gets full tool use.
+const ReplyOnlyRemote = "remote:"
+
+// ReplyOnlySender is a mark's name for a message's sender: the local agent's
+// application name, or ReplyOnlyRemote and the sender as the message names it
+// for a paired computer's.
+func ReplyOnlySender(from string, remote bool) (string, bool) {
+	if remote {
+		return ReplyOnlyRemote + from, from != ""
+	}
+	name, ok := strings.CutPrefix(from, "app:")
+	return name, ok && name != ""
+}

@@ -337,20 +337,30 @@ func TestBoxedProgramsReachTheRuntimeAsTheirBoxes(t *testing.T) {
 }
 
 // setBoxAppRule permits action on resource to every box of app, box:<app>,
-// through the runtime's rights operator, as the Panel sets a rule.
+// through the runtime's rights operator, as the Panel sets a rule: a
+// conflict reads the policy again and retries. The unsigned test binary
+// holds permits, and its first proven check pins its image, an
+// audited edit that advances the revision at any moment.
 func setBoxAppRule(t *testing.T, ctx context.Context, machine *client.Machine, app, action, resource string) {
 	t.Helper()
 	operator, err := machine.ResolveRightsOperator(ctx, local)
 	if err != nil {
 		t.Fatal(err)
 	}
-	page, err := operator.ListPolicyContext(ctx, "", 1)
-	if err != nil {
-		t.Fatalf("policy revision: %v", err)
-	}
 	rule := rightsclient.PolicyRule{Subject: rightsclient.Subject{Account: probeSelf().Account, Program: "box:" + app}, Action: action, Resource: resource, Permit: true}
-	if edit, err := operator.SetRuleContext(ctx, page.Revision, rule); err != nil || edit.Outcome.String() != "applied" {
-		t.Fatalf("set %s on %s for box:%s: %+v %v", action, resource, app, edit, err)
+	for attempt := 0; ; attempt++ {
+		page, err := operator.ListPolicyContext(ctx, "", 1)
+		if err != nil {
+			t.Fatalf("policy revision: %v", err)
+		}
+		edit, err := operator.SetRuleContext(ctx, page.Revision, rule)
+		if err == nil && edit.Outcome == rightsclient.PolicyEditOutcomeConflict && attempt < 3 {
+			continue
+		}
+		if err != nil || edit.Outcome != rightsclient.PolicyEditOutcomeApplied {
+			t.Fatalf("set %s on %s for box:%s: %+v %v", action, resource, app, edit, err)
+		}
+		return
 	}
 }
 func readBoxProbe(t *testing.T, path string) boxProbeResult {

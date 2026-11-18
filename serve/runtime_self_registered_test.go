@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -11,7 +10,6 @@ import (
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	identity "github.com/openabstractions/abstraction-identity"
-	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
@@ -31,29 +29,6 @@ type selfRegisteredRun struct {
 	// connect, in the runtime's start order (enableApplicationV3, then
 	// keepSelfRegisteredWithProgramReview).
 	native bool
-}
-
-func TestSelfRegistrationProductionScopeGenerationRemainsReadable(t *testing.T) {
-	run := newSelfRegisteredRun(t)
-	run.f.a.scope = "asks-owner-program@1:" + strings.Repeat("a", 64)
-	if err := run.d.attachApplicationV3(run.ctx, registration1459Decoder); err != nil {
-		t.Fatal(err)
-	}
-	revision := registration1459Publish(t, run.d, "scope-self", run.f.comfy.Program, "Fixture self", "self", "")
-	q := selfRegisteredQuestion(t, run.f, run.d, "scope-self")
-	if !q.Pending() || q.Key != asks.SelfRegisteredKey {
-		t.Fatal("self registration pending occurrence changed")
-	}
-	scope := selfRegistrationScope(run.f.a.scope, revision)
-	if !asks.ValidRequestKey(scope) || scope == agentEnrollmentScope(run.f.a.scope, revision) {
-		t.Fatal("invalid/shared question domain")
-	}
-	if err := run.k.ask("scope-self"); err != nil {
-		t.Fatal(err)
-	}
-	if again := selfRegisteredQuestion(t, run.f, run.d, "scope-self"); again.ID != q.ID {
-		t.Fatal("retry replaced original occurrence")
-	}
 }
 
 func pendingProgramRegistration(t *testing.T, run *selfRegisteredRun, name string, source registration.Source) registration.Registration {
@@ -329,6 +304,31 @@ func (run *selfRegisteredRun) start(t *testing.T) {
 	run.k = f.a.keepSelfRegistered(run.ctx, d)
 }
 
+// restart stops the runtime's question followers and starts it again from
+// the same state folder and Book, in the runtime's start order.
+func (run *selfRegisteredRun) restart(t *testing.T, followed ...string) {
+	t.Helper()
+	run.cancel()
+	for _, id := range followed {
+		waitUnfollowed(t, run.k, id)
+	}
+	run.start(t)
+}
+
+// keepIfWaiting answers Keep for name while its unsigned image waits for the
+// person's review; a registered entry needs nothing.
+func keepIfWaiting(t *testing.T, f *answererFixture, d *applicationDirectory, name string) {
+	t.Helper()
+	if _, _, waiting := (&selfRegisteredQuestions{d: d}).selfEntry(name); !waiting {
+		return
+	}
+	answer(t, f, selfRegisteredQuestion(t, f, d, name).ID, "keep")
+	waitDirectory(t, d, func() bool {
+		registered, unconfirmed := unconfirmedNow(d, name)
+		return registered && !unconfirmed
+	})
+}
+
 // selfRegisteredQuestion is the pending question recorded for name's current
 // registration.
 func selfRegisteredQuestion(t *testing.T, f *answererFixture, d *applicationDirectory, name string) asks.Record {
@@ -399,211 +399,6 @@ func answer(t *testing.T, f *answererFixture, id, option string) {
 	t.Helper()
 	if _, outcome, err := f.a.book.AnswerApplication(id, option); err != nil || outcome != "answered" {
 		t.Fatal(outcome, err)
-	}
-}
-
-// rights RIGHTS-R22, asks ASK-R10: a program that registered itself is asked
-// about once, as "<program> added itself to OpenAbstractions as <title>. Keep
-// it?" with Keep and Remove only, carrying the publisher bound from the
-// registering connection. Keep confirms the entry; Remove removes it and
-// blocks the program from registering itself again; an assistant cannot
-// answer.
-func TestSelfRegistrationAsksThePersonToKeepIt(t *testing.T) {
-	f, d, ctx := selfRegisteredFixture(t)
-	editor := wire.ApplicationDescriptor{Name: "editor", Program: f.comfy.Program, Title: "Editor", StartGuidance: "Open"}
-	signed := asks.Publisher{Subject: "Example Software", Trusted: true, Description: "Example Editor", OriginalName: "editor.exe"}
-	if r := d.registerFrom(ctx, f.comfy, signed, editor); r.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(r)
-	}
-	if _, unconfirmed := unconfirmedNow(d, "editor"); !unconfirmed {
-		t.Fatal("a self-registered entry reads confirmed")
-	}
-	q := selfRegisteredQuestion(t, f, d, "editor")
-	if q.Text != "Let Editor work with OpenAbstractions?" || q.About != selfRegisteredSlot(f.comfy.Program) ||
-		!slices.Equal(q.Options, []string{"keep", "remove"}) || q.Key != asks.SelfRegisteredKey || q.AskerProgram != "" {
-		t.Fatalf("question %+v", q)
-	}
-	if q.Publisher != signed.Subject || !q.PublisherTrusted || q.ProgramDescription != signed.Description || q.ProgramOriginalName != signed.OriginalName {
-		t.Fatalf("the question does not carry the registration's publisher: %+v", q)
-	}
-	f.enroll(t, f.answerer)
-	if _, err := f.a.authorizeAnswerer(ctx, answerer{subject: f.answerer}, q, f.a.scope, "keep"); err == nil {
-		t.Fatal("an assistant may answer the self-registration question")
-	}
-	answer(t, f, q.ID, "keep")
-	waitDirectory(t, d, func() bool { _, unconfirmed := unconfirmedNow(d, "editor"); return !unconfirmed })
-
-	tool := wire.ApplicationDescriptor{Name: "tool", Program: f.lemonade.Program, Title: "Tool", StartGuidance: "Open"}
-	if r := d.register(ctx, f.lemonade, tool); r.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(r)
-	}
-	q = selfRegisteredQuestion(t, f, d, "tool")
-	answer(t, f, q.ID, "remove")
-	waitDirectory(t, d, func() bool { registered, _ := unconfirmedNow(d, "tool"); return !registered })
-	if got := f.a.rights.decide(ctx, f.lemonade, ActionApplicationRegisterSelf, "account").Outcome; got != rwire.DecisionOutcomeDenied {
-		t.Fatal("Remove wrote no Block", got)
-	}
-	if r := d.register(ctx, f.lemonade, tool); r.Outcome != wire.ApplicationOutcomeForbidden {
-		t.Fatal("a removed program registered itself straight back", r)
-	}
-	read := f.a.rights.policy.ReadRule(f.lemonade, ActionApplicationRegisterSelf, "account")
-	if read.Record == nil || read.Record.Rule.Permit || read.Record.Why != selfRegisteredWhy {
-		t.Fatalf("the Block %+v", read)
-	}
-}
-
-// Closing the prompt or its expiry answers nothing: the entry stays
-// unconfirmed, and AskConfirmation from Apps asks again with a new question.
-func TestSelfRegistrationQuestionExpiryLeavesTheEntryUnconfirmed(t *testing.T) {
-	f, d, ctx := selfRegisteredFixture(t)
-	editor := wire.ApplicationDescriptor{Name: "editor", Program: f.comfy.Program, Title: "Editor", StartGuidance: "Open"}
-	if r := d.register(ctx, f.comfy, editor); r.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(r)
-	}
-	q := selfRegisteredQuestion(t, f, d, "editor")
-	if err := f.a.book.SetPendingLifetime(time.Nanosecond); err != nil {
-		t.Fatal(err)
-	}
-	if _, found, _ := f.a.book.ApplicationRecord(q.ID); found {
-		t.Fatal("the expired question is still retained")
-	}
-	if registered, unconfirmed := unconfirmedNow(d, "editor"); !registered || !unconfirmed {
-		t.Fatal("expiry changed the entry", registered, unconfirmed)
-	}
-	if err := f.a.book.SetPendingLifetime(asks.DefaultPendingLifetime); err != nil {
-		t.Fatal(err)
-	}
-	if r := d.askConfirmation(ctx, f.cli, "editor"); r.Outcome != wire.ApplicationOutcomeForbidden {
-		t.Fatal("a program without application.manage asked again", r)
-	}
-	if r := d.askConfirmation(ctx, f.panel, "editor"); r.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(r)
-	}
-	selfRegisteredQuestion(t, f, d, "editor")
-}
-
-// Review round 2, A: the question is tied to its registration. A Keep given
-// to an earlier registration's question never confirms a later registration
-// of the same name, after a restart included.
-func TestAnEarlierKeepDoesNotConfirmALaterRegistration(t *testing.T) {
-	run := newSelfRegisteredRun(t)
-	f := run.f
-	editor := wire.ApplicationDescriptor{Name: "editor", Program: f.comfy.Program, Title: "Editor", StartGuidance: "Open"}
-	if r := run.d.register(run.ctx, f.comfy, editor); r.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(r)
-	}
-	first := selfRegisteredQuestion(t, f, run.d, "editor")
-	answer(t, f, first.ID, "keep")
-	waitDirectory(t, run.d, func() bool { _, unconfirmed := unconfirmedNow(run.d, "editor"); return !unconfirmed })
-	if r := run.d.remove(run.ctx, f.panel, "editor"); r.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal("the Panel's Remove", r)
-	}
-	if r := run.d.register(run.ctx, f.comfy, editor); r.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(r)
-	}
-	second := selfRegisteredQuestion(t, f, run.d, "editor")
-	if second.ID == first.ID {
-		t.Fatal("the new registration reuses the earlier question")
-	}
-	run.start(t)
-	if registered, unconfirmed := unconfirmedNow(run.d, "editor"); !registered || !unconfirmed {
-		t.Fatal("the earlier Keep confirmed the new registration after a restart", registered, unconfirmed)
-	}
-	if !run.k.followed(second.ID) || run.k.followed(first.ID) {
-		t.Fatal("the restart follows another question than the registration's")
-	}
-}
-
-// Review round 2, A: lifting a Block that a Remove wrote and restarting does
-// not apply the old Remove to the program's new registration.
-func TestALiftedBlockDoesNotReapplyAnOldRemove(t *testing.T) {
-	run := newSelfRegisteredRun(t)
-	f := run.f
-	tool := wire.ApplicationDescriptor{Name: "tool", Program: f.lemonade.Program, Title: "Tool", StartGuidance: "Open"}
-	if r := run.d.register(run.ctx, f.lemonade, tool); r.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(r)
-	}
-	old := selfRegisteredQuestion(t, f, run.d, "tool")
-	answer(t, f, old.ID, "remove")
-	waitDirectory(t, run.d, func() bool { registered, _ := unconfirmedNow(run.d, "tool"); return !registered })
-	waitUnfollowed(t, run.k, old.ID)
-
-	policy := f.a.rights.policy
-	read := policy.ReadRule(f.lemonade, ActionApplicationRegisterSelf, "account")
-	if edit, err := policy.ChangeRule(read.Revision, f.lemonade, ActionApplicationRegisterSelf, "account", rights.RuleEdit{By: f.panel}, func() error { return nil }); err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
-		t.Fatal("lifting the Block", edit, err)
-	}
-	if r := run.d.register(run.ctx, f.lemonade, tool); r.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal("registering again after the Block was lifted", r)
-	}
-	run.start(t)
-	if registered, unconfirmed := unconfirmedNow(run.d, "tool"); !registered || !unconfirmed {
-		t.Fatal("the old Remove acted on the new registration", registered, unconfirmed)
-	}
-	if got := f.a.rights.decide(run.ctx, f.lemonade, ActionApplicationRegisterSelf, "account").Outcome; got != rwire.DecisionOutcomePermitted {
-		t.Fatal("the old Remove wrote its Block again", got)
-	}
-	// An answer given to the old question again changes nothing either.
-	run.k.apply(asks.Record{ID: old.ID, Key: asks.SelfRegisteredKey, Option: "remove", Answered: time.Now()}, "tool", f.lemonade.Program)
-	if registered, _ := unconfirmedNow(run.d, "tool"); !registered {
-		t.Fatal("an old Remove removed the new registration")
-	}
-}
-
-// Review round 2, C: a program has one unconfirmed self-registration at a
-// time, and Remove takes away every unconfirmed entry of that program.
-func TestOneUnconfirmedSelfRegistrationPerProgram(t *testing.T) {
-	f, d, ctx := selfRegisteredFixture(t)
-	editor := wire.ApplicationDescriptor{Name: "editor", Program: f.comfy.Program, Title: "Editor", StartGuidance: "Open"}
-	second := wire.ApplicationDescriptor{Name: "editor-two", Program: f.comfy.Program, Title: "Editor Two", StartGuidance: "Open"}
-	if r := d.register(ctx, f.comfy, editor); r.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(r)
-	}
-	if r := d.register(ctx, f.comfy, second); r.Outcome != wire.ApplicationOutcomeConflict || r.Reason != "unconfirmed" {
-		t.Fatal("a second self-registration while one is unconfirmed", r)
-	}
-	// An entry stored before the rule: two unconfirmed entries of one program.
-	if r := d.register(ctx, f.panel, second); r.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(r)
-	}
-	d.mu.Lock()
-	err := d.setMarkLocked(ctx, "editor-two", selfMark{})
-	d.mu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	q := selfRegisteredQuestion(t, f, d, "editor")
-	answer(t, f, q.ID, "remove")
-	waitDirectory(t, d, func() bool {
-		one, _ := unconfirmedNow(d, "editor")
-		two, _ := unconfirmedNow(d, "editor-two")
-		return !one && !two
-	})
-}
-
-// Review round 2, F: asking again about a pending question follows it once.
-func TestAPendingQuestionIsFollowedOnce(t *testing.T) {
-	run := newSelfRegisteredRun(t)
-	f := run.f
-	editor := wire.ApplicationDescriptor{Name: "editor", Program: f.comfy.Program, Title: "Editor", StartGuidance: "Open"}
-	if r := run.d.register(run.ctx, f.comfy, editor); r.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(r)
-	}
-	q := selfRegisteredQuestion(t, f, run.d, "editor")
-	for i := 0; i < 3; i++ {
-		if r := run.d.askConfirmation(run.ctx, f.panel, "editor"); r.Outcome != wire.ApplicationOutcomeApplied {
-			t.Fatal(r)
-		}
-	}
-	run.k.resume()
-	run.k.mu.Lock()
-	following := len(run.k.following)
-	run.k.mu.Unlock()
-	if following != 1 || !run.k.followed(q.ID) {
-		t.Fatalf("followers %d for one pending question", following)
-	}
-	if again := selfRegisteredQuestion(t, f, run.d, "editor"); again.ID != q.ID {
-		t.Fatal("asking again about a pending question admitted another")
 	}
 }
 

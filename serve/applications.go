@@ -163,6 +163,9 @@ func (d *applicationDirectory) expireAttemptsLocked() {
 }
 
 type applicationDirectory struct {
+	// ownedApplicationSet holds the variables an application this runtime
+	// starts receives (applicationEnvironment); nil names none.
+	ownedApplicationSet     atomic.Pointer[[]string]
 	hostBindingOwner        atomic.Pointer[runtimeProviders]
 	localEngineHosts        applicationLocalHosts
 	localEngineHostsChanged func()
@@ -248,6 +251,10 @@ type applicationDirectory struct {
 	// descriptor, outside the directory lock: the runtime lets its operator
 	// programs read and start the entry.
 	registeredSelf func(name string)
+	// keepRetired holds the ids of the Keep questions an earlier version
+	// asked about entries the open repaired; the runtime retires them once
+	// its asks service starts (retireKeepQuestions).
+	keepRetired []string
 	// askKeep, when set, has the runtime ask the person whether to keep the
 	// self-registered entry name (runtime_self_registered.go).
 	askKeep func(name string) error
@@ -265,44 +272,29 @@ type applicationDirectory struct {
 	// connects holds the Panel's pending Connect clicks
 	// (application_connect_expectation.go); connectPanel admits the Panel
 	// program that records them, and connectPeer requires its live transport
-	// identity before recording a click. keepConnected, when set, keeps a waiting
-	// registration a Connect click matched; connectReport reports a Keep
-	// record that could not be written.
-	connects      connectExpectations
-	connectPanel  func(program string) bool
-	connectPeer   func(context.Context, *identity.Peer) bool
-	keepConnected func(name, revision string) (string, bool)
-	connectReport func(error)
+	// identity before recording a click. keepConnected, when set, keeps a
+	// waiting registration a Connect click matched; connectReport reports a
+	// Connect record that could not be written.
+	connects             connectExpectations
+	connectPanel         func(program string) bool
+	connectPeer          func(context.Context, *identity.Peer) bool
+	keepConnected        func(name, revision string) (string, bool)
+	connectReport        func(error)
+	connectRules         *runtimeRights
+	forgetUpgradeConnect func(context.Context, string) error
 	// catalogueHostHold reopens the installed host held by an agent Keep.
 	// Tests substitute only the platform image proof.
 	catalogueHostHold func(context.Context, catalogueHostRecord) (*heldApplicationManifest, error)
-	// reviewUnsigned, when set, has the runtime ask the person about an
-	// unsigned program whose image no longer matches the one they kept
-	// (application_v3_unsigned.go). It returns at once.
-	reviewUnsigned func(name, revision string)
-	// unsignedHeldBack, when set, reports that name's image at revision, read
-	// by its cheap file stamp, is the changed image already under review or
-	// answered Not now. Revalidation then refuses it without hashing it.
-	unsignedHeldBack func(name, revision, stamp string) bool
-	// unsignedLaunch, when set, records name starting, so a changed image the
-	// person answered Not now about is asked about again. person is a start
-	// the person made through OpenAbstractions; a program announcing its own
-	// start re-asks at most once an hour per image.
-	unsignedLaunch func(name string, person bool)
-	// moves holds each app's pending request to move its registration to
-	// another copy of its own program, in memory until the person answers
-	// (application_v3_move.go); guarded by mu. askMove, when set, has the
-	// runtime ask the person about name's pending move and retire the
-	// question of the request it replaced. It returns at once.
-	moves   map[string]applicationV3Move
-	askMove func(name, retire string)
-	// movesDeclined is when the person answered Not now about each copy's
-	// move request (applicationV3MoveCopy); guarded by mu.
-	movesDeclined map[string]time.Time
-	// moveVerdict, when set, replaces the signature verdict a move's Keep
-	// reads from the reopened program. Only tests set it: they cannot sign
-	// a fixture image, and every other check runs on the real held file.
-	moveVerdict func(*heldApplicationManifest)
+	// activity, when set, writes one Activity line to the runtime's log.
+	// startAttempt, when set, observes name starting: person is a start
+	// the person made through OpenAbstractions, and false is a program
+	// announcing its own start. Only tests set it.
+	startAttempt func(name string, person bool)
+	activity     func(event, msg string, attrs map[string]string)
+	// removalsAnnounced holds the revisions of the removal records whose
+	// refusal already wrote its Activity line since this runtime started.
+	// The directory lock guards it.
+	removalsAnnounced map[string]bool
 	// imagePin, when set, replaces applicationHeldPin, the full read of a
 	// held image's SHA-256 and size.
 	imagePin func(context.Context, *heldApplicationManifest) (string, int64, error)
@@ -317,6 +309,9 @@ type applicationDirectory struct {
 	agentQuestions *agentEnrollmentQuestions
 	agentImage     func(context.Context, string, string) (applicationAgentImage, error)
 	agentExcluded  func(context.Context, string, string) (bool, error)
+	// installMove is the runtime's install-move rule (install_move.go), set at
+	// start; nil when the runtime runs outside an OA tools folder.
+	installMove atomic.Pointer[installMove]
 	// agentMaintenance updates a kept connection under its first Keep
 	// (ASK-R12): a same-source update that widens nothing commits with no
 	// question, posts one notice with Undo and adds its Activity line
@@ -349,7 +344,7 @@ type applicationDirectory struct {
 	nativeInboxesClosed bool
 	// The Windows runtime's private boxed helper receipts. Ordinary native
 	// inbox callers continue through their existing admission.
-	openCodeBoxClaim atomic.Pointer[openCodeBoxClaimFunc]
+	boxChatClaim atomic.Pointer[boxChatClaimFunc]
 	// nativeInboxesEnd ends once the native inboxes close; message waits end
 	// with it.
 	nativeInboxesEnd nativeInboxesEnd
@@ -368,6 +363,11 @@ type applicationDirectory struct {
 	// messageWakes holds each running woken turn's origin chain by its
 	// application and inbox context, for the messages it sends.
 	messageWakes messageWakes
+	// integrationWakes holds each integration's last wake decision.
+	integrationWakes integrationWakeStates
+	// messageStartSession names the person's desktop session a start runs
+	// in; nil reads this process's native session.
+	messageStartSession func() (string, error)
 
 	// presenceEnds keeps each receiver context's most recent presence end,
 	// so a permitted sender learns why no inbox is live. presenceLapsed
@@ -447,29 +447,40 @@ func openApplications(state, owner string, decide func(context.Context, rights.S
 			}
 		}
 	}
-	// Existing recorded questions retain their occurrence IDs. A private
-	// registration revision prevents a new registration from sharing them.
+	// An entry an earlier version left unconfirmed is registered: its mark
+	// goes, its rules stay, and its open question is retired when the asks
+	// service starts (retireKeepQuestions). A Remove in progress keeps its
+	// mark and finishes. An entry whose name or title claims a catalogue app
+	// its pinned program does not prove (catalogueClaim) stays waiting.
 	migrated := maps.Clone(d.unconfirmed)
-	needsMigration := false
+	var refused []string
 	for name, mark := range migrated {
-		if _, active := d.descriptors[name]; active && mark.genericPending() && mark.RegistrationRevision == "" {
-			revision, e := applicationToken()
-			if e != nil {
-				return nil, e
+		if mark.genericPending() && !mark.Removing {
+			pin := d.pins[name]
+			if outcome, _ := catalogueClaim(name, d.descriptors[name].Title, pin.Code, pin.Proof); outcome != wire.ApplicationOutcomeApplied {
+				refused = append(refused, name)
+				continue
 			}
-			mark.RegistrationRevision = revision
-			mark.ProgramKey = identity.ProgramKey(mark.Program)
-			mark.UnboundQuestion = mark.Question
-			mark.Question = ""
-			migrated[name] = mark
-			needsMigration = true
+			for _, question := range []string{mark.Question, mark.UnboundQuestion} {
+				if question != "" {
+					d.keepRetired = append(d.keepRetired, question)
+				}
+			}
+			delete(migrated, name)
 		}
 	}
-	if needsMigration {
+	if len(migrated) != len(d.unconfirmed) {
 		if err := d.persistUnconfirmedLocked(context.Background(), migrated); err != nil {
 			return nil, err
 		}
+		log.Printf("applications: registered %d entries that waited for a Keep before 0.9.1", len(d.unconfirmed)-len(migrated))
 	}
+	if len(refused) != 0 {
+		slices.Sort(refused)
+		log.Printf("applications: %s still wait: the name or title reads as a catalogue app whose publisher the program does not prove", strings.Join(refused, ", "))
+	}
+	// Setup's Keep records of earlier versions name nothing now.
+	_ = os.Remove(filepath.Join(d.dir, "setup-kept.json"))
 	d.loadStarts()
 	if err := d.initializeMessageStarts(); err != nil {
 		return nil, err
@@ -701,7 +712,14 @@ func (d *applicationDirectory) authorized(ctx context.Context, s rights.Subject,
 	if ctx.Err() != nil {
 		return wire.ApplicationOutcomeUnavailable
 	}
-	if s.Account != d.owner || s.Program == "" || movedConnectorCaller(s.Program) {
+	if movedConnectorCaller(s.Program) {
+		standing, kept := d.movedConnectorStanding(ctx, s)
+		if !kept {
+			return wire.ApplicationOutcomeForbidden
+		}
+		s = standing
+	}
+	if s.Account != d.owner || s.Program == "" {
 		return wire.ApplicationOutcomeForbidden
 	}
 	// application.manage administers every app: registering, removing and
@@ -914,7 +932,7 @@ func (d *applicationDirectory) registerWithCreationChecked(ctx context.Context, 
 	if appservice.ReservedApplicationTitle(v.Title) {
 		return appChange(wire.ApplicationOutcomeInvalid, "title"), false
 	}
-	if own && connectorApplicationName(v.Name) {
+	if own && (connectorApplicationName(v.Name) || !catalogueReadable()) {
 		return appChange(wire.ApplicationOutcomeInvalid, "name"), false
 	}
 	if recheck != nil {
@@ -933,17 +951,21 @@ func (d *applicationDirectory) registerWithCreationChecked(ctx context.Context, 
 			return appChange(out, ""), false
 		}
 	}
-	var mark *selfMark
-	if own {
-		m := newSelfMark(s.Program, publisher)
-		m.ProgramKey = identity.ProgramKey(s.Program)
-		mark = &m
-	}
 	// The program's signer or image pin is read once, before the lock.
-	change, created := d.addDescriptorPinned(ctx, v, mark, d.observeLegacyPin(ctx, v.Program))
+	pin := d.observeLegacyPin(ctx, v.Program)
+	var code identity.Code
+	var proof identity.Proof
+	if pin != nil {
+		code, proof = pin.Code, pin.Proof
+	}
+	if own {
+		if outcome, reason := catalogueClaim(v.Name, v.Title, code, proof); outcome != wire.ApplicationOutcomeApplied {
+			return appChange(outcome, reason), false
+		}
+	}
+	// Registration asks nothing: the entry is registered.
+	change, created := d.addDescriptorPinned(ctx, v, nil, pin)
 	if own && change.Outcome == wire.ApplicationOutcomeApplied {
-		// Registration asks nothing: the entry stays unconfirmed until the
-		// person acts on it in Apps (AskConfirmation).
 		if d.registeredSelf != nil {
 			d.registeredSelf(v.Name)
 		}
@@ -968,6 +990,9 @@ func (d *applicationDirectory) addDescriptorPinned(ctx context.Context, v wire.A
 		return appChange(wire.ApplicationOutcomeUnavailable, ""), false
 	}
 	defer d.unlock()
+	if d.refuseRemovedLegacyLocked(ctx, v, pin) {
+		return appChange(wire.ApplicationOutcomeForbidden, "removed"), false
+	}
 	if d.messageBlock != nil {
 		return d.publishMessageLegacyLocked(ctx, v, mark, pin)
 	}
@@ -1107,6 +1132,11 @@ func (d *applicationDirectory) removeLocked(ctx context.Context, name string) (w
 	// Every step writes: the removal and its record cleanup finish together.
 	ctx, cancel := durableFinish(ctx)
 	defer cancel()
+	if d.forgetUpgradeConnect != nil {
+		if err := d.forgetUpgradeConnect(ctx, name); err != nil {
+			return wire.ApplicationOutcomeUnavailable, err
+		}
+	}
 	if d.messageBlock != nil || d.unconfirmed[name].Agent != nil && d.unconfirmed[name].Agent.UpdateReservation != "" {
 		if err := d.removeMessageLegacyLocked(ctx, name); err != nil {
 			return wire.ApplicationOutcomeUnavailable, err
@@ -1142,8 +1172,8 @@ func (d *applicationDirectory) removeLocked(ctx context.Context, name string) (w
 	return wire.ApplicationOutcomeApplied, records
 }
 
-// clearRemovedRecordsLocked clears the mark, legacy pin and Setup Keep record
-// of the removed entry name and joins every failure.
+// clearRemovedRecordsLocked clears the mark and legacy pin of the removed
+// entry name and joins every failure.
 func (d *applicationDirectory) clearRemovedRecordsLocked(ctx context.Context, name string) error {
 	var errs []error
 	if err := d.clearMarkLocked(ctx, name); err != nil {
@@ -1152,26 +1182,14 @@ func (d *applicationDirectory) clearRemovedRecordsLocked(ctx context.Context, na
 	if err := d.setLegacyPinLocked(ctx, name, nil); err != nil {
 		errs = append(errs, fmt.Errorf("clearing the legacy pin of removed application %s: %w", name, err))
 	}
-	kept, err := d.readSetupKeptLocked(ctx)
-	if err != nil {
-		errs = append(errs, fmt.Errorf("reading Setup Keeps to clear removed application %s: %w", name, err))
-	} else if _, ok := kept[name]; ok {
-		delete(kept, name)
-		if err := d.writeSetupKeptLocked(ctx, kept); err != nil {
-			errs = append(errs, fmt.Errorf("clearing the Setup Keep of removed application %s: %w", name, err))
-		}
-	}
 	return errors.Join(errs...)
 }
 
-// askConfirmation has the runtime ask the person again whether to keep a
-// self-registered entry (AskConfirmation). It needs application.manage; an
-// entry without the mark applies without asking.
+// askConfirmation answers the deprecated AskConfirmation: a registered entry
+// reads applied and an unknown name unknown. Only an unsigned program's
+// image, which waits for the person's review, or a removal in progress has
+// a question to raise.
 func (d *applicationDirectory) askConfirmation(ctx context.Context, s rights.Subject, name string) wire.ApplicationChange {
-	// Undoing a Setup keep returns an applications@3 entry to pending
-	// (pendApplicationV3Locked): the call settles the recheck after its lock
-	// (ruling 2026-11-28, agent-admission-reuse, 4).
-	defer d.settleAgentAdmissionChange(ctx)()
 	if out := d.authorized(ctx, s, ActionApplicationManage, "account"); out != wire.ApplicationOutcomeApplied {
 		return appChange(out, "")
 	}
@@ -1181,28 +1199,18 @@ func (d *applicationDirectory) askConfirmation(ctx context.Context, s rights.Sub
 	if !d.lock(ctx) {
 		return appChange(wire.ApplicationOutcomeUnavailable, "")
 	}
-	// An entry Setup's answer kept returns to unconfirmed first: this is the
-	// Undo of that Keep (setup_keep.go), and the person is asked about it.
-	if _, err := d.undoSetupKeepLocked(ctx, name); err != nil {
-		d.unlock()
-		return appChange(wire.ApplicationOutcomeUnavailable, "persistence")
-	}
 	_, ok := d.descriptors[name]
-	mark, unconfirmed := d.unconfirmed[name]
-	if strings.HasPrefix(mark.Question, messageRemovalQuestion) {
-		mark.Question = ""
-	}
-	unconfirmed = unconfirmed && mark.genericPending()
+	waiting := false
 	if d.v3 != nil {
 		if e, exists := d.v3.entries[name]; exists && !connectorEntryName(name) {
-			unconfirmed = e.State == "pending" || e.State == "removing"
+			waiting = e.State == "pending" || e.State == "removing"
 		}
 	}
 	d.unlock()
 	if !ok {
 		return appChange(wire.ApplicationOutcomeUnknown, "")
 	}
-	if !unconfirmed {
+	if !waiting {
 		return appChange(wire.ApplicationOutcomeApplied, "")
 	}
 	if d.askKeep == nil {
@@ -1608,6 +1616,8 @@ func (d *applicationDirectory) announceFromCaller(ctx context.Context, s rights.
 	if session == "" {
 		return appChange(wire.ApplicationOutcomeForbidden, "")
 	}
+	// A moved-aside helper announces as the program whose kept image it runs.
+	s, _ = d.movedConnectorStanding(ctx, s)
 	if out := d.authorized(ctx, s, ActionApplicationAnnounce, "app:"+p.Application); out != wire.ApplicationOutcomeApplied {
 		return appChange(out, "")
 	}
@@ -1680,7 +1690,7 @@ func (d *applicationDirectory) announceFromCaller(ctx context.Context, s rights.
 	deadline := d.now().Add(leaseSpan)
 	d.instances[id] = applicationLease{
 		application: p.Application, owner: s, session: session,
-		value: wire.ApplicationInstance{Instance: id, Interfaces: interfaces, Contexts: contexts, ExpiresUnixMs: deadline.UnixMilli()},
+		value:    wire.ApplicationInstance{Instance: id, Interfaces: interfaces, Contexts: contexts, ExpiresUnixMs: deadline.UnixMilli()},
 		deadline: deadline, agentAdmission: agentAdmission, process: process, hasProcess: hasProcess,
 		announcer: announcer, leaseSpan: leaseSpan, hold: hold,
 	}
@@ -2019,6 +2029,8 @@ func (d *applicationDirectory) withdrawInSession(ctx context.Context, s rights.S
 	if session == "" {
 		return appChange(wire.ApplicationOutcomeForbidden, "")
 	}
+	// A moved-aside helper announces as the program whose kept image it runs.
+	s, _ = d.movedConnectorStanding(ctx, s)
 	if out := d.authorized(ctx, s, ActionApplicationAnnounce, "app:"+name); out != wire.ApplicationOutcomeApplied {
 		return appChange(out, "")
 	}

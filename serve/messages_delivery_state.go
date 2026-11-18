@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -22,6 +23,20 @@ type messageDeliveryState struct {
 	Actor    messageActor
 	Reported bool
 	Fold     *messageDeliveryFold `json:",omitempty"`
+	// Refusal says why OA refused the message, for its log line.
+	Refusal *messageRefusalCause `json:",omitempty"`
+}
+
+// messageRefusalCause is the rights decision and the check that refused a
+// message.
+type messageRefusalCause struct {
+	// Decision is the rights decision for the sender messaging the
+	// receiver.
+	Decision string
+	// Cause is the check that refused: refused_before, invalid_reply,
+	// sender_not_enrolled, receiver_not_enrolled, or rights, where Decision
+	// says which.
+	Cause string
 }
 
 type messageDeliveryFold struct {
@@ -109,18 +124,78 @@ func messageDeliveryReport(record *messageRecord, request *msg.SendRequest, stat
 	return string(msg.EncodeHeader(&h))
 }
 
+// messageDeliveryReportBody is the OA sentence a report's page carries: the
+// message it is about and what happened to it. It derives from the body-free
+// report header alone.
+func messageDeliveryReportBody(h *msg.Header) string {
+	if h.Delivery == nil {
+		return ""
+	}
+	to := h.From
+	if h.FromContext != "" {
+		to += " (" + h.FromContext + ")"
+	}
+	var text string
+	switch *h.Delivery {
+	case msg.DeliveryQueued:
+		text = "Delivered to " + to + "'s inbox: the person allowed it."
+	case msg.DeliveryDelivered:
+		text = "OA delivered your message " + h.MessageID + " to " + to + "."
+	case msg.DeliveryUndelivered:
+		text = "OA could not deliver your message " + h.MessageID + " to " + to + ": not delivered"
+		if h.Undelivered != nil {
+			text += ", " + messageUndeliveredWords(*h.Undelivered)
+		}
+		text += "."
+	default:
+		return ""
+	}
+	if h.Count != nil && *h.Count > 1 {
+		text += fmt.Sprintf(" This report covers %d messages to the same receiver.", *h.Count)
+	}
+	return text
+}
+
+func messageUndeliveredWords(reason msg.UndeliveredReason) string {
+	switch reason {
+	case msg.UndeliveredReasonExpired:
+		return "it expired before the receiver read it"
+	case msg.UndeliveredReasonRefused:
+		return "it was refused"
+	case msg.UndeliveredReasonContextClosed:
+		return "the receiving chat closed"
+	case msg.UndeliveredReasonReceiverRemoved:
+		return "the receiving app was removed"
+	case msg.UndeliveredReasonPeerRemoved:
+		return "the paired computer was removed"
+	case msg.UndeliveredReasonLost:
+		return "OA lost its record"
+	case msg.UndeliveredReasonUnconfirmed:
+		return "the paired computer never confirmed it"
+	case msg.UndeliveredReasonReceiverGone:
+		return "the receiving chat is gone"
+	}
+	return string(reason)
+}
+
 func (s *messageStore) finishDelivery(ctx context.Context, key, token string, state msg.Delivery, reason msg.UndeliveredReason) error {
-	return s.finishDeliveryOf(ctx, key, token, state, reason, false)
+	return s.finishDeliveryOf(ctx, key, token, state, reason, false, nil)
+}
+
+// finishRefusedDelivery reports a message OA refused as undelivered, with
+// the cause its log line names.
+func (s *messageStore) finishRefusedDelivery(ctx context.Context, key, token string, reason msg.UndeliveredReason, cause messageRefusalCause) error {
+	return s.finishDeliveryOf(ctx, key, token, msg.DeliveryUndelivered, reason, false, &cause)
 }
 
 // finishAnsweredDelivery reports a question its receiver answered as
 // delivered, also at its expiry: the accepted reply proves it reached the
 // receiver before then.
 func (s *messageStore) finishAnsweredDelivery(ctx context.Context, key, token string) error {
-	return s.finishDeliveryOf(ctx, key, token, msg.DeliveryDelivered, "", true)
+	return s.finishDeliveryOf(ctx, key, token, msg.DeliveryDelivered, "", true, nil)
 }
 
-func (s *messageStore) finishDeliveryOf(ctx context.Context, key, token string, state msg.Delivery, reason msg.UndeliveredReason, answered bool) error {
+func (s *messageStore) finishDeliveryOf(ctx context.Context, key, token string, state msg.Delivery, reason msg.UndeliveredReason, answered bool, refusal *messageRefusalCause) error {
 	s.eventMu.Lock()
 	defer s.eventMu.Unlock()
 	if state != msg.DeliveryDelivered && state != msg.DeliveryUndelivered {
@@ -163,7 +238,7 @@ func (s *messageStore) finishDeliveryOf(ctx context.Context, key, token string, 
 			return err
 		}
 	}
-	if state == msg.DeliveryDelivered || reason == msg.UndeliveredReasonReceiverGone {
+	if state == msg.DeliveryDelivered || reason == msg.UndeliveredReasonReceiverGone || reason == msg.UndeliveredReasonContextClosed {
 		current, err := s.currentState(ctx, key, record)
 		if err != nil {
 			return err
@@ -188,6 +263,9 @@ func (s *messageStore) finishDeliveryOf(ctx context.Context, key, token string, 
 		state, reason = msg.DeliveryDelivered, ""
 	}
 	next := &messageDeliveryState{State: state, Reason: reason, At: s.now().UnixMilli()}
+	if state == msg.DeliveryUndelivered {
+		next.Refusal = refusal
+	}
 	next.Report = messageDeliveryReport(record, request, state, reason)
 	next.Actor = messageDeliveryActor(record)
 	next.Reported = next.Report == ""
@@ -327,7 +405,11 @@ func (s *messageStore) observeDeliveryReport(ctx context.Context, actor messageA
 	if err := s.observeDeliveryReportLocked(ctx, actor, ref); err != nil {
 		return err
 	}
-	// The acknowledged report wakes nothing more.
+	// The acknowledged report wakes nothing more. A release notice's
+	// acknowledgement leaves the delivery report's order and the chain.
+	if ref.Change == messageReleaseChange(ref.Token) {
+		return s.removeNoticeFile(ctx, s.noticeOrderPath(ref))
+	}
 	return s.removeNotice(ctx, ref.Key, ref.Token)
 }
 
@@ -371,6 +453,12 @@ func (s *messageStore) observeDeliveryReportLocked(ctx context.Context, actor me
 }
 
 func (s *messageStore) markDeliveryReported(ctx context.Context, key, token, report string) error {
+	// Custody moved to the sender's log; a parked expiry item settles now.
+	defer func() {
+		id := messageExpiryIdentity{key, token}
+		s.progress.unblockRecord(id)
+		s.expiry.resumeRecord(id, s.now())
+	}()
 	if record, err := s.readRecord(ctx, key); err == nil && record != nil && record.Token == token && record.Delivery != nil && deliveryReportMatches(record.Delivery, report) {
 		copy := *record.Delivery
 		copy.Reported = true
@@ -578,4 +666,43 @@ func (s *messageStore) deliveryReportPending(ctx context.Context, actor messageA
 		page = p.Next
 	}
 	return false, nil
+}
+
+// messageReleaseChange names the one queued event a held send's release
+// posts to its sender.
+func messageReleaseChange(token string) string { return "released-" + token }
+
+// publishReleaseReport tells the sender's chat that the person allowed its
+// held send and the message is in the receiver's inbox. The event wakes the
+// sender's chat as an undelivered report does. A full event log or a lost
+// write drops the notice and logs nothing more; delivery itself is unchanged.
+func (s *messageStore) publishReleaseReport(ctx context.Context, key string, record *messageRecord, request *msg.SendRequest) error {
+	if record.SenderRemoved || record.Actor.Remote != nil || record.Forward != nil || record.Alias || record.Control || record.Profile != "messages-record@1" {
+		return nil
+	}
+	h := msg.Header{MessageID: record.ID, From: request.To, FromContext: request.Context, To: "app:" + record.Actor.Application, Context: record.Actor.returnContext(), Kind: msg.KindNote, ContextID: record.ContextID, ExpiresUnixMs: math.MaxInt64, Delivery: new(msg.DeliveryQueued), Count: new(int64(1))}
+	ref := messageEventRef{Key: key, Token: record.Token, Change: messageReleaseChange(record.Token), Version: 1, ExpiresUnixMs: math.MaxInt64, AcceptedAt: s.now().UnixMilli(), DeliveryReport: string(msg.EncodeHeader(&h))}
+	actor := messageDeliveryActor(record)
+	s.eventMu.Lock()
+	defer s.eventMu.Unlock()
+	// Fail open: a notice without its chain wakes at the hop limit.
+	_ = s.recordNoticeChain(ctx, key, record.Token, record)
+	if err := s.recoverDeliveryEvent(ctx, actor); err != nil {
+		return err
+	}
+	published, err := s.deliveryReportPending(ctx, actor, ref)
+	if err != nil || published {
+		return err
+	}
+	if err := s.reserveMessageEvent(ctx, actor, ref, s.checkEvent); err != nil {
+		if errors.Is(err, errMessageEventsFull) {
+			return nil
+		}
+		return err
+	}
+	if err := s.publishMessageEvent(ctx, actor, ref, func() error { return nil }); err != nil {
+		return err
+	}
+	s.advance()
+	return nil
 }

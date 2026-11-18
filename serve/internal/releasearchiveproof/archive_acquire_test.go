@@ -400,7 +400,7 @@ func (a modelAcquirer) withArchiveRoot(ctx context.Context, expected os.FileInfo
 
 // Select the production durable writer without a second, less restrictive
 // archive read in the origin run. All archive reads use the private restore.
-type archiveOriginWrite struct{ download.ModelKeepArchive }
+type archiveOriginWrite struct{ archive.Service }
 
 func (archiveOriginWrite) Fill(context.Context, string, int64, string, func(int64, int64)) (int64, bool) {
 	return 0, false

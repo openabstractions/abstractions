@@ -21,14 +21,14 @@ import (
 
 type permissionFailureKey struct{}
 type permissionRetryKey struct{}
-type claudeBackgroundWatchKey struct{}
+type parkedHostToolKey struct{}
 
-const ToolClaudeBackgroundWatch = "oa_claude_watch_background"
-
-// WithClaudeBackgroundWatch is used only by the Claude stdio host adapter
-// after its current native helper, Mod key and chat occurrence have matched.
-func WithClaudeBackgroundWatch(ctx context.Context) context.Context {
-	return context.WithValue(ctx, claudeBackgroundWatchKey{}, true)
+// WithParkedHostTool marks a call of the host adapter's own tool name that
+// waits for the host while the chat is parked: its slot holds no budget. A
+// host's stdio adapter marks it only after its current helper, adapter key and
+// chat occurrence have matched.
+func WithParkedHostTool(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, parkedHostToolKey{}, name)
 }
 
 type permissionFailure struct {
@@ -168,8 +168,8 @@ func permissionToolMiddleware(backend Backend, slots chan struct{}) mcp.Middlewa
 			var chat *completionCall
 			var parked bool
 			if params, ok := request.GetParams().(*mcp.CallToolParamsRaw); ok && params != nil {
-				admitted, _ := ctx.Value(claudeBackgroundWatchKey{}).(bool)
-				parked = params.Name == ToolClaudeBackgroundWatch && admitted
+				admitted, _ := ctx.Value(parkedHostToolKey{}).(string)
+				parked = admitted != "" && params.Name == admitted
 				if params.Name == ToolComplete {
 					chat = &completionCall{}
 				} else if waiting, ok := waitingBudget(params.Name, params.Arguments); ok {

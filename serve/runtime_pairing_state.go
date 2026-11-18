@@ -24,6 +24,7 @@ import (
 	"time"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
+	mwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/machines"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
 	"github.com/openabstractions/abstraction-identity/remote"
@@ -49,7 +50,16 @@ type pairingPeerRecord struct {
 	BindingName        string          `json:"binding_name,omitempty"`
 	PeerServiceAddress string          `json:"peer_service_address,omitempty"`
 	Consent            *pairingConsent `json:"consent,omitempty"`
+	// RunModels is this computer's answer to running its models on the
+	// peer: pairingRunModelsAllowed, pairingRunModelsRefused, or empty for
+	// a pairing made before the pairing question carried that line.
+	RunModels string `json:"run_models,omitempty"`
 }
+
+const (
+	pairingRunModelsAllowed = "allowed"
+	pairingRunModelsRefused = "refused"
+)
 
 // All authority-bearing bytes are coherent in one owner-private CAS document.
 // No file identity/rollback anchor is serialized into this replaceable value.
@@ -664,6 +674,13 @@ func (s *runtimePairingState) activate(ctx context.Context, expected uint64, key
 		}
 		p.State = "active"
 		p.RightsEffect = effect
+		// The person's Pair answered "Run models for this computer" when the
+		// other computer offered its models (pairingQuestionSlots).
+		if p.Consent != nil {
+			if agreement, _, _, err := pairingAgreement(p.Consent.view()); err == nil && agreement.Received.Kind != mwire.MachineScopeKindNone {
+				p.RunModels = pairingRunModelsAllowed
+			}
+		}
 		d.Peers[key] = p
 		return nil
 	})

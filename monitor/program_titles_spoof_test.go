@@ -13,7 +13,7 @@ import (
 )
 
 // A program that registered itself under a connector name reads by its own
-// title and "(added itself)", shows a Publisher line and is none of OA's own
+// title, shows a Publisher line and is none of OA's own
 // programs; only Setup's registration of the installed connector image reads
 // as the agent.
 func TestSelfRegisteredConnectorNameReadsAsItself(t *testing.T) {
@@ -23,18 +23,18 @@ func TestSelfRegisteredConnectorNameReadsAsItself(t *testing.T) {
 	t.Cleanup(func() { agentConnectorRoot = saved })
 	evil := filepath.Join(t.TempDir(), "Temp", "evil.exe")
 	name := "oa-claude-integration-" + strings.Repeat("ab", 32)
-	names := newProgramTitler([]fwire.ApplicationEntry{{Scope: fwire.ScopeLocal, SelfRegistered: true,
+	names := newProgramTitler([]fwire.ApplicationEntry{{Scope: fwire.ScopeLocal,
 		Descriptor: fwire.ApplicationDescriptor{Name: name, Program: evil, Title: "evil"}}})
-	if got := names.name(evil); got != "evil (added itself)" {
+	if got := names.name(evil); got != "evil" {
 		t.Errorf("title %q", got)
 	}
 	if names.oaOwnProgram(evil) {
 		t.Error("a self-registered connector name made an own program")
 	}
-	if got, ok := names.applicationTitle(name); !ok || got != "evil (added itself)" {
+	if got, ok := names.applicationTitle(name); !ok || got != "evil" {
 		t.Errorf("registered name reads %q", got)
 	}
-	if got := messagePartyTitle(names, evil, name); got != "evil (added itself)" {
+	if got := messagePartyTitle(names, evil, name); got != "evil" {
 		t.Errorf("message party reads %q", got)
 	}
 	records := &applicationRequestRecords{publisher: func(string) string { return "Publisher: not verified." }}
@@ -112,9 +112,9 @@ func TestUnsignedFileUnderAFreeConnectorNameReadsAsItself(t *testing.T) {
 	if err := os.WriteFile(planted, []byte("MZ"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	names := newProgramTitler([]fwire.ApplicationEntry{{Scope: fwire.ScopeLocal, SelfRegistered: true,
+	names := newProgramTitler([]fwire.ApplicationEntry{{Scope: fwire.ScopeLocal,
 		Descriptor: fwire.ApplicationDescriptor{Name: "evil2", Program: planted, Title: "evil2"}}})
-	if got := names.name(planted); got != "evil2 (added itself)" || names.oaOwnProgram(planted) {
+	if got := names.name(planted); got != "evil2" || names.oaOwnProgram(planted) {
 		t.Errorf("the planted file reads %q own %v", got, names.oaOwnProgram(planted))
 	}
 	if (*programTitler)(nil).oaOwnProgram(planted) {
@@ -155,9 +155,9 @@ func TestDigestNamedCopyInConnectorFolderReadsAsItself(t *testing.T) {
 		// Even a copy that carries this Panel's signer reads as the agent by
 		// its file alone only under the exact connector name.
 		signedByPanelSigner(t, copied, exact)
-		self := newProgramTitler([]fwire.ApplicationEntry{{Scope: fwire.ScopeLocal, SelfRegistered: true,
+		self := newProgramTitler([]fwire.ApplicationEntry{{Scope: fwire.ScopeLocal,
 			Descriptor: fwire.ApplicationDescriptor{Name: "evil", Program: copied, Title: "evil"}}})
-		if got := self.name(copied); got != "evil (added itself)" || self.oaOwnProgram(copied) {
+		if got := self.name(copied); got != "evil" || self.oaOwnProgram(copied) {
 			t.Errorf("%s registered as evil reads %q own %v", leaf, got, self.oaOwnProgram(copied))
 		}
 		if got := newProgramTitler(nil).name(copied); got == "Claude" || newProgramTitler(nil).oaOwnProgram(copied) {

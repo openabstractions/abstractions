@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"html"
 	"log"
 	"slices"
 	"strings"
@@ -104,6 +105,8 @@ type sectionsGateway struct {
 	// entities are published in main after its queue.
 	more     []appmodel.CommandSpec
 	entities []appmodel.Entity
+	// context names the one published context; empty is main.
+	context string
 }
 
 func (g *sectionsGateway) commands() []appmodel.CommandSpec {
@@ -151,6 +154,9 @@ func (g *sectionsGateway) Call(key string, call appmodel.GatewayCall) (applicati
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	ref := appmodel.ContextRef{Instance: call.Instance, Context: "main", Epoch: "e1"}
+	if g.context != "" {
+		ref.Context = g.context
+	}
 	applied := func(e appmodel.Envelope) (applications.CallResult, error) {
 		return applications.CallResult{Outcome: applications.OutcomeApplied, Answer: &e}, nil
 	}
@@ -669,7 +675,9 @@ func TestAppSectionEntityInputSendsTheEntity(t *testing.T) {
 	}
 }
 
-func TestAppSectionsHideUnavailableHostConnect(t *testing.T) {
+// The host row shows Connect like any declared command: the core names no
+// app's command, and the app's own by_person check decides who may call it.
+func TestAppSectionsShowConnectOnTheHostRow(t *testing.T) {
 	rig, _ := useInputSections(t)
 	hosts := &rig.operator.manifest.Panel.Sections[0]
 	hosts.Setup = true
@@ -690,7 +698,7 @@ func TestAppSectionsHideUnavailableHostConnect(t *testing.T) {
 		t.Fatalf("app %d, Setup %d %s", app.Code, setupCard.Code, setupCard.Body.String())
 	}
 	for place, html := range map[string]string{"Apps": app.Body.String(), "Setup": card.HTML} {
-		if strings.Contains(html, `data-oa-command="host.connect"`) ||
+		if !strings.Contains(html, `data-oa-command="host.connect"`) ||
 			!strings.Contains(html, `data-oa-command="host.use"`) ||
 			!strings.Contains(html, `data-oa-command="host.add"`) {
 			t.Errorf("%s offered the wrong commands", place)
@@ -699,8 +707,11 @@ func TestAppSectionsHideUnavailableHostConnect(t *testing.T) {
 
 	press := `{"confirm":true,"section":"hosts","instance":"inst-a","command":"host.connect","entity":"port"}`
 	reply := sectionsReply(t, appPagePost(t, rig.p, "/app/example/command", press).Body.Bytes())
-	if reply.Outcome != "stale" || len(rig.gateway.calls) != 0 {
-		t.Fatalf("stale Connect: %+v, calls %+v", reply, rig.gateway.calls)
+	if len(rig.gateway.calls) != 1 {
+		t.Fatalf("Connect: %+v, calls %+v", reply, rig.gateway.calls)
+	}
+	if c := rig.gateway.calls[0]; c.Tool != "host.connect" || c.Instance != "inst-a" || c.Arguments != `{"host":"port"}` {
+		t.Fatalf("Connect called %+v", c)
 	}
 }
 
@@ -803,5 +814,33 @@ func TestAppSectionAgentShowsAssistantIdentity(t *testing.T) {
 	}
 	if enrollment.reads != 1 {
 		t.Errorf("%d enrollment reads for one page", enrollment.reads)
+	}
+}
+
+// An agent section of an integration whose published host version lies
+// outside its declared tested range shows the Tested with line; inside the
+// range it shows none.
+func TestAppSectionAgentShowsTestedWithOutsideTheRange(t *testing.T) {
+	for _, c := range []struct{ version, want string }{
+		{"1.5", "Tested with Example 1.0 to 1.4. This computer has 1.5."},
+		{"", "Tested with Example 1.0 to 1.4. This computer has an unknown version."},
+		{"1.4", ""},
+	} {
+		rig, _ := useInputSections(t)
+		declared := *rig.operator.manifest
+		declared.AgentHost = &registrationwire.AgentHost{Program: `Programs\example\host.exe`, Signer: strings.Repeat("ab", 32),
+			Tested: &registrationwire.TestedVersions{Lowest: "1.0", Highest: "1.4"}}
+		decoded, err := registrationwire.DecodePanelManifest(registrationwire.EncodePanelManifest(&declared))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rig.operator.manifest = decoded
+		rig.gateway.context = "connection"
+		rig.gateway.entities = []appmodel.Entity{{ID: "host", Kind: "host", Properties: `{"host_version":"` + c.version + `"}`}}
+		doc := appPageGet(t, rig.p, "/app/example?k="+appPageKey+"&platform=windows").Body.String()
+		has := strings.Contains(doc, "Tested with")
+		if c.want == "" && has || c.want != "" && !strings.Contains(doc, `<p class="oa-caption">`+html.EscapeString(c.want)+`</p></section>`) {
+			t.Errorf("host %q: the agent section's tested line is wrong", c.version)
+		}
 	}
 }

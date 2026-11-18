@@ -1,0 +1,46 @@
+{
+  "integrations": [
+    {
+      "name": "claude",
+      "title": "Claude",
+      "signer": "openabstractions-release",
+      "helper_images": {
+        "darwin": "oa-claude-integration",
+        "linux": "oa-claude-integration",
+        "windows": "oa-claude-integration.exe"
+      },
+      "labels": [
+        "claude",
+        "Claude Code",
+        "claude code"
+      ]
+    },
+    {
+      "name": "codex",
+      "title": "Codex",
+      "signer": "openabstractions-release",
+      "helper_images": {
+        "darwin": "oa-codex-integration",
+        "linux": "oa-codex-integration",
+        "windows": "oa-codex-integration.exe"
+      },
+      "labels": [
+        "codex"
+      ]
+    },
+    {
+      "name": "opencode",
+      "title": "OpenCode",
+      "signer": "openabstractions-release",
+      "self_registers": true,
+      "helper_images": {
+        "darwin": "oa-opencode-integration",
+        "linux": "oa-opencode-integration",
+        "windows": "oa-opencode-integration.exe"
+      },
+      "labels": [
+        "opencode"
+      ]
+    }
+  ]
+}

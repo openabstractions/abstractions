@@ -308,7 +308,7 @@ func (s *messageStore) removeTombstone(ctx context.Context, folders map[string]s
 	// A side file left in place keeps the record: recovery rebuilds a missing
 	// record from its state file (recordForPointer), and a later pass
 	// removes both.
-	for _, name := range []string{key + "-" + t.Token + ".json", key + "-" + t.Token + "-wake.json", key + "-" + t.Token + "-shown.json", key + "-" + t.Token + "-notice.json"} {
+	for _, name := range []string{key + "-" + t.Token + ".json", key + "-" + t.Token + "-wake.json", key + "-" + t.Token + "-shown.json", key + "-" + t.Token + "-notice.json", key + "-" + t.Token + messageReleaseNoticeSuffix} {
 		path := filepath.Join(folders["states"], name)
 		if _, err := removeRecordFile(ctx, path, messageStateLimit, unchanged); err != nil {
 			return false, err

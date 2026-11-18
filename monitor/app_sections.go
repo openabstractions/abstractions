@@ -25,6 +25,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
 	registrationwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-facade/go/appmodelcall"
+	"github.com/openabstractions/abstraction-facade/go/manifest"
 	"github.com/openabstractions/abstractions/monitor/win"
 )
 
@@ -473,7 +474,68 @@ func (s *appSectionReads) agentGroup(sec *registrationwire.PanelSection, id stri
 	if s.enrollment != nil {
 		enrollment = s.enrollment()
 	}
-	return appAgentGroup(id, s.key, s.name, enrollment)
+	group := appAgentGroup(id, s.key, s.name, enrollment)
+	if line := s.testedLine(); line != "" {
+		group = strings.TrimSuffix(group, `</section>`) + `<p class="oa-caption">` + html.EscapeString(line) + `</p></section>`
+	}
+	return group
+}
+
+// testedLine is the agent section's line for a host version outside the
+// declared tested range, or empty. The integration publishes the version as property host_version of
+// entity host in its connection context; the newest live instance answers.
+// A version the Panel cannot read reads as unknown, with one log line.
+func (s *appSectionReads) testedLine() string {
+	if s.manifest.AgentHost == nil || s.manifest.AgentHost.Tested == nil {
+		return ""
+	}
+	tested := s.manifest.AgentHost.Tested
+	version, err := s.hostVersion()
+	if err != nil {
+		log.Printf("app page: the host version of %s is unreadable: %v", s.name, err)
+	}
+	if manifest.InTested(tested, version) {
+		return ""
+	}
+	has, title := "an unknown version", s.title
+	if version != "" {
+		has = version
+	}
+	if title == "" {
+		title = s.name
+	}
+	return "Tested with " + title + " " + tested.Lowest + " to " + tested.Highest + ". This computer has " + has + "."
+}
+
+// hostVersion reads the host_version the newest live instance publishes;
+// empty when no instance runs or it publishes none.
+func (s *appSectionReads) hostVersion() (string, error) {
+	if err := s.live(); err != nil {
+		return "", err
+	}
+	if len(s.instances) == 0 {
+		return "", nil
+	}
+	entry, err := s.contextOf(s.instances[0], "connection")
+	if err != nil || entry == nil {
+		return "", err
+	}
+	entities, err := s.entities(entry)
+	if err != nil {
+		return "", err
+	}
+	for _, entity := range entities {
+		if entity.ID != "host" {
+			continue
+		}
+		var properties map[string]json.RawMessage
+		var version string
+		if json.Unmarshal([]byte(entity.Properties), &properties) != nil || json.Unmarshal(properties["host_version"], &version) != nil {
+			return "", errors.New("host_version is not a string")
+		}
+		return version, nil
+	}
+	return "", nil
 }
 
 // instanceBlocks is one block per live instance, newest first, at most
@@ -746,7 +808,7 @@ func appSectionInput(sec *registrationwire.PanelSection, command string) *regist
 func (s *appSectionReads) buttons(sec *registrationwire.PanelSection, instance string) ([]appSectionButton, error) {
 	listed, err := s.gateway.Commands(appmodel.CommandsQuery{Application: s.name, Instance: instance})
 	if err == nil && (listed.Outcome != applications.OutcomePage || listed.Answer == nil || listed.Answer.Outcome != appmodel.ReadingOutcomePage) {
-		err = errors.New("the gateway answered " + listed.Outcome.String() + " " + listed.Reason)
+		err = errors.New("the app connection answered " + listed.Outcome.String() + " " + listed.Reason)
 	}
 	if err != nil {
 		return nil, err
@@ -775,9 +837,6 @@ func (s *appSectionReads) buttons(sec *registrationwire.PanelSection, instance s
 		input := appSectionInput(sec, command.Name)
 		why := ""
 		switch {
-		case command.Name == "host.connect":
-			// The preview gateway refuses this command before dispatch.
-			why = "this command is unavailable in this build"
 		case command.Class == appmodel.CommandClassPropose:
 			why = "it only proposes"
 		case command.Name == stop:
@@ -944,7 +1003,7 @@ func appSettingsRead(ctx context.Context, app string, decls []*registrationwire.
 		return nil, err
 	}
 	if result.Outcome != wire.ReadOutcomeRead {
-		return nil, errors.New("config answered " + result.Outcome.String())
+		return nil, errors.New("settings answered " + result.Outcome.String())
 	}
 	entries := map[string]wire.Entry{}
 	for _, entry := range result.Entries {
@@ -956,12 +1015,12 @@ func appSettingsRead(ctx context.Context, app string, decls []*registrationwire.
 		entry, ok := entries[d.Key]
 		switch {
 		case !ok:
-			log.Printf("app page: config does not serve %s's setting %s; it shows its default", app, d.Key)
+			log.Printf("app page: settings does not serve %s's setting %s; it shows its default", app, d.Key)
 			read.unreadable = true
 		case entry.Value != nil && entry.Value.Kind == read.value.Kind:
 			read.value = *entry.Value
 		case entry.Value != nil:
-			log.Printf("app page: config serves %s's setting %s as %s; it shows its default", app, d.Key, entry.Value.Kind)
+			log.Printf("app page: settings serves %s's setting %s as %s; it shows its default", app, d.Key, entry.Value.Kind)
 			read.unreadable = true
 		}
 		read.locked = ok && entry.Origin.State == wire.KeyStateLocked

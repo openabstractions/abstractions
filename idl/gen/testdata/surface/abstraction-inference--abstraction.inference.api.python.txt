@@ -923,6 +923,9 @@ dataclass ServedBy
   place: ServedPlace | str
   server: str
   machine: str
+  engine: str
+  engine_version: str
+  resources: list[str]
 enum ServedPlace
   LOCAL = 'local'
   HOSTED = 'hosted'

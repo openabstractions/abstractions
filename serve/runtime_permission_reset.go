@@ -14,6 +14,7 @@ import (
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	identity "github.com/openabstractions/abstraction-identity"
+	rights "github.com/openabstractions/abstraction-rights/go"
 )
 
 const (
@@ -24,27 +25,17 @@ const (
 )
 
 // The startup check is read-only. The installed runtime already holds the
-// reset command's shared lifecycle lock. Explicit private runtimes inspect
-// only their own state tree, including when started by a fixture.
-func holdForUnfinishedReset(ctx context.Context, state string, private bool) bool {
+// reset command's shared lifecycle lock. roaming names the account's roaming
+// folder (runtimeRights.resetRoaming).
+func holdForUnfinishedReset(ctx context.Context, state string, roaming func() (string, error)) bool {
 	if runtime.GOOS != "windows" {
 		return false
 	}
-	var roaming string
-	if !private {
-		roots, err := settingsAccountRoots()
-		if err != nil {
-			return true
-		}
-		roaming = roots.Roaming
+	paths, parents, err := resetJournalFolders(state, roaming)
+	if err != nil {
+		return true
 	}
-	paths := append(fixedSettingsPaths(state, roaming), nativeRegistrationPath(state))
 	providers := filepath.Join(state, providersDir)
-	parents := map[string][]string{providers: nil}
-	for _, path := range paths {
-		parent := filepath.Dir(path)
-		parents[parent] = append(parents[parent], filepath.Base(path))
-	}
 	count := 0
 	for parent, names := range parents {
 		hold, err := inspectResetManifestDirectory(ctx, parent, names, func(journal string) bool {
@@ -56,6 +47,82 @@ func holdForUnfinishedReset(ctx context.Context, state string, private bool) boo
 		}
 	}
 	return ctx.Err() != nil
+}
+
+// resetJournalFolders is the reset inventory a startup check reads and each
+// folder a reset journal can sit in, with the inventory names it holds. The
+// providers folder's journals name any .json declaration.
+func resetJournalFolders(state string, roaming func() (string, error)) ([]string, map[string][]string, error) {
+	folder, err := roaming()
+	if err != nil {
+		return nil, nil, err
+	}
+	paths := append(fixedSettingsPaths(state, folder), nativeRegistrationPath(state))
+	parents := map[string][]string{filepath.Join(state, providersDir): nil}
+	for _, path := range paths {
+		parent := filepath.Dir(path)
+		parents[parent] = append(parents[parent], filepath.Base(path))
+	}
+	return paths, parents, nil
+}
+
+// policyResetBeforeRecord returns the stamp of a completed factory reset, by
+// this release or an earlier one, that moved the saved policy aside while the
+// integrity record at record and the policy's audit have seen nothing newer
+// (rights.IntegrityAtOrBefore). Its journal names the policy, the policy is
+// absent and its backup is in place. A 0.9.0 reset left the record and the
+// audit behind, and this tells that reset apart from a lost policy by
+// content, never by clock: any audited edit after the reset ends the proof.
+// Empty when nothing proves such a reset.
+func policyResetBeforeRecord(ctx context.Context, state string, roaming func() (string, error), record string) string {
+	_, parents, err := resetJournalFolders(state, roaming)
+	if err != nil {
+		return ""
+	}
+	policy := filepath.Join(state, "rights", "decisions.json")
+	count, stamp := 0, ""
+	for parent, names := range parents {
+		// The scan's own result also reports a folder replaced while it was
+		// read; only a matching journal proves the reset.
+		_, err := inspectResetManifestDirectory(ctx, parent, names, func(journal string) bool {
+			count++
+			if count <= maxResetManifests {
+				stamp = resetMovedPolicyBeforeRecord(ctx, journal, policy, record)
+			}
+			return stamp != ""
+		})
+		if stamp != "" {
+			if err != nil || ctx.Err() != nil {
+				return ""
+			}
+			return stamp
+		}
+	}
+	return ""
+}
+
+func resetMovedPolicyBeforeRecord(ctx context.Context, journal, policy, record string) string {
+	data, err := readAccountResetManifest(ctx, journal)
+	var m resetManifest
+	if err != nil || json.Unmarshal(data, &m) != nil || m.Version != 1 || len(m.Entries) == 0 || m.Created == "" ||
+		strings.ContainsAny(m.Created, "/\\:") || !identity.SamePathName(journal, m.Entries[0].Backup+resetManifestSuffix) {
+		return ""
+	}
+	for _, entry := range m.Entries {
+		if !identity.SamePathName(entry.Path, policy) || entry.Backup != entry.Path+resetBackupInfix+m.Created {
+			continue
+		}
+		exists, err := savedResetPathExists(ctx, entry.Path)
+		if err != nil || exists {
+			return ""
+		}
+		backup, err := savedResetPathExists(ctx, entry.Backup)
+		if err != nil || !backup || !rights.IntegrityAtOrBefore(ctx, record, entry.Backup, rights.AuditPathFor(policy)) {
+			return ""
+		}
+		return m.Created
+	}
+	return ""
 }
 
 func inspectResetManifestDirectory(ctx context.Context, parent string, names []string, inspect func(string) bool) (bool, error) {

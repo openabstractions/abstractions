@@ -83,7 +83,7 @@ func TestMessagesInboxDisclosureAcrossNativeHeartbeat(t *testing.T) {
 	f := messagesObserveFixture(t)
 	var clock atomic.Int64
 	clock.Store(f.run.d.now().UnixNano())
-	f.run.d.now = func() time.Time { return time.Unix(0, clock.Load()) }
+	setDirectoryClock(f.run.d, func() time.Time { return time.Unix(0, clock.Load()) })
 	pin, err := f.other.call.RetainProcess()
 	if err != nil {
 		t.Fatal(err)
@@ -111,10 +111,11 @@ func TestMessagesInboxDisclosureAcrossNativeHeartbeat(t *testing.T) {
 	if err != nil || len(before) != 1 {
 		t.Fatal(before, err)
 	}
-	// The ordinary renewal crosses the two captures of one fresh listing.
+	// The ordinary renewal crosses the two captures of one fresh listing. It
+	// answers with the renewal's time; the inbox opened once.
 	clock.Add(int64(time.Second))
 	renewed, err := f.other.InboxOpen(instance, "receiving", "ready")
-	if err != nil || renewed.Outcome != msg.OutcomeOpened || renewed.OpenedUnixMs != opened.OpenedUnixMs || renewed.Revision != opened.Revision {
+	if err != nil || renewed.Outcome != msg.OutcomeOpened || renewed.OpenedUnixMs != opened.OpenedUnixMs+time.Second.Milliseconds() || renewed.Revision != opened.Revision {
 		t.Fatal(opened, renewed, err)
 	}
 	after, current, err := observer.inboxSnapshot()
@@ -812,7 +813,7 @@ func TestMessagesInboxesNativePaginationFilteringAndGap(t *testing.T) {
 		t.Fatal(first.Outcome, len(first.Inboxes), first.Cursor)
 	}
 	for _, inbox := range first.Inboxes {
-		if inbox.Program != "app:other-agent" || inbox.Status != "readystatus" || inbox.Watching || inbox.LastSeenUnixMs <= 0 || inbox.Reach == nil || *inbox.Reach != msg.InboxReachOpen {
+		if inbox.Program != "app:other-agent" || inbox.Status != "readystatus" || !inbox.Watching || inbox.LastSeenUnixMs <= 0 || inbox.Reach == nil || *inbox.Reach != msg.InboxReachOpen {
 			t.Fatal(inbox)
 		}
 	}

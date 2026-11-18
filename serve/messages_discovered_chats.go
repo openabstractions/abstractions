@@ -18,7 +18,7 @@ import (
 	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
-	"github.com/openabstractions/abstractions/mcp-gateway/startprofile"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/startprofile"
 )
 
 // Architect ruling 1 (AB-1s, 2026-11-09): every existing conversation of an
@@ -259,9 +259,9 @@ func discoveredChatRecord(s applicationAttachSession) messageChatBindingRecord {
 
 // discoveredChatSelection is the start selection of a discovered
 // conversation from its stored facts; it reads no file.
-func discoveredChatSelection(row messageChatBindingRecord) *startprofile.ColdResume {
-	c := &startprofile.ColdResume{Context: row.Context, Binding: string(msg.EncodeChatBinding(&msg.ChatBinding{ChatID: row.Chat, Launch: row.Launch})), CwdKey: row.CwdKey, Revision: messageColdRevision(row)}
-	if c.Valid() != nil {
+func discoveredChatSelection(row messageChatBindingRecord) *startprofile.Resume {
+	c := &startprofile.Resume{Context: row.Context, Binding: string(msg.EncodeChatBinding(&msg.ChatBinding{ChatID: row.Chat, Launch: row.Launch})), Host: row.CwdKey, Revision: messageColdRevision(row)}
+	if startprofile.Valid(c) != nil {
 		return nil
 	}
 	return c
@@ -280,7 +280,7 @@ func discoveredChatInbox(application string, s applicationAttachSession, profile
 	if s.Folder != "" {
 		status = "Not open in " + s.Folder
 	}
-	inbox := msg.Inbox{Program: "app:" + application, Context: s.Context, ChatTitle: title, Status: nativeMessageHeader(status), LastSeenUnixMs: seen, Revision: "chat." + strconv.FormatInt(seen, 10), Reach: new(msg.InboxReachQueued)}
+	inbox := msg.Inbox{Program: "app:" + application, Context: s.Context, ChatTitle: title, Status: nativeMessageHeader(status), LastSeenUnixMs: seen, Revision: "chat." + strconv.FormatInt(seen, 10), Watching: true, Reach: new(msg.InboxReachQueued)}
 	if profileErr != nil || profile.Descriptor.Activation == nil {
 		return inbox
 	}
@@ -437,9 +437,14 @@ func (h *applicationsHost) messageSenderProjectIn(actor messageActor, sessions f
 	return ""
 }
 
+// errMessageChatArchived answers a send to a retained chat that moved on to
+// its replacement: its address is history and receives nothing more.
+var errMessageChatArchived = errors.New("messages: chat retired")
+
 // messageChatKnown resolves a chat-* context a sender addresses: an open
 // inbox or a retained chat is known; otherwise it must be a discovered
-// conversation in the sender's project, found after at most one refresh.
+// conversation in the sender's project, found after at most one refresh. A
+// retired chat answers errMessageChatArchived.
 func (h *applicationsHost) messageChatKnown(ctx context.Context, actor messageActor, application, contextName string, discover bool) (bool, *applicationAttachSession, error) {
 	if open, err := h.directory.messageContextOpen(ctx, application, contextName); err != nil || open {
 		return open, nil, err
@@ -454,7 +459,10 @@ func (h *applicationsHost) messageChatKnown(ctx context.Context, actor messageAc
 	}
 	for _, row := range rows {
 		if row.Context == contextName {
-			return !row.Archived, nil, nil
+			if row.Archived {
+				return false, nil, errMessageChatArchived
+			}
+			return true, nil, nil
 		}
 	}
 	if !discover {

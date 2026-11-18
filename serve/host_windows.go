@@ -26,7 +26,7 @@ import (
 // install scopes. Per-user, a Startup shortcut and `openabstractions start` run
 // it; it holds a hidden session window for Restart Manager shutdown and
 // registers for restart, so an upgrade that ends it gets it back. Machine
-// scope registers `openabstractionsw.exe serve supervisor --service` as the
+// scope registers `openabstractions.exe serve supervisor --service` as the
 // per-user service template; the SCM restarts the host and the host restarts
 // its runtime child. The child is `openabstractions.exe serve runtime
 // --supervised` in a kill-on-close job object.
@@ -58,6 +58,7 @@ var (
 	kernel32                      = windows.NewLazySystemDLL("kernel32.dll")
 	registerApplicationRestart    = kernel32.NewProc("RegisterApplicationRestart")
 	getApplicationRestartSettings = kernel32.NewProc("GetApplicationRestartSettings")
+	getConsoleWindow              = kernel32.NewProc("GetConsoleWindow")
 )
 
 const serveHostUsage = `Usage: openabstractions serve supervisor [--service]
@@ -121,7 +122,22 @@ func serveHost(args []string) error {
 	defer stop()
 	plan := installedHostPlan(diagnostics)
 	plan.presenter = installedPresenterSupervision(diagnostics.logf).run
-	return runUserHost(ctx, plan, registerForRestart, diagnostics)
+	return runUserHost(ctx, plan, restartRegistration(diagnostics), diagnostics)
+}
+
+// restartRegistration is registerForRestart for a supervisor with a console
+// window. Restart Manager restarts the registering image, and this image is
+// the console one: a supervisor started without a console window, by the
+// windowless stub, leaves the registration to the stub, which registers the
+// same command for itself.
+func restartRegistration(diagnostics *hostLog) func(string, uint32) error {
+	if window, _, _ := getConsoleWindow.Call(); window != 0 {
+		return registerForRestart
+	}
+	return func(command string, _ uint32) error {
+		diagnostics.logf("restart registration of %q is left to %s", command, windowlessName)
+		return nil
+	}
 }
 
 // runUserHost refuses during an upgrade, registers for restart before the
@@ -193,8 +209,10 @@ func installedCrashDir() string {
 	return filepath.Join(filepath.Dir(path), "crash")
 }
 
+// installedRuntimeOptions leaves readiness to the start context: the starting
+// caller's deadline bounds the wait for READY.
 func installedRuntimeOptions(diagnostics *hostLog) runtimehost.Options {
-	o := runtimehost.Options{StartupTimeout: 20 * time.Second, ShutdownTimeout: runtimeShutdownWait, ForceTimeout: runtimeForceWait}
+	o := runtimehost.Options{ShutdownTimeout: runtimeShutdownWait, ForceTimeout: runtimeForceWait}
 	if diagnostics != nil {
 		// serveHost retains this sink until its user/service plan has joined
 		// the runtime. Stdout remains the dedicated readiness pipe.
@@ -364,9 +382,10 @@ func hostServiceResult(err error, logf func(string, ...any)) (bool, uint32) {
 	return false, 0
 }
 
-// windowlessImage is the image registered and launched detached. It is never
-// the console image: a per-user service instance or a Startup shortcut given a
-// console image opens a console window at every sign-in.
+// windowlessImage is the windowless stub launched detached: it starts the
+// console image beside it with no console window. A Startup shortcut or a
+// detached launch given the console image directly opens a console window at
+// every sign-in.
 func windowlessImage(executable func() (string, error), stat func(string) (os.FileInfo, error)) (string, error) {
 	exe, err := executable()
 	if err != nil {
@@ -381,6 +400,24 @@ func windowlessImage(executable func() (string, error), stat func(string) (os.Fi
 		return "", fmt.Errorf("%s beside %s is not a regular file", windowlessName, filepath.Base(exe))
 	}
 	return w, nil
+}
+
+// consoleImage is openabstractions.exe beside this program: the image the
+// per-user service template runs.
+func consoleImage(executable func() (string, error), stat func(string) (os.FileInfo, error)) (string, error) {
+	exe, err := executable()
+	if err != nil {
+		return "", err
+	}
+	c := filepath.Join(filepath.Dir(exe), upgradeConsoleProgram)
+	info, err := stat(c)
+	if err != nil {
+		return "", fmt.Errorf("%s is not beside %s: %w", upgradeConsoleProgram, filepath.Base(exe), err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s beside %s is not a regular file", upgradeConsoleProgram, filepath.Base(exe))
+	}
+	return c, nil
 }
 
 // hostLog appends diagnostics for a host that may have no console.

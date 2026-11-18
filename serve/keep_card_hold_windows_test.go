@@ -122,10 +122,7 @@ func TestKeepingAThirdPartyAppWithAModelNeedWritesNoHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	run.register(t)
-	q := selfRegisteredQuestion(t, run.f, run.d, "comfyui")
-	answer(t, run.f, q.ID, "keep")
 	waitDirectory(t, run.d, func() bool { e, _, _ := run.entry(); return e.State == "enabled" })
-	waitUnfollowed(t, run.k, q.ID)
 	for _, resource := range []string{instrument.Card0, instrument.Memory} {
 		if read := run.holdRule(resource); read.Outcome != rwire.RuleReadOutcomeUnknown {
 			t.Fatalf("Keep wrote hold on %s for a third-party app: %+v", resource, read)
@@ -168,16 +165,10 @@ func TestStartWritesHoldsForAKeptIntegration(t *testing.T) {
 	run.requireKeptHolds(t, instrument.Card0, instrument.Memory)
 }
 
-// keepByQuestion is the person's Keep through the Keep question, waiting
-// until the runtime has applied it.
+// keepByQuestion is the 0.9.0 Keep the installer migrates (unsignedRun.keep).
 func (run *connectRun) keepByQuestion(t *testing.T) applicationV3Registration {
 	t.Helper()
-	q := selfRegisteredQuestion(t, run.f, run.d, "comfyui")
-	answer(t, run.f, q.ID, "keep")
-	waitDirectory(t, run.d, func() bool { e, _, _ := run.entry(); return e.State == "enabled" })
-	waitUnfollowed(t, run.k, q.ID)
-	e, _, _ := run.entry()
-	return e
+	return run.keep(t)
 }
 
 // installerRepin is Setup's step: it names OA's release pin for the
@@ -201,8 +192,8 @@ func (run *connectRun) requireNoHolds(t *testing.T) {
 }
 
 // Architect R35: the pin compared is OA's release pin. A Connect click whose
-// pin is not the image the connector registers keeps nothing and records
-// nothing; the person's later Keep by the question gets no hold.
+// pin is not the image the connector registers records nothing, and the
+// registered entry gets no hold.
 func TestKeepHoldNeedsTheReleasePin(t *testing.T) {
 	run, book := keepHoldRun(t)
 	other := filepath.Join(t.TempDir(), "other.exe")
@@ -211,10 +202,10 @@ func TestKeepHoldNeedsTheReleasePin(t *testing.T) {
 	if r := run.expect(run.f.panel, "comfyui", run.program, release); r.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatalf("ExpectConnect: %+v", r)
 	}
-	if e := run.registerSelf(t); e.State != "pending" {
-		t.Fatalf("a connector that is not the release pin was kept: %+v", e)
+	run.registerSelf(t)
+	if _, err := os.Stat(filepath.Join(run.d.dir, connectKeptFile)); !os.IsNotExist(err) {
+		t.Fatalf("a connector that is not the release pin was recorded: %v", err)
 	}
-	run.keepByQuestion(t)
 	run.requireNoHolds(t)
 	if got := run.acquireCard(book); got != resourcewire.AcquireOutcomeNotPermitted {
 		t.Fatalf("the card lease read %s", got)
@@ -284,14 +275,12 @@ func TestInstallerMigrationGivesAKeptIntegrationItsHold(t *testing.T) {
 }
 
 // A never-connected integration gets nothing: an installer re-pin of an
-// entry the person never kept is refused and records nothing, and a re-pin
-// of another image than the pin records nothing either.
+// entry the person never connected records nothing, and a re-pin of another
+// image than the pin records nothing either.
 func TestInstallerRepinGivesANeverConnectedIntegrationNothing(t *testing.T) {
 	run, _ := keepHoldRun(t)
-	waiting := run.register(t)
-	if got := run.installerRepin(t, run.pin(t), waiting.Revision); got == wire.ApplicationOutcomeApplied {
-		t.Fatal("an installer re-pinned an entry the person never kept")
-	}
+	registered := run.register(t)
+	run.installerRepin(t, run.pin(t), registered.Revision)
 	if _, err := os.Stat(filepath.Join(run.d.dir, connectKeptFile)); !os.IsNotExist(err) {
 		t.Fatalf("a never-connected integration got a record: %v", err)
 	}

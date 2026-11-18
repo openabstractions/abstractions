@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
@@ -168,8 +171,45 @@ func (g *applicationV3Gateway) describe(ctx context.Context, c applicationV3Call
 	}()
 	sort.Slice(values, func(i, j int) bool { return values[i].manifest.Name < values[j].manifest.Name })
 	agent, _ := g.agentSubject(ctx, c)
+	// An entry shown without instances keeps its name and title and names
+	// its state for a caller that holds application.read on it. Without that
+	// permit the entry is left out. The listing writes one log line naming
+	// both kinds.
+	var shown, left []string
+	readable := func(name string) bool {
+		return g.policy.decide(ctx, c.subject, ActionApplicationRead, "app:"+name).Outcome == rights.DecisionOutcomePermitted
+	}
+	listState := func(entry appmodel.ListedApplication, state appmodel.ListedApplicationState) bool {
+		if !readable(entry.Application) {
+			left = append(left, entry.Application+" "+string(state))
+			return false
+		}
+		entry.Instances = []appmodel.ListedInstance{}
+		answer.Applications = append(answer.Applications, entry)
+		answer.States = append(answer.States, appmodel.ListedState{Application: entry.Application, State: state})
+		shown = append(shown, entry.Application+" "+string(state))
+		return true
+	}
+	notPermitted := func() applications.DescribeResult {
+		answer.Outcome, answer.Reason = appmodel.ReadingOutcomeNotPermitted, ""
+		answer.Applications, answer.OpenVerbs, answer.States = nil, nil, nil
+		return applications.DescribeResult{Outcome: applications.OutcomePage, Answer: answer}
+	}
+	defer func() {
+		if len(shown)+len(left) > 0 && g.report != nil {
+			g.report(fmt.Errorf("applications@3: describe for %s listed without instances: %s; left out without application.read: %s", filepath.Base(c.subject.Program), strings.Join(shown, ", "), strings.Join(left, ", ")))
+		}
+	}()
 	for _, k := range values {
 		entry := appmodel.ListedApplication{Application: k.manifest.Name, Title: k.manifest.Title, Instances: []appmodel.ListedInstance{}}
+		// A registration that is not enabled is listed by its state before
+		// any rights decision, and the listing asks nothing about it.
+		if k.state != "enabled" {
+			if !listState(entry, applicationV3ListedState(k, nil)) && query.Application != "" {
+				return notPermitted()
+			}
+			continue
+		}
 		var verbs []appmodel.ListedOpenVerb
 		if agent {
 			verbs = g.openVerbs(ctx, c, k, true, true)
@@ -182,10 +222,22 @@ func (g *applicationV3Gateway) describe(ctx context.Context, c applicationV3Call
 				answer.Reason = why
 				answer.Applications = nil
 				answer.OpenVerbs = nil
+				answer.States = nil
 				return applications.DescribeResult{Outcome: applications.OutcomePage, Answer: answer}
 			}
-			if agent && len(verbs) > 0 {
+			// The caller may not read this application's instances. A
+			// caller with application.read sees its name and state; a kept
+			// agent sees an application it may open with its open verbs.
+			openable := agent && len(verbs) > 0
+			switch {
+			case readable(entry.Application):
+				listState(entry, appmodel.ListedApplicationStateNotPermitted)
+			case openable:
 				answer.Applications = append(answer.Applications, entry)
+			default:
+				left = append(left, entry.Application+" "+string(appmodel.ListedApplicationStateNotPermitted))
+			}
+			if openable {
 				answer.OpenVerbs = append(answer.OpenVerbs, appmodel.ApplicationOpenVerbs{Application: k.manifest.Name, Verbs: verbs})
 			}
 			continue
@@ -230,8 +282,17 @@ func (g *applicationV3Gateway) describe(ctx context.Context, c applicationV3Call
 			}
 			entry.Instances = append(entry.Instances, listed)
 		}
-		if g.quiet(ctx, c, k, "abstraction.facade/command.read") != nil {
-			return applications.DescribeResult{Outcome: applications.OutcomeForbidden, Reason: "rights"}
+		if err := g.quiet(ctx, c, k, "abstraction.facade/command.read"); err != nil {
+			// The caller's own identity still refuses the whole listing. A
+			// failed recheck of this one entry keeps it, without its
+			// instances and contexts.
+			if !c.valid(g.directory.owner) {
+				return applications.DescribeResult{Outcome: applications.OutcomeForbidden, Reason: "caller"}
+			}
+			if !listState(entry, applicationV3ListedState(k, err)) && query.Application != "" {
+				return notPermitted()
+			}
+			continue
 		}
 		answer.Applications = append(answer.Applications, entry)
 		if len(verbs) > 0 {
@@ -252,5 +313,22 @@ func (g *applicationV3Gateway) describe(ctx context.Context, c applicationV3Call
 	if len(result.Answer.OpenVerbs) == 0 {
 		result.Answer.OpenVerbs = nil
 	}
+	result.Answer.States = slices.DeleteFunc(result.Answer.States, func(entry appmodel.ListedState) bool {
+		return !visible[entry.Application]
+	})
+	if len(result.Answer.States) == 0 {
+		result.Answer.States = nil
+	}
 	return result
+}
+
+// applicationV3ListedState is the listing state of an entry shown without
+// instances: its registration state, or the failed recheck err of an enabled
+// one. A registration that is neither enabled nor disabled, and an entry
+// whose recheck failed, read unavailable.
+func applicationV3ListedState(k *applicationV3Kept, err error) appmodel.ListedApplicationState {
+	if err == nil && k.state == "disabled" {
+		return appmodel.ListedApplicationStateDisabled
+	}
+	return appmodel.ListedApplicationStateUnavailable
 }

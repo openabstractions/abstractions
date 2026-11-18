@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
@@ -55,7 +55,7 @@ func (i integrationFixtureImage) Close() error                { return nil }
 // helperProgram is the connector file the agent-integrations installer
 // writes for party on this platform.
 func helperProgram(party setup.AgentParty) string {
-	leaf := nativecli.AgentApplicationForParty(string(party))
+	leaf := integrations.HelperOf(string(party))
 	if runtime.GOOS == "windows" {
 		leaf += ".exe"
 	} else if runtime.GOOS == "darwin" {
@@ -156,7 +156,7 @@ func TestIntegrationWriterNamesShowEachAppOnce(t *testing.T) {
 	// OpenCode manifest's party name.
 	registered := []map[string]string{{"name": string(installedConnection().party), "title": "OpenCode"}}
 	for _, party := range []setup.AgentParty{setup.AgentOpenCode, setup.AgentClaude, setup.AgentCodex} {
-		base := nativecli.AgentApplicationForParty(string(party))
+		base := integrations.HelperOf(string(party))
 		registered = append(registered, map[string]string{"name": agentImageApplication(integrationFixtureImage{helperProgram(party)}, base), "title": appPageTitleForParty(party)})
 	}
 	registered = append(registered, map[string]string{"name": "notes", "title": "Notes"})
@@ -178,7 +178,7 @@ func TestIntegrationWriterNamesShowEachAppOnce(t *testing.T) {
 
 // appPageTitleForParty is the title a registered connector reads under.
 func appPageTitleForParty(party setup.AgentParty) string {
-	title, _ := nativecli.AgentTitle(nativecli.AgentApplicationForParty(string(party)))
+	title, _ := integrations.TitleOf(integrations.HelperOf(string(party)))
 	return title
 }
 

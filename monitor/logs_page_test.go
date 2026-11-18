@@ -285,7 +285,7 @@ func TestLogsPageReportsUnavailableWhenLogLockFails(t *testing.T) {
 		h := newTestPanel(t).handler("test-key")
 		response := panelRequest(t, h, "/logs/view?mode=read", nil)
 		body := response.Body.String()
-		if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, "The logging service is unavailable.") ||
+		if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, "OpenAbstractions logging is unavailable.") ||
 			strings.Contains(body, "No records") {
 			t.Fatalf("logs view failed to show unavailability: %d %q", response.Code, body)
 		}

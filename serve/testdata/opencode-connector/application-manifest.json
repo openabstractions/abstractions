@@ -1,1 +1,7 @@
-{"version":"applications@3","name":"opencode","title":"OpenCode","description":"OpenCode, the coding agent, connected to OpenAbstractions: its models, its messages with other agents and its sandbox.","offers":{"version":"appmodel@1","commands":[]},"host":{"arguments":["owned-host"],"readiness_deadline_ms":15000},"script_host":false,"requests":[],"network":{"hosts":[]},"needs":{"files":[],"models":[]},"purpose":"","verbs":[]}
+{"version":"applications@3","name":"opencode","title":"OpenCode","description":"OpenCode, the coding agent, connected to OpenAbstractions: its models, its messages with other agents and its sandbox.","offers":{"version":"appmodel@1","commands":[]},"host":{"arguments":["owned-host"],"readiness_deadline_ms":15000},"script_host":false,"requests":[
+  {"action":"abstraction.asks/question.ask","resource":"account","purpose":"Ask you to confirm choices while working in OpenCode."},
+  {"action":"abstraction.facade/application.announce","resource":"app:opencode","purpose":"Show when OpenCode is running."},
+  {"action":"abstraction.asks/notification.post","resource":"account","purpose":"Notify you when OpenCode needs your attention."},
+  {"action":"abstraction.job/acceptance.submit","resource":"job:download","purpose":"Download the models you select for OpenCode."},
+  {"action":"abstraction.router/inventory.read","resource":"abstraction.router/inventory","purpose":"List the available models in OpenCode."}
+],"network":{"hosts":[]},"needs":{"files":[],"models":[]},"purpose":"","verbs":[]}

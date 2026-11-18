@@ -348,5 +348,145 @@
     "msi_sha256": "ec1820abd82089c13824e6a5090cdecc55746e2be5ca91540d9efcd2de294ab2",
     "name": "residencyd.exe",
     "digest": "sha256:31cbc434409e704926a111ffdaca6b8ebd2e4b23b66adea1e58d8fa4debbf058"
+  },
+  {
+    "version": "0.9.0",
+    "platform": "windows-x64",
+    "msi_sha256": "f8244ff1373b0a776cd464f1434de521981b0108f74214b2b3ed0138151b9edc",
+    "name": "Abstraction Panel.exe",
+    "digest": "sha256:879320c78e14fc0b5970f0f1a44a064857004c2e0a9845bbff20592e72955112"
+  },
+  {
+    "version": "0.9.0",
+    "platform": "windows-x64",
+    "msi_sha256": "f8244ff1373b0a776cd464f1434de521981b0108f74214b2b3ed0138151b9edc",
+    "name": "OpenAbstractions Presenter.exe",
+    "digest": "sha256:243654fd4f991e5fbb50ecdc8f80d0d6f57ab4f984a32812ad690bb69763f5ef"
+  },
+  {
+    "version": "0.9.0",
+    "platform": "windows-x64",
+    "msi_sha256": "f8244ff1373b0a776cd464f1434de521981b0108f74214b2b3ed0138151b9edc",
+    "name": "inventoryd.exe",
+    "digest": "sha256:fa9be699838531d2cfeaf92779bee772de3497222655bb144dcfda62ec20c1fb"
+  },
+  {
+    "version": "0.9.0",
+    "platform": "windows-x64",
+    "msi_sha256": "f8244ff1373b0a776cd464f1434de521981b0108f74214b2b3ed0138151b9edc",
+    "name": "modelhostd.exe",
+    "digest": "sha256:69de7c68cc4f6510711f468983ae939abf750cc0fa14bc18394a221f4879b282"
+  },
+  {
+    "version": "0.9.0",
+    "platform": "windows-x64",
+    "msi_sha256": "f8244ff1373b0a776cd464f1434de521981b0108f74214b2b3ed0138151b9edc",
+    "name": "modelpack.exe",
+    "digest": "sha256:b1acb4b28120cf5a1601c6e9f3bbaf928bb0b3f83256db6c7d64147c418a5dac"
+  },
+  {
+    "version": "0.9.0",
+    "platform": "windows-x64",
+    "msi_sha256": "f8244ff1373b0a776cd464f1434de521981b0108f74214b2b3ed0138151b9edc",
+    "name": "openabstractions-mcp.exe",
+    "digest": "sha256:9d1515ebcaaab692f3a66e1335ee12f5f04d6df1780d67f45cbb22251d497def"
+  },
+  {
+    "version": "0.9.0",
+    "platform": "windows-x64",
+    "msi_sha256": "f8244ff1373b0a776cd464f1434de521981b0108f74214b2b3ed0138151b9edc",
+    "name": "openabstractions-system.exe",
+    "digest": "sha256:afce7964fe82cd49bbcbcfdd189e335fd7dec7ad57f29ca7f98a19a9046580a1"
+  },
+  {
+    "version": "0.9.0",
+    "platform": "windows-x64",
+    "msi_sha256": "f8244ff1373b0a776cd464f1434de521981b0108f74214b2b3ed0138151b9edc",
+    "name": "openabstractions.exe",
+    "digest": "sha256:012fab3a0433bbe05b2a8400224e49c981efae1bd8732ba227c7a86278c8e7ce"
+  },
+  {
+    "version": "0.9.0",
+    "platform": "windows-x64",
+    "msi_sha256": "f8244ff1373b0a776cd464f1434de521981b0108f74214b2b3ed0138151b9edc",
+    "name": "openabstractionsw.exe",
+    "digest": "sha256:9d0756613aaf2210eade777d7d937da7bb2b6b315b52a4f3756420bdaf1eec25"
+  },
+  {
+    "version": "0.9.0",
+    "platform": "windows-x64",
+    "msi_sha256": "f8244ff1373b0a776cd464f1434de521981b0108f74214b2b3ed0138151b9edc",
+    "name": "residencyd.exe",
+    "digest": "sha256:0ed3013e34dcf07a006716c0464135b58b8a09f86a91c8fd9c4861f2ae145bf6"
+  },
+  {
+    "version": "0.9.0",
+    "platform": "windows-arm64",
+    "msi_sha256": "49bbd60cdfbf55135f9143bf6673e40ad4ca333372b5d5edd682802cf2cf68c0",
+    "name": "Abstraction Panel.exe",
+    "digest": "sha256:54744c27a3d313332e3e15a7d8790f9eb96bc58af519533162ed656098da1b3c"
+  },
+  {
+    "version": "0.9.0",
+    "platform": "windows-arm64",
+    "msi_sha256": "49bbd60cdfbf55135f9143bf6673e40ad4ca333372b5d5edd682802cf2cf68c0",
+    "name": "OpenAbstractions Presenter.exe",
+    "digest": "sha256:3ec486f55415efad30c75d441131c39f4c15723c9d92c9d3667d3f60dee7e17a"
+  },
+  {
+    "version": "0.9.0",
+    "platform": "windows-arm64",
+    "msi_sha256": "49bbd60cdfbf55135f9143bf6673e40ad4ca333372b5d5edd682802cf2cf68c0",
+    "name": "inventoryd.exe",
+    "digest": "sha256:6ea611fe9d6ed3edbdc3ba2a2bead0eceeea4456a80bb8cd258722aefbca6226"
+  },
+  {
+    "version": "0.9.0",
+    "platform": "windows-arm64",
+    "msi_sha256": "49bbd60cdfbf55135f9143bf6673e40ad4ca333372b5d5edd682802cf2cf68c0",
+    "name": "modelhostd.exe",
+    "digest": "sha256:1e1577160fc3b522f88081ca26f3e04163104ce11bcc8ad1fa4c1ff4a95f93df"
+  },
+  {
+    "version": "0.9.0",
+    "platform": "windows-arm64",
+    "msi_sha256": "49bbd60cdfbf55135f9143bf6673e40ad4ca333372b5d5edd682802cf2cf68c0",
+    "name": "modelpack.exe",
+    "digest": "sha256:5dc050f93e2dcac8344dae2c511ba9ae20a62b843dadefe35add8a289a2a3af6"
+  },
+  {
+    "version": "0.9.0",
+    "platform": "windows-arm64",
+    "msi_sha256": "49bbd60cdfbf55135f9143bf6673e40ad4ca333372b5d5edd682802cf2cf68c0",
+    "name": "openabstractions-mcp.exe",
+    "digest": "sha256:165d79c460ca9dab4f91352fb181e11aa4b5eb252b6b903ade0180ea5365a05a"
+  },
+  {
+    "version": "0.9.0",
+    "platform": "windows-arm64",
+    "msi_sha256": "49bbd60cdfbf55135f9143bf6673e40ad4ca333372b5d5edd682802cf2cf68c0",
+    "name": "openabstractions-system.exe",
+    "digest": "sha256:4a2cbd84438c1e441b5a76f09ee76e9853264cdc0916a4a338661dfe83a7cba8"
+  },
+  {
+    "version": "0.9.0",
+    "platform": "windows-arm64",
+    "msi_sha256": "49bbd60cdfbf55135f9143bf6673e40ad4ca333372b5d5edd682802cf2cf68c0",
+    "name": "openabstractions.exe",
+    "digest": "sha256:d0b1cecfa230422b16cabb5dfd882db3ded1fcf5bd36d63cb34a4b79ede95b8b"
+  },
+  {
+    "version": "0.9.0",
+    "platform": "windows-arm64",
+    "msi_sha256": "49bbd60cdfbf55135f9143bf6673e40ad4ca333372b5d5edd682802cf2cf68c0",
+    "name": "openabstractionsw.exe",
+    "digest": "sha256:90a97fdd5b0ec7fd8dc0013e43abd017fdd665a7e03296f9d65adc02ceabc794"
+  },
+  {
+    "version": "0.9.0",
+    "platform": "windows-arm64",
+    "msi_sha256": "49bbd60cdfbf55135f9143bf6673e40ad4ca333372b5d5edd682802cf2cf68c0",
+    "name": "residencyd.exe",
+    "digest": "sha256:37609f7c556b4b0d9ac48e7510075f3a53b7b60d7d2b132489da3494a4a320f4"
   }
 ]

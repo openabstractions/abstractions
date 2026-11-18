@@ -46,7 +46,7 @@ func boxOwnPolicyApplications(ctx context.Context, operator compiledDefaultsRead
 		if d.Name != "box-own" {
 			continue
 		}
-		name, ok := strings.CutPrefix(d.Resource, "app:")
+		name, ok := strings.CutPrefix(d.Resource, applicationResource(""))
 		if d.Action != grants.ApplicationMessageRetainAction || !ok || !identity.ValidBoxApp(name) || slices.Contains(apps, name) {
 			log.Print("permissions: the compiled box-own defaults are malformed")
 			return nil

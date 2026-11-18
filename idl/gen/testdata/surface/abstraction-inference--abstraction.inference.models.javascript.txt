@@ -1,0 +1,55 @@
+class DispatchError
+enum ModelListObservationOutcome
+  Changed
+  Unchanged
+  Forbidden
+  Unavailable
+  Invalid
+enum ModelListOutcome
+  Listed
+  Forbidden
+  Unavailable
+  Invalid
+  Gap
+class ModelsClient
+  list(cursor, limit)
+  observe(version, waitMs)
+  observePages(version, waitMs)
+object ModelsService {wireName, Client}
+class Refusal
+class ServiceError
+enum ServiceErrorCode
+  HandlerError
+  InvalidResult
+  UnknownVersion
+  UnknownService
+  UnknownMethod
+  WrongMode
+  Internal
+function decode(data)
+function decodeModelList(data)
+function decodeModelListObservation(data)
+function decodeServedModel(data)
+function encode(v)
+function encodeModelList(v)
+function encodeModelListObservation(v)
+function encodeServedModel(v)
+function fromJson(kind, data)
+string inferenceModelsContract
+function newModelList()
+  outcome
+  models
+  next
+  version
+  refusal
+  reason
+function newModelListObservation()
+  outcome
+  version
+  refusal
+  reason
+function newServedModel()
+  modality
+  model
+function resolveInferenceModels(machine, options)
+function toJson(kind, value)

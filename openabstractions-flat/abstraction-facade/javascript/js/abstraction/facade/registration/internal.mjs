@@ -1409,6 +1409,28 @@ function writePanelDeclaration(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeTestedVersions(out, v, depth) {
+  { const n = ENC.encode(v.lowest).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.lowest)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.highest).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.highest)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "lowest");
+  out.ascii(": ");
+  esc(out, v.lowest);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "highest");
+  out.ascii(": ");
+  esc(out, v.highest);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeAgentHost(out, v, depth) {
   { const n = ENC.encode(v.program).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.program)) throw new Refusal("bad_value",0);
@@ -1416,6 +1438,10 @@ function writeAgentHost(out, v, depth) {
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.signer)) throw new Refusal("bad_value",0);
   { const n = ENC.encode(v.uninstallKey).length; if (n > 128) throw new Refusal("bad_value",0); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.uninstallKey)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.packageFamily).length; if (n !== 0 && (n < 1 || n > 128)) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.packageFamily)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.bundleId).length; if (n !== 0 && (n < 1 || n > 255)) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.bundleId)) throw new Refusal("bad_value",0);
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -1435,6 +1461,30 @@ function writeAgentHost(out, v, depth) {
     esc(out, "uninstall_key");
     out.ascii(": ");
     esc(out, v.uninstallKey);
+  }
+  if (v.tested !== undefined && v.tested !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "tested");
+    out.ascii(": ");
+    writeTestedVersions(out, v.tested, depth + 1);
+  }
+  if (v.packageFamily !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "package_family");
+    out.ascii(": ");
+    esc(out, v.packageFamily);
+  }
+  if (v.bundleId !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "bundle_id");
+    out.ascii(": ");
+    esc(out, v.bundleId);
   }
   out.byte(0x0a);
   pad(out, depth);
@@ -1479,6 +1529,18 @@ function writeBoxDeclaration(out, v, depth) {
     out.ascii(": ");
     writeAgentHost(out, v.host, depth + 1);
   }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeAgentWake(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "limits_host_tools");
+  out.ascii(": ");
+  out.ascii(v.limitsHostTools ? "true" : "false");
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1530,6 +1592,15 @@ function writePanelManifest(out, v, depth) {
     esc(out, "box");
     out.ascii(": ");
     writeBoxDeclaration(out, v.box, depth + 1);
+  }
+  encodedCounter.check(out.b, 65536);
+  if (v.wake !== undefined && v.wake !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "wake");
+    out.ascii(": ");
+    writeAgentWake(out, v.wake, depth + 1);
   }
   encodedCounter.check(out.b, 65536);
   out.byte(0x0a);
@@ -3141,7 +3212,7 @@ export function newRemoteFacet() {
 }
 
 // Start the held manifest-owning image with at most64 literal arguments
-// of1..4096 bytes and a100..30000ms readiness budget. Runtime holds private
+// of1..4096 bytes and a 100..30000 ms readiness deadline. Runtime holds private
 // stdio using the existing OA length-framed carrier with MCP JSON-RPC bodies.
 // No payload becomes argv. Caller cancellation ends its wait; accepted work
 // retains its owner.
@@ -3161,17 +3232,17 @@ export function newActivationVerb() {
   return { name: "", class: "", inputSchema: "" };
 }
 
-// Untrusted declaration. The registered action selects its existing resource
-// profile/schema and actual input preparation owner. Unknown action/profile,
-// unsupported input or unavailable validation refuses registration. No prepared
-// resource, selector evidence, approval or grant is conveyed. Sensitive
-// requests require nonempty purpose.
+// The app's requested permissions. Registration grants nothing. The person's
+// Connect writes eligible requests as the app's own rules (FAC-C3). The
+// registered action selects its resource schema and actual input preparation
+// owner. Unknown actions, unsupported input and unavailable validation refuse
+// registration. Sensitive requests require nonempty purpose.
 export function newRequestedPermission() {
   return { action: "", resource: "", purpose: "" };
 }
 
 // At most64 unique lowercase hostnames, each1..253 bytes, validated by the
-// existing credential holder host grammar. No URL, port or wildcard. Use still
+// existing credentials host-name grammar. No URL, port or wildcard. Use still
 // requires existing reach and credential policy.
 export function newNetworkRequirement() {
   return { hosts: [] };
@@ -3267,13 +3338,34 @@ export function newPanelDeclaration() {
   return { sections: [] };
 }
 
-// An adopter's host pin. program is a clean relative path under the account's
-// local application data. signer is the vendor's P-06 Authenticode key,
+// The host program releases an integration was tested on (ruling 2026-12-12
+// adapters-out-of-runtime 3.3). Each bound is a version of dotted decimal
+// numbers, optionally followed by - and a suffix; versions compare number by
+// number, a missing number is zero, and a suffixed version sorts before its
+// bare number. Both bounds are inclusive and lowest is at most highest.
+// Registration refuses another spelling.
+export function newTestedVersions() {
+  return { lowest: "", highest: "" };
+}
+
+// An adopter's host pin. package_family names a Windows MSIX host by its
+// package family name, found with the package matcher; program is then the
+// executable's path inside the package and signer the package's signer.
+// bundle_id names a macOS app bundle; program is then the executable's path
+// inside the bundle and signer the Developer ID team in abstraction-identity's
+// macOS signer form. A manifest sets at most one of the two; uninstall_key
+// applies only to a host named by path (ruling 2026-12-13 agent-roster
+// amendment 1). program is a clean relative path under the account's local
+// application data. signer is the vendor's P-06 Authenticode key,
 // authenticode-dn-sha256: followed by 64 lowercase hex digits. uninstall_key
-// names the vendor's per-user uninstall entry. Reading a declaration grants
-// nothing.
+// names the vendor's per-user uninstall entry. tested is the range of host
+// versions the integration was tested on; the integration publishes the version
+// it reads as property host_version of entity host in its connection context.
+// Outside tested, or with that version empty or absent, the integration's
+// features that read host internals show off_untested and the runtime calls no
+// wake. Reading a declaration grants nothing.
 export function newAgentHost() {
-  return { program: "", signer: "", uninstallKey: "" };
+  return { program: "", signer: "", uninstallKey: "", tested: null, packageFamily: "", bundleId: "" };
 }
 
 // An adopter box's ancestor-attributes or write-attributes widening and the
@@ -3291,21 +3383,42 @@ export function newBoxDeclaration() {
   return { widenings: [], host: null };
 }
 
+// An integration's wake declaration (ruling 2026-12-12 adapters-out-of-runtime
+// 3.4). The runtime wakes a closed chat of the app by calling the app's wake
+// activation verb with the chat's context and the message's pointer; the
+// integration starts or queues the host turn, and the woken turn is reply-only
+// on OA's tools. limits_host_tools declares that the woken turn also runs with
+// the host's own tools limited to reading and replying until the person allows
+// more. Wake is on, with the woken turn's host tools limited, when
+// limits_host_tools is true and the image carries current OA release signer
+// proof, and off otherwise. The person's application.message_full_tools rule
+// for a sending agent turns wake on for that sender with the host's tools
+// unlimited. The integration applies agent_host.tested to the installed host
+// version and answers unsupported with reason untested when it cannot keep the
+// limit. Only the runtime calls the wake verb. An app without wake has no wake:
+// messages to its closed chats wait, and the send answers receiver_closed. A
+// declaration grants nothing.
+export function newAgentWake() {
+  return { limitsHostTools: false };
+}
+
 // The Panel manifest: a second signed document beside the application manifest
 // (ruling 2026-11-27 panel-declarations ruling 0), the RCDATA resource
 // OA_PANEL_MANIFEST on Windows and Contents/Resources/OA_PANEL_MANIFEST.json on
 // macOS, read from the same held verified image. name equals the application
 // manifest's name. settings declares the app's own configuration keys; panel
 // declares its Panel sections. agent_host and box are adopter declarations from
-// ruling 2026-11-28 items 2.3 and 2.4. agent_host is the program the person
-// runs, which enrollment registers; box.host is the program a box runs.
-// ReadPanel omits these declarations without current held OA release signer
-// proof. An agent_host declaration also requires an agent section. Keep covers
-// both documents, and a change to either is a manifest change. An image without
-// it declares none of these members. A member a runtime does not know is
-// ignored with one log line and grants nothing.
+// ruling 2026-11-28 items 2.3 and 2.4. wake declares that the runtime may wake
+// the app's closed chats through its wake activation verb (ruling 2026-12-12
+// adapters-out-of-runtime 3.4); it requires an agent section. agent_host is the
+// program the person runs, which enrollment registers; box.host is the program
+// a box runs. ReadPanel omits these declarations without current held OA
+// release signer proof. An agent_host declaration also requires an agent
+// section. Keep covers both documents, and a change to either is a manifest
+// change. An image without it declares none of these members. A member a
+// runtime does not know is ignored with one log line and grants nothing.
 export function newPanelManifest() {
-  return { name: "", settings: [], panel: null, agentHost: null, box: null };
+  return { name: "", settings: [], panel: null, agentHost: null, box: null, wake: null };
 }
 
 // choosers absent preserves legacy chooser conventions; present empty declares
@@ -5100,6 +5213,52 @@ function readPanelDeclaration(r) {
   return v;
 }
 
+function readTestedVersions(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newTestedVersions();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "lowest") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.lowest = r.string();
+      } else if (key === "highest") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.highest = r.string();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.lowest).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.lowest)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.highest).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.highest)) throw r.refuse("bad_value");
+  return v;
+}
+
 function readAgentHost(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -5129,6 +5288,18 @@ function readAgentHost(r) {
         if (seen & 4) throw r.refuse("duplicate_field");
         seen |= 4;
         v.uninstallKey = r.string();
+      } else if (key === "tested") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.tested = readTestedVersions(r);
+      } else if (key === "package_family") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.packageFamily = r.string();
+      } else if (key === "bundle_id") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.bundleId = r.string();
       } else {
         if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
         unknownKeys.add(key);
@@ -5149,6 +5320,10 @@ function readAgentHost(r) {
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.signer)) throw r.refuse("bad_value");
   { const n = ENC.encode(v.uninstallKey).length; if (n > 128) throw r.refuse("bad_value"); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.uninstallKey)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.packageFamily).length; if (n !== 0 && (n < 1 || n > 128)) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.packageFamily)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.bundleId).length; if (n !== 0 && (n < 1 || n > 255)) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.bundleId)) throw r.refuse("bad_value");
   return v;
 }
 
@@ -5241,6 +5416,44 @@ function readBoxDeclaration(r) {
   return v;
 }
 
+function readAgentWake(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newAgentWake();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "limits_host_tools") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.limitsHostTools = r.boolean();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
 function readPanelManifest(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   checkEncodedSize(r, 65536);
@@ -5279,6 +5492,10 @@ function readPanelManifest(r) {
         if (seen & 16) throw r.refuse("duplicate_field");
         seen |= 16;
         v.box = readBoxDeclaration(r);
+      } else if (key === "wake") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.wake = readAgentWake(r);
       } else {
         if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
         unknownKeys.add(key);
@@ -6933,9 +7150,11 @@ const JSON_RECORDS = Object.freeze({
   PanelPane: [writePanelPane, readPanelPane],
   PanelSection: [writePanelSection, readPanelSection],
   PanelDeclaration: [writePanelDeclaration, readPanelDeclaration],
+  TestedVersions: [writeTestedVersions, readTestedVersions],
   AgentHost: [writeAgentHost, readAgentHost],
   BoxWidening: [writeBoxWidening, readBoxWidening],
   BoxDeclaration: [writeBoxDeclaration, readBoxDeclaration],
+  AgentWake: [writeAgentWake, readAgentWake],
   PanelManifest: [writePanelManifest, readPanelManifest],
   Manifest: [writeManifest, readManifest],
   ApplicationFacet: [writeApplicationFacet, readApplicationFacet],
@@ -7064,10 +7283,12 @@ _serviceRecords["PanelInput"] = [["command","string","never"],["member","string"
 _serviceRecords["PanelPane"] = [["bundle","string","never"],["sha256","string","never"],["api","string","never"],];
 _serviceRecords["PanelSection"] = [["id","string","never"],["title","string","never"],["kind","string","never"],["context","string","zero"],["keys","list<string>","zero"],["setup","bool","zero"],["pane","PanelPane","absent"],["inputs","list<PanelInput>","zero"],["commands","list<string>","zero"],];
 _serviceRecords["PanelDeclaration"] = [["sections","list<PanelSection>","never"],];
-_serviceRecords["AgentHost"] = [["program","string","never"],["signer","string","never"],["uninstallKey","string","zero"],];
+_serviceRecords["TestedVersions"] = [["lowest","string","never"],["highest","string","never"],];
+_serviceRecords["AgentHost"] = [["program","string","never"],["signer","string","never"],["uninstallKey","string","zero"],["tested","TestedVersions","absent"],["packageFamily","string","zero"],["bundleId","string","zero"],];
 _serviceRecords["BoxWidening"] = [["kind","string","never"],["reason","string","never"],];
 _serviceRecords["BoxDeclaration"] = [["widenings","list<BoxWidening>","never"],["host","AgentHost","absent"],];
-_serviceRecords["PanelManifest"] = [["name","string","never"],["settings","list<SettingDeclaration>","zero"],["panel","PanelDeclaration","absent"],["agentHost","AgentHost","absent"],["box","BoxDeclaration","absent"],];
+_serviceRecords["AgentWake"] = [["limitsHostTools","bool","never"],];
+_serviceRecords["PanelManifest"] = [["name","string","never"],["settings","list<SettingDeclaration>","zero"],["panel","PanelDeclaration","absent"],["agentHost","AgentHost","absent"],["box","BoxDeclaration","absent"],["wake","AgentWake","absent"],];
 _serviceRecords["Manifest"] = [["version","string","never"],["name","string","never"],["title","string","never"],["description","string","never"],["offers","OAImported7","never"],["host","HostRecipe","never"],["scriptHost","bool","never"],["requests","list<RequestedPermission>","never"],["network","NetworkRequirement","never"],["needs","Needs","never"],["purpose","string","never"],["verbs","list<ActivationVerb>","never"],["choosers","Choosers","absent"],];
 _serviceRecords["ApplicationFacet"] = [["name","string","never"],["manifest","Manifest","never"],];
 _serviceRecords["RegistrationSpec"] = [["program","string","never"],["providers","list<ProviderFacet>","never"],["servers","list<ServerFacet>","never"],["remotes","list<RemoteFacet>","never"],["applications","list<ApplicationFacet>","never"],];
@@ -7544,10 +7765,12 @@ _namedRecords["PanelInput"] = [["command","string","never"],["member","string","
 _namedRecords["PanelPane"] = [["bundle","string","never"],["sha256","string","never"],["api","string","never"],];
 _namedRecords["PanelSection"] = [["id","string","never"],["title","string","never"],["kind","string","never"],["context","string","zero"],["keys","list<string>","zero"],["setup","bool","zero"],["pane","PanelPane","absent"],["inputs","list<PanelInput>","zero"],["commands","list<string>","zero"],];
 _namedRecords["PanelDeclaration"] = [["sections","list<PanelSection>","never"],];
-_namedRecords["AgentHost"] = [["program","string","never"],["signer","string","never"],["uninstallKey","string","zero"],];
+_namedRecords["TestedVersions"] = [["lowest","string","never"],["highest","string","never"],];
+_namedRecords["AgentHost"] = [["program","string","never"],["signer","string","never"],["uninstallKey","string","zero"],["tested","TestedVersions","absent"],["packageFamily","string","zero"],["bundleId","string","zero"],];
 _namedRecords["BoxWidening"] = [["kind","string","never"],["reason","string","never"],];
 _namedRecords["BoxDeclaration"] = [["widenings","list<BoxWidening>","never"],["host","AgentHost","absent"],];
-_namedRecords["PanelManifest"] = [["name","string","never"],["settings","list<SettingDeclaration>","zero"],["panel","PanelDeclaration","absent"],["agentHost","AgentHost","absent"],["box","BoxDeclaration","absent"],];
+_namedRecords["AgentWake"] = [["limitsHostTools","bool","never"],];
+_namedRecords["PanelManifest"] = [["name","string","never"],["settings","list<SettingDeclaration>","zero"],["panel","PanelDeclaration","absent"],["agentHost","AgentHost","absent"],["box","BoxDeclaration","absent"],["wake","AgentWake","absent"],];
 _namedRecords["Manifest"] = [["version","string","never"],["name","string","never"],["title","string","never"],["description","string","never"],["offers","OAImported7","never"],["host","HostRecipe","never"],["scriptHost","bool","never"],["requests","list<RequestedPermission>","never"],["network","NetworkRequirement","never"],["needs","Needs","never"],["purpose","string","never"],["verbs","list<ActivationVerb>","never"],["choosers","Choosers","absent"],];
 _namedRecords["ApplicationFacet"] = [["name","string","never"],["manifest","Manifest","never"],];
 _namedRecords["RegistrationSpec"] = [["program","string","never"],["providers","list<ProviderFacet>","never"],["servers","list<ServerFacet>","never"],["remotes","list<RemoteFacet>","never"],["applications","list<ApplicationFacet>","never"],];
@@ -7708,6 +7931,10 @@ export function checkPanelDeclaration(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("PanelDeclaration", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
+export function checkTestedVersions(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("TestedVersions", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
 export function checkAgentHost(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("AgentHost", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
@@ -7718,6 +7945,10 @@ export function checkBoxWidening(v, depth = 0, limit = DEPTH_LIMIT) {
 
 export function checkBoxDeclaration(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("BoxDeclaration", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkAgentWake(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("AgentWake", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function checkPanelManifest(v, depth = 0, limit = DEPTH_LIMIT) {
@@ -8775,6 +9006,43 @@ export function decodePanelDeclaration(data) {
   return v;
 }
 
+export function decodeTestedVersionsAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readTestedVersions(r);
+  return [v, r.pos];
+}
+
+export function encodeTestedVersionsAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkTestedVersions(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeTestedVersions(out, v, depth);
+  const bytes = out.bytes();
+  decodeTestedVersionsAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeTestedVersions(v) {
+  const bytes = encodeTestedVersionsAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeTestedVersions(data) {
+  const [v, n] = decodeTestedVersionsAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
 export function decodeAgentHostAt(data, depth, limit) {
   const r = new Reader(data);
   if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
@@ -8879,6 +9147,43 @@ export function encodeBoxDeclaration(v) {
 
 export function decodeBoxDeclaration(data) {
   const [v, n] = decodeBoxDeclarationAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeAgentWakeAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readAgentWake(r);
+  return [v, r.pos];
+}
+
+export function encodeAgentWakeAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkAgentWake(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeAgentWake(out, v, depth);
+  const bytes = out.bytes();
+  decodeAgentWakeAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeAgentWake(v) {
+  const bytes = encodeAgentWakeAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeAgentWake(data) {
+  const [v, n] = decodeAgentWakeAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();

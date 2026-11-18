@@ -28,7 +28,7 @@ const (
 // stepVideo is the step's video part: the reviewed set on this platform's
 // pinned engine, nil where either has no review.
 func (p *servicePanel) stepVideo() *setup.StepVideo {
-	set, ok := modelhost.VideoModelSetNamed(stepVideoSet)
+	set, ok := modelhost.ModelSetFor("video", stepVideoSet)
 	if !ok {
 		return nil
 	}

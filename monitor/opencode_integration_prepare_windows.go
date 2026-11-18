@@ -6,7 +6,7 @@ import (
 
 	facade "github.com/openabstractions/abstraction-facade/go"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
-	"github.com/openabstractions/abstractions/mcp-gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
@@ -45,7 +45,7 @@ func prepareInstalledAgentInstallerImage(ctx context.Context, party setup.AgentP
 		return nil, err
 	}
 	api := applications.NewApplicationsClient(binding.Transport().WithContext(ctx))
-	application := nativecli.AgentApplicationForParty(string(party))
+	application := integrations.HelperOf(string(party))
 	// Finish a prior approved publication before reading its enrollment. The
 	// same recovery owner is used at login; this installer selects only its app.
 	if err := resumeAgentConnectionUpdates(func(request applications.AgentUpdateRequest) (applications.AgentUpdateResult, error) {

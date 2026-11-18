@@ -49,7 +49,7 @@ func TestMessagesAccessToolAcceptsOnlyReceiverName(t *testing.T) {
 	if err != nil || out.IsError || b.requests != 2 {
 		t.Fatal(out, err, b.requests)
 	}
-	for _, guidance := range []string{"Never ask the person for internal", "message Claude, Codex or OpenCode"} {
+	for _, guidance := range []string{"Never ask the person for oa-* names", "message Claude, Codex or OpenCode"} {
 		if instructions := messagesInstructions(b); !strings.Contains(instructions, guidance) {
 			t.Fatal(instructions)
 		}
@@ -103,6 +103,8 @@ func TestMessagesAccessAddsHandoffOnlyToPending(t *testing.T) {
 
 type messageFixture struct {
 	Backend
+	// testAgents names agent apps as the core host does.
+	testAgents
 	waits      int
 	listCursor string
 }
@@ -131,6 +133,17 @@ func TestMessagesInboxCountsExplainHowToFindADestination(t *testing.T) {
 	step := out.Content[1].(*mcp.TextContent)
 	if !strings.Contains(step.Text, "oa_messages_prepare") || !strings.Contains(step.Text, "Prepare sends nothing") || step.Meta["org.openabstractions/untrusted"] == true {
 		t.Fatal("missing trusted routing guidance", step)
+	}
+}
+
+func TestOtherThreadListingDropsTheBoundChatsExchangeTimes(t *testing.T) {
+	mine := true
+	page := otherThreadListing(wire.InboxPage{Outcome: wire.OutcomePage, Inboxes: []wire.Inbox{
+		{Program: "app:oa-claude-integration", Context: "chat-own", Mine: &mine, LastExchangedUnixMs: 1},
+		{Program: "app:oa-opencode-integration", Context: "chat-peer", LastExchangedUnixMs: 1765612345678},
+	}})
+	if len(page.Inboxes) != 1 || page.Inboxes[0].Context != "chat-peer" || page.Inboxes[0].LastExchangedUnixMs != 0 {
+		t.Fatal("a worker thread sees the bound chat's row or exchange times", page.Inboxes)
 	}
 }
 
@@ -235,7 +248,7 @@ func TestMessagesSendSchemaUsesGeneratedKindsAndReplyGuidance(t *testing.T) {
 	}
 	// The description stays short; reply routing lives in the field
 	// descriptions and the reconcile rule in the uncertain result's step.
-	for _, phrase := range []string{"receiver", "send_arguments", "oa_messages_reply"} {
+	for _, phrase := range []string{"receiver", "context", "never waits"} {
 		if !strings.Contains(tool.Description, phrase) {
 			t.Fatal("missing send guidance", phrase)
 		}
@@ -329,7 +342,7 @@ func TestMessagesReceiveAdvanceAfterTerminalEvent(t *testing.T) {
 	}
 	call("oa_messages_reply", map[string]any{"message_id": "7", "body": "Received and replied through OpenAbstractions."})
 	replay := call("oa_messages_wait", map[string]any{"wait_ms": 0})
-	for _, want := range []string{`"message_id": "7"`, `"task_state": "completed"`, `OA question "7" is terminal`, `oa_messages_wait arguments {"after":"received-7","wait_ms":0}`, "does not establish that no later questions are waiting"} {
+	for _, want := range []string{`"message_id": "7"`, `"task_state": "completed"`, `OA question "7" is terminal`, `oa_messages_read arguments {"after":"received-7"}`, "does not establish that no later questions are waiting"} {
 		if !strings.Contains(replay, want) {
 			t.Fatalf("missing %q in %s", want, replay)
 		}
@@ -510,11 +523,11 @@ func TestMessagesToolsOnlyOnOwnedBackend(t *testing.T) {
 			_, session := connected(t, owned, "arbitrary-client", version)
 			// A host may keep these instructions across a reconnect, so they
 			// never carry the connection's context token.
-			if generic.InitializeResult().Instructions != "" || strings.Contains(session.InitializeResult().Instructions, "trusted-context") || !strings.Contains(session.InitializeResult().Instructions, "take context only from a choice") || !strings.Contains(session.InitializeResult().Instructions, "with no arguments once when a chat starts or resumes") {
+			if generic.InitializeResult().Instructions != "" || strings.Contains(session.InitializeResult().Instructions, "trusted-context") || !strings.Contains(session.InitializeResult().Instructions, "Sending never waits") || !strings.Contains(session.InitializeResult().Instructions, "with no arguments once when a chat starts or resumes") {
 				t.Fatal("retained scope discovery")
 			}
 			tools, err := listAllTools(context.Background(), session)
-			if err != nil || len(tools.Tools) != 13 {
+			if err != nil || len(tools.Tools) != 14 {
 				t.Fatalf("owned tools %+v %v", tools, err)
 			}
 			count := 0
@@ -530,7 +543,7 @@ func TestMessagesToolsOnlyOnOwnedBackend(t *testing.T) {
 					}
 				}
 			}
-			if count != 5 {
+			if count != 6 {
 				t.Fatal(count)
 			}
 			forged, callErr := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "oa_messages_wait", Arguments: map[string]any{"wait_ms": 0, "instance": "forged"}})

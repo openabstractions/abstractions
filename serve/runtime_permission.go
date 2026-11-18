@@ -548,8 +548,12 @@ func (a *runtimeAsks) savePermissionEffectForCaller(ctx context.Context, by rwir
 			return rwire.SelectorEdit{Outcome: rwire.PolicyEditOutcomeUnavailable, Current: []rwire.SelectorRuleRecord{}}, attempted, false, err
 		}
 		ctx = withMessagingFacts(ctx, facts)
-		var finish context.CancelFunc
-		ctx, finish = budget.Within(ctx, decisionBudget, decisionBudget)
+		// A dated caller gives the check at least decisionBudget; an undated
+		// caller's own context bounds it.
+		finish := context.CancelFunc(func() {})
+		if _, dated := ctx.Deadline(); dated {
+			ctx, finish = budget.Within(ctx, decisionBudget, decisionBudget)
+		}
 		defer finish()
 		// Check the same complete projected effect at the caller's expected
 		// revision. The existing policy CAS fences changes after this check.

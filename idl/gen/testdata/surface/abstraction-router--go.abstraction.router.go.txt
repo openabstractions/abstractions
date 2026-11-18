@@ -200,6 +200,7 @@ func EndpointDescriptionOutcomeValues() []EndpointDescriptionOutcome
 func (EndpointDescriptionOutcome) IsKnown() bool
 func (EndpointDescriptionOutcome) Known() bool
 var Profiles
+var ModelsWires
 var Verdicts
 var WireKinds
 var CredentialConsumers
@@ -316,6 +317,27 @@ type HostState struct
   AvailabilityCause *AvailabilityCause
   Engines []Engine
   Residents []ResidentModel
+type HostProbe struct
+  OS string
+  Path string
+  JSONPointer string
+  Env string
+  PortPointer string
+  HostPointer string
+  WhenPointer string
+  WhenEquals string
+  Requires string
+type HostKind struct
+  Kind string
+  Title string
+  Wire string
+  DefaultBase string
+  Paths map[string]string
+  SpeechFormats []string
+  Probes []HostProbe
+  ModelsWire string
+type HostKinds struct
+  Kinds []HostKind
 type Ask struct
   At string
   Caller string

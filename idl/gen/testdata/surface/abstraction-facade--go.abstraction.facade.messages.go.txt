@@ -56,6 +56,15 @@ const UndeliveredReasonReceiverGone
 func UndeliveredReasonValues() []UndeliveredReason
 func (UndeliveredReason) IsKnown() bool
 func (UndeliveredReason) Known() bool
+type WakeBlocked string
+const WakeBlockedHelperUnsigned
+const WakeBlockedHelperOtherPublisher
+const WakeBlockedHelperMissing
+const WakeBlockedWakeFailed
+const WakeBlockedWakeUnsupported
+func WakeBlockedValues() []WakeBlocked
+func (WakeBlocked) IsKnown() bool
+func (WakeBlocked) Known() bool
 type DeliveryObservationOutcome uint32
 const DeliveryObservationOutcomeObserved
 const DeliveryObservationOutcomeUnknown
@@ -153,6 +162,57 @@ const ChatModeAcceptEdits
 func ChatModeValues() []ChatMode
 func (ChatMode) IsKnown() bool
 func (ChatMode) Known() bool
+type BoxChatOutcome uint32
+const BoxChatOutcomeAnswered
+const BoxChatOutcomeNotConnected
+const BoxChatOutcomeConnectPending
+const BoxChatOutcomeForbidden
+const BoxChatOutcomeUnavailable
+const BoxChatOutcomeInvalid
+func (BoxChatOutcome) String() string
+func (BoxChatOutcome) WireName() (string, bool)
+func ParseBoxChatOutcome(word string) (BoxChatOutcome, bool)
+func (BoxChatOutcome) MarshalText() ([]byte, error)
+func (BoxChatOutcome) UnmarshalText(text []byte) error
+func (BoxChatOutcome) MarshalJSON() ([]byte, error)
+func (BoxChatOutcome) UnmarshalJSON(data []byte) error
+func BoxChatOutcomeValues() []BoxChatOutcome
+func (BoxChatOutcome) IsKnown() bool
+func (BoxChatOutcome) Known() bool
+type BoxChatsOutcome uint32
+const BoxChatsOutcomePage
+const BoxChatsOutcomeForbidden
+const BoxChatsOutcomeUnavailable
+const BoxChatsOutcomeInvalid
+const BoxChatsOutcomeExhausted
+const BoxChatsOutcomeUnknown
+func (BoxChatsOutcome) String() string
+func (BoxChatsOutcome) WireName() (string, bool)
+func ParseBoxChatsOutcome(word string) (BoxChatsOutcome, bool)
+func (BoxChatsOutcome) MarshalText() ([]byte, error)
+func (BoxChatsOutcome) UnmarshalText(text []byte) error
+func (BoxChatsOutcome) MarshalJSON() ([]byte, error)
+func (BoxChatsOutcome) UnmarshalJSON(data []byte) error
+func BoxChatsOutcomeValues() []BoxChatsOutcome
+func (BoxChatsOutcome) IsKnown() bool
+func (BoxChatsOutcome) Known() bool
+type WakeOutcome uint32
+const WakeOutcomeAccepted
+const WakeOutcomeUnsupported
+const WakeOutcomeNotFound
+const WakeOutcomeUnavailable
+const WakeOutcomeInvalid
+const WakeOutcomeForbidden
+func (WakeOutcome) String() string
+func (WakeOutcome) WireName() (string, bool)
+func ParseWakeOutcome(word string) (WakeOutcome, bool)
+func (WakeOutcome) MarshalText() ([]byte, error)
+func (WakeOutcome) UnmarshalText(text []byte) error
+func (WakeOutcome) MarshalJSON() ([]byte, error)
+func (WakeOutcome) UnmarshalJSON(data []byte) error
+func WakeOutcomeValues() []WakeOutcome
+func (WakeOutcome) IsKnown() bool
+func (WakeOutcome) Known() bool
 type ServiceErrorCode string
 const ServiceErrorCodeHandlerError
 const ServiceErrorCodeInvalidResult
@@ -301,6 +361,7 @@ type SendResult struct
   Context string
   ChatTitle string
   LoopReplies int64
+  WakeBlocked *WakeBlocked
 type PrepareRequest struct
   Receiver string
   Body string
@@ -362,6 +423,8 @@ type Inbox struct
   ChatTitle string
   Mine *bool
   Hints []string
+  LastExchangedUnixMs int64
+  WakeBlocked *WakeBlocked
 type AgentApplication struct
   Program string
   Title string
@@ -436,6 +499,31 @@ type Page struct
   NewestUnreadUnixMs *int64
   AwaitedReplies *int64
   OldestWake string
+type BoxChatCall struct
+  ChatID string
+  Helper string
+  Tool string
+  Arguments Raw
+type BoxChatReply struct
+  Outcome BoxChatOutcome
+  Result Raw
+  Message string
+  Helper string
+type BoxChat struct
+  ChatID string
+  Title string
+type BoxChatsResult struct
+  Outcome BoxChatsOutcome
+  Retained int64
+  Retired int64
+type WakeRequest struct
+  Context string
+  Pointer string
+  Chat ChatBinding
+  LimitHostTools bool
+type WakeResult struct
+  Outcome WakeOutcome
+  Reason string
 type EndpointRefusalDetail struct
   Source EndpointRefusalSource
   Decision EndpointRefusalDecision
@@ -483,6 +571,8 @@ type DispatchError string
 func (DispatchError) Error() string
 func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc)
 func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error)
+func ServiceName(frame []byte) (string, error)
+func ServiceMethod(frame []byte) (service string, method string, err error)
 type FrameExchanger interface
   ExchangeFrame(frame []byte) ([]byte, error)
 type ServiceError struct
@@ -568,6 +658,31 @@ func (MessagesDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
 func (MessagesDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 func (MessagesDispatcher) PreflightParkedFrame(frame []byte) error
 func (MessagesDispatcher) ExchangeParkedFrame(frame []byte, admit func(*int64) (context.Context, context.CancelFunc, error)) ([]byte, error)
+type BoxChats interface
+  Open(chatID string) (BoxChatReply, error)
+  RetainChats(chats []BoxChat, complete bool) (BoxChatsResult, error)
+  CallTool(call BoxChatCall) (BoxChatReply, error)
+  Close(chatID string) (BoxChatReply, error)
+type BoxChatsTransport interface
+  FrameExchanger
+type BoxChatsClient struct
+func NewBoxChatsClient(t BoxChatsTransport) *BoxChatsClient
+type BoxChatsDispatcher struct
+  Handler BoxChats
+  HandlerFor func(ctx context.Context) BoxChats
+func (BoxChatsClient) WithContext(ctx context.Context) *BoxChatsClient
+func (BoxChatsDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
+func (BoxChatsClient) Open(chatID string) (result BoxChatReply, err error)
+func (BoxChatsClient) RetainChats(chats []BoxChat, complete bool) (result BoxChatsResult, err error)
+func (BoxChatsClient) CallTool(call BoxChatCall) (result BoxChatReply, err error)
+func (BoxChatsClient) Close(chatID string) (result BoxChatReply, err error)
+func (BoxChatsDispatcher) DescribeService() (contract string, ready bool, why string)
+func (BoxChatsDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
+func (BoxChatsDispatcher) ServiceContract() string
+func (BoxChatsDispatcher) DescribeServiceDefinitionHash() string
+func (BoxChatsDispatcher) WriteFrame(frame []byte) error
+func (BoxChatsDispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (BoxChatsDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 func NewIdempotencyKey() (string, error)
 func DecodeObserveDeliveryResultAt(in []byte, depth, limit int) (*ObserveDeliveryResult, int, error)
 func EncodeObserveDeliveryResultAt(v *ObserveDeliveryResult, depth int) []byte
@@ -689,3 +804,27 @@ func DecodePageAt(in []byte, depth, limit int) (*Page, int, error)
 func EncodePageAt(v *Page, depth int) []byte
 func EncodePage(v *Page) []byte
 func DecodePage(in []byte) (*Page, error)
+func DecodeBoxChatCallAt(in []byte, depth, limit int) (*BoxChatCall, int, error)
+func EncodeBoxChatCallAt(v *BoxChatCall, depth int) []byte
+func EncodeBoxChatCall(v *BoxChatCall) []byte
+func DecodeBoxChatCall(in []byte) (*BoxChatCall, error)
+func DecodeBoxChatReplyAt(in []byte, depth, limit int) (*BoxChatReply, int, error)
+func EncodeBoxChatReplyAt(v *BoxChatReply, depth int) []byte
+func EncodeBoxChatReply(v *BoxChatReply) []byte
+func DecodeBoxChatReply(in []byte) (*BoxChatReply, error)
+func DecodeBoxChatAt(in []byte, depth, limit int) (*BoxChat, int, error)
+func EncodeBoxChatAt(v *BoxChat, depth int) []byte
+func EncodeBoxChat(v *BoxChat) []byte
+func DecodeBoxChat(in []byte) (*BoxChat, error)
+func DecodeBoxChatsResultAt(in []byte, depth, limit int) (*BoxChatsResult, int, error)
+func EncodeBoxChatsResultAt(v *BoxChatsResult, depth int) []byte
+func EncodeBoxChatsResult(v *BoxChatsResult) []byte
+func DecodeBoxChatsResult(in []byte) (*BoxChatsResult, error)
+func DecodeWakeRequestAt(in []byte, depth, limit int) (*WakeRequest, int, error)
+func EncodeWakeRequestAt(v *WakeRequest, depth int) []byte
+func EncodeWakeRequest(v *WakeRequest) []byte
+func DecodeWakeRequest(in []byte) (*WakeRequest, error)
+func DecodeWakeResultAt(in []byte, depth, limit int) (*WakeResult, int, error)
+func EncodeWakeResultAt(v *WakeResult, depth int) []byte
+func EncodeWakeResult(v *WakeResult) []byte
+func DecodeWakeResult(in []byte) (*WakeResult, error)

@@ -60,11 +60,12 @@ OpenAbstractions runtime:
 | `oa_inference_job_status` | `abstraction.job/operations@1` | one opaque handle, optional `wait_ms` with progress, `phase`, result capped at 65,536 bytes |
 | `oa_inference_job_diagnose` | `abstraction.job/operations@1` | one opaque handle; state, classified failure and fixed guidance; excludes raw failure text and result content |
 | `oa_inference_job_cancel` | `abstraction.job/acceptance@1` | explicit cancellation intent for one handle |
-| `oa_logs_follow` | `abstraction.logging/reader@2` and `observer@2` | one registered application or this caller's requests; at most 64 records / 65,536 encoded bytes; at most 25 seconds |
+| `oa_logs_follow` | `abstraction.logging/reader@2` and `observer@2` | one registered application, the runtime, or this caller's requests; with `limit`, the newest matching records through `abstraction.logging/view@1` `Read`; at most 64 records / 65,536 encoded bytes; at most 25 seconds |
 
 ### Follow logs
 
-`oa_logs_follow` accepts either `app` (a registered application name) or
+`oa_logs_follow` accepts `app` (a registered application name), `runtime: true`
+(OpenAbstractions' own records, such as popups shown and answered) or
 `about: "my_requests"`, and an optional `contract`, such as `inference`.
 Level, exact tag and RFC 3339 time filters narrow records after native admission.
 Omit `cursor` to begin at the current end; continue with the same selection and
@@ -393,12 +394,12 @@ the tools and never asks the person for internal application or context names.
    It returns a complete `send_arguments` object, including the stable key and
    absolute Unix-millisecond expiry and question answer deadline. Retain that
    object in the conversation before calling `oa_messages_send` with it verbatim.
-   No person needs to supply internal IDs or calculate clock values. A program
-   name alone selects the program's one live inbox. With several, it returns
-   `ambiguous_receiver` with the live chats as choices and their hints, and the
-   agent resends with the chosen choice's context and the same
-   idempotency key. If there is no live inbox for the authorized program, it
-   returns `no_reachable_chat`. A request that
+   No person needs to supply internal IDs or calculate clock values. A send
+   names its chat. A program name alone sends nothing: it returns
+   `chat_required` with the program's known chats as choices, most recently
+   exchanged with this chat first, and the agent resends with the context of
+   the chat the person means and the same idempotency key. If the authorized
+   program has no known chat, it returns `no_reachable_chat`. A request that
    names a specific chat may return one of these outcomes instead of `prepared`:
    `receiver_withdrawn` (the receiver's last connection closed normally; the
    person can reopen that agent's chat), `receiver_lapsed` (the connection

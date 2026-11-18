@@ -59,6 +59,23 @@ const BoxSourcePerson
 func BoxSourceValues() []BoxSource
 func (BoxSource) IsKnown() bool
 func (BoxSource) Known() bool
+type ConnectOutcome uint32
+const ConnectOutcomeApplied
+const ConnectOutcomeUnchanged
+const ConnectOutcomeConflict
+const ConnectOutcomeInvalid
+const ConnectOutcomeForbidden
+const ConnectOutcomeUnavailable
+func (ConnectOutcome) String() string
+func (ConnectOutcome) WireName() (string, bool)
+func ParseConnectOutcome(word string) (ConnectOutcome, bool)
+func (ConnectOutcome) MarshalText() ([]byte, error)
+func (ConnectOutcome) UnmarshalText(text []byte) error
+func (ConnectOutcome) MarshalJSON() ([]byte, error)
+func (ConnectOutcome) UnmarshalJSON(data []byte) error
+func ConnectOutcomeValues() []ConnectOutcome
+func (ConnectOutcome) IsKnown() bool
+func (ConnectOutcome) Known() bool
 type AgentEnrollmentState uint32
 const AgentEnrollmentStateNone
 const AgentEnrollmentStatePending
@@ -273,6 +290,10 @@ type PanelReading struct
 type ChangeRequest struct
   Application string
   ExpectedRevision string
+type ConnectResult struct
+  Outcome ConnectOutcome
+  Revision string
+  Reason string
 type AgentEnrollmentRequest struct
   Application string
   ExpectedRevision string
@@ -409,9 +430,33 @@ type LocalHostDeclaration struct
   Base string
   Profiles []string
   Job *int64
+  Wire string
+  ModelsWire string
 type DeclareLocalHostResult struct
   Outcome Outcome
   Reason string
+type LocalHost struct
+  Base string
+  Profiles []string
+  Wire string
+  PID int64
+type LocalHostObservation struct
+  Outcome Outcome
+  Cursor string
+  Host *LocalHost
+  Reason string
+type Integration struct
+  Name string
+  Title string
+  Signer string
+  SelfRegisters bool
+  HelperImages map[string]string
+  Download string
+  CoreMin string
+  CoreBelow string
+  Labels []string
+type Integrations struct
+  Integrations []Integration
 type ModelOfferDownloadPlan struct
   Outcome Outcome
   Reason string
@@ -424,6 +469,18 @@ type ModelOfferRow struct
   Engine string
   Title string
   TotalSize int64
+type Removal struct
+  Application string
+  Title string
+  Program string
+  Revision string
+  RemovedAt string
+  Publisher string
+type RemovalPage struct
+  Outcome Outcome
+  Cursor string
+  Removals []Removal
+  Reason string
 type ModelOfferPage struct
   Outcome Outcome
   Reason string
@@ -531,6 +588,7 @@ type Applications interface
   ReceiveSetupRequest(after string) (SetupRequestRead, error)
   ReportSetupStep(receipt SetupPresenterReceipt) (SetupStepReport, error)
   DeclareLocalHost(host LocalHostDeclaration) (DeclareLocalHostResult, error)
+  ObserveLocalHost(application, cursor string, waitMs int64) (LocalHostObservation, error)
 type ApplicationsTransport interface
   FrameExchanger
 type ApplicationsClient struct
@@ -570,6 +628,9 @@ func (ApplicationsClient) RequestSetup(use string) (result SetupResult, err erro
 func (ApplicationsClient) ReceiveSetupRequest(after string) (result SetupRequestRead, err error)
 func (ApplicationsClient) ReportSetupStep(receipt SetupPresenterReceipt) (result SetupStepReport, err error)
 func (ApplicationsClient) DeclareLocalHost(host LocalHostDeclaration) (result DeclareLocalHostResult, err error)
+func (ApplicationsClient) ObserveLocalHostWithPrevious(application string, previous LocalHostObservation) (LocalHostObservation, error)
+func (ApplicationsClient) ObserveLocalHost(application, cursor string, waitMs int64) (result LocalHostObservation, err error)
+func (ApplicationsClient) ObserveLocalHostPages(application, cursor string, waitMs int64) func(func(LocalHostObservation, error) bool)
 func (ApplicationsDispatcher) DescribeService() (contract string, ready bool, why string)
 func (ApplicationsDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
 func (ApplicationsDispatcher) ServiceContract() string
@@ -584,6 +645,9 @@ type ApplicationsOperator interface
   ReadModelOffer(provider, model, engine string) (ModelOfferDownloadPlan, error)
   ReserveOfferDownload(plan, key string) (oaImported14, error)
   ExpectConnect(expectation ConnectExpectation) (oaImported8, error)
+  Connect(request ChangeRequest) (ConnectResult, error)
+  RemoveForPerson(request ChangeRequest) (Change, error)
+  RemovalsForPerson(cursor string) (RemovalPage, error)
   ReadBox(application string) (ApplicationBox, error)
   SetBox(application string, boxed bool) (ApplicationBox, error)
   ReadPanel(application string) (PanelReading, error)
@@ -602,6 +666,9 @@ func (ApplicationsOperatorClient) ListModelOffers(cursor string) (result ModelOf
 func (ApplicationsOperatorClient) ReadModelOffer(provider, model, engine string) (result ModelOfferDownloadPlan, err error)
 func (ApplicationsOperatorClient) ReserveOfferDownload(plan, key string) (result oaImported14, err error)
 func (ApplicationsOperatorClient) ExpectConnect(expectation ConnectExpectation) (result oaImported8, err error)
+func (ApplicationsOperatorClient) Connect(request ChangeRequest) (result ConnectResult, err error)
+func (ApplicationsOperatorClient) RemoveForPerson(request ChangeRequest) (result Change, err error)
+func (ApplicationsOperatorClient) RemovalsForPerson(cursor string) (result RemovalPage, err error)
 func (ApplicationsOperatorClient) ReadBox(application string) (result ApplicationBox, err error)
 func (ApplicationsOperatorClient) SetBox(application string, boxed bool) (result ApplicationBox, err error)
 func (ApplicationsOperatorClient) ReadPanel(application string) (result PanelReading, err error)
@@ -663,6 +730,10 @@ func DecodeChangeRequestAt(in []byte, depth, limit int) (*ChangeRequest, int, er
 func EncodeChangeRequestAt(v *ChangeRequest, depth int) []byte
 func EncodeChangeRequest(v *ChangeRequest) []byte
 func DecodeChangeRequest(in []byte) (*ChangeRequest, error)
+func DecodeConnectResultAt(in []byte, depth, limit int) (*ConnectResult, int, error)
+func EncodeConnectResultAt(v *ConnectResult, depth int) []byte
+func EncodeConnectResult(v *ConnectResult) []byte
+func DecodeConnectResult(in []byte) (*ConnectResult, error)
 func DecodeAgentEnrollmentRequestAt(in []byte, depth, limit int) (*AgentEnrollmentRequest, int, error)
 func EncodeAgentEnrollmentRequestAt(v *AgentEnrollmentRequest, depth int) []byte
 func EncodeAgentEnrollmentRequest(v *AgentEnrollmentRequest) []byte
@@ -787,6 +858,22 @@ func DecodeDeclareLocalHostResultAt(in []byte, depth, limit int) (*DeclareLocalH
 func EncodeDeclareLocalHostResultAt(v *DeclareLocalHostResult, depth int) []byte
 func EncodeDeclareLocalHostResult(v *DeclareLocalHostResult) []byte
 func DecodeDeclareLocalHostResult(in []byte) (*DeclareLocalHostResult, error)
+func DecodeLocalHostAt(in []byte, depth, limit int) (*LocalHost, int, error)
+func EncodeLocalHostAt(v *LocalHost, depth int) []byte
+func EncodeLocalHost(v *LocalHost) []byte
+func DecodeLocalHost(in []byte) (*LocalHost, error)
+func DecodeLocalHostObservationAt(in []byte, depth, limit int) (*LocalHostObservation, int, error)
+func EncodeLocalHostObservationAt(v *LocalHostObservation, depth int) []byte
+func EncodeLocalHostObservation(v *LocalHostObservation) []byte
+func DecodeLocalHostObservation(in []byte) (*LocalHostObservation, error)
+func DecodeIntegrationAt(in []byte, depth, limit int) (*Integration, int, error)
+func EncodeIntegrationAt(v *Integration, depth int) []byte
+func EncodeIntegration(v *Integration) []byte
+func DecodeIntegration(in []byte) (*Integration, error)
+func DecodeIntegrationsAt(in []byte, depth, limit int) (*Integrations, int, error)
+func EncodeIntegrationsAt(v *Integrations, depth int) []byte
+func EncodeIntegrations(v *Integrations) []byte
+func DecodeIntegrations(in []byte) (*Integrations, error)
 func DecodeModelOfferDownloadPlanAt(in []byte, depth, limit int) (*ModelOfferDownloadPlan, int, error)
 func EncodeModelOfferDownloadPlanAt(v *ModelOfferDownloadPlan, depth int) []byte
 func EncodeModelOfferDownloadPlan(v *ModelOfferDownloadPlan) []byte
@@ -795,6 +882,14 @@ func DecodeModelOfferRowAt(in []byte, depth, limit int) (*ModelOfferRow, int, er
 func EncodeModelOfferRowAt(v *ModelOfferRow, depth int) []byte
 func EncodeModelOfferRow(v *ModelOfferRow) []byte
 func DecodeModelOfferRow(in []byte) (*ModelOfferRow, error)
+func DecodeRemovalAt(in []byte, depth, limit int) (*Removal, int, error)
+func EncodeRemovalAt(v *Removal, depth int) []byte
+func EncodeRemoval(v *Removal) []byte
+func DecodeRemoval(in []byte) (*Removal, error)
+func DecodeRemovalPageAt(in []byte, depth, limit int) (*RemovalPage, int, error)
+func EncodeRemovalPageAt(v *RemovalPage, depth int) []byte
+func EncodeRemovalPage(v *RemovalPage) []byte
+func DecodeRemovalPage(in []byte) (*RemovalPage, error)
 func DecodeModelOfferPageAt(in []byte, depth, limit int) (*ModelOfferPage, int, error)
 func EncodeModelOfferPageAt(v *ModelOfferPage, depth int) []byte
 func EncodeModelOfferPage(v *ModelOfferPage) []byte

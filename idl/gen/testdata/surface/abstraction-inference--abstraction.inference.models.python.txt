@@ -1,0 +1,73 @@
+class CallContext
+  __init__(deadline, closed)
+  remaining()
+  done()
+  wait(timeout)
+class DispatchError(ValueError)
+  __init__(code)
+dataclass ModelList
+  outcome: ModelListOutcome | None
+  models: list[ServedModel]
+  next: str
+  version: str
+  refusal: _dependency_rights.RefusalDetail | None
+  reason: str
+dataclass ModelListObservation
+  outcome: ModelListObservationOutcome | None
+  version: str
+  refusal: _dependency_rights.RefusalDetail | None
+  reason: str
+enum ModelListObservationOutcome
+  CHANGED = 'changed'
+  UNCHANGED = 'unchanged'
+  FORBIDDEN = 'forbidden'
+  UNAVAILABLE = 'unavailable'
+  INVALID = 'invalid'
+enum ModelListOutcome
+  LISTED = 'listed'
+  FORBIDDEN = 'forbidden'
+  UNAVAILABLE = 'unavailable'
+  INVALID = 'invalid'
+  GAP = 'gap'
+class Models
+  list(cursor: str, limit: int) -> ModelList
+  observe(version: str, wait_ms: int) -> ModelListObservation
+class ModelsClient(Models)
+  __init__(transport)
+  list(cursor: str, limit: int) -> ModelList
+  observe(version: str, wait_ms: int) -> ModelListObservation
+  observe_pages(version: str, wait_ms: int)
+class ModelsDispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
+class Refusal(ValueError)
+  __init__(word, offset)
+dataclass ServedModel
+  modality: str
+  model: str
+class ServiceError(Exception)
+  __init__(code, message)
+enum ServiceErrorCode
+  HANDLER_ERROR = 'handler_error'
+  INVALID_RESULT = 'invalid_result'
+  UNKNOWN_VERSION = 'unknown_version'
+  UNKNOWN_SERVICE = 'unknown_service'
+  UNKNOWN_METHOD = 'unknown_method'
+  WRONG_MODE = 'wrong_mode'
+  INTERNAL = 'internal'
+def call_context()
+def decode(data)
+def decode_model_list(data)
+def decode_model_list_observation(data)
+def decode_served_model(data)
+def encode(v)
+def encode_model_list(v)
+def encode_model_list_observation(v)
+def encode_served_model(v)
+def from_json(kind, data)
+def serve_endpoint(frame, program, version, *services, closed)
+def to_json(value)

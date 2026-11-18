@@ -14,8 +14,7 @@ import (
 // follows the work before it answers working with a handle; with no value the
 // call follows defaultCallWait, short so the person sees progress between
 // calls. The agent may set any wait. The MCP client's own call timeout is the
-// ceiling: Codex 60 s by default, OpenCode 30 min as OA configures it, Claude
-// Code its MCP_TOOL_TIMEOUT.
+// ceiling, from 60 s in some hosts' defaults to 30 min.
 var defaultCallWait = 20 * time.Second
 
 // callStartRoom is added to a call's budget for the person's first-use
@@ -30,7 +29,7 @@ var (
 const maxCallWait = 24 * time.Hour
 
 // waitDescription is the few words each waiting tool's description carries.
-const waitDescription = "Waits wait_ms (default 20000; Codex ends calls at 60 s), then returns progress and a handle to call again."
+const waitDescription = "Waits wait_ms (default 20000; some hosts end calls at 60 s), then returns progress and a handle to call again."
 
 // callWait is the follow time a call asked for, or def.
 func callWait(ms int64, def time.Duration) time.Duration {

@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/openabstractions/abstractions/mcp-gateway/internal/journeyfixture"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/connector/journeyfixture"
 	"golang.org/x/sys/windows"
 )
 
@@ -95,9 +95,11 @@ func openChat(ctx context.Context, e *env, r *result, a *agent, title, adapterKe
 				time.Sleep(500 * time.Millisecond)
 			}
 			var err error
-			_, text, _, err = s.call(ctx, start, args)
+			var out map[string]any
+			_, text, out, err = s.call(ctx, start, args)
 			text = firstNonEmpty(text, errString(err))
 			bound = err == nil && strings.Contains(text, `"observed"`)
+			s.context, _ = out["context"].(string)
 		}
 		if !r.check(s.name+" bound", bound, "%s", clip(text, 300)) {
 			return s, false
@@ -134,11 +136,17 @@ func allowMessages(ctx context.Context, e *env, r *result, from *session, app st
 	return r.check("the person allowed "+from.name+" to message "+app, false, "%s", clip(text, 400))
 }
 
-// sendTo is the agent's send to receiver: one oa_messages_send with
-// receiver and body, and a second with the chosen chat's context when
-// several chats match. It returns the outcome and the calls it took.
-func sendTo(ctx context.Context, s *session, receiver, chooseTitle, body string) (string, int, string) {
+// sendTo is the agent's send to receiver, naming the receiving chat.
+// With chat, the chat's context from the agent's own
+// conversation, it is one oa_messages_send. Without it, the first send
+// answers chat_required with the program's chats, and a second sends with
+// the context of the choice titled chooseTitle. It returns the outcome and
+// the calls it took.
+func sendTo(ctx context.Context, s *session, receiver, chat, chooseTitle, body string) (string, int, string) {
 	args := map[string]any{"receiver": receiver, "body": body}
+	if chat != "" {
+		args["context"] = chat
+	}
 	calls := 0
 	var text string
 	for calls < 2 && ctx.Err() == nil {
@@ -146,7 +154,7 @@ func sendTo(ctx context.Context, s *session, receiver, chooseTitle, body string)
 		_, t, out, err := s.call(ctx, "oa_messages_send", args)
 		text = firstNonEmpty(t, errString(err))
 		outcome, _ := out["outcome"].(string)
-		if outcome != "ambiguous_receiver" || args["context"] != nil {
+		if outcome != "ambiguous_receiver" && outcome != "chat_required" || args["context"] != nil {
 			return outcome, calls, text
 		}
 		choices, _ := out["choices"].([]any)
@@ -227,9 +235,9 @@ func messageID(v any, body string) string {
 }
 
 // J-MSG-TRIO: OpenCode, Claude and Codex pass a message round, each with one
-// oa_messages_send naming the receiver and body. Claude has two live chats,
-// so OpenCode's send takes two calls: the ambiguous answer, then the send
-// with the chosen chat's context (main 4daed8b3f8).
+// oa_messages_send naming the receiver and body. A program name alone sends
+// nothing, and each send takes two calls: the
+// chat_required answer, then the send with the chosen chat's context.
 func runMessagesTrio(ctx context.Context, e *env, o *options, r *result) {
 	apps := map[string]*agent{}
 	for _, a := range []struct{ base, title string }{{openCodeBase, "OpenCode"}, {claudeBase, "Claude"}, {codexBase, "Codex"}} {
@@ -273,11 +281,11 @@ func runMessagesTrio(ctx context.Context, e *env, o *options, r *result) {
 		calls             int
 	}{
 		{opencode, claude, "Claude", "Journey review", 2},
-		{claude, codex, "Codex", "", 1},
-		{codex, opencode, "OpenCode", "", 1},
+		{claude, codex, "Codex", "Journey task", 2},
+		{codex, opencode, "OpenCode", "Journey build", 2},
 	} {
 		body := fmt.Sprintf("round %s: %s to %s", round, leg.from.name, leg.receiver)
-		outcome, calls, text := sendTo(ctx, leg.from, leg.receiver, leg.chooses, body)
+		outcome, calls, text := sendTo(ctx, leg.from, leg.receiver, "", leg.chooses, body)
 		if !r.check(leg.from.name+" sent to "+leg.receiver+" in "+fmt.Sprint(leg.calls)+" call(s)", outcome == "sent" && calls <= leg.calls, "%d calls: %s", calls, clip(text, 400)) {
 			return
 		}
@@ -325,7 +333,7 @@ func runMessagesWake(ctx context.Context, e *env, o *options, r *result) {
 		return
 	}
 	note := "wake note " + newID()[:6]
-	outcome, calls, text := sendTo(ctx, opencode, "Claude", "", note)
+	outcome, calls, text := sendTo(ctx, opencode, "Claude", claude.context, "", note)
 	if !r.check("OpenCode's note sent in one call", outcome == "sent" && calls == 1, "%d calls: %s", calls, clip(text, 400)) {
 		return
 	}
@@ -351,7 +359,7 @@ func runMessagesWake(ctx context.Context, e *env, o *options, r *result) {
 	res, t, out, err := claude.call(ctx, "oa_messages_reply", map[string]any{"message_id": id, "body": ack})
 	r.check("the woken turn acknowledges with oa_messages_reply", err == nil && res != nil && !res.IsError && out["outcome"] == "sent", "%s", clip(firstNonEmpty(t, errString(err)), 400))
 	follow := "follow-up to " + note
-	outcome, _, text = sendTo(ctx, claude, "OpenCode", "", follow)
+	outcome, _, text = sendTo(ctx, claude, "OpenCode", opencode.context, "", follow)
 	sent := outcome == "sent"
 	r.check("the woken turn messages its sender", sent, "%s", clip(text, 400))
 	// The sender reads both.
@@ -462,7 +470,7 @@ func runMessagesLoad(ctx context.Context, e *env, o *options, r *result) {
 					time.Sleep(wait)
 				}
 				if s == sender && sendCalls == 0 && time.Since(started) >= loadWindow/2 {
-					outcome, calls, text := sendTo(ctx, s, "Claude", "", body)
+					outcome, calls, text := sendTo(ctx, s, "Claude", claude.context, "", body)
 					mu.Lock()
 					sendOutcome, sendCalls, sendText = outcome, calls, text
 					mu.Unlock()

@@ -343,9 +343,10 @@ func runMessagesReceiverGeneratedNativeTransport(t *testing.T, personConsent boo
 	if e != nil || len(freshPage.Messages) != 1 || freshPage.Messages[0].Header.MessageID != freshSent.MessageID {
 		t.Fatal("first read after expired page", freshPage, e)
 	}
-	replay, e := receiver.Wait(receiverInstance, "ctx", msg.ViewBody, "", "", 0)
-	if e != nil || replay.Cursor != freshPage.Cursor || len(replay.Messages) != 1 {
-		t.Fatal("lost page replay", replay, e)
+	// The answering process's next Wait commits the page.
+	committed, e := receiver.Wait(receiverInstance, "ctx", msg.ViewBody, "", "", 0)
+	if e != nil || len(committed.Messages) != 0 {
+		t.Fatal("next Wait did not commit the page", committed, e)
 	}
 	if retired, e := receiverApps.Withdraw("receiver", receiverInstance); e != nil || retired.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatal(retired, e)
@@ -444,9 +445,10 @@ func TestMessagesReceiverNativeRequestReply(t *testing.T) {
 	if page.Messages[0].Header.TaskState == nil || *page.Messages[0].Header.TaskState != msg.TaskStateSubmitted {
 		t.Fatal("pending question state", page)
 	}
-	replay, e := receiverClient.Wait(presence.Instance, "ctx", msg.ViewBody, "", "", 0)
-	if e != nil || replay.Cursor != page.Cursor {
-		t.Fatal("lost reply replay", replay, e)
+	// The answering process's next Wait commits the page.
+	committed, e := receiverClient.Wait(presence.Instance, "ctx", msg.ViewBody, "", "", 0)
+	if e != nil || len(committed.Messages) != 0 {
+		t.Fatal("next Wait did not commit the page", committed, e)
 	}
 	reply := msg.SendRequest{To: "app:native-agent", Context: "ctx", Kind: msg.KindReply, Subject: "Reply", Body: "actual native answer", IdempotencyKey: "reply-1", ReplyTo: sent.MessageID, ExpiresUnixMs: time.Now().Add(time.Hour).UnixMilli()}
 	replied, e := receiverClient.Send(presence.Instance, "ctx", reply)

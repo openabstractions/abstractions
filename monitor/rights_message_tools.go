@@ -133,7 +133,7 @@ func readMessageTools(ctx context.Context, rules messageToolsRules, account stri
 	for _, sender := range agents {
 		for _, receiver := range agents {
 			view.Pairs = append(view.Pairs, messageToolsPair{Sender: sender.Title, Receiver: receiver.Title, SenderApp: sender.Name, ReceiverApp: receiver.Name,
-				Label: messageToolsLabel(sender.Title, receiver.Title), On: on[[2]string{"app:" + sender.Name, receiver.Name}]})
+				Label: messageToolsLabel(sender.Title, receiver.Title), On: on[[2]string{applicationResource(sender.Name), receiver.Name}]})
 		}
 	}
 	return view, nil
@@ -186,7 +186,7 @@ func (p *servicePanel) rightsMessageTools(w http.ResponseWriter, r *http.Request
 		return
 	}
 	subject := rightsclient.Subject{Account: account, Program: receiver.Program}
-	resource := "app:" + sender.Name
+	resource := applicationResource(sender.Name)
 	state := "off"
 	if edit.On {
 		state = "on"

@@ -74,13 +74,6 @@ type setupRequests struct {
 	lastRequest  *applications.SetupRequest
 	lastSubject  rights.Subject
 	receiptPath  string
-	// keepMu guards the followers of answered Setup occurrences
-	// (setup_keep.go): the ids followed, and the runtime's context and
-	// report they run with.
-	keepMu        sync.Mutex
-	keepFollowing map[string]bool
-	keepContext   context.Context
-	keepReport    func(error)
 }
 
 // watchedLocked reports a presenter reading now or within the grace.
@@ -179,18 +172,19 @@ func (q *setupRequests) request(ctx context.Context, d *applicationDirectory, s 
 // names the pending request clears it after checking the current operator and
 // native caller proof. The same id on a later read clears nothing further.
 func (q *setupRequests) read(ctx context.Context, d *applicationDirectory, s rights.Subject, after string, recheck func() error) applications.SetupRequestRead {
-	check := func() applications.Outcome {
+	check := func() (applications.Outcome, string) {
 		if ctx.Err() != nil {
-			return applications.OutcomeUnavailable
+			return applications.OutcomeUnavailable, "state"
 		}
 		if recheck != nil && recheck() != nil {
-			return applications.OutcomeForbidden
+			return applications.OutcomeForbidden, "caller"
 		}
-		out, _ := applications.ParseOutcome(d.agentOperator(ctx, s).String())
-		return out
+		op, why := d.agentOperatorWhy(ctx, s)
+		out, _ := applications.ParseOutcome(op.String())
+		return out, why
 	}
-	if out := check(); out != applications.OutcomeApplied {
-		return applications.SetupRequestRead{Outcome: out}
+	if out, why := check(); out != applications.OutcomeApplied {
+		return applications.SetupRequestRead{Outcome: out, Reason: why}
 	}
 	gate := q.changeGate()
 	_, parked := watch.ParkedWaitBudget(ctx, watch.MaxWait)
@@ -214,8 +208,8 @@ func (q *setupRequests) read(ctx context.Context, d *applicationDirectory, s rig
 		Read: func() (bool, error) {
 			q.mu.Lock()
 			defer q.mu.Unlock()
-			if out := check(); out != applications.OutcomeApplied {
-				result = applications.SetupRequestRead{Outcome: out}
+			if out, why := check(); out != applications.OutcomeApplied {
+				result = applications.SetupRequestRead{Outcome: out, Reason: why}
 				return true, nil
 			}
 			pending := q.currentLocked()
@@ -241,8 +235,8 @@ func (q *setupRequests) read(ctx context.Context, d *applicationDirectory, s rig
 	if outcome == watch.Busy || outcome == watch.Failed {
 		return applications.SetupRequestRead{Outcome: applications.OutcomeUnavailable}
 	}
-	if out := check(); out != applications.OutcomeApplied {
-		return applications.SetupRequestRead{Outcome: out}
+	if out, why := check(); out != applications.OutcomeApplied {
+		return applications.SetupRequestRead{Outcome: out, Reason: why}
 	}
 	return result
 }
