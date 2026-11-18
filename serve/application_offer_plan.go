@@ -165,7 +165,11 @@ func (d *applicationDirectory) readModelOffers(ctx context.Context) (modelOfferR
 		revision := applicationV3Hash(row.Offers)
 		reading.revisions[row.Identity] = revision
 		provider := row.Identity.Facet.Name
-		if p.keptOfferBinding(view.files[provider], bindings.view, disabled) == "" {
+		binding, ready := p.keptOfferBinding(view.files[provider], bindings, disabled)
+		if !ready {
+			return modelOfferReading{}, false
+		}
+		if binding == "" {
 			continue
 		}
 		list, err := registration.DecodeProviderOffers(row.Offers)

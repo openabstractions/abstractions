@@ -412,8 +412,8 @@ func TestNativeFirstUseCredentialInputAndOutputAdmission(t *testing.T) {
 					}
 				}
 				asked := make(chan string, 8)
-				r.firstUse = func(s rwire.Subject, publisher func() asks.Publisher, action, resource string) string {
-					id := a.admitFirstUse(s, publisher, action, resource)
+				r.firstUse = func(_ context.Context, s rwire.Subject, publisher func() asks.Publisher, action, resource string) string {
+					id := a.admitFirstUse(context.Background(), s, publisher, action, resource)
 					asked <- id
 					return id
 				}

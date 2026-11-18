@@ -17,7 +17,7 @@ func TestMessageProgressLeaseDeadlineReachesSettledStart(t *testing.T) {
 	h, _, _, _, _ := messagesStartProgressFixture(t)
 	messagesProgressSends(t, h, msg.KindQuestion, 3)
 	var consents atomic.Int32
-	h.messageRights.firstUse = func(_ rights.Subject, _ func() asks.Publisher, action, _ string) string {
+	h.messageRights.firstUse = func(_ context.Context, _ rights.Subject, _ func() asks.Publisher, action, _ string) string {
 		if action == grants.ApplicationMessageStartAction {
 			consents.Add(1)
 		}

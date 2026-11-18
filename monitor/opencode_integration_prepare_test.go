@@ -118,7 +118,7 @@ func TestOpenCodeConnectionUsesOneNativeKeepAndSeparatePhysicalPreparation(t *te
 	}
 	entry := applications.AgentEnrollment{Application: "oa-opencode-integration", Program: image.program, Revision: "native-revision", State: applications.AgentEnrollmentStateNone}
 	sets := 0
-	native := claudeContextEnrollmentClient{read: func(context.Context, string) (applications.AgentEnrollmentResult, error) {
+	native := contextEnrollmentClient{read: func(context.Context, string) (applications.AgentEnrollmentResult, error) {
 		return applications.AgentEnrollmentResult{Outcome: applications.OutcomePage, Enrollment: &entry}, nil
 	}, set: func(request applications.AgentEnrollmentRequest) (applications.AgentEnrollmentResult, error) {
 		sets++
@@ -168,7 +168,7 @@ func TestOpenCodeIntegrationPreparationRequiresNativeKeep(t *testing.T) {
 			}
 			registered, sets := false, 0
 			entry := applications.AgentEnrollment{Application: "oa-opencode-integration", Program: image.program, Revision: "seen", State: applications.AgentEnrollmentStateNone}
-			native := claudeContextEnrollmentClient{read: func(_ context.Context, name string) (applications.AgentEnrollmentResult, error) {
+			native := contextEnrollmentClient{read: func(_ context.Context, name string) (applications.AgentEnrollmentResult, error) {
 				if name != entry.Application {
 					t.Fatal(name)
 				}

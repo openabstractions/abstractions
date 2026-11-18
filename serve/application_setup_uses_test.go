@@ -197,6 +197,7 @@ func TestRequestSetupNativeVerificationAllowsProgressAndRejectsStaleKeep(t *test
 					mark.Agent.Binding = strings.Repeat("f", 64)
 				case "revoked":
 					mark.Agent.State, mark.Agent.AnsweredBy, mark.Agent.AnsweredMs, mark.Question = "none", "", 0, ""
+					mark.Agent.EnrollmentIdentity = ""
 				}
 				marks[name] = mark
 				run.d.selfBase = base

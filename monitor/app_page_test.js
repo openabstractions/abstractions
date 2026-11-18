@@ -16,6 +16,8 @@ const text=n=>all(n).map(c=>c.textContent).join(' | ');
 const account='alice',program='C:/Apps/Example/example.exe';
 el('app-page').dataset={name:'example',title:'Example',shown:'digest-1',defaults:'/rights?k=key#defaults'};
 // The head's Open as the server renders it for an app that is not running.
+// Connect arrives disabled, as appConnectButtonHTML renders it.
+el('app-connect').disabled=true;el('app-connect').dataset={revision:'shown-1'};
 el('app-open').textContent='Open';el('app-open').className='oa-primary';
 const now=Date.now();
 // The fake server's state: what /app/example/facts returns is what the
@@ -31,10 +33,10 @@ let assistant={program,name:'Example',expires:''},factsReads=0,scriptHost=false,
 const allDefaults=[{name:'download',label:'Download in the background',action:'abstraction.job/acceptance.submit',resource:'download-jobs'},
  {name:'announce',label:'Say when it is running',action:'abstraction.facade/application.announce',resource:'app:example'}];
 const answers=[{id:'x',sentence:'Notes wants to look up models.',answerer:program,option:'allow',answered:new Date(now-1000).toISOString(),state:'in_force'}];
-const writes=[],actions=[],assistantStops=[],answeredQueries=[];let openOutcome='ready';
+let connectReply={outcome:'applied',message:'Example is connected.'};const writes=[],actions=[],assistantStops=[],answeredQueries=[];let openOutcome='ready';
 const ok=v=>({ok:true,json:async()=>v});
 const timers=new Map(),events=new Map(),observations=[];let timerID=0;
-const context={console,URLSearchParams,AbortController,Date,location:{search:'?k=key'},setTimeout(fn,ms){timers.set(++timerID,{fn,ms});return timerID},clearTimeout(id){timers.delete(id)},addEventListener(name,fn){events.set(name,fn)},
+const context={console,URLSearchParams,AbortController,Date,location:{search:'?k=key&changed=1',pathname:'/app/example'},history:{replaceState(_,__,url){context.location.search=url.slice(url.indexOf('?'))}},setTimeout(fn,ms){timers.set(++timerID,{fn,ms});return timerID},clearTimeout(id){timers.delete(id)},addEventListener(name,fn){events.set(name,fn)},
  document:{getElementById:el,createElement:node,documentElement:{dataset:{}},visibilityState:'visible',addEventListener(){}},
  fetch:async(path,opts={})=>{
   if(path==='/app/example/facts'){factsReads++;
@@ -50,7 +52,7 @@ const context={console,URLSearchParams,AbortController,Date,location:{search:'?k
    rules=edit.edit==='revoke'?rules.filter(r=>!(r.Action===edit.action&&r.Resource===edit.resource)):held?rules.map(r=>r.Action===edit.action&&r.Resource===edit.resource?{...r,Permit:edit.permit}:r):[...rules,{Subject:{Account:edit.account,Program:edit.program},Action:edit.action,Resource:edit.resource,Permit:edit.permit}];
    revision='r'+(writes.length+1);return ok({Outcome:'applied',Revision:revision})}
   if(path==='/rights/assistant'&&opts.body){assistantStops.push(JSON.parse(opts.body));assistant=null;return ok({outcome:'applied',message:'Example can no longer answer new questions for you. Existing permissions keep their expiry.'})}
-  if(path.startsWith('/app/example/')){actions.push([path,JSON.parse(opts.body)]);return path.endsWith('/start')?ok({outcome:openOutcome,message:openOutcome==='ready'?'Example is open.':'Example is opening.'}):path.endsWith('/stop')?ok({outcome:'applied',message:'Example stops once its current prompt ends.'}):ok({outcome:'applied',message:'Removed Example from OpenAbstractions.'})}
+  if(path.startsWith('/app/example/')){actions.push([path,JSON.parse(opts.body)]);if(path.endsWith('/connect'))return ok(connectReply);return path.endsWith('/start')?ok({outcome:openOutcome,message:openOutcome==='ready'?'Example is open.':'Example is opening.'}):path.endsWith('/stop')?ok({outcome:'applied',message:'Example stops once its current prompt ends.'}):ok({outcome:'applied',message:'Removed Example from OpenAbstractions.'})}
   throw Error('unexpected '+path);
  }};
 context.window=context;vm.createContext(context);
@@ -64,7 +66,18 @@ const value=s=>vm.runInContext(s,context);
 function noPermissions(){assert.equal(value('appRulesAvailable'),false,'failed policy projection is unavailable');assert.equal(el('app-permissions-list').children.length,0,'failure clears current permission rows and controls');assert.equal(value('appRules.length+appDefaults.length'),0,'failure clears the current policy source');assert.equal(value('appRevision'),'','failure clears the current revision');assert.equal(value('appAssistant'),null,'failure clears current answering admission');assert.equal(value('appAssistantRevision'),'','failure clears current answering revision');assert(el('app-answering-revoke').disabled,'failure disables current answering controls');assert.equal(value('appAnswers.length'),answers.length,'actual historical answers remain retained')}
 async function retryPause(){await until(()=>[...timers.values()].some(t=>t.ms===5000));const entry=[...timers].find(([,t])=>t.ms===5000);timers.delete(entry[0]);entry[1].fn()}
 (async()=>{
+ // Connect takes presses once its handler is set, and a page loaded after a
+ // changed entry says why.
+ assert.equal(el('app-connect').disabled,false,'the script enables Connect');
+ assert.equal(el('app-connect-status').textContent,'The app changed. Review its current requests.');
+ assert.equal(context.location.search,'?k=key','the reason shows once');
  await context.appArrived;
+ for(const [outcome,message] of [['unavailable','OpenAbstractions could not connect this app. Try again.'],['conflict','The app changed. Review its current requests.']]){
+  connectReply={outcome,message};await el('app-connect').onclick();
+  assert.equal(el('app-connect-status').textContent,message,'every press ends in its sentence');
+ }
+ assert.equal(context.location.search,'?k=key&changed=1','a conflict loads the current requests and carries its reason');
+ context.location.search='?k=key';el('app-connect').disabled=false;actions.length=0;
  assert.equal(context.document.documentElement.dataset.ready,'1','oaReady marks the page ready once its first reads finished');
  for(const id of ['app-models-status','app-activity-status','app-permissions-status'])assert.equal(el(id).attrs['data-state'],'idle','a successful first read clears Loading: '+id);
  assert.deepEqual(answeredQueries,['/rights/answered?app=example'],'the answers are filtered for this app on the server');

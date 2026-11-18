@@ -139,8 +139,8 @@ func TestFirstUseAdmissionRecordsRequesterPublisher(t *testing.T) {
 		return asks.Publisher{Subject: "Test Signer", Trusted: true}
 	}
 	subject := rwire.Subject{Account: a.rights.owner, Program: filepath.Join(t.TempDir(), "opencode.exe")}
-	a.admitFirstUse(subject, evidence, host.ModelLookupAction, "hf")
-	a.admitFirstUse(subject, evidence, host.ModelLookupAction, "hf")
+	a.admitFirstUse(context.Background(), subject, evidence, host.ModelLookupAction, "hf")
+	a.admitFirstUse(context.Background(), subject, evidence, host.ModelLookupAction, "hf")
 	records, _, err := book.ApplicationHistory()
 	if err != nil || len(records) != 1 {
 		t.Fatalf("one first-use question expected: %+v %v", records, err)
@@ -162,7 +162,7 @@ func TestExpiredFirstUseQuestionIsAskedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	subject := rwire.Subject{Account: a.rights.owner, Program: filepath.Join(t.TempDir(), "opencode.exe")}
-	a.admitFirstUse(subject, nil, host.ModelLookupAction, "hf")
+	a.admitFirstUse(context.Background(), subject, nil, host.ModelLookupAction, "hf")
 	first, _, err := book.ApplicationHistory()
 	if err != nil || len(first) != 1 {
 		t.Fatalf("first question %+v %v", first, err)
@@ -171,7 +171,7 @@ func TestExpiredFirstUseQuestionIsAskedAgain(t *testing.T) {
 	if expired, _, err := book.ApplicationHistory(); err != nil || len(expired) != 0 {
 		t.Fatalf("the expired question must no longer be listed: %+v %v", expired, err)
 	}
-	a.admitFirstUse(subject, nil, host.ModelLookupAction, "hf")
+	a.admitFirstUse(context.Background(), subject, nil, host.ModelLookupAction, "hf")
 	second, _, err := book.ApplicationHistory()
 	if err != nil || len(second) != 1 || second[0].ID == first[0].ID || !second[0].Pending() {
 		t.Fatalf("a refusal after expiry must ask again: %+v %v", second, err)

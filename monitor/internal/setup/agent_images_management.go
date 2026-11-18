@@ -15,6 +15,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/bootstrap"
 	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
+	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
 )
@@ -96,8 +97,17 @@ func HoldEnrolledAgentImageFrom(ctx context.Context, machine *client.Machine, pa
 		return applications.NewApplicationsClient(binding.Transport().WithContext(ctx)).ReadAgentEnrollment(name)
 	}
 	root := filepath.Join(home.Config, "agent-integrations")
+	installed, hasInstalled := InstalledAgentImagePath(party)
 	if program == "" {
+		if hasInstalled {
+			if image, err := holdEnrolledAgentImageIn(ctx, filepath.Dir(installed), party, filepath.Base(installed), read); err == nil {
+				return image, nil
+			}
+		}
 		return holdEnrolledAgentImage(ctx, root, party, read)
+	}
+	if hasInstalled && identity.SameSubjectProgram(identity.NormalizeSubjectProgram(program), identity.NormalizeSubjectProgram(installed)) {
+		return holdEnrolledAgentImageIn(ctx, filepath.Dir(installed), party, filepath.Base(installed), read)
 	}
 	parent, err := fileid.Resolve(ctx, fileid.Self, filepath.Dir(program), fileid.Options{Links: fileid.RefuseLinks})
 	if err != nil {
@@ -120,7 +130,7 @@ func holdEnrolledAgentImage(ctx context.Context, root string, party AgentParty, 
 }
 
 func holdEnrolledAgentImageNamed(ctx context.Context, root string, party AgentParty, name, application string, read func(context.Context, string) (applications.AgentEnrollmentResult, error)) (*EnrolledAgentImage, error) {
-	if (party != AgentClaude && party != AgentCodex && party != AgentOpenCode) || read == nil {
+	if invalidAgentImageParty(party) || read == nil {
 		return nil, errors.New("unknown integration management target")
 	}
 	if err := fileid.SafeName(name); err != nil {
@@ -128,6 +138,26 @@ func holdEnrolledAgentImageNamed(ctx context.Context, root string, party AgentPa
 	}
 	if err := privatedir.CheckDir(root); err != nil {
 		return nil, err
+	}
+	return holdEnrolledAgentImageHeld(ctx, root, party, name, application, read)
+}
+
+// holdEnrolledAgentImageIn holds party's helper name in dir, the folder its
+// integration installer placed it in, when the runtime's enrollment names it.
+func holdEnrolledAgentImageIn(ctx context.Context, dir string, party AgentParty, name string, read func(context.Context, string) (applications.AgentEnrollmentResult, error)) (*EnrolledAgentImage, error) {
+	application, err := agentApplicationName(party, name)
+	if err != nil {
+		return nil, err
+	}
+	if err := fileid.SafeName(name); err != nil {
+		return nil, err
+	}
+	return holdEnrolledAgentImageHeld(ctx, dir, party, name, application, read)
+}
+
+func holdEnrolledAgentImageHeld(ctx context.Context, root string, party AgentParty, name, application string, read func(context.Context, string) (applications.AgentEnrollmentResult, error)) (*EnrolledAgentImage, error) {
+	if invalidAgentImageParty(party) || read == nil {
+		return nil, errors.New("unknown integration management target")
 	}
 	directory, err := programfiles.HoldDirectory(root)
 	if err != nil {

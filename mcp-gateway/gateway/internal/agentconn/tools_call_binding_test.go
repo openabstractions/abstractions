@@ -21,6 +21,17 @@ func TestToolsCallRefusesTheRelayBindingTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The host composition registers its own binding tools on the server.
+	for start, end := range agentBindingTools {
+		for _, name := range []string{start, end} {
+			if name != "" {
+				server.AddTool(&mcp.Tool{Name: name, InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+					t.Errorf("%s ran through oa_tools_call", name)
+					return &mcp.CallToolResult{}, nil
+				})
+			}
+		}
+	}
 	st, ct := mcp.NewInMemoryTransports()
 	ss, err := server.Connect(t.Context(), st, nil)
 	if err != nil {

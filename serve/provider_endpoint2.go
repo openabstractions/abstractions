@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"bytes"
@@ -98,7 +98,7 @@ func (s *providerSupervisor) recordEndpoint(ctx context.Context, services []wire
 	changed := s.setEndpointReadingLocked(reading)
 	s.mu.Unlock()
 	if changed {
-		s.p.notify()
+		s.p.notify("provider reading changed")
 	}
 }
 

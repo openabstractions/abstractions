@@ -206,6 +206,13 @@ struct OfferFile
   std::string name
   ::abstraction::download::request::Artifact artifact
   std::vector<::abstraction::download::request::Source> sources
+  std::string path
+struct OfferResources
+  std::optional<std::int64_t> base
+  std::optional<std::int64_t> peak
+struct OfferOption
+  std::string name
+  std::vector<std::string> values
 struct ModelOffer
   std::string model
   std::string title
@@ -214,6 +221,11 @@ struct ModelOffer
   std::string license
   std::string terms
   std::vector<OfferFile> files
+  std::string license_url
+  std::string source_page
+  std::vector<std::string> sizes
+  std::optional<OfferResources> resources
+  std::vector<OfferOption> options
 struct ModelOffers
   std::vector<ModelOffer> offers
 struct ScopedModel
@@ -466,6 +478,10 @@ inline std::string to_json(const ModelRecipe& v)
 inline ModelRecipe from_json<ModelRecipe>(std::string_view data)
 inline std::string to_json(const OfferFile& v)
 inline OfferFile from_json<OfferFile>(std::string_view data)
+inline std::string to_json(const OfferResources& v)
+inline OfferResources from_json<OfferResources>(std::string_view data)
+inline std::string to_json(const OfferOption& v)
+inline OfferOption from_json<OfferOption>(std::string_view data)
 inline std::string to_json(const ModelOffer& v)
 inline ModelOffer from_json<ModelOffer>(std::string_view data)
 inline std::string to_json(const ModelOffers& v)
@@ -636,6 +652,10 @@ inline std::string encode_model_recipe(const ModelRecipe& v)
 inline ModelRecipe decode_model_recipe(std::string_view in)
 inline std::string encode_offer_file(const OfferFile& v)
 inline OfferFile decode_offer_file(std::string_view in)
+inline std::string encode_offer_resources(const OfferResources& v)
+inline OfferResources decode_offer_resources(std::string_view in)
+inline std::string encode_offer_option(const OfferOption& v)
+inline OfferOption decode_offer_option(std::string_view in)
 inline std::string encode_model_offer(const ModelOffer& v)
 inline ModelOffer decode_model_offer(std::string_view in)
 inline std::string encode_model_offers(const ModelOffers& v)

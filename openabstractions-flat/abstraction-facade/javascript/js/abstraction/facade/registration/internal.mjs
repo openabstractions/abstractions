@@ -523,6 +523,8 @@ function writeOfferFile(out, v, depth) {
   { const n = ENC.encode(v.name).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw new Refusal("bad_value",0);
   { const n = v.sources.length; if (n < 1 || n > 16) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.path).length; if (n !== 0 && (n < 1 || n > 512)) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.path)) throw new Refusal("bad_value",0);
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -547,6 +549,75 @@ function writeOfferFile(out, v, depth) {
   esc(out, "sources");
   out.ascii(": ");
   writeList(out, v.sources, depth + 1, writeOAImported3);
+  if (v.path !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "path");
+    out.ascii(": ");
+    esc(out, v.path);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOfferResources(out, v, depth) {
+  if (v.base !== undefined && (typeof v.base !== "bigint")) throw new Refusal("wrong_type", 0);
+  if (v.base !== undefined && v.base !== null && (v.base < -9223372036854775808n || v.base > 9223372036854775807n)) throw new Refusal("number_spelling", 0);
+  if (v.peak !== undefined && (typeof v.peak !== "bigint")) throw new Refusal("wrong_type", 0);
+  if (v.peak !== undefined && v.peak !== null && (v.peak < -9223372036854775808n || v.peak > 9223372036854775807n)) throw new Refusal("number_spelling", 0);
+  if (v.base !== undefined && v.base !== null) {
+  if (v.base < 0n || v.base > 9223372036854775807n) throw new Refusal("bad_value",0);
+  }
+  if (v.peak !== undefined && v.peak !== null) {
+  if (v.peak < 0n || v.peak > 9223372036854775807n) throw new Refusal("bad_value",0);
+  }
+  out.byte(0x7b);
+  let first = true;
+  if (v.base !== undefined) {
+    first = false;
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "base");
+    out.ascii(": ");
+    num(out, v.base);
+  }
+  if (v.peak !== undefined) {
+    if (!first) out.byte(0x2c);
+    first = false;
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "peak");
+    out.ascii(": ");
+    num(out, v.peak);
+  }
+  if (!first) { out.byte(0x0a); pad(out, depth); }
+  out.byte(0x7d);
+}
+
+function writeOfferOption(out, v, depth) {
+  { const n = ENC.encode(v.name).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw new Refusal("bad_value",0);
+  { const n = v.values.length; if (n < 1 || n > 32) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.values)) { for (const oaElement of v.values) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  } } }
+  if (Array.isArray(v.values)) { for (const oaElement of v.values) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw new Refusal("bad_value",0);
+  } } }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "name");
+  out.ascii(": ");
+  esc(out, v.name);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "values");
+  out.ascii(": ");
+  strs(out, v.values, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -571,6 +642,18 @@ function writeModelOffer(out, v, depth) {
   { const n = ENC.encode(v.terms).length; if (n !== 0 && (n < 1 || n > 4096)) throw new Refusal("bad_value",0); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.terms)) throw new Refusal("bad_value",0);
   { const n = v.files.length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.licenseUrl).length; if (n !== 0 && (n < 1 || n > 2048)) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.licenseUrl)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.sourcePage).length; if (n !== 0 && (n < 1 || n > 2048)) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.sourcePage)) throw new Refusal("bad_value",0);
+  { const n = v.sizes.length; if (n > 32) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.sizes)) { for (const oaElement of v.sizes) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  } } }
+  if (Array.isArray(v.sizes)) { for (const oaElement of v.sizes) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw new Refusal("bad_value",0);
+  } } }
+  { const n = v.options.length; if (n > 16) throw new Refusal("bad_value",0); }
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -615,6 +698,46 @@ function writeModelOffer(out, v, depth) {
   esc(out, "files");
   out.ascii(": ");
   writeList(out, v.files, depth + 1, writeOfferFile);
+  if (v.licenseUrl !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "license_url");
+    out.ascii(": ");
+    esc(out, v.licenseUrl);
+  }
+  if (v.sourcePage !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "source_page");
+    out.ascii(": ");
+    esc(out, v.sourcePage);
+  }
+  if (v.sizes.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "sizes");
+    out.ascii(": ");
+    strs(out, v.sizes, depth + 1);
+  }
+  if (v.resources !== undefined && v.resources !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "resources");
+    out.ascii(": ");
+    writeOfferResources(out, v.resources, depth + 1);
+  }
+  if (v.options.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "options");
+    out.ascii(": ");
+    writeList(out, v.options, depth + 1, writeOfferOption);
+  }
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -3149,18 +3272,39 @@ export function newModelRecipe() {
 
 // One file of a model offer. role is the model part's role, name is for
 // display, and artifact fixes the digest and positive size. sources are the
-// exact ordered sources of its Download request.
+// exact ordered sources of its Download request. path is where the provider
+// reads the file, slash-separated and relative to its model root; a path that
+// is absolute or has an empty, . or .. segment is invalid. It is launch data
+// and grants nothing.
 export function newOfferFile() {
-  return { role: "", name: "", artifact: newOAImported2(), sources: [] };
+  return { role: "", name: "", artifact: newOAImported2(), sources: [], path: "" };
+}
+
+// What a launch of an offered model needs, as launch data that grants nothing.
+// base is the bytes a launch of the model leases, and peak its measured peak
+// commit in bytes.
+export function newOfferResources() {
+  return { base: undefined, peak: undefined };
+}
+
+// One choice a person may make for an offered model: its name and the values it
+// takes. It is launch data the engine reads and grants nothing.
+export function newOfferOption() {
+  return { name: "", values: [] };
 }
 
 // A model offered by a declared engine. model uses the name its recipe uses
 // when installed, title is display text, engine names its EngineFact, and
 // modalities name its uses. license is an SPDX identifier or the terms' name.
 // terms is the licence URL when the licence is not an SPDX identifier. Every
-// file is required. An offer conveys no readiness or download authority.
+// file is required. license_url is the page of the licence text and source_page
+// the model's publisher page, both display data. sizes are the output sizes the
+// model makes, each WIDTHxHEIGHT as an image request spells its size. resources
+// are what a launch of the model leases, and options the choices a person may
+// make for it, both launch data. An offer conveys no readiness or download
+// authority, and none of its fields grants anything.
 export function newModelOffer() {
-  return { model: "", title: "", engine: "", modalities: [], license: "", terms: "", files: [] };
+  return { model: "", title: "", engine: "", modalities: [], license: "", terms: "", files: [], licenseUrl: "", sourcePage: "", sizes: [], resources: null, options: [] };
 }
 
 // Complete model offers decoded from models.json in an admitted provider
@@ -4042,6 +4186,10 @@ function readOfferFile(r) {
         if (seen & 8) throw r.refuse("duplicate_field");
         seen |= 8;
         v.sources = readList(r, readOAImported3);
+      } else if (key === "path") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.path = r.string();
       } else {
         throw r.refuse("unknown_field");
       }
@@ -4059,6 +4207,100 @@ function readOfferFile(r) {
   { const n = ENC.encode(v.name).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw r.refuse("bad_value");
   { const n = v.sources.length; if (n < 1 || n > 16) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.path).length; if (n !== 0 && (n < 1 || n > 512)) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.path)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readOfferResources(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOfferResources();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "base") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.base = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "peak") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.peak = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (v.base !== undefined && v.base !== null) {
+  if (v.base < 0n || v.base > 9223372036854775807n) throw r.refuse("bad_value");
+  }
+  if (v.peak !== undefined && v.peak !== null) {
+  if (v.peak < 0n || v.peak > 9223372036854775807n) throw r.refuse("bad_value");
+  }
+  return v;
+}
+
+function readOfferOption(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOfferOption();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "name") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.name = r.string();
+      } else if (key === "values") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.values = r.strList();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.name).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw r.refuse("bad_value");
+  { const n = v.values.length; if (n < 1 || n > 32) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.values)) { for (const oaElement of v.values) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  } } }
+  if (Array.isArray(v.values)) { for (const oaElement of v.values) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw r.refuse("bad_value");
+  } } }
   return v;
 }
 
@@ -4106,6 +4348,26 @@ function readModelOffer(r) {
         if (seen & 64) throw r.refuse("duplicate_field");
         seen |= 64;
         v.files = readList(r, readOfferFile);
+      } else if (key === "license_url") {
+        if (seen & 128) throw r.refuse("duplicate_field");
+        seen |= 128;
+        v.licenseUrl = r.string();
+      } else if (key === "source_page") {
+        if (seen & 256) throw r.refuse("duplicate_field");
+        seen |= 256;
+        v.sourcePage = r.string();
+      } else if (key === "sizes") {
+        if (seen & 512) throw r.refuse("duplicate_field");
+        seen |= 512;
+        v.sizes = r.strList();
+      } else if (key === "resources") {
+        if (seen & 1024) throw r.refuse("duplicate_field");
+        seen |= 1024;
+        v.resources = readOfferResources(r);
+      } else if (key === "options") {
+        if (seen & 2048) throw r.refuse("duplicate_field");
+        seen |= 2048;
+        v.options = readList(r, readOfferOption);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -4136,6 +4398,18 @@ function readModelOffer(r) {
   { const n = ENC.encode(v.terms).length; if (n !== 0 && (n < 1 || n > 4096)) throw r.refuse("bad_value"); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.terms)) throw r.refuse("bad_value");
   { const n = v.files.length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.licenseUrl).length; if (n !== 0 && (n < 1 || n > 2048)) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.licenseUrl)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.sourcePage).length; if (n !== 0 && (n < 1 || n > 2048)) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.sourcePage)) throw r.refuse("bad_value");
+  { const n = v.sizes.length; if (n > 32) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.sizes)) { for (const oaElement of v.sizes) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  } } }
+  if (Array.isArray(v.sizes)) { for (const oaElement of v.sizes) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw r.refuse("bad_value");
+  } } }
+  { const n = v.options.length; if (n > 16) throw r.refuse("bad_value"); }
   return v;
 }
 
@@ -7130,6 +7404,8 @@ const JSON_RECORDS = Object.freeze({
   RecipeObject: [writeRecipeObject, readRecipeObject],
   ModelRecipe: [writeModelRecipe, readModelRecipe],
   OfferFile: [writeOfferFile, readOfferFile],
+  OfferResources: [writeOfferResources, readOfferResources],
+  OfferOption: [writeOfferOption, readOfferOption],
   ModelOffer: [writeModelOffer, readModelOffer],
   ModelOffers: [writeModelOffers, readModelOffers],
   ScopedModel: [writeScopedModel, readScopedModel],
@@ -7262,8 +7538,10 @@ _serviceRecords["Description"] = [["outcome","string","never"],["program","strin
 _serviceRecords["EngineFact"] = [["id","string","never"],["name","string","never"],["version","string","zero"],];
 _serviceRecords["RecipeObject"] = [["role","string","never"],["digest","string","never"],["store","string","never"],["object","string","never"],];
 _serviceRecords["ModelRecipe"] = [["model","string","never"],["engine","string","never"],["modalities","list<string>","never"],["objects","list<RecipeObject>","never"],];
-_serviceRecords["OfferFile"] = [["role","string","never"],["name","string","never"],["artifact","OAImported2","never"],["sources","list<OAImported3>","never"],];
-_serviceRecords["ModelOffer"] = [["model","string","never"],["title","string","never"],["engine","string","never"],["modalities","list<string>","never"],["license","string","never"],["terms","string","zero"],["files","list<OfferFile>","never"],];
+_serviceRecords["OfferFile"] = [["role","string","never"],["name","string","never"],["artifact","OAImported2","never"],["sources","list<OAImported3>","never"],["path","string","zero"],];
+_serviceRecords["OfferResources"] = [["base","i64","absent"],["peak","i64","absent"],];
+_serviceRecords["OfferOption"] = [["name","string","never"],["values","list<string>","never"],];
+_serviceRecords["ModelOffer"] = [["model","string","never"],["title","string","never"],["engine","string","never"],["modalities","list<string>","never"],["license","string","never"],["terms","string","zero"],["files","list<OfferFile>","never"],["licenseUrl","string","zero"],["sourcePage","string","zero"],["sizes","list<string>","zero"],["resources","OfferResources","absent"],["options","list<OfferOption>","zero"],];
 _serviceRecords["ModelOffers"] = [["offers","list<ModelOffer>","never"],];
 _serviceRecords["ScopedModel"] = [["modality","string","never"],["model","string","never"],];
 _serviceRecords["RequiredExtension"] = [["modality","string","never"],["key","string","never"],];
@@ -7744,8 +8022,10 @@ _namedRecords["Description"] = [["outcome","string","never"],["program","string"
 _namedRecords["EngineFact"] = [["id","string","never"],["name","string","never"],["version","string","zero"],];
 _namedRecords["RecipeObject"] = [["role","string","never"],["digest","string","never"],["store","string","never"],["object","string","never"],];
 _namedRecords["ModelRecipe"] = [["model","string","never"],["engine","string","never"],["modalities","list<string>","never"],["objects","list<RecipeObject>","never"],];
-_namedRecords["OfferFile"] = [["role","string","never"],["name","string","never"],["artifact","OAImported2","never"],["sources","list<OAImported3>","never"],];
-_namedRecords["ModelOffer"] = [["model","string","never"],["title","string","never"],["engine","string","never"],["modalities","list<string>","never"],["license","string","never"],["terms","string","zero"],["files","list<OfferFile>","never"],];
+_namedRecords["OfferFile"] = [["role","string","never"],["name","string","never"],["artifact","OAImported2","never"],["sources","list<OAImported3>","never"],["path","string","zero"],];
+_namedRecords["OfferResources"] = [["base","i64","absent"],["peak","i64","absent"],];
+_namedRecords["OfferOption"] = [["name","string","never"],["values","list<string>","never"],];
+_namedRecords["ModelOffer"] = [["model","string","never"],["title","string","never"],["engine","string","never"],["modalities","list<string>","never"],["license","string","never"],["terms","string","zero"],["files","list<OfferFile>","never"],["licenseUrl","string","zero"],["sourcePage","string","zero"],["sizes","list<string>","zero"],["resources","OfferResources","absent"],["options","list<OfferOption>","zero"],];
 _namedRecords["ModelOffers"] = [["offers","list<ModelOffer>","never"],];
 _namedRecords["ScopedModel"] = [["modality","string","never"],["model","string","never"],];
 _namedRecords["RequiredExtension"] = [["modality","string","never"],["key","string","never"],];
@@ -7849,6 +8129,14 @@ export function checkModelRecipe(v, depth = 0, limit = DEPTH_LIMIT) {
 
 export function checkOfferFile(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("OfferFile", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkOfferResources(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("OfferResources", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkOfferOption(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("OfferOption", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function checkModelOffer(v, depth = 0, limit = DEPTH_LIMIT) {
@@ -8259,6 +8547,80 @@ export function encodeOfferFile(v) {
 
 export function decodeOfferFile(data) {
   const [v, n] = decodeOfferFileAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeOfferResourcesAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readOfferResources(r);
+  return [v, r.pos];
+}
+
+export function encodeOfferResourcesAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkOfferResources(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeOfferResources(out, v, depth);
+  const bytes = out.bytes();
+  decodeOfferResourcesAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeOfferResources(v) {
+  const bytes = encodeOfferResourcesAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeOfferResources(data) {
+  const [v, n] = decodeOfferResourcesAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeOfferOptionAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readOfferOption(r);
+  return [v, r.pos];
+}
+
+export function encodeOfferOptionAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkOfferOption(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeOfferOption(out, v, depth);
+  const bytes = out.bytes();
+  decodeOfferOptionAt(bytes, depth, DEPTH_LIMIT);
+  return bytes;
+}
+
+export function encodeOfferOption(v) {
+  const bytes = encodeOfferOptionAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeOfferOption(data) {
+  const [v, n] = decodeOfferOptionAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();

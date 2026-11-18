@@ -311,3 +311,44 @@ func TestInstalledEngineOffersStayBesideTheInstalledProgram(t *testing.T) {
 		})
 	}
 }
+
+// A package installed for one account yields no installed offers: its
+// models.json is the account's to edit. EngineOffers then lists the
+// catalog's offers, which the signed program carries.
+func TestAccountScopeOffersAreIgnoredForTheCatalogs(t *testing.T) {
+	const upgrade = "0E6A3F1C-5B7D-4E8A-9C21-3D4F5A6B7C8D"
+	engines := map[string]EngineInstaller{"pytorch": {Title: "Diffusers", Program: "pytorchd.exe", Upgrade: upgrade, Offers: true}}
+	q := installQueries{
+		related: func(_ string, index uint32) (string, error) {
+			if index > 0 {
+				return "", windows.ERROR_NO_MORE_ITEMS
+			}
+			return "{22222222-2222-2222-2222-222222222222}", nil
+		},
+		property: func(_ string, context uint32, property string) (string, error) {
+			switch {
+			case context == machineContext:
+				return "", errorUnknownProduct
+			case property == "State":
+				return "5", nil
+			case property == "VersionString":
+				return "1.0.0", nil
+			}
+			return "", errorUnknownProperty
+		},
+	}
+	planted := `C:\Users\p\AppData\Local\Programs\OpenAbstractions\engines\pytorch\offers\1.0.0\models.json`
+	files, err := installedEngineOffers(t.Context(), engines, q, func(_, _ string) (string, error) { return planted, nil },
+		`C:\Program Files`, nil)
+	if len(files) != 0 || err != nil {
+		t.Fatalf("the account-scope offers counted: %+v, %v", files, err)
+	}
+	prior := installedOffersFiles
+	installedOffersFiles = func(context.Context) ([]EngineOffersFile, error) { return files, err }
+	t.Cleanup(func() { installedOffersFiles = prior })
+	got := EngineOffers(t.Context(), "pytorch")
+	want := CatalogEngineOffers("pytorch")
+	if len(got) == 0 || len(got) != len(want) || got[0].Model != want[0].Model {
+		t.Fatalf("listed %d offers; the catalog has %d", len(got), len(want))
+	}
+}

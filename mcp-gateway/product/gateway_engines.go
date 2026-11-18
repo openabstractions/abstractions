@@ -18,10 +18,10 @@ func (GatewayEngines) PictureSetupModel() (name, title, engine string, ok bool) 
 	return name, title, engine, true
 }
 
+func (GatewayEngines) PictureSetupNeeds() (download, lease int64) { return PictureSetupNeeds() }
+
 // Runtime is the installed product as the openabstractions-mcp program reads
 // it: the engine tables and the signer checks on program files.
 type Runtime struct{ GatewayEngines }
 
 func (Runtime) Signed(program string) bool { return Signed(program) }
-
-func (Runtime) SameSignerAs(program, reference string) bool { return SameSignerAs(program, reference) }

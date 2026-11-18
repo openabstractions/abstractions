@@ -54,8 +54,9 @@ func (t *programTitler) modelHostOwner(state providerState) string {
 var outputKindWords = map[string]string{"image": "pictures", "video": "videos", "speech": "speech"}
 
 // ruleRowWords fills Label and Caption for the rules whose row words come
-// from shared definitions: using models on a host, and saving or sending
-// content. Every other rule keeps the Panel's own words.
+// from shared definitions: using models on a host, saving or sending
+// content, and the name an app receives messages as. Every other rule keeps
+// the Panel's own words.
 func ruleRowWords(names *programTitler, rule policyRuleView) (label, caption string) {
 	if rule.Selector != nil {
 		return "", ""
@@ -68,6 +69,10 @@ func ruleRowWords(names *programTitler, rule policyRuleView) (label, caption str
 	case grants.ContentWriteAction:
 		if verb, _, ok := grants.FirstUseWords(rule.Action, rule.Resource); ok {
 			return strings.ToUpper(verb[:1]) + verb[1:], ""
+		}
+	case grants.ApplicationReceiveAction:
+		if name, ok := strings.CutPrefix(rule.Resource, "app:"); ok && name != "" {
+			return "Uses the name \u201c" + name + "\u201d", ""
 		}
 	case grants.ContentReadAction:
 		if kind, ok := strings.CutPrefix(rule.Resource, "output:"); ok && outputKindWords[kind] != "" {

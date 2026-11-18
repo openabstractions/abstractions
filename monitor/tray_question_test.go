@@ -20,7 +20,7 @@ func firstUseFixture(id, program, action, resource string) askclient.RecordMetad
 func TestPermissionInventoryQuestionLeadsWithBoundAppAndEffect(t *testing.T) {
 	record := firstUseFixture("inventory", `C:\apps\opencode.exe`, "abstraction.router/inventory.read", "abstraction.router/inventory")
 	view := trayQuestionView(record, trayPublisher{Trusted: true, Subject: "Recorded Signer", Description: "OpenCode"})
-	if view.Permission.Question != "Allow OpenCode to see available models and servers?" {
+	if view.Permission.Question != "Allow OpenCode to list available models?" {
 		t.Fatal(view.Permission.Question)
 	}
 	visible := view.Permission.Question + view.Permission.Requester + view.Permission.Publisher + view.Permission.Content + view.Permission.Scope + view.Permission.Effects + view.Permission.Footer

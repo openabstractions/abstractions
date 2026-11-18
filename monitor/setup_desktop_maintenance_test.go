@@ -1,6 +1,7 @@
 package main
 
 import (
+	"sync/atomic"
 	"context"
 	"os"
 	"path/filepath"
@@ -97,7 +98,7 @@ func TestExtensionMaintenanceRetriesOnlyVerifiedPendingWorkWithoutExitCoverage(t
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				var recovery time.Duration
-				passes := 0
+				var passes atomic.Int32
 				done := make(chan struct{})
 				duty := extensionMaintenance{
 					title:         "maintenance fixture",
@@ -109,8 +110,8 @@ func TestExtensionMaintenanceRetriesOnlyVerifiedPendingWorkWithoutExitCoverage(t
 					defer close(done)
 					maintainExtensionOnChanges(ctx, duty, func() ([]string, []string) { return nil, nil },
 						func(context.Context, func(*watch.ExitSource)) {
-							passes++
-							recovery = extensionPendingRecoveryDelay(recovery, mode.pending && mode.incomplete && passes == 1)
+							passes.Add(1)
+							recovery = extensionPendingRecoveryDelay(recovery, mode.pending && mode.incomplete && passes.Load() == 1)
 						},
 					)
 				}()
@@ -119,22 +120,22 @@ func TestExtensionMaintenanceRetriesOnlyVerifiedPendingWorkWithoutExitCoverage(t
 				const clockStep = time.Nanosecond // synctest virtual-clock step at the deadline.
 				time.Sleep(first - clockStep)
 				synctest.Wait()
-				if passes != 1 {
-					t.Fatalf("passes before the fallback deadline: %d", passes)
+				if passes.Load() != 1 {
+					t.Fatalf("passes before the fallback deadline: %d", passes.Load())
 				}
 				time.Sleep(clockStep)
 				synctest.Wait()
-				want := 1
+				want := int32(1)
 				if mode.pending && mode.incomplete {
 					want = 2
 				}
-				if passes != want {
-					t.Fatalf("passes at the fallback deadline: %d, want %d", passes, want)
+				if passes.Load() != want {
+					t.Fatalf("passes at the fallback deadline: %d, want %d", passes.Load(), want)
 				}
 				time.Sleep(extensionPendingRecoveryDelay(first, true))
 				synctest.Wait()
-				if passes != want {
-					t.Fatalf("passes after exit coverage or settlement: %d, want %d", passes, want)
+				if passes.Load() != want {
+					t.Fatalf("passes after exit coverage or settlement: %d, want %d", passes.Load(), want)
 				}
 				cancel()
 				<-done
@@ -148,38 +149,38 @@ func TestExtensionMaintenanceClaimHandoffContinuesOnlyForVerifiedPendingWork(t *
 		synctest.Test(t, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			claims, passes := 0, 0
+			var claims, passes atomic.Int32
 			done := make(chan struct{})
 			duty := extensionMaintenance{
 				title: "maintenance fixture",
 				claim: func() (func(), bool, error) {
-					claims++
-					return func() {}, claims >= 3, nil
+					claims.Add(1)
+					return func() {}, claims.Load() >= 3, nil
 				},
-				settled:      func() bool { return passes > 0 },
+				settled:      func() bool { return passes.Load() > 0 },
 				claimPending: func(context.Context) bool { return pending },
 			}
 			go func() {
 				defer close(done)
 				maintainExtensionOnChanges(ctx, duty, func() ([]string, []string) { return nil, nil },
-					func(context.Context, func(*watch.ExitSource)) { passes++ },
+					func(context.Context, func(*watch.ExitSource)) { passes.Add(1) },
 				)
 			}()
 			synctest.Wait()
-			if claims != 1 || passes != 0 {
-				t.Fatalf("after held claim: claims=%d passes=%d", claims, passes)
+			if claims.Load() != 1 || passes.Load() != 0 {
+				t.Fatalf("after held claim: claims=%d passes=%d", claims.Load(), passes.Load())
 			}
 			first := extensionPendingRecoveryDelay(0, true)
 			second := extensionPendingRecoveryDelay(first, true)
 			time.Sleep(first)
 			synctest.Wait()
-			if pending && claims != 2 || !pending && claims != 1 || passes != 0 {
-				t.Fatalf("after first recovery: verified pending=%v claims=%d passes=%d", pending, claims, passes)
+			if pending && claims.Load() != 2 || !pending && claims.Load() != 1 || passes.Load() != 0 {
+				t.Fatalf("after first recovery: verified pending=%v claims=%d passes=%d", pending, claims.Load(), passes.Load())
 			}
 			time.Sleep(second)
 			synctest.Wait()
-			if pending && (claims != 3 || passes != 1) || !pending && (claims != 1 || passes != 0) {
-				t.Fatalf("verified pending=%v claims=%d passes=%d", pending, claims, passes)
+			if pending && (claims.Load() != 3 || passes.Load() != 1) || !pending && (claims.Load() != 1 || passes.Load() != 0) {
+				t.Fatalf("verified pending=%v claims=%d passes=%d", pending, claims.Load(), passes.Load())
 			}
 			cancel()
 			<-done

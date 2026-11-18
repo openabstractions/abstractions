@@ -3,16 +3,13 @@ package gateway
 import (
 	"context"
 	"fmt"
-	"log"
 	goruntime "runtime"
 	"slices"
 	"strings"
 
 	facade "github.com/openabstractions/abstraction-facade/go/client"
 	model "github.com/openabstractions/abstraction-model/go/client"
-	"github.com/openabstractions/abstraction-provider-kit/go/gpufamily"
 	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
-	torch "github.com/openabstractions/abstraction-provider-pytorch/go/torch"
 )
 
 // setupOffer is one reviewed model OpenAbstractions Setup sets up for a use:
@@ -35,7 +32,8 @@ type PresetTime struct {
 
 // setupOffers are the reviewed sets Setup sets up beside the catalogue's
 // chat models: LTX-2.5 for video, on this platform's reviewed engine, and
-// the host's picture offer (EngineFacts.PictureSetupModel).
+// the host's picture offer (EngineFacts.PictureSetupModel), whose download
+// and lease come from the host's catalog offer.
 func setupOffers() []setupOffer {
 	var offers []setupOffer
 	if _, engine := modelhost.PinnedVideoEngine(goruntime.GOOS, goruntime.GOARCH); engine {
@@ -51,36 +49,8 @@ func setupOffers() []setupOffer {
 	if !ok {
 		return offers
 	}
-	z := torch.ZImageTurboTorch
-	var size int64
-	for _, f := range z.Files {
-		size += f.Size
-	}
-	offers = append(offers, setupOffer{name: name, title: title, profile: "image", use: "image", download: size, need: z.Lease,
-		presets: torchPresetTimes(z.Timings, machineFamilies())})
-	return offers
-}
-
-// machineFamilies is this computer's graphics families; an unreadable card
-// is logged and has none, and then no family's timing is shown.
-var machineFamilies = func() []string {
-	families, err := gpufamily.Machine()
-	if err != nil {
-		log.Printf("setup offers: this computer's graphics could not be read: %v", err)
-	}
-	return families
-}
-
-// torchPresetTimes are the set's measured runs a person on a computer with
-// the machine families can expect: each run measured on one of them.
-func torchPresetTimes(timings []torch.TorchTiming, machine []string) []PresetTime {
-	var out []PresetTime
-	for _, run := range timings {
-		if slices.Contains(machine, run.Family) {
-			out = append(out, PresetTime{Size: fmt.Sprintf("%dx%d", run.Width, run.Height), Seconds: run.Seconds})
-		}
-	}
-	return out
+	download, need := engineFacts().PictureSetupNeeds()
+	return append(offers, setupOffer{name: name, title: title, profile: "image", use: "image", download: download, need: need})
 }
 
 // setupOfferNamed is the offer a model name asks for, by name or title.

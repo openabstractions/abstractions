@@ -140,11 +140,11 @@ func TestAddHostFinalSurveySeesNewHostedCredentialRule(t *testing.T) {
 			var ruleErrors []error
 			o := &inferenceOperator{credentials: &runtimeCredentials{runtimeRights: r}, providers: p, router: modelRouter, ceilings: ceilings, report: func(err error) { ruleErrors = append(ruleErrors, err) }}
 			p.Watch(func() {
-				if err := o.refreshHosts(); err != nil {
+				if err := o.refreshHosts(t.Context()); err != nil {
 					t.Error(err)
 				}
 			})
-			p.remotesChanged = o.refreshHosts
+			p.remotesChanged = func() error { return o.refreshHosts(t.Context()) }
 			_, revision, err := p.read()
 			if err != nil {
 				t.Fatal(err)
@@ -2169,7 +2169,7 @@ func TestStartupHostRefreshCancelsBeforeSupervisorRegistryRepair(t *testing.T) {
 	ordinaryNotices := 0
 	p.watchDeclarations(func() { ordinaryNotices++ })
 	var refreshed error
-	p.watchCheckedHosts(func(observerCtx context.Context) {
+	p.watchCheckedHosts(func(observerCtx context.Context, _ string) {
 		p.registrationDirectory = func() *applicationDirectory {
 			reads++
 			// The ceiling and Host projections already read the Registry.
@@ -2227,7 +2227,7 @@ func TestHostPermissionAdoptionRefreshesAfterApplicationOfferLoss(t *testing.T) 
 	r.policy.CurrentHostBinding = p.hostBindings.currentHostBinding
 	directory.hostBindingOwner.Store(p)
 	refreshes := 0
-	p.watchCheckedHosts(func(observerCtx context.Context) {
+	p.watchCheckedHosts(func(observerCtx context.Context, _ string) {
 		refreshes++
 		if observerCtx != ctx {
 			t.Error("the deferred observer did not inherit startup's runtime context")
@@ -2240,7 +2240,7 @@ func TestHostPermissionAdoptionRefreshesAfterApplicationOfferLoss(t *testing.T) 
 	r.policy.Audit = &hostCarryAudit{AuditLog: r.policy.Audit, before: func() {
 		inSave = true
 		close(connection)
-		h.watch(ctx, nil, p.notify)
+		h.watch(ctx, nil, func() { p.notify("test notify") })
 		if h.live() || directory.localEngineHosts.current(name) != nil || refreshes != 0 {
 			t.Error("physical loss did not finish before deferred declaration refresh")
 		}
@@ -2443,7 +2443,7 @@ func TestHostRemovalDropsDeclarationBudget(t *testing.T) {
 			o := &inferenceOperator{dir: t.TempDir(), credentials: &runtimeCredentials{runtimeRights: r}, providers: p,
 				router: router.New(), ceilings: ceilings, report: func(err error) { t.Errorf("operator: %v", err) }}
 			p.Watch(func() {
-				if err := o.refreshHosts(); err != nil {
+				if err := o.refreshHosts(t.Context()); err != nil {
 					t.Error(err)
 				}
 			})

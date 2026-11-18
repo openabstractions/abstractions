@@ -39,7 +39,7 @@ func openCodePairFixture(t *testing.T, kept bool) (*installedAgentConnectionOwne
 		entry.State = applications.AgentEnrollmentStateEnrolled
 	}
 	o := &installedAgentConnectionOwner{connection: installedConnection(), descriptor: descriptor, host: host, helper: helper}
-	o.native = claudeContextEnrollmentClient{
+	o.native = contextEnrollmentClient{
 		read: func(_ context.Context, name string) (applications.AgentEnrollmentResult, error) {
 			if name != entry.Application {
 				t.Fatalf("stock host must receive no enrollment: %s", name)
@@ -362,6 +362,9 @@ func TestOpenCodeCompositeConnectRefusesStaleForeignChangedAndRevokedProof(t *te
 				}
 			case "changed-helper":
 				o.helper.(*preparedIntegrationFixture).key = "changed"
+				o.register = func(context.Context, fwire.ApplicationDescriptor) (fwire.ApplicationChange, error) {
+					return fwire.ApplicationChange{Outcome: fwire.ApplicationOutcomeConflict, Reason: "name"}, nil
+				}
 			case "revoked-after-register":
 				original := registerHost
 				registerHost = func(ctx context.Context, d fwire.ApplicationDescriptor, s string) error {
@@ -447,5 +450,16 @@ func TestOpenCodeConnectionResultKeepsUpgradedHelperConnected(t *testing.T) {
 		if err := json.Unmarshal(output.Bytes(), &result); err != nil || result["outcome"] != view.outcome {
 			t.Fatal(view, result, err)
 		}
+	}
+}
+
+// An enrollment an earlier OpenCode helper holds is not the installed
+// helper's: the page offers Reconnect and reads no connection.
+func TestOpenCodeReadsAnEarlierHelpersEnrollmentAsReconnect(t *testing.T) {
+	o, _, _, entry, _ := openCodePairFixture(t, true)
+	entry.Program = programImage(t, "oa-opencode-integration.exe").Program()
+	view, err := o.read(t.Context())
+	if err != nil || !view.Reconnect || view.ReconnectReason != reconnectOlderConnector || view.HelperEnrollment != "none" || view.Owned {
+		t.Fatalf("%+v %v", view, err)
 	}
 }

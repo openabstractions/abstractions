@@ -120,6 +120,8 @@ function decodeModelRecipe(data)
 function decodeNeeds(data)
 function decodeNetworkRequirement(data)
 function decodeOfferFile(data)
+function decodeOfferOption(data)
+function decodeOfferResources(data)
 function decodeOffersPage(data)
 function decodePage(data)
 function decodePanelDeclaration(data)
@@ -167,6 +169,8 @@ function encodeModelRecipe(v)
 function encodeNeeds(v)
 function encodeNetworkRequirement(v)
 function encodeOfferFile(v)
+function encodeOfferOption(v)
+function encodeOfferResources(v)
 function encodeOffersPage(v)
 function encodePage(v)
 function encodePanelDeclaration(v)
@@ -279,6 +283,11 @@ function newModelOffer()
   license
   terms
   files
+  licenseUrl
+  sourcePage
+  sizes
+  resources
+  options
 function newModelOffers()
   offers
 function newModelRecipe()
@@ -296,6 +305,13 @@ function newOfferFile()
   name
   artifact
   sources
+  path
+function newOfferOption()
+  name
+  values
+function newOfferResources()
+  base
+  peak
 function newOffersPage()
   outcome
   providers

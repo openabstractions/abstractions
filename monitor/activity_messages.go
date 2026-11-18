@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/wakeblocked"
 	"net/http"
 	"strconv"
 	"strings"
@@ -180,7 +180,7 @@ func (p *servicePanel) activityMessages(w http.ResponseWriter, r *http.Request) 
 						}
 					}
 					if row.WakeBlocked != nil {
-						label += " · " + gateway.WakeBlockedSentence(*row.WakeBlocked, integrationTitle(names, row.Program))
+						label += " · " + wakeblocked.Sentence(*row.WakeBlocked, integrationTitle(names, row.Program))
 					}
 					labels[row.Program+"\x00"+row.Context] = label
 				}

@@ -22,6 +22,6 @@ func ownImagePath() string { return "" }
 
 // agentSuccessorLauncher is nil off Windows: a running helper keeps its
 // admitted image there, so no handover is needed.
-func agentSuccessorLauncher(string, string, []string, []string, agentEnrollmentRead) func(context.Context) (*handover.Successor, error) {
+func agentSuccessorLauncher(string, string, []string, []string) func(context.Context) (*handover.Successor, error) {
 	return nil
 }

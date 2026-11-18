@@ -562,6 +562,17 @@ func (s *runtimePairingState) snapshot(ctx context.Context, current ...func() er
 	return d.Revision, d.Peers, err
 }
 
+// snapshotWaiting reads like snapshot, and waits within ctx for a concurrent
+// reader or edit to release the state.
+func (s *runtimePairingState) snapshotWaiting(ctx context.Context) (pairingDocument, error) {
+	if err := s.mu.lockContext(ctx); err != nil {
+		return pairingDocument{}, fmt.Errorf("pairing snapshot lock: %w: %w", errPairingBusy, err)
+	}
+	defer s.mu.Unlock()
+	d, _, err := s.read(ctx)
+	return d, err
+}
+
 func (s *runtimePairingState) change(ctx context.Context, expected uint64, edit func(*pairingDocument) error, current ...func() error) (uint64, error) {
 	if err := s.acquire(ctx, current); err != nil {
 		return 0, err

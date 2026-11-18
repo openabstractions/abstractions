@@ -12,3 +12,6 @@ pub const IPC_DEFAULT_MAX_FRAME: i32
 pub const IPC_CLIENT_MAX_FRAME: i32
 pub const IPC_WIRE_MAX_FRAME: i32
 pub const IPC_DEFAULT_CALL_BUDGET_MS: i32
+pub const IPC_REQUEST_MAX_FRAME: i32
+pub const IPC_TOO_LARGE: i32
+pub const IPC_BUSY: i32

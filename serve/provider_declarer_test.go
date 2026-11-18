@@ -148,6 +148,9 @@ func TestDeclarerStandingFollowsTheRecordedComponent(t *testing.T) {
 				t.Fatal(err)
 			}
 			h.BindingID = file.bindingID()
+			// The runtime publishes the declaration's standing as it builds
+			// the native host; the routine tier reads that publication.
+			f.p.publishManagedBindings(map[string]bool{file.bindingID(): f.p.managedFile(file)}, true)
 			var a runtimeAsks
 			a.useTierFacts(func() []*router.Host { return []*router.Host{h} }, f.p.managedHost, nil)
 			if !a.tierFacts.LocalServer(product.ModelHost) {

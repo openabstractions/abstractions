@@ -1,4 +1,4 @@
-//go:build windows
+﻿//go:build windows
 
 package main
 
@@ -57,7 +57,7 @@ func TestProviderCandidatesPublishWithoutReenteringWatchOnImageLoss(t *testing.T
 		t.Fatal(err)
 	}
 	// An unrelated provider publication must consume the prepared state.
-	p.notify()
+	p.notify("test event provider_candidates_windows_test 1")
 	if reentries != 0 {
 		t.Fatalf("Candidates reentered the synchronous Watch publication %d time(s)", reentries)
 	}

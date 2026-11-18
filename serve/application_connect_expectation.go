@@ -76,6 +76,9 @@ type connectKept struct {
 	// FileKey is the file identity of the image the Connect kept, so a signed
 	// image, which records no SHA-256 pin, is recognised as the same file.
 	FileKey string `json:"file_key,omitempty"`
+	// Publisher is the signer subject of a signed kept image. A later image
+	// of the same program with the same signer stays kept.
+	Publisher string `json:"publisher,omitempty"`
 	// HoldsWritten is the legacy receipt for the kept program's hold targets.
 	// An installer update carries it with the retained Keep.
 	HoldsWritten bool `json:"holds_written,omitempty"`
@@ -158,19 +161,34 @@ func (d *applicationDirectory) takeConnectExpected(name, program, sha256, expect
 // program and image it checked, when it matches the Panel's Connect click
 // (takeConnect). It runs after every applied own registration, the unchanged
 // re-registration of a waiting entry included.
-func (d *applicationDirectory) matchConnect(ctx context.Context, name, revision, program, sha256, fileKey string) bool {
+func (d *applicationDirectory) matchConnect(ctx context.Context, name, revision, program, sha256, fileKey, publisher string) bool {
 	if d.keepConnected == nil {
 		return false
 	}
+	decision := connectDecisionSource
 	e, ok := d.takeConnect(name, program, sha256)
 	if !ok {
-		return false
+		eligible, marked := adminConnectPath(ctx)
+		if !marked || !eligible {
+			return false
+		}
+		admin, found := d.adminConnectFor(ctx, program)
+		if !found {
+			return false
+		}
+		// The entry keeps only a registration whose name question it
+		// answered, and keeps each image once.
+		if answered, err := d.adminConnectRecorded(ctx, adminConnectAnsweredFile, admin.Digest); err != nil || !answered || d.adminKept(ctx, name, sha256) {
+			return false
+		}
+		decision = adminConnectDecision
+		e = connectExpectation{program: admin.Program, sha256: strings.ToLower(sha256)}
 	}
 	question, kept := d.keepConnected(name, revision)
 	if !kept && !d.connectCurrent(ctx, name, revision) {
 		return false
 	}
-	keep := connectKept{Decision: connectDecisionSource, At: d.clock().UTC(), Program: e.program, SHA256: e.sha256, FileKey: fileKey}
+	keep := connectKept{Decision: decision, At: d.clock().UTC(), Program: e.program, SHA256: e.sha256, FileKey: fileKey, Publisher: publisher}
 	if err := d.recordConnectKeep(ctx, name, keep); err != nil {
 		if d.connectReport != nil {
 			d.connectReport(err)
@@ -187,6 +205,14 @@ func (d *applicationDirectory) matchConnect(ctx context.Context, name, revision,
 			record.Decision == keep.Decision && record.Receipt == keep.Receipt &&
 			record.At.Equal(keep.At) && record.Program == keep.Program && record.SHA256 == keep.SHA256 && record.FileKey == keep.FileKey
 	})
+	if decision == adminConnectDecision && d.adminConnectApply != nil {
+		// The administrator's Connect grants what the app's manifest
+		// declares, as the Panel's Connect does.
+		d.adminConnectApply(ctx, name, revision, e.program)
+		if d.activity != nil {
+			d.activity("application.connect.administrator.kept", "The administrator's Connect kept "+name, map[string]string{"app": name, "program": program, "by": adminConnectDecision})
+		}
+	}
 	return true
 }
 

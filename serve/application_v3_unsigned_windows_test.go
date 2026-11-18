@@ -456,3 +456,4 @@ func TestSetupRepinsAnUnsignedUpdateAndTheAppRepublishesSilently(t *testing.T) {
 		t.Fatal("the rebuilt image was not pinned")
 	}
 }
+

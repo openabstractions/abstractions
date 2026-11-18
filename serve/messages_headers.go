@@ -435,8 +435,9 @@ func (o *messageObserver) headerSnapshot() (msg.Page, error) {
 			timedChange(ref.ExpiresUnixMs)
 			unread++
 			// An undelivered report wakes its sender until its live body page
-			// holds it (architect ruling 2026-11-28, 2).
-			if header.Delivery != nil && (*header.Delivery == msg.DeliveryUndelivered || *header.Delivery == msg.DeliveryQueued) && !store.noticeOnLivePage(r.ctx, o.actor, ref) {
+			// holds it. An answer notice wakes the chat that asked the same way.
+			_, _, answer := permissionAnswerNotice(header)
+			if (header.Delivery != nil && (*header.Delivery == msg.DeliveryUndelivered || *header.Delivery == msg.DeliveryQueued) || answer) && !store.noticeOnLivePage(r.ctx, o.actor, ref) {
 				key, err := store.wakeForNotice(r.ctx, o.actor, ref)
 				if err != nil {
 					return msg.Page{}, err

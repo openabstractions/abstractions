@@ -160,16 +160,7 @@ func externalEngineLentModelNativeJourney(t *testing.T, kind string) {
 	go func() { done <- service.Serve(ctx) }()
 	defer func() { service.Close(); <-done }()
 	script := filepath.Join("testdata", "external-engine-inventory.mjs")
-	routerClient := filepath.Join("abstraction-router", "javascript", "js", "abstraction", "router", "index.mjs")
-	module := filepath.Join("..", "openabstractions-flat", routerClient)
-	if _, err := os.Stat(module); os.IsNotExist(err) {
-		module = filepath.Join("..", "..", routerClient)
-	} else if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(module); err != nil {
-		t.Fatal(err)
-	}
+	module := privateInput(t, "..", "openabstractions-flat", "abstraction-router", "javascript", "js", "abstraction", "router", "index.mjs")
 	node := exec.CommandContext(ctx, "node", script, listen.Endpoint(endpoint), kind, module)
 	stdout, err := node.StdoutPipe()
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -230,13 +231,10 @@ func composeChat3FixtureWithLog(t *testing.T, legacy bool, productHome string, s
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	var hostBindingsReady <-chan struct{}
-	if productHome != "" {
-		hostBindingsReady, err = inferred.providers.adoptHostsBeforeReady(ctx, func(err error) { t.Error(err) })
-		if err != nil || hostBindingsReady == nil {
-			cancel()
-			t.Fatalf("host binding startup: ready signal present=%t, adoption=%v, close=%v", hostBindingsReady != nil, err, facade.Close())
-		}
+	hostBindingsReady, err := inferred.providers.adoptHostsBeforeReady(ctx, func(err error) { t.Error(err) })
+	if err != nil || hostBindingsReady == nil {
+		cancel()
+		t.Fatalf("host binding startup: ready signal present=%t, adoption=%v, close=%v", hostBindingsReady != nil, err, facade.Close())
 	}
 	done := make(chan error, 1)
 	go func() { done <- facade.Serve(ctx) }()
@@ -728,6 +726,12 @@ func TestRuntimeInferencePrivateModelLeafFixture(t *testing.T) {
 // native leaf, admission, EngineClient and holder owners. No model or GPU runs.
 func (f *chat3ComposedFixture) modelLeaf(t *testing.T) (*modelhost.Host, *chat3FixtureLeases, chan chat3ObservedScope, string) {
 	t.Helper()
+	model, book, seen, name, _ := f.modelLeafBodies(t)
+	return model, book, seen, name
+}
+
+func (f *chat3ComposedFixture) modelLeafBodies(t *testing.T) (*modelhost.Host, *chat3FixtureLeases, chan chat3ObservedScope, string, func() [][]byte) {
+	t.Helper()
 	if runtime.GOOS != "windows" {
 		t.Skip("existing engine peer proof requires Windows")
 	}
@@ -736,7 +740,7 @@ func (f *chat3ComposedFixture) modelLeaf(t *testing.T) (*modelhost.Host, *chat3F
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("existing fakeengine build: %v %s", err, out)
 	}
-	bytes, err := os.ReadFile(engine)
+	engineBytes, err := os.ReadFile(engine)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -751,15 +755,45 @@ func (f *chat3ComposedFixture) modelLeaf(t *testing.T) (*modelhost.Host, *chat3F
 	t.Cleanup(func() { os.RemoveAll(sockets) })
 	book := &chat3FixtureLeases{}
 	model, err := modelhost.New(modelhost.Options{Models: []modelhost.Model{{Name: "tiny:1b", Store: "fixture", Object: "tiny"}, {Name: "main:2b", Store: "fixture", Object: "main"}},
-		Engine: modelhost.Engine{Program: engine, Pin: modelhost.EnginePin{Release: "test", Program: filepath.Base(engine), Files: []programfiles.File{{Path: filepath.Base(engine), Size: int64(len(bytes)), SHA256: fmt.Sprintf("%x", sha256.Sum256(bytes))}}},
+		Engine: modelhost.Engine{Program: engine, Pin: modelhost.EnginePin{Release: "test", Program: filepath.Base(engine), Files: []programfiles.File{{Path: filepath.Base(engine), Size: int64(len(engineBytes)), SHA256: fmt.Sprintf("%x", sha256.Sum256(engineBytes))}}},
 			Record: filepath.Join(t.TempDir(), "engine.files"), Sockets: filepath.Join(sockets, "s"), Files: programfiles.NewVerifier(programfiles.Options{ACL: chat3FixtureACL{}})},
 		Source: chat3FixtureObjects{weights}, Leases: book, Idle: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(model.Close)
+	var mu sync.Mutex
+	var bodies [][]byte
 	leafRoutes := router.New(router.OpenAICompatible("modelhost-engine", model.Base("tiny:1b"), "/v1", model.Models()))
 	cfg := modelhostservice.ProviderConfig(model, leafRoutes, func(err error) { t.Log(err) })
+	if cfg.HTTP != nil {
+		base := cfg.HTTP.Transport
+		if base == nil {
+			base = http.DefaultTransport
+		}
+		cfg.HTTP.Transport = recordingRoundTripper(func(request *http.Request) (*http.Response, error) {
+			var body []byte
+			if request.Body != nil {
+				var err error
+				body, err = io.ReadAll(request.Body)
+				if err != nil {
+					return nil, err
+				}
+				request.Body.Close()
+				request.Body = io.NopCloser(bytes.NewReader(body))
+				request.ContentLength = int64(len(body))
+				request.GetBody = func() (io.ReadCloser, error) {
+					return io.NopCloser(bytes.NewReader(body)), nil
+				}
+			}
+			if len(body) > 0 && bytes.Contains(body, []byte(`"messages"`)) {
+				mu.Lock()
+				bodies = append(bodies, append([]byte(nil), body...))
+				mu.Unlock()
+			}
+			return base.RoundTrip(request)
+		})
+	}
 	seen := make(chan chat3ObservedScope, 16)
 	wait := cfg.WaitExecution
 	cfg.WaitExecution = func(ctx context.Context, h *router.Host, name string) inference.ExecutionPreparation {
@@ -815,7 +849,15 @@ func (f *chat3ComposedFixture) modelLeaf(t *testing.T) (*modelhost.Host, *chat3F
 	native.BindingID = file.bindingID()
 	f.inference.router.SetHosts(native)
 	f.inference.router.Survey()
-	return model, book, seen, name
+	return model, book, seen, name, func() [][]byte {
+		mu.Lock()
+		defer mu.Unlock()
+		out := make([][]byte, len(bodies))
+		for index, body := range bodies {
+			out[index] = append([]byte(nil), body...)
+		}
+		return out
+	}
 }
 
 func (f *chat3ComposedFixture) nodePolicy(t *testing.T, name, model string) string {
@@ -944,19 +986,137 @@ func TestChat3OpenCodeRealLeafTitleAndSessionScopes(t *testing.T) {
 func TestChat3OpenCodeActualOlderFacadeFallsBackAndKeepsTitleDisabled(t *testing.T) {
 	requireIPCAddon(t)
 	f := composeChat3Fixture(t, true, "")
-	upstream, posts := fakeOllama(t)
-	f.inference.router.SetHosts(router.OpenAICompatible("fixture", upstream.URL, "/v1", []string{"fixture-chat:1b"}))
-	f.inference.router.Survey()
-	node := f.nodePolicy(t, "local", "fixture-chat:1b")
-	f.nodePolicy(t, "title", "fixture-chat:1b")
-	setCompleteRule(t, f.options.endpoint, node, "fixture", true)
-	f.openCode(t, "legacy", "fixture-chat:1b")
-	if posts.Load() != 1 {
-		t.Fatal("chat2 fallback effects", posts.Load())
+	model, leases, seen, name := f.modelLeaf(t)
+	if _, err := model.Ensure(t.Context(), "tiny:1b"); err != nil {
+		t.Fatal(err)
 	}
-	f.openCode(t, "unready-title", "fixture-chat:1b")
-	if posts.Load() != 1 {
-		t.Fatal("unready title executed", posts.Load())
+	node := f.nodePolicy(t, "local", "tiny:1b")
+	f.nodePolicy(t, "title", "tiny:1b")
+	setCompleteRule(t, f.options.endpoint, node, name, true)
+	f.openCode(t, "legacy", "tiny:1b")
+	_ = nextChat3Scope(t, seen)
+	if leases.normal.Load() != 1 {
+		t.Fatal("chat2 fallback effects", leases.normal.Load())
+	}
+	f.openCode(t, "unready-title", "tiny:1b")
+	select {
+	case unexpected := <-seen:
+		t.Fatal("unready title executed", unexpected)
+	default:
+	}
+	if leases.normal.Load() != 1 {
+		t.Fatal("unready title executed", leases.normal.Load())
+	}
+}
+
+// TestChat3OpenCodeRetriesAfter429503AndBrokenStream runs the real OpenCode
+// adapter against the real runtime and a stand-in host that answers 429, then
+// 503, then breaks its stream; the adapter marks each failure retryable and
+// names the host and event.
+func TestChat3OpenCodeRetriesAfter429503AndBrokenStream(t *testing.T) {
+	requireIPCAddon(t)
+	f := composeChat3Fixture(t, false, "")
+	model, _, _, name := f.modelLeaf(t)
+	if _, err := model.Ensure(t.Context(), "tiny:1b"); err != nil {
+		t.Fatal(err)
+	}
+	node := f.nodePolicy(t, "local", "tiny:1b")
+	setCompleteRule(t, f.options.endpoint, node, name, true)
+	f.openCode(t, "retryable", "tiny:1b")
+}
+
+func TestChat3OpenCodeSameBeginningToHost(t *testing.T) {
+	requireIPCAddon(t)
+	f := composeChat3Fixture(t, false, "")
+	model, _, _, name, bodies := f.modelLeafBodies(t)
+	if _, err := model.Ensure(t.Context(), "tiny:1b"); err != nil {
+		t.Fatal(err)
+	}
+	node := f.nodePolicy(t, "local", "tiny:1b")
+	setCompleteRule(t, f.options.endpoint, node, name, true)
+	f.openCode(t, "same-beginning", "tiny:1b")
+	requests := bodies()
+	if len(requests) != 12 {
+		t.Fatalf("recorded %d host requests, want 12", len(requests))
+	}
+	last := string(requests[len(requests)-1])
+	for _, want := range []string{`"tool_calls"`, `"reasoning_content"`, `"role":"tool"`} {
+		if !strings.Contains(last, want) {
+			t.Fatalf("last host request lacks %s: %.4000s", want, last)
+		}
+	}
+	assertHostSameBeginning(t, requests)
+}
+
+type recordingRoundTripper func(*http.Request) (*http.Response, error)
+
+func (roundTrip recordingRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
+	return roundTrip(request)
+}
+
+func hostRequestParts(t *testing.T, body []byte) ([]byte, [][]byte) {
+	t.Helper()
+	at := bytes.Index(body, []byte(`"messages":`))
+	if at < 0 {
+		t.Fatalf("host request has no messages field: %.200s", body)
+	}
+	var parsed struct {
+		Messages []json.RawMessage `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		t.Fatalf("decode host request: %v; %.200s", err, body)
+	}
+	messages := make([][]byte, len(parsed.Messages))
+	for index, message := range parsed.Messages {
+		messages[index] = message
+	}
+	return body[:at], messages
+}
+
+func byteDifferenceSide(body []byte, at int) string {
+	if at > len(body) {
+		at = len(body)
+	}
+	end := at + 200
+	if end > len(body) {
+		end = len(body)
+	}
+	return fmt.Sprintf("%q", body[at:end])
+}
+
+func assertHostSameBeginning(t *testing.T, bodies [][]byte) {
+	t.Helper()
+	befores := make([][]byte, len(bodies))
+	messages := make([][][]byte, len(bodies))
+	for index, body := range bodies {
+		befores[index], messages[index] = hostRequestParts(t, body)
+	}
+	var differences []string
+	for index := 1; index < len(bodies); index++ {
+		earlier, later := befores[0], befores[index]
+		at := 0
+		for at < len(earlier) && at < len(later) && earlier[at] == later[at] {
+			at++
+		}
+		if at != len(earlier) {
+			differences = append(differences, fmt.Sprintf("request 1 and request %d differ before messages at byte %d; request 1: %s; request %d: %s",
+				index+1, at, byteDifferenceSide(earlier, at), index+1, byteDifferenceSide(later, at)))
+		}
+	}
+	for index := 0; index < len(messages)-1; index++ {
+		earlier := bytes.Join(messages[index], []byte{'\n'})
+		later := bytes.Join(messages[index+1], []byte{'\n'})
+		at := 0
+		for at < len(earlier) && at < len(later) && earlier[at] == later[at] {
+			at++
+		}
+		if at != len(earlier) {
+			differences = append(differences, fmt.Sprintf("request %d is not the beginning of request %d; first difference at byte %d; request %d: %s; request %d: %s",
+				index+1, index+2, at, index+1, byteDifferenceSide(earlier, at), index+2, byteDifferenceSide(later, at)))
+		}
+	}
+	if len(differences) > 0 {
+		t.Fatalf("host requests changed their beginning:\n%s", strings.Join(differences, "\n"))
 	}
 }
 

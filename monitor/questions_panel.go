@@ -145,6 +145,12 @@ type questionProgram struct {
 	ScriptHost   string `json:"scriptHost,omitempty"`
 }
 
+// Reconnect drops the resolved rights operator; the next call resolves a
+// fresh connection.
+func (r *panelRules) Reconnect() {
+	r.operator = nil
+}
+
 func (r *panelRules) SetRuleForContext(ctx context.Context, expected string, rule rightsclient.PolicyRule, ttl time.Duration, why string) (rightsclient.PolicyEdit, error) {
 	operator, err := r.resolve(ctx)
 	if err != nil {

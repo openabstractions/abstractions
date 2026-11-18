@@ -2,6 +2,7 @@ package main
 
 import (
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -181,5 +182,18 @@ func TestInferenceLogChat3NamesAskedAndServedModels(t *testing.T) {
 	a := inferenceLogRecord(inference.Record{ChatVersion: 3, Model: "qwen3:8b-q2_K", Preferred: "qwen3:8b", Selection: "explicit_model", Outcome: "completed"}, time.Unix(0, 0)).Attrs
 	if a["gen_ai.request.model"] != "qwen3:8b" || a["gen_ai.response.model"] != "qwen3:8b-q2_K" {
 		t.Fatalf("GenAI model attributes %v", a)
+	}
+}
+
+func TestHostedChatLogsReportedCacheReads(t *testing.T) {
+	total := int64(100)
+	for _, version := range []int{0, 3} {
+		for _, hit := range []int64{0, 37} {
+			rec := inference.Record{ChatVersion: version, TokensIn: total, ChatUsage: &iwire.ChatUsage{Input: &total, CacheRead: &hit}}
+			attrs := inferenceLogRecord(rec, time.Unix(0, 0)).Attrs
+			if attrs["cache_read_tokens"] != strconv.FormatInt(hit, 10) || attrs["cache_miss_tokens"] != strconv.FormatInt(total-hit, 10) || attrs["gen_ai.usage.cache_read.input_tokens"] != attrs["cache_read_tokens"] {
+				t.Fatal(attrs)
+			}
+		}
 	}
 }

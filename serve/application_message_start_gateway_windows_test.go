@@ -338,7 +338,7 @@ func messageStartGatewayRun(t *testing.T, attach bool, coldMode ...bool) {
 	hostDone := make(chan error, 1)
 	var observedPermission atomic.Pointer[string]
 	a := run.d.agentQuestions.a
-	policy.firstUse = func(subject rights.Subject, publisher func() asks.Publisher, action, resource string) string {
+	policy.firstUse = func(_ context.Context, subject rights.Subject, publisher func() asks.Publisher, action, resource string) string {
 		permissionID := a.admit(subject, publisher, action, resource)
 		if permissionID != "" {
 			observedPermission.Store(&permissionID)

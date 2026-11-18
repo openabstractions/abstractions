@@ -207,6 +207,7 @@ func (a *Admission) Await(ctx context.Context, deadline time.Time) bool {
 		}
 		a.mu.Lock()
 		if !a.supervised || a.closed || a.refused != nil {
+			a.nudgeParkedLocked()
 			a.mu.Unlock()
 			return false
 		}
@@ -403,6 +404,7 @@ func (a *Admission) Hold(ctx context.Context) bool {
 	if a == nil {
 		return true
 	}
+	nudged := false
 	for {
 		a.mu.Lock()
 		if a.ready && time.Now().Before(a.deadline) {
@@ -412,6 +414,11 @@ func (a *Admission) Hold(ctx context.Context) bool {
 		if !a.supervised || a.closed || a.final {
 			a.mu.Unlock()
 			return false
+		}
+		if !nudged {
+			// One retry per held call: a refusal that repeats parks again
+			// and waits for the next request.
+			nudged = a.nudgeParkedLocked()
 		}
 		if a.confirmed == nil {
 			a.confirmed = make(chan struct{})
@@ -424,6 +431,24 @@ func (a *Admission) Hold(ctx context.Context) bool {
 			return false
 		}
 	}
+}
+
+// nudgeParkedLocked asks a parked presence owner to try admission again
+// now. A parked admission rests on a refusal that a later attempt may not
+// repeat, and a caller's request is the event that retries it. The caller
+// holds mu.
+func (a *Admission) nudgeParkedLocked() bool {
+	if !a.parked || a.closed || a.final {
+		return false
+	}
+	if a.want == nil {
+		a.want = make(chan struct{}, 1)
+	}
+	select {
+	case a.want <- struct{}{}:
+	default:
+	}
+	return true
 }
 
 // wakeWaiters releases every awaitAdmission; each rechecks the state. The

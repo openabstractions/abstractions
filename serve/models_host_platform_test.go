@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -19,24 +18,6 @@ func requireNativeModelHostRegistration(t *testing.T) {
 // programs on every platform, so they run with the platform limit lifted;
 // TestModelsHostSaysNativeProvidersAreUnavailableOnMacOS checks the limit.
 func init() { nativeProviderLimit = "" }
-
-func TestModelsHostRefusesLinuxNativeRegistrationBeforeEffects(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("checks the native Linux command")
-	}
-	for _, options := range [][]string{nil, {
-		"--endpoint", filepath.Join(t.TempDir(), "absent.sock"),
-		"--program", filepath.Join(t.TempDir(), "absent-modelhostd"), "--engine", "/absent/llama-server",
-	}} {
-		var output, diagnostics bytes.Buffer
-		args := append([]string{"host", "store/object"}, options...)
-		err := modelsCommand(args, &output, &diagnostics)
-		assertExit(t, err, exitRefusedCall, "models host on Linux")
-		if !strings.Contains(err.Error(), linuxModelHostRegistrationLimit) || output.Len() != 0 || diagnostics.Len() != 0 {
-			t.Fatalf("models host on Linux: %v output=%q diagnostics=%q", err, output.String(), diagnostics.String())
-		}
-	}
-}
 
 // On macOS "models host" refuses before it reads a flag or reaches a runtime,
 // naming why: no native provider can start there in 0.4.0.

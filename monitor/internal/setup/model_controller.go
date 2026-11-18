@@ -302,6 +302,67 @@ func (c ModelController) Advance(ctx context.Context, assetID string) (ModelStat
 	return c.AdvanceWithProgress(ctx, assetID, nil)
 }
 
+// retryWorkKey is the next job key used when the previous attempt was
+// cancelled; the job service never accepts a retry after cancellation.
+func retryWorkKey(key string) string {
+	sum := sha256.Sum256([]byte("retry\x00" + key))
+	return "model-" + hex.EncodeToString(sum[:16])
+}
+
+// nextModelAttempt replaces an asset's saved work when its public download
+// ended failed or cancelled. A failed attempt is the next numbered attempt of
+// the same key; a cancelled attempt takes a new key at attempt zero.
+func (c ModelController) nextModelAttempt(ctx context.Context, assetID string, before ModelEffect) (ModelEffect, bool, error) {
+	if before.Work == nil {
+		return before, false, nil
+	}
+	observation, err := c.transfer().Observe(ctx, *before.Work)
+	if err != nil {
+		return before, false, err
+	}
+	if observation.State != jobapi.WorkStateFailed.String() && observation.State != jobapi.WorkStateCancelled.String() {
+		return before, false, nil
+	}
+	next := *before.Work
+	if observation.State == jobapi.WorkStateCancelled.String() {
+		next.Key, next.Attempt = retryWorkKey(next.Key), 0
+	} else {
+		next.Attempt++
+	}
+	after := ModelEffect{Phase: Requested, Work: &next}
+	if err := c.change(ctx, assetID, before, after); err != nil {
+		return before, false, err
+	}
+	return after, true, nil
+}
+
+// Cancel asks the public download service to stop each unfinished model
+// download of the approved plan. Its bytes stay in the job service for the
+// next attempt.
+func (c ModelController) Cancel(ctx context.Context) error {
+	if err := c.guard(ctx); err != nil {
+		return err
+	}
+	state, err := c.load(ctx)
+	if err != nil {
+		return err
+	}
+	canceller, ok := c.transfer().(transferCanceller)
+	if !ok {
+		return errors.New("this download service cannot cancel model work")
+	}
+	for _, a := range c.plan().Assets {
+		effect := state.Effects[a.ID]
+		if effect.Phase != Requested || effect.Work == nil {
+			continue
+		}
+		if err := canceller.Cancel(ctx, *effect.Work); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // StartAccepted records consent and obtains public acceptance before success.
 // An uncertain reply retains Requested and its original identity for reopening.
 // It does no result staging, so repeated Start does not rehash a finished model.
@@ -332,8 +393,21 @@ func (c ModelController) StartAccepted(ctx context.Context, approval ModelApprov
 			return ModelStatus{}, err
 		}
 	}
-	// Every identity is saved before any submission, so the files can be
-	// submitted together.
+	// A new Install after a cancelled or failed attempt submits the next
+	// attempt; every identity is saved before any submission.
+	for _, a := range c.plan().Assets {
+		effect := state.Effects[a.ID]
+		if effect.Phase != Requested && effect.Phase != Failed {
+			continue
+		}
+		next, changed, err := c.nextModelAttempt(ctx, a.ID, effect)
+		if err != nil {
+			return c.statusWithError(ctx, err)
+		}
+		if changed {
+			state.Effects[a.ID] = next
+		}
+	}
 	for _, a := range c.plan().Assets {
 		effect := state.Effects[a.ID]
 		if effect.Phase != Pending {
@@ -730,22 +804,17 @@ func (c ModelController) Retry(ctx context.Context, assetID string) (ModelStatus
 		return ModelStatus{}, errors.New("unknown model asset")
 	}
 	effect := state.Effects[assetID]
-	if effect.Phase != Failed || effect.Work == nil {
-		return ModelStatus{}, errors.New("only a confirmed failed model transfer can be retried")
+	if (effect.Phase != Failed && effect.Phase != Requested) || effect.Work == nil {
+		return ModelStatus{}, errors.New("only a confirmed failed or cancelled model transfer can be retried")
 	}
-	prior, err := c.transfer().Observe(ctx, *effect.Work)
+	next, changed, err := c.nextModelAttempt(ctx, assetID, effect)
 	if err != nil {
 		return c.statusWithError(ctx, err)
 	}
-	if prior.State != "failed" && prior.State != "cancelled" {
+	if !changed {
 		return ModelStatus{}, errors.New("the public download has not confirmed terminal failure")
 	}
-	next := *effect.Work
-	next.Attempt++
-	if err := c.change(ctx, assetID, effect, ModelEffect{Phase: Requested, Work: &next}); err != nil {
-		return ModelStatus{}, err
-	}
-	if err := c.transfer().Submit(ctx, a.Download, next); err != nil {
+	if err := c.transfer().Submit(ctx, a.Download, *next.Work); err != nil {
 		return c.statusWithError(ctx, err)
 	}
 	return c.Status(ctx)

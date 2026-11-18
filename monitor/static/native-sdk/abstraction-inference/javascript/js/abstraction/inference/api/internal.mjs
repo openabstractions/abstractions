@@ -1458,29 +1458,29 @@ function writeChatTool(out, v, depth) {
   if (v.strict !== undefined && (typeof v.strict !== "boolean")) throw new Refusal("wrong_type", 0);
   { const n = ENC.encode(v.name).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
   if (!/^[A-Za-z0-9_.-]*$/.test(v.name)) throw new Refusal("bad_value",0);
-  { const n = ENC.encode(v.description).length; if (n > 1048576) throw new Refusal("bad_value",0); }
-  { const n = ENC.encode(v.parameters).length; if (n < 1 || n > 1048576) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.description).length; if (n > 67108864) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.parameters).length; if (n < 1 || n > 67108864) throw new Refusal("bad_value",0); }
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
   esc(out, "name");
   out.ascii(": ");
   esc(out, v.name);
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   out.byte(0x2c);
   out.byte(0x0a);
   pad(out, depth + 1);
   esc(out, "description");
   out.ascii(": ");
   esc(out, v.description);
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   out.byte(0x2c);
   out.byte(0x0a);
   pad(out, depth + 1);
   esc(out, "parameters");
   out.ascii(": ");
   esc(out, v.parameters);
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   if (v.strict !== undefined) {
     out.byte(0x2c);
     out.byte(0x0a);
@@ -1489,11 +1489,11 @@ function writeChatTool(out, v, depth) {
     out.ascii(": ");
     out.ascii(v.strict ? "true" : "false");
   }
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
 }
 
 function writeChatReasoning(out, v, depth) {
@@ -1808,13 +1808,13 @@ function writeServedBy(out, v, depth) {
 
 function writeChatInputPart(out, v, depth) {
   const encodedCounter = new CompactEncodedCounter(out.b.length);
-  { const n = ENC.encode(v.text).length; if (n > 1048576) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.text).length; if (n > 67108864) throw new Refusal("bad_value",0); }
   { const n = ENC.encode(v.digest).length; if (n !== 0 && (n < 71 || n > 135)) throw new Refusal("bad_value",0); }
   { const n = ENC.encode(v.mediaType).length; if (n !== 0 && (n < 1 || n > 10)) throw new Refusal("bad_value",0); }
-  { const n = ENC.encode(v.callId).length; if (n !== 0 && (n < 1 || n > 1048576)) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.callId).length; if (n !== 0 && (n < 1 || n > 67108864)) throw new Refusal("bad_value",0); }
   { const n = ENC.encode(v.name).length; if (n !== 0 && (n < 1 || n > 64)) throw new Refusal("bad_value",0); }
   if (!/^[A-Za-z0-9_.-]*$/.test(v.name)) throw new Refusal("bad_value",0);
-  { const n = ENC.encode(v.arguments).length; if (n > 1048576) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.arguments).length; if (n > 67108864) throw new Refusal("bad_value",0); }
     if (typeof v.kind !== "string") throw new Refusal("wrong_type",0);
     if (v.kind !== "text" && v.kind !== "image" && v.kind !== "tool_call" && v.kind !== "tool_result") { throw new Refusal("bad_enum",0); }
   out.byte(0x7b);
@@ -1823,7 +1823,7 @@ function writeChatInputPart(out, v, depth) {
   esc(out, "kind");
   out.ascii(": ");
   esc(out, v.kind);
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   if (v.text !== "") {
     out.byte(0x2c);
     out.byte(0x0a);
@@ -1832,7 +1832,7 @@ function writeChatInputPart(out, v, depth) {
     out.ascii(": ");
     esc(out, v.text);
   }
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   if (v.digest !== "") {
     out.byte(0x2c);
     out.byte(0x0a);
@@ -1841,7 +1841,7 @@ function writeChatInputPart(out, v, depth) {
     out.ascii(": ");
     esc(out, v.digest);
   }
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   if (v.mediaType !== "") {
     out.byte(0x2c);
     out.byte(0x0a);
@@ -1850,7 +1850,7 @@ function writeChatInputPart(out, v, depth) {
     out.ascii(": ");
     esc(out, v.mediaType);
   }
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   if (v.callId !== "") {
     out.byte(0x2c);
     out.byte(0x0a);
@@ -1859,7 +1859,7 @@ function writeChatInputPart(out, v, depth) {
     out.ascii(": ");
     esc(out, v.callId);
   }
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   if (v.name !== "") {
     out.byte(0x2c);
     out.byte(0x0a);
@@ -1868,7 +1868,7 @@ function writeChatInputPart(out, v, depth) {
     out.ascii(": ");
     esc(out, v.name);
   }
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   if (v.arguments !== "") {
     out.byte(0x2c);
     out.byte(0x0a);
@@ -1877,11 +1877,11 @@ function writeChatInputPart(out, v, depth) {
     out.ascii(": ");
     esc(out, v.arguments);
   }
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
 }
 
 function writeChatReplay(out, v, depth) {
@@ -1909,8 +1909,8 @@ function writeChatReplay(out, v, depth) {
 
 function writeChatMessage(out, v, depth) {
   const encodedCounter = new CompactEncodedCounter(out.b.length);
-  { const n = v.parts.length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
-  { const n = v.reasoning.length; if (n > 64) throw new Refusal("bad_value",0); }
+  { const n = v.parts.length; if (n < 1 || n > 4096) throw new Refusal("bad_value",0); }
+  { const n = v.reasoning.length; if (n > 4096) throw new Refusal("bad_value",0); }
     if (typeof v.role !== "string") throw new Refusal("wrong_type",0);
     if (v.role !== "system" && v.role !== "user" && v.role !== "assistant" && v.role !== "tool") { throw new Refusal("bad_enum",0); }
   out.byte(0x7b);
@@ -1919,14 +1919,14 @@ function writeChatMessage(out, v, depth) {
   esc(out, "role");
   out.ascii(": ");
   esc(out, v.role);
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   out.byte(0x2c);
   out.byte(0x0a);
   pad(out, depth + 1);
   esc(out, "parts");
   out.ascii(": ");
   writeList(out, v.parts, depth + 1, writeChatInputPart);
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   if (v.reasoning.length !== 0) {
     out.byte(0x2c);
     out.byte(0x0a);
@@ -1935,11 +1935,11 @@ function writeChatMessage(out, v, depth) {
     out.ascii(": ");
     writeList(out, v.reasoning, depth + 1, writeChatReplay);
   }
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
 }
 
 function writeChatTarget(out, v, depth) {
@@ -1971,14 +1971,14 @@ function writeChatTarget(out, v, depth) {
 
 function writeChatContent(out, v, depth) {
   const encodedCounter = new CompactEncodedCounter(out.b.length);
-  { const n = v.messages.length; if (n < 1 || n > 512) throw new Refusal("bad_value",0); }
-  { const n = v.tools.length; if (n > 128) throw new Refusal("bad_value",0); }
+  { const n = v.messages.length; if (n < 1 || n > 65536) throw new Refusal("bad_value",0); }
+  { const n = v.tools.length; if (n > 4096) throw new Refusal("bad_value",0); }
   { const n = Object.keys(v.extensions).length; if (n > 1048576) throw new Refusal("bad_value",0); }
   if (v.extensions && typeof v.extensions === "object" && !Array.isArray(v.extensions)) { for (const oaElement of Object.keys(v.extensions)) { if (typeof oaElement === "string") {
   { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
   } } }
   if (v.extensions && typeof v.extensions === "object" && !Array.isArray(v.extensions)) { for (const oaElement of Object.values(v.extensions)) { if (typeof oaElement === "string") {
-  { const n = ENC.encode(oaElement).length; if (n > 1048576) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(oaElement).length; if (n > 67108864) throw new Refusal("bad_value",0); }
   } } }
   { const n = v.requiredExtensions.length; if (n > 1048576) throw new Refusal("bad_value",0); }
   if (Array.isArray(v.requiredExtensions)) { for (const oaElement of v.requiredExtensions) { if (typeof oaElement === "string") {
@@ -1996,7 +1996,7 @@ function writeChatContent(out, v, depth) {
   esc(out, "messages");
   out.ascii(": ");
   writeList(out, v.messages, depth + 1, writeChatMessage);
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   if (v.tools.length !== 0) {
     out.byte(0x2c);
     out.byte(0x0a);
@@ -2005,7 +2005,7 @@ function writeChatContent(out, v, depth) {
     out.ascii(": ");
     writeList(out, v.tools, depth + 1, writeChatTool);
   }
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   if (v.options !== undefined && v.options !== null) {
     out.byte(0x2c);
     out.byte(0x0a);
@@ -2014,7 +2014,7 @@ function writeChatContent(out, v, depth) {
     out.ascii(": ");
     writeChatOptions(out, v.options, depth + 1);
   }
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   if (Object.keys(v.extensions).length !== 0) {
     out.byte(0x2c);
     out.byte(0x0a);
@@ -2023,7 +2023,7 @@ function writeChatContent(out, v, depth) {
     out.ascii(": ");
     strmap(out, v.extensions, depth + 1);
   }
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   if (v.requiredExtensions.length !== 0) {
     out.byte(0x2c);
     out.byte(0x0a);
@@ -2032,14 +2032,14 @@ function writeChatContent(out, v, depth) {
     out.ascii(": ");
     strs(out, v.requiredExtensions, depth + 1);
   }
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   out.byte(0x2c);
   out.byte(0x0a);
   pad(out, depth + 1);
   esc(out, "guarantees");
   out.ascii(": ");
   strs(out, v.guarantees, depth + 1);
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   if (v.credential !== "") {
     out.byte(0x2c);
     out.byte(0x0a);
@@ -2048,11 +2048,11 @@ function writeChatContent(out, v, depth) {
     out.ascii(": ");
     esc(out, v.credential);
   }
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
 }
 
 function writeRequestV3(out, v, depth) {
@@ -2070,21 +2070,21 @@ function writeRequestV3(out, v, depth) {
   esc(out, "identity");
   out.ascii(": ");
   writeOAImported0(out, v.identity, depth + 1);
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   out.byte(0x2c);
   out.byte(0x0a);
   pad(out, depth + 1);
   esc(out, "target");
   out.ascii(": ");
   writeChatTarget(out, v.target, depth + 1);
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   out.byte(0x2c);
   out.byte(0x0a);
   pad(out, depth + 1);
   esc(out, "content");
   out.ascii(": ");
   writeChatContent(out, v.content, depth + 1);
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   if (v.modelRef !== "") {
     out.byte(0x2c);
     out.byte(0x0a);
@@ -2093,7 +2093,7 @@ function writeRequestV3(out, v, depth) {
     out.ascii(": ");
     esc(out, v.modelRef);
   }
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   if (v.conversation !== "") {
     out.byte(0x2c);
     out.byte(0x0a);
@@ -2102,7 +2102,7 @@ function writeRequestV3(out, v, depth) {
     out.ascii(": ");
     esc(out, v.conversation);
   }
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   if (v.use !== undefined && v.use !== null) {
     out.byte(0x2c);
     out.byte(0x0a);
@@ -2111,11 +2111,11 @@ function writeRequestV3(out, v, depth) {
     out.ascii(": ");
     esc(out, v.use);
   }
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
-  encodedCounter.check(out.b, 1048576);
+  encodedCounter.check(out.b, 67108864);
 }
 
 function writeChatTiming(out, v, depth) {
@@ -7132,7 +7132,7 @@ function readList(r, elem) {
 class CompactEncodedCounter {
   constructor(start) { this.start = this.pos = start; this.count = 0; this.quoted = this.escaped = false; }
   check(out, limit) {
-    if (out.length-this.start > 1048576) throw new Refusal("encoded_size", 0);
+    if (out.length-this.start > Math.max(limit, 1048576)) throw new Refusal("encoded_size", 0);
     for (; this.pos < out.length; this.pos++) {
       const b = out[this.pos];
       if (!this.quoted && (b === 32 || b === 9 || b === 10 || b === 13)) continue;
@@ -7149,7 +7149,7 @@ class CompactEncodedCounter {
 function checkEncodedSize(r, limit) {
   let depth = r.depth, quoted = false, escaped = false, count = 0;
   for (let i = r.pos; i < r.buf.length; i++) {
-    if (i-r.pos >= 1048576) throw r.refuse("encoded_size");
+    if (i-r.pos >= Math.max(limit, 1048576)) throw r.refuse("encoded_size");
     const c = r.buf[i];
     if (!quoted && (c === 32 || c === 9 || c === 10 || c === 13)) continue;
     if (++count > limit) throw r.refuse("encoded_size");
@@ -7176,7 +7176,7 @@ export function newPart() {
   return { kind: "", text: "", digest: "", mediaType: "", callId: "", name: "", arguments: "" };
 }
 
-// parts is 1..64 parts in a request. A reply message has role assistant.
+// parts is 1..4096 parts in a request. A reply message has role assistant.
 export function newMessage() {
   return { role: "", parts: [] };
 }
@@ -7201,14 +7201,14 @@ export function newOptions() {
 }
 
 // model is a model family or any alias a host lists it under, as
-// abstraction.router/router@1 folds names. messages is 1..512. tools is 0..128.
-// extensions holds vendor-prefixed keys <owner>/<name> with string values; a
-// host ignores a key it does not know unless required_extensions names it, and
-// then refuses unsupported_feature with reason extension:<key>. guarantees
-// holds RequestGuarantee members. credential names an abstraction.credentials
-// entry of the caller's account that a hosted server may spend under. The
-// request carries no base URL, key, header or host name, and the encoded
-// request fits one 1 MiB control frame.
+// abstraction.router/router@1 folds names. messages is 1..65536. tools is
+// 0..4096. extensions holds vendor-prefixed keys <owner>/<name> with string
+// values; a host ignores a key it does not know unless required_extensions
+// names it, and then refuses unsupported_feature with reason extension:<key>.
+// guarantees holds RequestGuarantee members. credential names an
+// abstraction.credentials entry of the caller's account that a hosted server
+// may spend under. The request carries no base URL, key, header or host name,
+// and the encoded request fits one 1 MiB control frame.
 export function newRequest() {
   return { model: "", messages: [], tools: [], options: null, extensions: {}, requiredExtensions: [], guarantees: [], credential: "" };
 }
@@ -7358,10 +7358,10 @@ export function newChatToolChoice() {
 
 // A function the model may request. name uses A-Z a-z 0-9 _ - under the
 // existing tool grammar. parameters is a JSON Schema object as JSON text.
-// Description/schema byte ceilings derive from the one-frame request limit; the
-// encoded record also fits IPC-F1. A true strict requirement is admitted only
-// when the chosen server declares the supported schema subset. OA executes no
-// tool.
+// Description/schema byte ceilings are the largest request an endpoint may
+// state; the encoded record fits it too. A true strict requirement is admitted
+// only when the chosen server declares the supported schema subset. OA executes
+// no tool.
 export function newChatTool() {
   return { name: "", description: "", parameters: "", strict: undefined };
 }
@@ -7431,9 +7431,9 @@ export function newServedBy() {
 // distinct from output reasoning blocks. Images carry a CONV-T3
 // sha256:lowercase-hex or sha512:lowercase-hex reference, never image bytes,
 // and one of image/png, image/jpeg, image/gif or image/webp. Tool name retains
-// its 64-byte grammar; text, call id and argument ceilings derive from IPC-F1.
-// The service checks kind-specific fields before any lookup or spend. Old Part
-// is unchanged.
+// its 64-byte grammar; text, call id and argument ceilings are the largest
+// request an endpoint may state. The service checks kind-specific fields before
+// any lookup or spend. Old Part is unchanged.
 export function newChatInputPart() {
   return { kind: "", text: "", digest: "", mediaType: "", callId: "", name: "", arguments: "" };
 }
@@ -7446,10 +7446,10 @@ export function newChatReplay() {
   return { block: 0n, seal: newReasoningSeal() };
 }
 
-// One conversation message. The existing 64-part limit includes any replay
-// blocks; reasoning replay is allowed only on an assistant turn and is separate
-// from visible content. Provider-public display reasoning never becomes answer
-// or ordinary request history.
+// One conversation message. The 4096-part limit includes any replay blocks;
+// reasoning replay is allowed only on an assistant turn and is separate from
+// visible content. Provider-public display reasoning never becomes answer or
+// ordinary request history.
 export function newChatMessage() {
   return { role: "", parts: [], reasoning: [] };
 }
@@ -7489,7 +7489,7 @@ export function newChatContent() {
 // a CONV-T3 digest of the attested account, attested program and label; an
 // absent label retains the account/program partition without chat affinity.
 // Selection is service-owned and never retried after acceptance or a possible
-// send. Every request fits IPC-F1.
+// send. Every request fits the size its endpoint states (IPC-S6).
 export function newRequestV3() {
   return { identity: newOAImported0(), target: newChatTarget(), content: newChatContent(), modelRef: "", conversation: "", use: null };
 }
@@ -9627,7 +9627,7 @@ function readChatToolChoice(r) {
 
 function readChatTool(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
-  checkEncodedSize(r, 1048576);
+  checkEncodedSize(r, 67108864);
   r.enter();
   r.pos++;
   const v = newChatTool();
@@ -9672,8 +9672,8 @@ function readChatTool(r) {
   if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
   { const n = ENC.encode(v.name).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
   if (!/^[A-Za-z0-9_.-]*$/.test(v.name)) throw r.refuse("bad_value");
-  { const n = ENC.encode(v.description).length; if (n > 1048576) throw r.refuse("bad_value"); }
-  { const n = ENC.encode(v.parameters).length; if (n < 1 || n > 1048576) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.description).length; if (n > 67108864) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.parameters).length; if (n < 1 || n > 67108864) throw r.refuse("bad_value"); }
   return v;
 }
 
@@ -10017,7 +10017,7 @@ function readServedBy(r) {
 
 function readChatInputPart(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
-  checkEncodedSize(r, 1048576);
+  checkEncodedSize(r, 67108864);
   r.enter();
   r.pos++;
   const v = newChatInputPart();
@@ -10072,13 +10072,13 @@ function readChatInputPart(r) {
   r.pos++;
   r.depth--;
   if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
-  { const n = ENC.encode(v.text).length; if (n > 1048576) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.text).length; if (n > 67108864) throw r.refuse("bad_value"); }
   { const n = ENC.encode(v.digest).length; if (n !== 0 && (n < 71 || n > 135)) throw r.refuse("bad_value"); }
   { const n = ENC.encode(v.mediaType).length; if (n !== 0 && (n < 1 || n > 10)) throw r.refuse("bad_value"); }
-  { const n = ENC.encode(v.callId).length; if (n !== 0 && (n < 1 || n > 1048576)) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.callId).length; if (n !== 0 && (n < 1 || n > 67108864)) throw r.refuse("bad_value"); }
   { const n = ENC.encode(v.name).length; if (n !== 0 && (n < 1 || n > 64)) throw r.refuse("bad_value"); }
   if (!/^[A-Za-z0-9_.-]*$/.test(v.name)) throw r.refuse("bad_value");
-  { const n = ENC.encode(v.arguments).length; if (n > 1048576) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.arguments).length; if (n > 67108864) throw r.refuse("bad_value"); }
     if (v.kind !== "text" && v.kind !== "image" && v.kind !== "tool_call" && v.kind !== "tool_result") { throw r.refuse("bad_enum"); }
   return v;
 }
@@ -10126,7 +10126,7 @@ function readChatReplay(r) {
 
 function readChatMessage(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
-  checkEncodedSize(r, 1048576);
+  checkEncodedSize(r, 67108864);
   r.enter();
   r.pos++;
   const v = newChatMessage();
@@ -10165,8 +10165,8 @@ function readChatMessage(r) {
   r.pos++;
   r.depth--;
   if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
-  { const n = v.parts.length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
-  { const n = v.reasoning.length; if (n > 64) throw r.refuse("bad_value"); }
+  { const n = v.parts.length; if (n < 1 || n > 4096) throw r.refuse("bad_value"); }
+  { const n = v.reasoning.length; if (n > 4096) throw r.refuse("bad_value"); }
     if (v.role !== "system" && v.role !== "user" && v.role !== "assistant" && v.role !== "tool") { throw r.refuse("bad_enum"); }
   return v;
 }
@@ -10214,7 +10214,7 @@ function readChatTarget(r) {
 
 function readChatContent(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
-  checkEncodedSize(r, 1048576);
+  checkEncodedSize(r, 67108864);
   r.enter();
   r.pos++;
   const v = newChatContent();
@@ -10269,14 +10269,14 @@ function readChatContent(r) {
   r.pos++;
   r.depth--;
   if (((seen & 33) >>> 0) !== 33) throw r.refuse("missing_field");
-  { const n = v.messages.length; if (n < 1 || n > 512) throw r.refuse("bad_value"); }
-  { const n = v.tools.length; if (n > 128) throw r.refuse("bad_value"); }
+  { const n = v.messages.length; if (n < 1 || n > 65536) throw r.refuse("bad_value"); }
+  { const n = v.tools.length; if (n > 4096) throw r.refuse("bad_value"); }
   { const n = Object.keys(v.extensions).length; if (n > 1048576) throw r.refuse("bad_value"); }
   if (v.extensions && typeof v.extensions === "object" && !Array.isArray(v.extensions)) { for (const oaElement of Object.keys(v.extensions)) { if (typeof oaElement === "string") {
   { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
   } } }
   if (v.extensions && typeof v.extensions === "object" && !Array.isArray(v.extensions)) { for (const oaElement of Object.values(v.extensions)) { if (typeof oaElement === "string") {
-  { const n = ENC.encode(oaElement).length; if (n > 1048576) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(oaElement).length; if (n > 67108864) throw r.refuse("bad_value"); }
   } } }
   { const n = v.requiredExtensions.length; if (n > 1048576) throw r.refuse("bad_value"); }
   if (Array.isArray(v.requiredExtensions)) { for (const oaElement of v.requiredExtensions) { if (typeof oaElement === "string") {
@@ -10293,7 +10293,7 @@ function readChatContent(r) {
 
 function readRequestV3(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
-  checkEncodedSize(r, 1048576);
+  checkEncodedSize(r, 67108864);
   r.enter();
   r.pos++;
   const v = newRequestV3();

@@ -30,7 +30,7 @@ func TestCodexPanelAddAndRemovalUseDifferentAdmittedImages(t *testing.T) {
 		}
 		registration := "saved"
 		if args[0] == "connect" {
-			if program != "codex-agent" {
+			if program != "manager" || args[len(args)-3] != "codex-agent" {
 				t.Fatal(program)
 			}
 		} else {
@@ -39,7 +39,7 @@ func TestCodexPanelAddAndRemovalUseDifferentAdmittedImages(t *testing.T) {
 			}
 			registration = "absent"
 		}
-		return json.Marshal(codexConnectionView{Outcome: "page", Scope: "user", Registration: registration})
+		return json.Marshal(codexConnectionView{Outcome: "page", Scope: "user", Owned: registration == "saved", Registration: registration, Program: "codex-agent"})
 	}
 	view, err := c.change(context.Background(), false, "1")
 	if err != nil || view.Enrollment != "enrolled" {

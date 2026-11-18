@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -212,68 +213,6 @@ func TestKeepHoldNeedsTheReleasePin(t *testing.T) {
 	}
 }
 
-// Architect R35: an installer re-pin of an integration the person kept by
-// the Keep question to OA's new release pin writes the record with source
-// installer_update, and the hold follows.
-func TestInstallerRepinRecordsTheUpdateAndTheHoldFollows(t *testing.T) {
-	run, book := keepHoldRun(t)
-	run.register(t)
-	kept := run.keepByQuestion(t)
-	run.requireNoHolds(t)
-	writeUnsignedImage(t, run.program, "ComfyUI", true)
-	if got := run.installerRepin(t, run.pin(t), kept.Revision); got != wire.ApplicationOutcomeApplied {
-		t.Fatalf("the installer's re-pin: %s", got)
-	}
-	if record := connectKeptRecord(t, run)["comfyui"]; record.Decision != installerUpdateSource || record.SHA256 != run.pin(t) {
-		t.Fatalf("installer record %+v", record)
-	}
-	run.requireKeptHolds(t, instrument.Card0, instrument.Memory)
-	if got := run.acquireCard(book); got != resourcewire.AcquireOutcomeAcquired {
-		t.Fatalf("the updated integration's card lease read %s", got)
-	}
-}
-
-// Architect R35 migration: the owner's state before R35, ComfyUI kept
-// through the Keep question with its connector at OA's pin and no record.
-// The R35 step re-pins it to the same image under the pin: it gets its
-// record and the hold, with no click.
-func TestInstallerMigrationGivesAKeptIntegrationItsHold(t *testing.T) {
-	run, book := keepHoldRun(t)
-	run.register(t)
-	kept := run.keepByQuestion(t)
-	run.requireNoHolds(t)
-	if got := run.installerRepin(t, run.pin(t), kept.Revision); got != wire.ApplicationOutcomeApplied {
-		t.Fatalf("the migration re-pin: %s", got)
-	}
-	// The fixture clock is fixed and the manifest and image are unchanged.
-	// The exact expectation still needs to commit a durable receipt.
-	if !run.d.lock(run.ctx) {
-		t.Fatal(run.ctx.Err())
-	}
-	entry := run.d.v3.entries["comfyui"]
-	run.d.unlock()
-	if entry.Revision == kept.Revision || entry.KeepIdentity == "" || entry.KeepReceipt.ID == "" {
-		t.Fatalf("migration did not publish a Keep receipt: %+v", entry)
-	}
-	if record := connectKeptRecord(t, run)["comfyui"]; record.Decision != installerUpdateSource {
-		t.Fatalf("migration record %+v", record)
-	}
-	if got := run.installerRepin(t, run.pin(t), kept.Revision); got != wire.ApplicationOutcomeConflict {
-		t.Fatalf("the superseded migration revision returned %s", got)
-	}
-	if got := run.installerRepin(t, run.pin(t), entry.Revision); got != wire.ApplicationOutcomeApplied {
-		t.Fatalf("the current identical revision returned %s", got)
-	}
-	if record := connectKeptRecord(t, run)["comfyui"]; record.Receipt != entry.KeepReceipt.ID {
-		t.Fatalf("identical re-pin replaced the migration receipt: %+v", record)
-	}
-
-	run.requireKeptHolds(t, instrument.Card0, instrument.Memory)
-	if got := run.acquireCard(book); got != resourcewire.AcquireOutcomeAcquired {
-		t.Fatalf("the migrated integration's card lease read %s", got)
-	}
-}
-
 // A never-connected integration gets nothing: an installer re-pin of an
 // entry the person never connected records nothing, and a re-pin of another
 // image than the pin records nothing either.
@@ -356,42 +295,6 @@ func TestRemovedKeepHoldStaysRemoved(t *testing.T) {
 	run.requireKeptHolds(t, instrument.Memory)
 }
 
-func TestRemovedKeepHoldSurvivesInstallerUpdate(t *testing.T) {
-	run, _ := keepHoldRun(t)
-	run.connect(t)
-	run.requireKeptHolds(t, instrument.Card0, instrument.Memory)
-	before, _, _ := run.entry()
-	r := run.f.a.rights
-	subject := rwire.Subject{Account: r.owner, Program: run.program}
-	for _, resource := range keptHoldResources {
-		current := r.policy.ReadRule(subject, resourceservice.ActionHold, resource)
-		remove, err := r.policy.ChangeRule(current.Revision, subject, resourceservice.ActionHold, resource, rights.RuleEdit{By: run.f.panel, Exact: true}, func() error { return nil })
-		if err != nil || remove.Outcome != rwire.PolicyEditOutcomeApplied {
-			t.Fatal(remove, err)
-		}
-	}
-	program := repinUpdate(t, run.unsignedRun, "kept-hold-receipt")
-	installerKeepExpect(t, run.unsignedRun, program)
-	if out := run.d.registerApplicationV3(run.ctx, run.f.panel, fileid.Self, program, before.Revision); out.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatalf("installer update: %+v", out)
-	}
-	record := connectKeptRecord(t, run)["comfyui"]
-	if record.Decision != installerUpdateSource || !record.HoldsWritten {
-		t.Fatalf("installer update lost its prior hold receipt: %+v", record)
-	}
-	run.d.writeKeptHolds(run.ctx)
-	run.requireNoHolds(t)
-	for _, resource := range keptHoldResources {
-		target := rwire.Subject{Account: r.owner, Program: program}
-		if read := r.policy.ReadRule(target, resourceservice.ActionHold, resource); read.Outcome != rwire.RuleReadOutcomeUnknown {
-			t.Fatalf("installer update restored a removed hold at its new path: %+v", read)
-		}
-		if marker := readMarker(t, r); !containsPermissionReceipt(marker.Applied, appliedRule{program, resourceservice.ActionHold, resource}) {
-			t.Fatal("installer update did not adopt the moved hold receipt")
-		}
-	}
-}
-
 func TestNewConnectKeepRegrantsOnlyWithCurrentReceipt(t *testing.T) {
 	for _, stale := range []bool{false, true} {
 		name := "current Keep"
@@ -447,4 +350,45 @@ func TestNewConnectKeepRegrantsOnlyWithCurrentReceipt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An installer re-pin of a connected integration carries no Keep: the
+// connect-kept record keeps the Connect click's image and never names the
+// installer's, and rules follow the new image through its standing.
+func TestInstallerRepinCarriesNoKeep(t *testing.T) {
+	run, _ := keepHoldRun(t)
+	run.connect(t)
+	before, _, _ := run.entry()
+	clicked := run.pin(t)
+	writeUnsignedImage(t, run.program, "ComfyUI", true)
+	if got := run.installerRepin(t, run.pin(t), before.Revision); got != wire.ApplicationOutcomeApplied {
+		t.Fatalf("the re-pin: %s", got)
+	}
+	if record := connectKeptRecord(t, run)["comfyui"]; record.Decision != connectDecisionSource || record.SHA256 != clicked {
+		t.Fatalf("the re-pin carried a Keep: %+v", record)
+	}
+}
+
+// A kept record that pins no image, with no publisher and no catalogue
+// entry, keeps no image: rights' empty pin, a path's first image, never
+// stands for a record that exists.
+func TestKeptRecordWithoutPinKeepsNoImage(t *testing.T) {
+	run, _ := keepHoldRun(t)
+	run.d.programHoldRetire = run.f.a.rights.retireKeptHolds
+	run.d.imageStanding = run.f.a.rights.imageStanding
+	run.connect(t)
+	run.requireKeptHolds(t, instrument.Card0, instrument.Memory)
+	kept := connectKeptRecord(t, run)
+	record := kept["comfyui"]
+	record.SHA256, record.Publisher = "", ""
+	kept["comfyui"] = record
+	raw, err := json.Marshal(kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(run.d.dir, connectKeptFile), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run.d.writeKeptHolds(run.ctx)
+	run.requireNoHolds(t)
 }

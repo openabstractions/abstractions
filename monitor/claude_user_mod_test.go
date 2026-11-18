@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"github.com/openabstractions/abstraction-identity/fileid"
+	"path/filepath"
 	"reflect"
 	"testing"
 )
@@ -11,13 +12,14 @@ import (
 func TestClaudeUserModPartialFailurePreservesSavedMCP(t *testing.T) {
 	root := t.TempDir()
 	commands := 0
-	image := &claudePanelFixtureImage{program: "kept-helper", key: "held-key"}
+	keptHelper := filepath.Join(root, "kept-helper")
+	image := &claudePanelFixtureImage{program: keptHelper, key: "held-key"}
 	c := &claudePanelConnections{userMod: true, state: func() (string, error) { return root, nil }, prepare: func(context.Context) (claudePanelImage, error) { return image, nil }, cli: func(context.Context) (claudePanelCLI, error) { return &claudePanelFixtureCLI{}, nil }, enroll: func(context.Context, claudePanelImage) (string, error) { return "enrolled", nil }, admit: func(_ context.Context, image claudePanelImage) (claudePanelImage, error) {
 		return &claudePanelFixtureImage{program: image.Program(), key: image.FileKey()}, nil
 	}}
 	c.command = func(_ context.Context, program string, args ...string) ([]byte, error) {
 		commands++
-		if program != "kept-helper" {
+		if program != keptHelper {
 			t.Fatal(program)
 		}
 		if commands == 2 {
@@ -28,6 +30,7 @@ func TestClaudeUserModPartialFailurePreservesSavedMCP(t *testing.T) {
 		}
 		return nil, nil
 	}
+	throughGateway(t, c)
 	defer c.close()
 	result, err := c.saveProject(context.Background(), fileid.FileID{})
 	if err != nil || result.Outcome != "saved" || result.Companion != "unavailable" || commands != 3 {
@@ -45,7 +48,7 @@ func TestClaudeUserModStateUsesGuardedReadOnlyOwner(t *testing.T) {
 	calls := 0
 	c := &claudePanelConnections{cli: func(context.Context) (claudePanelCLI, error) { return &claudePanelFixtureCLI{}, nil }, command: func(_ context.Context, program string, args ...string) ([]byte, error) {
 		calls++
-		want := []string{"plugin", "claude", "status", "--scope", "user", "--state-dir", root, "--claude", "fixture-gateway", "--registered-program", "owned-kept-helper"}
+		want := []string{"plugin", "claude", "status", "--scope", "user", "--state-dir", root, "--claude", fixtureGatewayProgram, "--registered-program", "owned-kept-helper"}
 		if program != manager.Program() || !reflect.DeepEqual(args, want) {
 			t.Fatal(program, args)
 		}

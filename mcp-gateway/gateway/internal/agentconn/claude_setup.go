@@ -34,7 +34,10 @@ const claudeProjectLimit = 1 << 20
 const claudeMarkerLimit = 32 << 10
 const claudePayloadLimit = 128 << 10
 
-type claudeSetupOptions struct{ action, project, state, cli, name, registeredProgram, userRoot, companionRequirement string }
+type claudeSetupOptions struct {
+	action, project, state, cli, name, registeredProgram, userRoot, companionRequirement string
+	helper                                                                               setupHelper
+}
 type claudeEntry = cacheproducer.ClaudeMCPEntry
 type claudeSetupMarker struct {
 	Companion json.RawMessage `json:"companion_declaration,omitempty"`
@@ -98,12 +101,12 @@ func claudeSetupCommand(args []string, output, diagnostics io.Writer) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	self, err := os.Executable()
-	if err != nil {
-		checkLine(diagnostics, "Claude setup: gateway executable unavailable")
-		return 1
+	self, err := options.helper.resolve(ctx)
+	if err == nil {
+		err = applyClaudeSetup(ctx, options, self, runClaudeSetupCLI, output)
 	}
-	if err := applyClaudeSetup(ctx, options, self, runClaudeSetupCLI, output); err != nil {
+	if err != nil {
+		checkLine(diagnostics, "OA_AGENT_SETUP_ERROR claude "+setupReason(ctx, err))
 		checkLine(diagnostics, "Claude setup: "+err.Error())
 		claudeSetupRecovery(diagnostics, options)
 		return 1
@@ -133,6 +136,9 @@ func parseClaudeSetup(args []string, output io.Writer) (claudeSetupOptions, erro
 	flags.StringVar(&options.cli, "claude", "", "absolute Claude Code CLI executable; default resolves PATH claude")
 	flags.StringVar(&options.name, "name", "OpenAbstractions", "MCP name: 1..64 ASCII letters, numbers, hyphens or underscores")
 	flags.StringVar(&options.registeredProgram, "registered-program", "", "disconnect only: exact configured command owned by the existing setup record; never executed")
+	if options.action == "connect" {
+		options.helper.flags(flags)
+	}
 	if err := flags.Parse(args[2:]); err != nil {
 		return options, err
 	}
@@ -147,7 +153,7 @@ func parseClaudeSetup(args []string, output io.Writer) (claudeSetupOptions, erro
 			options.name = "openabstractions"
 		}
 	}
-	if flags.NArg() != 0 || (options.project != "" && !filepath.IsAbs(options.project)) || !filepath.IsAbs(options.state) || (options.cli != "" && !filepath.IsAbs(options.cli)) || !claudeSetupName(options.name) || (options.registeredProgram != "" && (options.action != "disconnect" || !filepath.IsAbs(options.registeredProgram))) {
+	if flags.NArg() != 0 || !options.helper.valid() || (options.project != "" && !filepath.IsAbs(options.project)) || !filepath.IsAbs(options.state) || (options.cli != "" && !filepath.IsAbs(options.cli)) || !claudeSetupName(options.name) || (options.registeredProgram != "" && (options.action != "disconnect" || !filepath.IsAbs(options.registeredProgram))) {
 		return options, errors.New("invalid setup flags")
 	}
 	if options.project == "" && options.name != "OpenAbstractions" {
@@ -393,15 +399,24 @@ func applyClaudeSetup(ctx context.Context, options claudeSetupOptions, self stri
 		return errors.New("setup ownership record unavailable")
 	}
 	var marker claudeSetupMarker
+	saves := options.action == "connect" || options.action == "declare"
+	moved := false // the owned entry starts an earlier helper
 	if base != nil {
 		marker, err = decodeClaudeMarker(base)
 		if err != nil {
-			return errors.New("setup ownership record is unknown; preserved")
+			return refuseSetup("record", "setup ownership record is unknown; preserved")
 		}
+	}
+	// An inactive record owns no entry, so the helper it names is history.
+	if base != nil && (marker.Active || !saves) {
 		prior := entry
 		prior.Timeout = marker.Entry.Timeout
+		if saves && marker.Entry.Command != entry.Command {
+			moved = true
+			prior.Command = marker.Entry.Command
+		}
 		if !claudeMarkerIdentitiesMatch(ctx, marker, handles, explicitCLI) || marker.Scope != expected.Scope || marker.Name != options.name || !reflect.DeepEqual(marker.Entry, prior) {
-			return errors.New("setup ownership belongs to different project, executable, CLI or state; preserved")
+			return refuseSetup("record", "setup ownership belongs to different project, executable, CLI or state; preserved")
 		}
 	}
 	if base != nil {
@@ -420,7 +435,11 @@ func applyClaudeSetup(ctx context.Context, options claudeSetupOptions, self stri
 		expected.Active = base != nil && marker.Active
 		expected.Previous = marker.Previous
 		if expected.Active {
+			// The record names the helper its saved entry starts.
 			expected.Entry = marker.Entry
+			if moved {
+				expected.Self = marker.Self
+			}
 		}
 		if !setupIdentitiesCurrent(ctx, handles) {
 			return errors.New("declaration identities changed")
@@ -433,15 +452,17 @@ func applyClaudeSetup(ctx context.Context, options claudeSetupOptions, self stri
 	}
 	current, err := readClaudeNamedEntry(ctx, project, filename, options.name)
 	if err != nil {
-		return errors.New("selected named registration cannot be admitted; preserved")
+		return refuseSetup("settings_file", "selected named registration cannot be admitted; preserved")
 	}
 	if !setupIdentitiesCurrent(ctx, handles) {
 		return errors.New("selected identity changed during preflight; preserved")
 	}
-	if current != nil && (base == nil || !marker.Active || !reflect.DeepEqual(*current, marker.Entry)) {
-		return errors.New("same-name " + scope + " registration is foreign or changed; preserved")
+	// A move that stopped after the vendor saved the new entry finishes here.
+	landed := moved && current != nil && reflect.DeepEqual(*current, entry)
+	if current != nil && !landed && (base == nil || !marker.Active || !reflect.DeepEqual(*current, marker.Entry)) {
+		return refuseSetup("foreign_entry", "same-name "+scope+" registration is foreign or changed; preserved")
 	}
-	if options.action == "connect" && current != nil {
+	if options.action == "connect" && current != nil && !moved {
 		checkLine(output, "Claude "+scope+" registration: already saved and owned ("+options.name+")")
 		claudeSetupStatus(output, scope)
 		return nil
@@ -464,7 +485,7 @@ func applyClaudeSetup(ctx context.Context, options claudeSetupOptions, self stri
 	}
 	version, err := run(ctx, cli.FileID().Path(), project.FileID().Path(), []string{"--version"})
 	if err != nil || !bytes.Contains(version, []byte("(Claude Code)")) {
-		return errors.New("selected program did not identify as the Claude Code CLI")
+		return refuseSetup("cli", "selected program did not identify as the Claude Code CLI")
 	}
 	if !setupIdentitiesCurrent(ctx, handles) {
 		return errors.New("selected identity changed before vendor operation; preserved")
@@ -477,18 +498,28 @@ func applyClaudeSetup(ctx context.Context, options claudeSetupOptions, self stri
 	if err != nil || !reflect.DeepEqual(immediate, current) {
 		return errors.New("project registration changed before vendor operation; preserved")
 	}
-	var args []string
+	remove := []string{"mcp", "remove", "--scope", scope, options.name}
+	var commands [][]string
 	if options.action == "connect" {
-		args, err = claudeAddJSONArguments(scope, options.name, entry)
+		add, err := claudeAddJSONArguments(scope, options.name, entry)
 		if err != nil {
 			return err
 		}
+		// The vendor refuses to add over a saved name.
+		if current != nil {
+			commands = append(commands, remove)
+		}
+		commands = append(commands, add)
 	} else {
-		args = []string{"mcp", "remove", "--scope", scope, options.name}
+		commands = [][]string{remove}
 	}
-	_, err = run(ctx, cli.FileID().Path(), project.FileID().Path(), args)
-	if err != nil {
-		return errors.New("vendor reply failed or was lost; registration outcome unknown and ownership record preserved")
+	if landed {
+		commands = nil
+	}
+	for _, args := range commands {
+		if _, err = run(ctx, cli.FileID().Path(), project.FileID().Path(), args); err != nil {
+			return refuseSetup("cli", "vendor reply failed or was lost; registration outcome unknown and ownership record preserved")
+		}
 	}
 	if !setupIdentitiesCurrent(ctx, handles) {
 		return errors.New("selected identity changed during vendor operation; outcome unknown and ownership record preserved")
@@ -499,7 +530,7 @@ func applyClaudeSetup(ctx context.Context, options claudeSetupOptions, self stri
 	}
 	if options.action == "connect" {
 		if observed == nil || !reflect.DeepEqual(*observed, entry) {
-			return errors.New("vendor saved entry does not match; ownership not established")
+			return refuseSetup("not_saved", "vendor saved entry does not match; ownership not established")
 		}
 	} else {
 		if observed != nil {

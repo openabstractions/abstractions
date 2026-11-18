@@ -15,9 +15,9 @@ import (
 // inferenceRightsRecovery owns a broadcast for actual policy commits and
 // checked file recovery. Host binding publication has its own owner.
 type inferenceRightsRecovery struct {
-	rights   *runtimeRights
-	bindings *runtimeHostBindings
-	stopped  <-chan struct{}
+	rights               *runtimeRights
+	bindings             *runtimeHostBindings
+	stopped              <-chan struct{}
 	mu                   sync.Mutex
 	changed              chan struct{}
 	inventoryEpoch       chan struct{}
@@ -115,6 +115,25 @@ func (r *inferenceRightsRecovery) policyWatch() (epoch, changed <-chan struct{},
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.inventoryEpoch, r.changed, r.fileWatchUnavailable
+}
+
+// A held registry can confirm a serving binding, never an absence.
+// Subscribe before reading so publication cannot pass an arriving caller.
+func (r *inferenceRightsRecovery) awaitHostPublication(ctx context.Context) (bool, error) {
+	b := r.bindings
+	changed := b.hostBindingChanged()
+	if current := b.current.Load(); current != nil && current.view != nil && !current.held && current.pending == 0 {
+		return false, nil
+	}
+	b.requestRecovery()
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-r.stopped:
+		return false, context.Canceled
+	case <-changed:
+		return true, nil
+	}
 }
 
 func (r *inferenceRightsRecovery) beforeDecision() *inferenceRightsWait {

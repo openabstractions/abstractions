@@ -33,26 +33,32 @@ func integrityRecordPath(state string) string {
 	return filepath.Join(state, filepath.FromSlash(integrityRecordFile))
 }
 
-// noSavedPermissions reports an account without saved permissions: it has no
-// integrity record, or a factory reset moved its policy aside while the
-// record had seen nothing newer (policyResetBeforeRecord). A 0.9.0 reset kept
-// the record; a later one moves it. reset is that reset's stamp, empty when
-// the record is absent: the start that begins the new policy then sets the
-// stale record aside (setAsideResetRecord).
-func noSavedPermissions(ctx context.Context, state string, roaming func() (string, error)) (none bool, reset string) {
+// savedPermissions is what an account without a policy still shows of one.
+type savedPermissions struct {
+	// none is an account without saved permissions: it has no integrity
+	// record, or a completed factory reset moved its policy aside.
+	none bool
+	// reset is the stamp of that completed reset (policyResetBeforeRecord),
+	// empty when nothing proves one.
+	reset string
+	// staleRecord is whether that reset left the integrity record in place,
+	// as 0.9.0's did. The start that begins the new policy then sets it
+	// aside (setAsideResetRecord).
+	staleRecord bool
+}
+
+func readSavedPermissions(ctx context.Context, state string, roaming func() (string, error)) savedPermissions {
 	path := integrityRecordPath(state)
 	if err := resetSafePath(ctx, path); err != nil {
-		return false, ""
+		return savedPermissions{}
 	}
 	info, err := os.Lstat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return true, ""
+	absent := errors.Is(err, fs.ErrNotExist)
+	if !absent && (err != nil || !info.Mode().IsRegular()) {
+		return savedPermissions{}
 	}
-	if err != nil || !info.Mode().IsRegular() {
-		return false, ""
-	}
-	reset = policyResetBeforeRecord(ctx, state, roaming, path)
-	return reset != "", reset
+	reset := policyResetBeforeRecord(ctx, state, roaming, path)
+	return savedPermissions{none: absent || reset != "", reset: reset, staleRecord: !absent && reset != ""}
 }
 
 // setAsideResetRecord moves a record a 0.9.0 factory reset left behind to

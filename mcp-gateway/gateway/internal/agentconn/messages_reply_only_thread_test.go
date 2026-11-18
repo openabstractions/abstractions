@@ -156,7 +156,7 @@ func TestReplyOnlyAdapterTurnRepliesToANoteAndSendsInItsThread(t *testing.T) {
 			_, ctx, _ := mainDiagnosticFixture(t)
 			binding := codexReceiverTestBinding(t)
 			chat := "chat-" + strings.Repeat("9", 48)
-			state, err := claudeWakeReceipt(ctx, application, chat, binding.thread)
+			state, err := hostWakeReceipt(ctx, application, chat, binding.thread)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -211,7 +211,7 @@ func TestReplyOnlyWokenTurnMessagesItsSenderByName(t *testing.T) {
 	_, ctx, _ := mainDiagnosticFixture(t)
 	binding := codexReceiverTestBinding(t)
 	chat := "chat-" + strings.Repeat("c", 48)
-	state, err := claudeWakeReceipt(ctx, "oa-claude-integration", chat, binding.thread)
+	state, err := hostWakeReceipt(ctx, "oa-claude-integration", chat, binding.thread)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +252,7 @@ func TestReplyOnlyWokenTurnMessagesItsSenderByName(t *testing.T) {
 	if out := call(gateway.ToolMessagesSend, map[string]any{"receiver": "OpenCode", "body": "follow-up"}); out.IsError || probe.request.To != "app:oa-opencode-integration" || probe.prepareRequest.Context != "chat-opencode" {
 		t.Fatal("the woken turn's message to its sender", toolText(out), probe.request, probe.prepareRequest)
 	}
-	want := "This turn was started by a message from OpenCode. Ask the person to allow more for this conversation. Call oa_messages_request_full_tools to ask."
+	want := "This turn was started by a message from OpenCode. Ask the person to allow more for this conversation. Call oa_messages_request_full_tools to ask. If that cannot change this, end your turn and tell the person."
 	if out := call(gateway.ToolMessagesSend, map[string]any{"receiver": "Codex", "body": "x"}); !out.IsError || toolText(out) != want {
 		t.Fatal("the refusal does not name the sender", toolText(out))
 	}

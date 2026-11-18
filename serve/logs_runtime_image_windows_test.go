@@ -45,7 +45,9 @@ type runtimeImageRead struct {
 // ruling 2026-11-27). This test process is the serving runtime: its image is
 // the runtime's program and the logging service runs inside it. Under the
 // installed rule set the second process reads not_permitted through reader@2
-// Read, observer@2 Observe, ReadMemory, view@1 and package@1; under an
+// Read, observer@2 Observe, ReadMemory and package@1. Through view@1 it reads
+// the runtime's rows as its own program, the same held image, in every phase,
+// with every private value removed. Under an
 // application-log@1 rule it reads the records with every private value
 // removed; after the person's typed block it reads not_permitted again. The
 // serving runtime's own read over its own connection keeps the private values.
@@ -182,6 +184,12 @@ func TestRuntimeImageReadsTheRuntimeLogAsAnOrdinaryProgram(t *testing.T) {
 			}
 			delete(reads, path)
 		}
+		// view@1 reads the runtime's rows as the reader's own program, the
+		// same held image, with no rule and every private value removed.
+		if read := reads["view"]; read.Outcome != "page" || read.Records == 0 || read.Private {
+			t.Errorf("%s: the second process's view read %+v", phase, read)
+		}
+		delete(reads, "view")
 	}
 	refused := func(phase string) {
 		t.Helper()

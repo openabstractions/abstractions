@@ -14,12 +14,15 @@ const HelloSingle
 const HelloCapabilities
 const CapabilityTimeout
 const CapabilityParkedWait
+const CapabilityRequestShift
+const CapabilityRequestMask
 const ChannelOpen
 const ControlFloor
 const ControlClosing
 const ControlProofRefusal
 const ControlCallCancel
 const ControlCallEnded
+const ControlCallRefused
 const ChannelCallsInFlight
 type Refusal struct
   Word string

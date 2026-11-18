@@ -2,14 +2,19 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
+	"github.com/openabstractions/abstraction-identity/go/trustedpath"
 	"github.com/openabstractions/abstraction-identity/listen"
 	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
 	logservice "github.com/openabstractions/abstraction-logging/go/service"
@@ -138,6 +143,7 @@ func composeServingLog(options *host.Options, report func(error)) error {
 	serving := runtimeServingProcess(report)
 	options.LogApplicationHistoryPolicy.ServingProgram = program
 	options.LogApplicationHistoryPolicy.Serving = serving
+	options.LogApplicationHistoryPolicy.SameImage = runtimeSameImage(report)
 	options.LogHistoryPolicy = servingHistory(options.LogHistoryPolicy, program, serving)
 	return nil
 }
@@ -232,4 +238,58 @@ func runtimeLogReads(directory *applicationDirectory, decide func(context.Contex
 	}
 }
 
+
+// runtimeSameImage recognizes a process of the runtime's own held image:
+// the image file this process runs, by file identity and digest. On Linux
+// the file identity is the device and inode of /proc/<pid>/exe; when it
+// cannot be read, the same root-only path and digest stand for it. The account's own CLI of one
+// installation is such a process. When this process cannot read its own
+// image, nobody is recognized and the runtime log says why.
+func runtimeSameImage(report func(error)) func(*identity.Peer) bool {
+	key, digest, err := runtimeImage()
+	if err != nil {
+		report(fmt.Errorf("runtime image: %w", err))
+		return nil
+	}
+	program, err := runtimeServingProgram()
+	if err != nil {
+		report(fmt.Errorf("runtime image: %w", err))
+		return nil
+	}
+	rootOnly := runtime.GOOS == "linux" && trustedpath.CheckExecutable(program, trustedpath.MachineOwners()) == nil
+	return func(peer *identity.Peer) bool {
+		peerDigest, _, ok := peer.ImageDigest()
+		if !ok || peerDigest != digest {
+			return false
+		}
+		if peerKey, ok := peer.ImageFileKey(); ok {
+			return peerKey == key
+		}
+		if !rootOnly {
+			return false
+		}
+		path, err := peer.Path.AtLeast(identity.ProofBound)
+		return err == nil && identity.SameSubjectProgram(path, program)
+	}
+}
+
+func runtimeImage() (key, digest string, err error) {
+	image, err := os.Executable()
+	if err != nil {
+		return "", "", err
+	}
+	f, err := os.Open(image)
+	if err != nil {
+		return "", "", err
+	}
+	defer f.Close()
+	if key, err = fileid.FileKeyOf(f); err != nil {
+		return "", "", err
+	}
+	sum := sha256.New()
+	if _, err = io.Copy(sum, f); err != nil {
+		return "", "", err
+	}
+	return key, hex.EncodeToString(sum.Sum(nil)), nil
+}
 var errRuntimeLogBoxed = fmt.Errorf("%w: a box reads no runtime records", logservice.ErrRuntimeLogRefused)

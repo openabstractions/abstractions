@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"bytes"
@@ -155,7 +155,7 @@ func composeRuntimePairing(ctx context.Context, options runtimeFlags, a *runtime
 	services.providers.pairedCandidates = p.resolution.candidates
 	services.providers.pairedRefresh = p.resolution.sync
 	services.providers.mu.Unlock()
-	services.providers.notify()
+	services.providers.notify("provider pairing changed")
 	p.startVisibility()
 	return p, nil
 }
@@ -1160,10 +1160,11 @@ func (p *runtimePairing) pairedHostsContext(ctx context.Context) ([]*router.Host
 }
 
 func (p *runtimePairing) pairedHostsView(ctx context.Context, read func() ([]providerFile, string, error)) ([]*router.Host, error) {
-	_, peers, err := p.state.snapshot(ctx)
+	doc, err := p.state.snapshotWaiting(ctx)
 	if err != nil {
 		return nil, err
 	}
+	peers := doc.Peers
 	files, _, err := read()
 	if err != nil {
 		return nil, err

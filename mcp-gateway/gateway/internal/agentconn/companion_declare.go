@@ -33,28 +33,29 @@ func declareCompanionsCommand(args []string, out, diagnostics io.Writer) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	image, _, err := setupIdentity(ctx, *program, false)
-	if err != nil {
+	// refused prints the failure with its closed reason.
+	refused := func(err error) int {
+		checkLine(diagnostics, "OA_AGENT_SETUP_ERROR "+*host+" "+setupReason(ctx, err))
+		checkLine(diagnostics, "declare-companions: "+err.Error())
 		return 1
 	}
-	if image.FileID().Key() != *key {
-		_ = image.Close()
-		return 1
+	if _, err := (setupHelper{*program, *key}).resolve(ctx); err != nil {
+		return refused(err)
 	}
-	defer image.Close()
+	var err error
 	if *host == "claude" {
 		err = applyClaudeSetup(ctx, claudeSetupOptions{action: "declare", project: *project, state: *state, cli: *cli, name: *name, companionRequirement: *requirement}, *program, nil, io.Discard)
 	} else if *host == "codex" && *project == "" {
 		home, e := codexConfigurationHome()
 		if e != nil {
-			return 1
+			return refused(e)
 		}
 		_, err = applyCodexMCPSetup(ctx, codexSetupOptions{action: "declare", state: *state, cli: *cli, name: *name, companionRequirement: *requirement}, *program, home, nil)
 	} else {
 		return 2
 	}
 	if err != nil {
-		return 1
+		return refused(err)
 	}
 	if json.NewEncoder(out).Encode(map[string]string{"outcome": "declared"}) != nil {
 		return 1

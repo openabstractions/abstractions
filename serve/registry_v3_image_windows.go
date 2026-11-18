@@ -42,8 +42,8 @@ func openRegistryProgramImage(ctx context.Context, peer fileid.Peer, program str
 	return held, nil
 }
 
-func observeRegistryLegacyImage(program string) (key string, code identity.Code, proof identity.Proof, err error) {
-	held, err := openHeldApplicationImage(context.Background(), fileid.Self, program)
+func observeRegistryLegacyImage(ctx context.Context, program string) (key string, code identity.Code, proof identity.Proof, err error) {
+	held, err := openHeldApplicationImage(ctx, fileid.Self, program)
 	if err != nil {
 		return "", code, proof, err
 	}

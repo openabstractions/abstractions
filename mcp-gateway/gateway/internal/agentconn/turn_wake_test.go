@@ -18,7 +18,7 @@ func TestGatewayTurnWakeCalls(t *testing.T) {
 	_, ctx, _ := mainDiagnosticFixture(t)
 	binding := codexReceiverTestBinding(t)
 	chat := "chat-" + strings.Repeat("7", 48)
-	state, err := claudeWakeReceipt(ctx, "oa-claude-integration", chat, binding.thread)
+	state, err := hostWakeReceipt(ctx, "oa-claude-integration", chat, binding.thread)
 	if err != nil {
 		t.Fatal(err)
 	}

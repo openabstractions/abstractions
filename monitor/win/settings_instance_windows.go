@@ -21,6 +21,7 @@ var (
 	settingsWindowPID    = user32.NewProc("GetWindowThreadProcessId")
 	settingsShowWindow   = user32.NewProc("ShowWindowAsync")
 	settingsForeground   = user32.NewProc("SetForegroundWindow")
+	settingsSendTimeout  = user32.NewProc("SendMessageTimeoutW")
 	settingsEnumCallback = syscall.NewCallback(enumerateSettingsWindow)
 )
 
@@ -32,7 +33,9 @@ type settingsInstance struct {
 // The kernel object covers startup as well as the window lifetime. Local scopes
 // it to this logon session; the SID separates accounts in the same session.
 // Last-handle close (including a crash) lets the next launch become the owner.
-func claimSettingsInstance(key string) (*settingsInstance, bool, error) {
+// A non-empty page goes to a found window as a WM_COPYDATA page token, which
+// that window validates before it navigates.
+func claimSettingsInstance(key, page string) (*settingsInstance, bool, error) {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		return nil, false, err
@@ -55,7 +58,7 @@ func claimSettingsInstance(key string) (*settingsInstance, bool, error) {
 		if err := windows.CloseHandle(handle); err != nil {
 			return nil, false, err
 		}
-		if focusSettingsWindow(property, user.User.Sid, session) {
+		if focusSettingsWindow(property, user.User.Sid, session, page) {
 			return nil, true, nil
 		}
 		if time.Now().After(deadline) {
@@ -78,8 +81,8 @@ func (s *settingsInstance) mark(hwnd uintptr) bool {
 
 // Enumerate only explicitly marked settings windows. Native Ask owners and
 // permission dialogs share the Panel window class and title.
-func focusSettingsWindow(property *uint16, sid *windows.SID, session uint32) bool {
-	search := settingsWindowSearch{property: property, sid: sid, session: session}
+func focusSettingsWindow(property *uint16, sid *windows.SID, session uint32, page string) bool {
+	search := settingsWindowSearch{property: property, sid: sid, session: session, page: page}
 	settingsEnumWindows.Call(settingsEnumCallback, uintptr(unsafe.Pointer(&search)))
 	return search.found
 }
@@ -88,6 +91,7 @@ type settingsWindowSearch struct {
 	property *uint16
 	sid      *windows.SID
 	session  uint32
+	page     string
 	found    bool
 }
 
@@ -113,6 +117,9 @@ func enumerateSettingsWindow(hwnd uintptr, search *settingsWindowSearch) uintptr
 	// This call belongs to the newly launched foreground process. Passing a
 	// message to the old process would lose the launcher's foreground rights.
 	settingsForeground.Call(hwnd)
+	if search.page != "" {
+		sendPageHandoff(hwnd, search.page)
+	}
 	search.found = true
 	return 0
 }
@@ -134,4 +141,39 @@ func settingsSameUserSession(pid uint32, sid *windows.SID, session uint32) bool 
 	defer token.Close()
 	user, err := token.GetTokenUser()
 	return err == nil && windows.EqualSid(sid, user.User.Sid)
+}
+
+// pageHandoffKind marks a WM_COPYDATA whose payload is a Panel page name.
+const pageHandoffKind = 0x4F415047
+
+// maxPageHandoff bounds the page token a window accepts.
+const maxPageHandoff = 256
+
+const wmCopyData = 0x004A
+
+type copyDataStruct struct {
+	data  uintptr
+	size  uint32
+	bytes uintptr
+}
+
+// sendPageHandoff hands page to hwnd. SMTO_ABORTIFHUNG returns at once from
+// a hung window, which then stays on its current page.
+func sendPageHandoff(hwnd uintptr, page string) {
+	payload := []byte(page)
+	if len(payload) == 0 || len(payload) > maxPageHandoff {
+		return
+	}
+	cds := copyDataStruct{data: pageHandoffKind, size: uint32(len(payload)), bytes: uintptr(unsafe.Pointer(&payload[0]))}
+	var result uintptr
+	settingsSendTimeout.Call(hwnd, wmCopyData, 0, uintptr(unsafe.Pointer(&cds)), 0x0002, 5000, uintptr(unsafe.Pointer(&result)))
+}
+
+// receiveCopyData copies a WM_COPYDATA payload out of the sender's message.
+func receiveCopyData(lparam uintptr) (uintptr, []byte) {
+	cds := (*copyDataStruct)(unsafe.Add(unsafe.Pointer(nil), lparam))
+	if cds == nil || cds.size == 0 || cds.size > maxPageHandoff || cds.bytes == 0 {
+		return 0, nil
+	}
+	return cds.data, append([]byte(nil), unsafe.Slice((*byte)(unsafe.Add(unsafe.Pointer(nil), cds.bytes)), cds.size)...)
 }

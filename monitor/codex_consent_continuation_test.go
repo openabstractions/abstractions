@@ -71,7 +71,7 @@ func TestCodexConsentOriginalAddContinuesAfterKeep(t *testing.T) {
 	calls := 0
 	c.command = func(context.Context, string, ...string) ([]byte, error) {
 		calls++
-		return json.Marshal(codexConnectionView{Outcome: "page", Scope: "user", Registration: "saved"})
+		return json.Marshal(codexConnectionView{Outcome: "page", Scope: "user", Owned: true, Registration: "saved", Program: "codex-agent"})
 	}
 	view, err := c.change(context.Background(), false, "1")
 	if err != nil || view.Registration != "saved" || calls != 1 || reads != 2 || observed != 1 {

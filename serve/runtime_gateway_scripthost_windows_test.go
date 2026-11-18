@@ -195,7 +195,7 @@ func TestAnAssistantCannotAnswerAScriptHostModelQuestion(t *testing.T) {
 			t.Skipf("%s carries no trusted signature here", program)
 		}
 		subject := rwire.Subject{Account: f.answerer.Account, Program: program}
-		f.a.admitFirstUse(subject, func() asks.Publisher { return publisher }, inference.ActionComplete, "host:lemonade")
+		f.a.admitFirstUse(context.Background(), subject, func() asks.Publisher { return publisher }, inference.ActionComplete, "host:lemonade")
 		entries, _, err := f.a.book.ApplicationHistoryScoped()
 		if err != nil {
 			t.Fatal(err)

@@ -39,8 +39,7 @@ func QuestionsPending(reason string) []string {
 // WaitForAnswer observes a pending permission observation until the person
 // answers, the permission settles, or ctx ends; at the deadline it returns
 // the last pending observation and no error. observe waits at most its
-// wait_ms argument. Messages request_access and inference both wait through
-// it (asks ASK-A14).
+// wait_ms argument. Inference waits through it (asks ASK-A14).
 func WaitForAnswer(ctx context.Context, out askswire.PermissionObservation, observe func(context.Context, int64) (askswire.PermissionObservation, error)) (askswire.PermissionObservation, error) {
 	for out.Outcome == askswire.PermissionOutcomePending {
 		if ctx.Err() != nil {

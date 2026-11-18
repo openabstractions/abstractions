@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"context"
@@ -342,7 +342,7 @@ func (p *runtimeProviders) projectProgramRegistrations() (bool, error) {
 		}
 	}
 	p.mu.Unlock()
-	p.notify()
+	p.notify("provider registry projected")
 	for _, retired := range pending {
 		p.finishRetirement(retired.name, retired.old, retired.next)
 	}

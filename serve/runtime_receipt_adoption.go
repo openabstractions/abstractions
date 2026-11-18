@@ -61,9 +61,15 @@ func (r *runtimeRights) beginAutomaticPermissionAdoption(ctx context.Context) er
 		if !policyAbsent || !adoptionPathAbsent(ctx, r.path) {
 			return false
 		}
-		none, stamp := noSavedPermissions(ctx, state, r.resetRoaming)
-		resetStamp = stamp
-		return none && noPriorProviderState(ctx, state, registry.dir)
+		saved := readSavedPermissions(ctx, state, r.resetRoaming)
+		resetStamp = ""
+		if saved.staleRecord {
+			resetStamp = saved.reset
+		}
+		// A default reset keeps the saved registrations and leaves its own
+		// backups beside the provider declarations, so a completed one
+		// answers for both folders.
+		return saved.none && (saved.reset != "" || noPriorProviderState(ctx, state, registry.dir))
 	}
 	// An unopened marker lock must not let an observed new account create
 	// policy or registration state before its marker is saved. The locked

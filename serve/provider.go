@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"context"
@@ -775,7 +775,7 @@ func (p *runtimeProviders) pairedChanged() error {
 		}
 	}
 	if pairedRefresh != nil {
-		p.notify()
+		p.notify("pairing changed")
 	}
 	return nil
 }
@@ -1065,6 +1065,7 @@ func (p *runtimeProviders) readDeclarationDir(dir string, digest io.Writer, inst
 // providerReadEvidence marks a partial view without changing what the
 // Registry can still list from independently readable declarations.
 type providerReadEvidence struct {
+	stamp             *hostSourceStamp
 	incomplete        bool
 	lowerIncomplete   bool
 	lowerDeclarations []providerFile
@@ -1208,8 +1209,8 @@ func (p *runtimeProviders) readCachedObservedContext(ctx context.Context, eviden
 	if err != nil {
 		evidence.markIncomplete()
 	}
-	if err != nil && ctx.Err() == nil && p.invalidateHostBindings() {
-		p.report(fmt.Errorf("providers: registry read failed; host bindings republish on the next change: %w", err))
+	if err != nil || evidence != nil && evidence.incomplete {
+		p.failedHostRead(err)
 	}
 	return files, revision, err
 }
@@ -1231,19 +1232,30 @@ func (p *runtimeProviders) readWithDisabledObservedContext(ctx context.Context, 
 	if err := ctx.Err(); err != nil {
 		return nil, "", nil, err
 	}
+	directory := p.hostDirectory()
+	if evidence != nil && evidence.stamp != nil {
+		return p.readStampedDeclarations(ctx, directory, products, evidence, freshHolds)
+	}
+	return p.readDirectoryDeclarations(ctx, directory, products, evidence, freshHolds)
+}
+
+func (p *runtimeProviders) hostDirectory() *applicationDirectory {
+	if p.registrationDirectory == nil {
+		return nil
+	}
+	return p.registrationDirectory()
+}
+
+func (p *runtimeProviders) readDirectoryDeclarations(ctx context.Context, directory *applicationDirectory, products bool, evidence *providerReadEvidence, freshHolds bool) ([]providerFile, string, []byte, error) {
 	var projection providerRegistryProjection
-	if p.registrationDirectory != nil {
-		if directory := p.registrationDirectory(); directory != nil {
-			ctx, cancel := context.WithTimeout(ctx, providerRegistrationReadBudget)
-			var err error
-			projection.canonical, projection.removals, projection.revision, projection.holds, err = directory.programProviderSnapshotWithHolds(ctx, freshHolds)
-			if err == nil {
-				projection.applicationHosts = directory.localEngineHosts.files()
-			}
-			cancel()
-			if err != nil {
-				return nil, "", nil, err
-			}
+	if directory != nil {
+		var err error
+		projection.canonical, projection.removals, projection.revision, projection.holds, err = directory.programProviderSnapshotWithHolds(ctx, freshHolds)
+		if err == nil {
+			projection.applicationHosts = directory.localEngineHosts.files()
+		}
+		if err != nil {
+			return nil, "", nil, err
 		}
 	}
 	return p.readProjectedDeclarations(ctx, products, evidence, projection)
@@ -1691,8 +1703,8 @@ func (p *runtimeProviders) standing(f providerFile) wire.ProductStanding {
 // managedHost reports whether h is a provider OpenAbstractions runs: its
 // declaration, found by binding, is no observed product server and has
 // product standing (shippedProvider). ASK-R6 reads it for the routine tier.
-// A native host nativeInferenceHosts built answers from managedBindings and
-// takes no lock; any other host is looked up among the supervisors.
+// A native host answers from managedBindings alone and takes no lock; any
+// other host is looked up among the supervisors.
 func (p *runtimeProviders) managedHost(h *router.Host) bool {
 	if p == nil || h == nil || h.BindingID == "" {
 		return false
@@ -1701,6 +1713,12 @@ func (p *runtimeProviders) managedHost(h *router.Host) bool {
 		if managed, ok := (*bindings)[h.BindingID]; ok {
 			return managed
 		}
+	}
+	if h.Wire == router.WireNative {
+		// A native host's standing is published; reading the supervisors
+		// would take the providers lock, which a manifest check made while
+		// the providers read registrations already holds.
+		return false
 	}
 	for _, s := range p.sorted() {
 		if s.file.bindingID() == h.BindingID {
@@ -1807,6 +1825,7 @@ func (p *runtimeProviders) sortedSupervisorsObserved(ctx context.Context, includ
 
 type providerWatcher struct {
 	changed          func(context.Context)
+	checkedChanged   func(context.Context, string)
 	declarationsOnly bool
 	checkedHosts     bool
 }
@@ -1828,8 +1847,8 @@ func (p *runtimeProviders) inventoryGeneration() <-chan struct{} {
 	return p.inventoryChanges
 }
 
-func (p *runtimeProviders) watchCheckedHosts(changed func(context.Context)) {
-	p.watch(providerWatcher{changed: changed, declarationsOnly: true, checkedHosts: true})
+func (p *runtimeProviders) watchCheckedHosts(changed func(context.Context, string)) {
+	p.watch(providerWatcher{checkedChanged: changed, declarationsOnly: true, checkedHosts: true})
 }
 
 func (p *runtimeProviders) watch(watcher providerWatcher) {
@@ -1850,21 +1869,21 @@ func (p *runtimeProviders) observers() *watch.Gate {
 
 // notify tells every watcher and observer the declarations or their readings
 // changed. It never runs under p.mu.
-func (p *runtimeProviders) notify() {
-	p.notifyWatchers(false)
+func (p *runtimeProviders) notify(reason string) {
+	p.notifyWatchers(reason, false)
 }
 
-func (p *runtimeProviders) notifyWatchers(mediationOnly bool) {
-	p.notifyWatchersContext(context.Background(), mediationOnly, false)
+func (p *runtimeProviders) notifyWatchers(reason string, mediationOnly bool) {
+	p.notifyWatchersContext(context.Background(), reason, mediationOnly, false)
 }
 
 // The deferred startup refresh follows an ephemeral host loss. Declaration
 // sweeps keep their normal notification when Registry declarations change.
 func (p *runtimeProviders) notifyStartupHosts(ctx context.Context) {
-	p.notifyWatchersContext(ctx, false, true)
+	p.notifyWatchersContext(ctx, "startup host recovery", false, true)
 }
 
-func (p *runtimeProviders) notifyWatchersContext(ctx context.Context, mediationOnly, checkedHostsOnly bool) {
+func (p *runtimeProviders) notifyWatchersContext(ctx context.Context, reason string, mediationOnly, checkedHostsOnly bool) {
 	if ctx.Err() != nil {
 		return
 	}
@@ -1895,7 +1914,13 @@ func (p *runtimeProviders) notifyWatchersContext(ctx context.Context, mediationO
 			return
 		}
 		if (!checkedHostsOnly || w.checkedHosts) && (!mediationOnly || !w.declarationsOnly) {
-			w.changed(ctx)
+			if w.checkedHosts {
+				if w.checkedChanged != nil {
+					w.checkedChanged(ctx, reason)
+				}
+			} else if w.changed != nil {
+				w.changed(ctx)
+			}
 		}
 	}
 }
@@ -2263,7 +2288,7 @@ func (p *runtimeProviders) addStore(ctx context.Context, expected string, f prov
 	p.mu.Unlock()
 	if change.Outcome == wire.DeclarationEditOutcomeApplied {
 		p.requestProgramReview()
-		p.notify()
+		p.notify("provider declaration added")
 		p.startCurrentSupervisor(f.Declaration.Name, next)
 		if p.remotesChanged != nil && change.Reason != "disabled" {
 			if err := p.remotesChanged(); err != nil {
@@ -2470,7 +2495,7 @@ func (p *runtimeProviders) replaceStore(ctx context.Context, expected string, f 
 			old := p.beginRetirementLocked(f.Declaration.Name)
 			p.mu.Unlock()
 			p.requestProgramReview()
-			p.notify()
+			p.notify("provider declaration retired")
 			p.finishRetirement(f.Declaration.Name, old, nil)
 			if readErr != nil {
 				p.report(readErr)
@@ -2488,7 +2513,7 @@ func (p *runtimeProviders) replaceStore(ctx context.Context, expected string, f 
 	_, revision, err = p.readCached()
 	p.mu.Unlock()
 	p.requestProgramReview()
-	p.notify()
+	p.notify("provider declaration updated")
 	p.finishRetirement(f.Declaration.Name, old, next)
 	reason := ""
 	if p.remotesChanged != nil {
@@ -2643,7 +2668,7 @@ func (p *runtimeProviders) removeStore(ctx context.Context, expected, name strin
 		retirement.confirm()
 	}
 	p.requestProgramReview()
-	p.notify()
+	p.notify("provider declaration removed")
 	p.finishRetirement(name, old, nil)
 	if (declaration.remote() || declaration.host()) && p.remotesChanged != nil {
 		if err := p.remotesChanged(); err != nil {

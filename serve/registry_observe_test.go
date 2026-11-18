@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"context"
@@ -79,7 +79,7 @@ func TestRegistryObservePagesAndWait(t *testing.T) {
 		r.providers.routerHostStates = func() []router.HostState {
 			return []router.HostState{{Host: entry.Name, Up: true}}
 		}
-		r.providers.notify()
+		r.providers.notify("test event registry_observe_test 11")
 		got = <-result
 		if got.Outcome != wire.DeclarationListOutcomePage || got.Cursor == previous || len(got.Declarations) != 1 || got.Declarations[0].Readiness != wire.DeclarationReadinessReady {
 			t.Fatalf("readiness changed: %+v", got)
@@ -120,7 +120,7 @@ func TestRegistryObserveRevocationDuringWait(t *testing.T) {
 					t.Fatal(err)
 				}
 				if wake == "change" {
-					r.providers.notify()
+					r.providers.notify("test event registry_observe_test 12")
 				}
 				if got := <-result; got.Outcome != wire.DeclarationListOutcomeForbidden || got.Cursor != "" || len(got.Declarations) != 0 {
 					t.Fatalf("revoked: %+v", got)

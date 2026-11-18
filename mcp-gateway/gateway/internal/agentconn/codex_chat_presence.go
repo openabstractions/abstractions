@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	chatpresence "github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/presence"
+	"log"
 	"time"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
@@ -117,8 +118,10 @@ func (b *messagesBackend) newChatReceiver(ctx context.Context, configure ...func
 	if chatID == "" || b.chatPresence == nil {
 		return nil, nil, errors.New("canonical chat receiving unavailable")
 	}
+	log.Printf("agent chat: proving this program's inbox before the chat opens")
 	native, finishSource, sourceOutcome, err := b.chatSourceProof(ctx)
 	defer finishSource()
+	log.Printf("agent chat: inbox proof outcome=%s err=%v", sourceOutcome, err)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
@@ -136,7 +139,9 @@ func (b *messagesBackend) newChatReceiver(ctx context.Context, configure ...func
 	if b.status != nil && b.status.recovery != nil {
 		generation = b.status.recovery.generation()
 	}
+	log.Printf("agent chat: opening the chat inbox at the runtime")
 	allocated, err := openChatInbox(native, sourceInstance, b.contextName, "", wire.ChatBinding{ChatID: chatID, SourceInstance: sourceInstance, Launch: launch}, predecessor)
+	log.Printf("agent chat: chat inbox outcome=%s err=%v", allocated.Outcome, err)
 	if err != nil {
 		// Transport, decode and service errors are losses, never verdicts.
 		if ctx.Err() != nil {
@@ -237,23 +242,41 @@ func (b *messagesBackend) newChatReceiver(ctx context.Context, configure ...func
 // followChatReceiver owns the Claude or OpenCode receiver for one host chat.
 // Each fresh inbox starts its own watches and wake receipts.
 func (b *messagesBackend) followChatReceiver(ctx context.Context, configure func(context.Context, *messagesBackend) error) (func(), error) {
+	return b.followChatReceiverFor(ctx, nil, configure)
+}
+
+// followChatReceiverFor is followChatReceiver whose first open also ends
+// with call, the tool call that asked for it. The receiver it opens lives
+// for ctx.
+func (b *messagesBackend) followChatReceiverFor(ctx, call context.Context, configure func(context.Context, *messagesBackend) error) (func(), error) {
 	lifetime, stop := context.WithCancel(ctx)
-	open := func() (*messagesBackend, func(), error) {
+	open := func(call context.Context) (*messagesBackend, func(), error) {
 		route, cancel := context.WithCancel(lifetime)
+		unwatch := func() bool { return true }
+		if call != nil {
+			unwatch = context.AfterFunc(call, cancel)
+		}
 		receiver, release, err := b.newChatReceiver(route, func(receiver *messagesBackend) error {
 			return configure(route, receiver)
 		})
+		if !unwatch() && err == nil {
+			release()
+			err = context.Cause(call)
+		}
 		if err != nil {
 			cancel()
 			return nil, nil, err
 		}
 		return receiver, func() { cancel(); release() }, nil
 	}
-	receiver, release, err := open()
+	log.Printf("agent chat: opening the chat's receiver")
+	receiver, release, err := open(call)
 	if err != nil {
+		log.Printf("agent chat: the chat's receiver did not open: %v", err)
 		stop()
 		return nil, err
 	}
+	log.Printf("agent chat: the chat's receiver opened")
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -269,7 +292,7 @@ func (b *messagesBackend) followChatReceiver(ctx context.Context, configure func
 			if _, waitErr := b.status.admission.WaitAfterPark(lifetime); waitErr != nil {
 				return
 			}
-			_, release, err := open()
+			_, release, err := open(nil)
 			if err == nil {
 				defer release()
 				<-lifetime.Done()

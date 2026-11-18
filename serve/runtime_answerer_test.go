@@ -145,7 +145,7 @@ func (f *answererFixture) ask(t *testing.T, app rwire.Subject, action, resource 
 	if grants.Paired(action, resource) {
 		f.a.admitPairedInput(app, nil, resource)
 	} else {
-		f.a.admitFirstUse(app, nil, action, resource)
+		f.a.admitFirstUse(context.Background(), app, nil, action, resource)
 	}
 	entries, _, err := f.a.book.ApplicationHistoryScoped()
 	if err != nil {

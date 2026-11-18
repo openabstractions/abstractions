@@ -300,6 +300,10 @@ func routerHostsObserved(providers *runtimeProviders, evidence *providerReadEvid
 // read with it stay complete.
 var errPairedDiscovery = errors.New("inference: paired discovery")
 
+// Known conflicts publish an empty route set even though the caller
+// also receives an error explaining the conflict.
+var errAmbiguousHost = errors.New("inference: ambiguous")
+
 func routerHostsObservedContext(ctx context.Context, providers *runtimeProviders, evidence *providerReadEvidence) ([]*router.Host, error) {
 	if providers == nil {
 		return nil, nil
@@ -319,7 +323,7 @@ func routerHostsObservedContext(ctx context.Context, providers *runtimeProviders
 		if err != nil && err.Outcome == pairedReadClash {
 			// A local declaration holds an active peer's binding name. That
 			// name is known and ambiguous, so no host is offered.
-			return nil, fmt.Errorf("inference: ambiguous paired host name: %w", err)
+			return nil, fmt.Errorf("%w paired host name: %w", errAmbiguousHost, err)
 		}
 		if err != nil {
 			// A failed paired read supplies no peer hosts. Independently read
@@ -332,7 +336,7 @@ func routerHostsObservedContext(ctx context.Context, providers *runtimeProviders
 	names := map[string]bool{}
 	for _, host := range hosts {
 		if names[host.Name] {
-			return nil, fmt.Errorf("inference: ambiguous host name %q", host.Name)
+			return nil, fmt.Errorf("%w host name %q", errAmbiguousHost, host.Name)
 		}
 		names[host.Name] = true
 	}
@@ -377,6 +381,18 @@ func inferenceLogRecord(rec inference.Record, at time.Time) logstore.Record {
 		"ceiling": rec.Ceiling, "tokens_in": strconv.FormatInt(rec.TokensIn, 10), "tokens_out": strconv.FormatInt(rec.TokensOut, 10),
 		"audio_seconds": strconv.FormatInt(rec.AudioSeconds, 10), "characters": strconv.FormatInt(rec.Characters, 10), "wall_ms": strconv.FormatInt(rec.WallMS, 10),
 		"preferred_model": rec.Preferred, "preferred_host": rec.PreferredHost, "selection": rec.Selection}
+	if usage := rec.ChatUsage; usage != nil && usage.CacheRead != nil {
+		cached := *usage.CacheRead
+		attrs["cache_read_tokens"] = strconv.FormatInt(cached, 10)
+		attrs["gen_ai.usage.cache_read.input_tokens"] = attrs["cache_read_tokens"]
+		total := rec.TokensIn
+		if usage.Input != nil {
+			total = *usage.Input
+		}
+		if (rec.ChatVersion != 3 || usage.Input != nil) && cached >= 0 && total >= cached {
+			attrs["cache_miss_tokens"] = strconv.FormatInt(total-cached, 10)
+		}
+	}
 	if rec.ChatVersion == 3 {
 		attrs["gen_ai.operation.name"] = "chat"
 		attrs["gen_ai.provider.name"] = "openabstractions"
@@ -387,14 +403,14 @@ func inferenceLogRecord(rec inference.Record, at time.Time) logstore.Record {
 		delete(attrs, "tokens_in")
 		delete(attrs, "tokens_out")
 		if rec.ChatUsage != nil {
-			for key, value := range map[string]*int64{"tokens_in": rec.ChatUsage.Input, "tokens_out": rec.ChatUsage.Output, "cache_read_tokens": rec.ChatUsage.CacheRead, "cache_write_tokens": rec.ChatUsage.CacheWrite, "reasoning_tokens": rec.ChatUsage.Reasoning} {
+			for key, value := range map[string]*int64{"tokens_in": rec.ChatUsage.Input, "tokens_out": rec.ChatUsage.Output, "cache_write_tokens": rec.ChatUsage.CacheWrite, "reasoning_tokens": rec.ChatUsage.Reasoning} {
 				if value != nil {
 					attrs[key] = strconv.FormatInt(*value, 10)
 				}
 			}
 		}
 		attrs["finish_reason"] = rec.FinishReason
-		for source, target := range map[string]string{"tokens_in": "gen_ai.usage.input_tokens", "tokens_out": "gen_ai.usage.output_tokens", "cache_read_tokens": "gen_ai.usage.cache_read.input_tokens", "cache_write_tokens": "gen_ai.usage.cache_creation.input_tokens", "reasoning_tokens": "gen_ai.usage.reasoning.output_tokens"} {
+		for source, target := range map[string]string{"tokens_in": "gen_ai.usage.input_tokens", "tokens_out": "gen_ai.usage.output_tokens", "cache_write_tokens": "gen_ai.usage.cache_creation.input_tokens", "reasoning_tokens": "gen_ai.usage.reasoning.output_tokens"} {
 			if value, present := attrs[source]; present {
 				attrs[target] = value
 			}
@@ -739,6 +755,9 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 				report(err)
 			}
 		}}
+	if providers != nil && providers.hostBindings != nil {
+		cfg.AwaitHostPublication = rightsRecovery.awaitHostPublication
+	}
 	if config.IdleMS > 0 {
 		cfg.Idle = time.Duration(config.IdleMS) * time.Millisecond
 	}
@@ -852,7 +871,7 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 	// port or any other: its operator methods read unavailable (architect
 	// ruling 48a.1), and the check opens no TCP (48.3).
 	if !options.engineCheck {
-		composeGatewayWindows(composed, operator, dir, cfg.Record, report)
+		composeGatewayWindows(ctx, composed, operator, dir, cfg.Record, report)
 		composed.unhookWindows = recheckWindowsOnChange(c.runtimeRights, c.holder, composed.gateway.recheck)
 	}
 	if providers != nil {
@@ -865,7 +884,7 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 			c.runtimeRights.carryMovedReceipts(move)
 			go c.runtimeRights.repairMovedRules(ctx, move, report)
 		}
-		providers.remotesChanged = operator.refreshHosts
+		providers.remotesChanged = func() error { return operator.refreshHosts(ctx) }
 		composed.providers = providers
 		c.host.OnStored = operator.credentialStored
 		composed.provenance = newInventoryProvenance(providers, r, report)
@@ -881,8 +900,8 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 			composed.Close()
 			return nil, err
 		}
-		providers.watchCheckedHosts(func(ctx context.Context) {
-			if err := operator.refreshHostsContext(ctx, true); err != nil && ctx.Err() == nil {
+		providers.watchCheckedHosts(func(ctx context.Context, reason string) {
+			if err := operator.refreshHostsContext(ctx, true, reason); err != nil && ctx.Err() == nil {
 				report(err)
 			}
 		})
@@ -1050,7 +1069,7 @@ func (r *runtimeInference) LiveAvailable() bool { return true }
 // composeGatewayWindows composes the inference gateway window and the
 // standard-port window over composed; start opens either from its flag or
 // setting.
-func composeGatewayWindows(composed *runtimeInference, operator *inferenceOperator, dir string, record func(inference.Record), report func(error)) {
+func composeGatewayWindows(ctx context.Context, composed *runtimeInference, operator *inferenceOperator, dir string, record func(inference.Record), report func(error)) {
 	composed.gateway = &gatewayControl{path: filepath.Join(dir, inferenceGatewayFile), report: report,
 		open: func(address string) (*gateway.Window, error) {
 			return openGateway(address, composed, record, report, false)
@@ -1064,7 +1083,7 @@ func composeGatewayWindows(composed *runtimeInference, operator *inferenceOperat
 			return openGateway(address, composed, record, report, true)
 		},
 		changed: func() {
-			if err := operator.refreshHosts(); err != nil {
+			if err := operator.refreshHosts(ctx); err != nil {
 				report(err)
 			}
 		}}

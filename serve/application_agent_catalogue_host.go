@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"runtime"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
+	"github.com/openabstractions/abstraction-identity/go/trustedpath"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 )
@@ -54,14 +57,9 @@ func (p catalogueBindingHold) close() error {
 }
 
 func (d *applicationDirectory) prepareCatalogueHost(ctx context.Context, image applicationAgentImage) (catalogueHostRecord, func() error, func(), error) {
-	config, err := layout.SetupConfig()
+	program, installed, err := catalogueHostProgram(image)
 	if err != nil {
 		return catalogueHostRecord{}, nil, nil, err
-	}
-	dir := filepath.Join(config, "agent-integrations")
-	program := filepath.Join(dir, catalogueAgentApplication+".exe")
-	if !identity.SameSubjectProgram(program, image.Program) || privatedir.CheckDir(dir) != nil {
-		return catalogueHostRecord{}, nil, nil, errors.New("applications: connector is outside the private Setup destination")
 	}
 	held, err := openHeldApplicationImage(ctx, fileid.Self, program)
 	if err != nil {
@@ -84,7 +82,7 @@ func (d *applicationDirectory) prepareCatalogueHost(ctx context.Context, image a
 	// A signed runtime has proven the helper is the kept, OA-signed declaring
 	// image of the registered declaration name (RULING-2026-12-05-batch-2
 	// 7(e)). The compiled preview pin still needs the core gateway's bytes.
-	if proof.adopter == nil {
+	if proof.adopter == nil && !installed {
 		if err := d.checkInstalledConnectorSource(ctx, program, image, held); err != nil {
 			return fail(errors.Join(err, proof.close()))
 		}
@@ -98,6 +96,40 @@ func (d *applicationDirectory) prepareCatalogueHost(ctx context.Context, image a
 			return errors.Join(held.Recheck(ctx), proof.recheckLocked(ctx, d, catalogueDeclarationName()))
 		},
 		func() { _ = errors.Join(held.Close(), proof.close()) }, nil
+}
+
+// catalogueInstalledTrusted refuses a helper that a principal other than
+// SYSTEM, Administrators or TrustedInstaller could change, or whose folders
+// let others add files such as a library beside it; tests set it.
+var catalogueInstalledTrusted = func(program string) error {
+	return trustedpath.CheckExecutable(program, trustedpath.MachineOwners())
+}
+
+// catalogueHostProgram is the catalogue helper image may be: on Windows the
+// helper its integration MSI installed under the machine integrations root,
+// in folders only SYSTEM, Administrators and TrustedInstaller can change
+// (installed reports it), and otherwise the per-account copy in the private
+// Setup folder. Any other program is refused.
+func catalogueHostProgram(image applicationAgentImage) (program string, installed bool, err error) {
+	if root := integrationMachineRoot(); runtime.GOOS == "windows" && root != "" {
+		program := filepath.Join(root, catalogueAgentApplication, catalogueAgentApplication+".exe")
+		if identity.SameSubjectProgram(program, image.Program) {
+			if err := catalogueInstalledTrusted(program); err != nil {
+				return "", false, fmt.Errorf("applications: the installed connector %s is not admin-owned: %w", program, err)
+			}
+			return program, true, nil
+		}
+	}
+	config, err := layout.SetupConfig()
+	if err != nil {
+		return "", false, err
+	}
+	dir := filepath.Join(config, "agent-integrations")
+	program = filepath.Join(dir, catalogueAgentApplication+".exe")
+	if !identity.SameSubjectProgram(program, image.Program) || privatedir.CheckDir(dir) != nil {
+		return "", false, errors.New("applications: connector is outside the private Setup destination and the machine integrations folder")
+	}
+	return program, false, nil
 }
 
 // Capture the pending reference under the registration lock, then open the

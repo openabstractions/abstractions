@@ -55,6 +55,8 @@ function newEngineBuild()
   bundle
   excluded
   review
+function newEngineLimits()
+  installFolderMaxUtf16
 function newEngineManifest()
   name
   version
@@ -66,6 +68,10 @@ function newEngineManifest()
   parts
   resources
   profile
+  supportedExtensions
+  limits
+  folders
+  engineIds
 function newEngineResources()
   device
   base

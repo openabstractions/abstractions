@@ -96,9 +96,14 @@ func (b *messagesBackend) MessagesWatch(ctx context.Context, in gateway.Messages
 		}
 		if out.Reason == "" {
 			// Publish the live mark after the watch's last blocking
-			// observation. Its approval must match this response.
+			// observation. Its approval must match this response. A prompt-id
+			// question asks about that step's prompt, not the old turn mark.
 			turn := b.turnBackend()
-			out.PeerFullTools, out.ReplyOnlySender = turn.peerFullTools(ctx, true)
+			if in.PromptID != "" {
+				out.PeerFullTools, out.ReplyOnlySender, out.ReplyOnlyReason = turn.promptLimit(ctx, in.PromptID)
+			} else {
+				out.PeerFullTools, out.ReplyOnlySender = turn.peerFullTools(ctx, true)
+			}
 		}
 	}
 	return out, err

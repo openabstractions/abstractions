@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"maps"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
@@ -19,7 +21,6 @@ import (
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/listen"
 	rightspolicy "github.com/openabstractions/abstraction-rights/go"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
@@ -245,6 +246,16 @@ func (d *applicationDirectory) agentOperatorWhy(ctx context.Context, s rights.Su
 	return out, ""
 }
 
+// enrollmentImageContinues asks the rights owner's AppContinues when the
+// image at an enrolled app's place changed key.
+func (d *applicationDirectory) enrollmentImageContinues(ctx context.Context, name string, m selfMark, image applicationAgentImage) bool {
+	if m.Agent == nil || m.Agent.Account != d.owner || m.Agent.Binding != image.Binding || !samePrograms(m.Program, image.Program) || d.connectRules == nil || d.connectRules.policy == nil {
+		return false
+	}
+	accepted, err := d.connectRules.policy.ProgramImageContinues(ctx, rights.Subject{Account: d.owner, Program: m.Program}, name, image.Key, image.Hash)
+	return err == nil && accepted
+}
+
 func agentEnrollmentView(name, program, binding, account string, m selfMark) applications.AgentEnrollment {
 	v := applications.AgentEnrollment{Application: name, Program: program, State: applications.AgentEnrollmentStateNone}
 	if m.Kind != "agent" || m.Agent == nil || m.Removing || m.Agent.Activation != nil {
@@ -270,9 +281,6 @@ func (d *applicationDirectory) readAgentEnrollment(ctx context.Context, s rights
 	if s.Account != d.owner {
 		return agentEnrollmentResult(applications.OutcomeForbidden, "")
 	}
-	if movedConnectorCaller(s.Program) {
-		return d.readMovedConnectorEnrollment(ctx, s, name)
-	}
 	operator := d.agentOperator(ctx, s) == wire.ApplicationOutcomeApplied
 	d.applyDecidedAgentAnswer(ctx, name)
 	result := d.currentAgentEnrollment(ctx, name)
@@ -292,47 +300,6 @@ func (d *applicationDirectory) readAgentEnrollment(ctx context.Context, s rights
 		result.Enrollment = &view
 	}
 	return result
-}
-
-// readMovedConnectorEnrollment answers the one call a moved connector caller
-// may make (CONNECTOR-HANDOVER-AUTH, amended ruling): its own application's
-// enrollment, read as the enrolled program reads it, when the file it runs
-// from has the key of the image the person kept before that application's
-// latest committed update. The subject stays the moved path (RIGHTS-A3); the
-// admission compares a file key with the runtime's own record, consults no
-// rule and asks nothing. Every other decision for it stays denied.
-func (d *applicationDirectory) readMovedConnectorEnrollment(ctx context.Context, s rights.Subject, name string) applications.AgentEnrollmentResult {
-	refused := agentEnrollmentResult(applications.OutcomeForbidden, "")
-	// The key is read from the file at the caller's path, opened as
-	// readApplicationAgentImage opens an image: a hard link to the kept file
-	// is refused.
-	file, err := fileid.Open(ctx, fileid.Self, s.Program, fileid.Options{Links: fileid.RefuseLinks})
-	if err != nil {
-		return refused
-	}
-	key := ""
-	if !file.FileID().IsDir() && file.FileID().Links() == 1 {
-		key = file.FileID().Key()
-	}
-	file.Close()
-	if key == "" || !d.lock(ctx) {
-		return refused
-	}
-	kept := false
-	err = d.withRegistrationReadLocked(ctx, func(map[string]wire.ApplicationDescriptor) error {
-		marks, _, err := d.readSelfMarksAtDescriptorLocked(ctx)
-		if err != nil {
-			return err
-		}
-		m, ok := marks[name]
-		kept = ok && m.Kind == "agent" && m.Agent != nil && !m.Removing && m.Agent.State == "enrolled" && m.Agent.Account == d.owner && m.Agent.MovedKey != "" && m.Agent.MovedKey == key
-		return nil
-	})
-	d.unlock()
-	if err != nil || !kept {
-		return refused
-	}
-	return d.currentAgentEnrollment(ctx, name)
 }
 
 // currentAgentEnrollment is receiving composition's private class read. It
@@ -366,7 +333,11 @@ func (d *applicationDirectory) currentAgentEnrollmentChecked(ctx context.Context
 	if !providerName.MatchString(name) {
 		return agentEnrollmentResult(applications.OutcomeInvalid, "application")
 	}
-	if !d.lock(ctx) {
+	timing := partyTimingFrom(ctx)
+	lockStart := time.Now()
+	locked := d.lock(ctx)
+	timing.add(partyStageLockWait, lockStart)
+	if !locked {
 		return agentEnrollmentResult(applications.OutcomeUnavailable, "")
 	}
 	out := agentEnrollmentResult(applications.OutcomeUnknown, "")
@@ -374,26 +345,29 @@ func (d *applicationDirectory) currentAgentEnrollmentChecked(ctx context.Context
 	registrationBinding := ""
 	var captured applicationAgentImage
 	var expectedMark selfMark
-	err := d.withRegistrationReadLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
-		v, binding, ok := d.agentEntryLocked(legacy, name)
-		if !ok {
+	var err error
+	func() {
+		defer d.unlock()
+		err = d.withRegistrationReadLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
+			v, binding, ok := d.agentEntryLocked(legacy, name)
+			if !ok {
+				return nil
+			}
+			marks, base, err := d.readSelfMarksAtDescriptorLocked(ctx)
+			if err != nil {
+				return err
+			}
+			d.unconfirmed, d.selfBase = marks, base
+			m := marks[name]
+			expectedMark = m
+			expectedKey = m.ProgramKey
+			registrationBinding = binding
+			view := agentEnrollmentView(name, v.Program, binding, d.owner, m)
+			out = agentEnrollmentResult(applications.OutcomePage, "")
+			out.Enrollment = &view
 			return nil
-		}
-		marks, base, err := d.readSelfMarksAtDescriptorLocked(ctx)
-		if err != nil {
-			return err
-		}
-		d.unconfirmed, d.selfBase = marks, base
-		m := marks[name]
-		expectedMark = m
-		expectedKey = m.ProgramKey
-		registrationBinding = binding
-		view := agentEnrollmentView(name, v.Program, binding, d.owner, m)
-		out = agentEnrollmentResult(applications.OutcomePage, "")
-		out.Enrollment = &view
-		return nil
-	})
-	d.unlock()
+		})
+	}()
 	if err != nil {
 		return agentEnrollmentResult(applications.OutcomeUnavailable, "state")
 	}
@@ -402,7 +376,9 @@ func (d *applicationDirectory) currentAgentEnrollmentChecked(ctx context.Context
 		// A second directory read can pair it with a newer registration. A
 		// replaced or rewritten program file is verified again before this
 		// read trusts it.
+		imageStart := time.Now()
 		image, err := check(ctx, out.Enrollment.Program, registrationBinding)
+		timing.add(partyStageImage, imageStart)
 		if err != nil {
 			if errors.Is(err, errApplicationAgentSharedGateway) {
 				out.Enrollment.State = applications.AgentEnrollmentStateNone
@@ -410,7 +386,11 @@ func (d *applicationDirectory) currentAgentEnrollmentChecked(ctx context.Context
 			}
 			return agentEnrollmentResult(applications.OutcomeUnavailable, "native_identity")
 		}
-		if image.Key != expectedKey || out.Enrollment.State == applications.AgentEnrollmentStateEnrolled && !agentImageBytesMatch(expectedMark, image) {
+		if image.Key != expectedKey {
+			if out.Enrollment.State != applications.AgentEnrollmentStateEnrolled || !d.enrollmentImageContinues(ctx, name, expectedMark, image) {
+				out.Enrollment.State = applications.AgentEnrollmentStateNone
+			}
+		} else if out.Enrollment.State == applications.AgentEnrollmentStateEnrolled && !agentImageBytesMatch(expectedMark, image) {
 			out.Enrollment.State = applications.AgentEnrollmentStateNone
 		}
 		captured = image
@@ -672,6 +652,13 @@ func (d *applicationDirectory) applyAgentAnswer(ctx context.Context, name, revis
 			m.Agent.CompanionPending = nil
 			m.Question = ""
 		}
+		if record.Yes && record.Option == "keep" {
+			place, err := d.rememberEnrollmentPlaceLocked(ctx, name, d.owner, image.Program, m.RegistrationRevision, record.Answered.UnixMilli())
+			if err != nil {
+				return err
+			}
+			m.Agent.EnrollmentIdentity = place.Identity
+		}
 		next := maps.Clone(marks)
 		next[name] = m
 		if host != nil && record.Yes && record.Option == "keep" {
@@ -702,6 +689,7 @@ type applicationAgentImage struct {
 	Program, Key, Binding   string
 	// Hash is the SHA-256 of the image's bytes on systems that check them.
 	Hash       string
+	imageSize  int64
 	Publisher  asks.Publisher
 	Release    *agentNativeRelease
 	Proof      identity.Proof
@@ -740,9 +728,9 @@ func (d *applicationDirectory) setAgentEnrollment(ctx context.Context, s rights.
 
 func (d *applicationDirectory) setAgentEnrollmentChecked(ctx context.Context, s rights.Subject, request applications.AgentEnrollmentRequest, recheck func() error) applications.AgentEnrollmentResult {
 	defer d.settleAgentAdmissionChange(ctx)()
-	if out := d.agentOperator(ctx, s); out != wire.ApplicationOutcomeApplied {
+	if out, why := d.agentOperatorWhy(ctx, s); out != wire.ApplicationOutcomeApplied {
 		parsed, _ := applications.ParseOutcome(out.String())
-		return agentEnrollmentResult(parsed, "")
+		return agentEnrollmentResult(parsed, why)
 	}
 	bindHost := request.BindCatalogueHost != nil && *request.BindCatalogueHost
 	if bindHost && (!request.Enabled || request.Application != catalogueAgentApplication ||
@@ -764,9 +752,9 @@ func (d *applicationDirectory) setAgentEnrollmentChecked(ctx context.Context, s 
 		if err := recheck(); err != nil {
 			return agentEnrollmentResult(applications.OutcomeForbidden, "caller")
 		}
-		if out := d.agentOperator(ctx, s); out != wire.ApplicationOutcomeApplied {
+		if out, why := d.agentOperatorWhy(ctx, s); out != wire.ApplicationOutcomeApplied {
 			parsed, _ := applications.ParseOutcome(out.String())
-			return agentEnrollmentResult(parsed, "")
+			return agentEnrollmentResult(parsed, why)
 		}
 		if bindHost && !d.panelForConnect(ctx, rightspolicy.BoundPeer(ctx), s.Program) {
 			return agentEnrollmentResult(applications.OutcomeForbidden, "catalogue_host")
@@ -785,6 +773,8 @@ func (d *applicationDirectory) setAgentEnrollmentChecked(ctx context.Context, s 
 		if bindHost {
 			host, recheck, close, err := d.prepareCatalogueHost(ctx, image)
 			if err != nil {
+				slog.Warn("agent enrollment: the catalogue host is not prepared", "application", request.Application,
+					"program", image.Program, "error", err)
 				return agentEnrollmentResult(applications.OutcomeUnavailable, "catalogue_host")
 			}
 			defer close()
@@ -872,11 +862,6 @@ func (d *applicationDirectory) withApplicationAgentAdmissionLock(ctx context.Con
 	if subject.Account != d.owner {
 		return false, nil
 	}
-	// A moved-aside helper is admitted as the program whose kept image it
-	// runs.
-	if standing, kept := d.movedConnectorStanding(ctx, rights.Subject{Account: subject.Account, Program: subject.Program}); kept {
-		subject.Program = standing.Program
-	}
 	if d.agentQuestions == nil {
 		return false, errors.New("agent enrollment: person-answer owner unavailable")
 	}
@@ -913,6 +898,7 @@ func (d *applicationDirectory) withApplicationAgentAdmissionLock(ctx context.Con
 		if err != nil {
 			return err
 		}
+		marks = d.admissionMarks(ctx, marks)
 		for name, m := range marks {
 			if application != "" && name != application {
 				continue
@@ -941,7 +927,11 @@ func (d *applicationDirectory) withApplicationAgentAdmissionLock(ctx context.Con
 			}
 			return false, err
 		}
-		if image.Key != c.m.ProgramKey || !agentImageBytesMatch(c.m, image) {
+		if image.Key != c.m.ProgramKey {
+			if !d.enrollmentImageContinues(ctx, c.name, c.m, image) {
+				return false, nil
+			}
+		} else if !agentImageBytesMatch(c.m, image) {
 			return false, nil
 		}
 		record, found, err := d.agentQuestions.a.book.ApplicationRecord(c.m.Question)
@@ -969,9 +959,14 @@ func (d *applicationDirectory) withApplicationAgentAdmissionLock(ctx context.Con
 			if err != nil {
 				return err
 			}
+			marks = d.admissionMarks(ctx, marks)
 			m := marks[c.name]
 			entry, binding, ok := d.agentEntryLocked(legacy, c.name)
-			current = ok && m.Kind == "agent" && m.Agent.State == "enrolled" && m.Agent.Activation == nil && m.RegistrationRevision == c.m.RegistrationRevision && m.Agent.Binding == binding && binding == image.Binding && m.ProgramKey == image.Key && m.Question == record.ID && m.Program == c.m.Program && entry.Program == c.m.Program
+			keyContinues := ok && m.ProgramKey == image.Key && agentImageBytesMatch(m, image)
+			if ok && m.ProgramKey != image.Key && m.Kind == "agent" && m.Agent.State == "enrolled" && m.Agent.Activation == nil {
+				keyContinues = d.enrollmentImageContinues(ctx, c.name, m, image)
+			}
+			current = ok && m.Kind == "agent" && m.Agent.State == "enrolled" && m.Agent.Activation == nil && m.RegistrationRevision == c.m.RegistrationRevision && m.Agent.Binding == binding && binding == image.Binding && keyContinues && m.Question == record.ID && m.Program == c.m.Program && entry.Program == c.m.Program
 			if current {
 				for _, expected := range related {
 					entry, entryBinding, exists := d.agentEntryLocked(legacy, expected.Application)
@@ -1121,6 +1116,83 @@ func (f *messagePublicationFacts) current(ctx context.Context) (bool, error) {
 // errStaleAgentAnswer is an answer whose enrollment moved on: another apply
 // consumed it, or the registration changed.
 var errStaleAgentAnswer = errors.New("agent enrollment: stale answer")
+
+// endEnrollmentForProgram ends every enrolled agent at program after the
+// person chose Don't allow for its changed image: the marks become none, the
+// enrollment place rows leave so old chats cannot reopen, and held inboxes
+// retire on the admission recheck.
+func (d *applicationDirectory) endEnrollmentForProgram(ctx context.Context, program string) error {
+	defer d.settleAgentAdmissionChange(ctx)()
+	if !d.lock(ctx) {
+		return ctx.Err()
+	}
+	defer d.unlock()
+	return d.withRegistrationStorageLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
+		return d.endProgramLocked(ctx, program, legacy)
+	})
+}
+
+func (d *applicationDirectory) endProgramLocked(ctx context.Context, program string, legacy map[string]wire.ApplicationDescriptor) error {
+	if program == "" {
+		return nil
+	}
+	var ended bool
+	marks, base, err := d.readSelfMarksAtDescriptorLocked(ctx)
+	if err != nil {
+		return err
+	}
+	next := maps.Clone(marks)
+	for name, m := range marks {
+		if m.Kind != "agent" || m.Agent == nil || m.Agent.Account != d.owner || m.Agent.State == "none" || m.Removing || !samePrograms(m.Program, program) {
+			continue
+		}
+		revision, err := applicationToken()
+		if err != nil {
+			return err
+		}
+		ended = true
+		none := newSelfMark(m.Program, m.publisher())
+		none.Kind = "agent"
+		none.ProgramKey = m.ProgramKey
+		none.RegistrationRevision = revision
+		none.Agent = &applicationAgentMark{Account: d.owner, Binding: m.Agent.Binding, State: "none", BaseRevision: m.RegistrationRevision}
+		next[name] = none
+	}
+	if !ended {
+		return d.dropPlacesLocked(ctx, "", program)
+	}
+	d.selfBase = base
+	if err := d.persistUnconfirmedAtDescriptorLocked(ctx, next, legacy); err != nil {
+		return err
+	}
+	d.notifyLocked()
+	return d.dropPlacesLocked(ctx, "", program)
+}
+
+// Hold admission across the rights edit and the projection cleanup. A failed
+// cleanup leaves the pin marked and the next registration read retries it.
+func (d *applicationDirectory) finishRefusalsLocked(ctx context.Context, p *rightspolicy.DecisionPolicy) error {
+	d.pendingEnds = p
+	err := p.FinishEnrollmentEnds(ctx, d.owner, func(program string) error {
+		return d.withRegistrationLegacyEditLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
+			return d.endProgramLocked(ctx, program, legacy)
+		}, nil, false, false)
+	})
+	if err == nil {
+		d.pendingEnds = nil
+	}
+	return err
+}
+func (d *applicationDirectory) resumeRefusals(ctx context.Context, p *rightspolicy.DecisionPolicy) error {
+	if p == nil {
+		return nil
+	}
+	if !d.lock(ctx) {
+		return ctx.Err()
+	}
+	defer d.unlock()
+	return d.finishRefusalsLocked(ctx, p)
+}
 
 // applyDecidedAgentAnswer applies a pending enrollment's recorded answer
 // before a read, so a reader that observed the answer reads its effect. The

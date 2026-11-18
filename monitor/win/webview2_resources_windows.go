@@ -64,6 +64,15 @@ type Resources struct {
 	// SettingsInstance selects one ordinary settings window in this user/session.
 	// Empty leaves independently owned documents and native dialogs unchanged.
 	SettingsInstance string
+	// Ended, when not nil, hears how OpenWebView2 ended: "forwarded" when
+	// another window of the same SettingsInstance took the launch, or the
+	// setup failure (with its HRESULT when WebView2 or COM gave one).
+	Ended func(how string)
+	// Page is the page name a launch hands to an open SettingsInstance window.
+	Page string
+	// OpenPage, when not nil, turns a handed page name into a URL under
+	// Origin. It reports false for a name outside the Panel's page list.
+	OpenPage func(page string) (string, bool)
 	// Origin is scheme://host. The window's start page must be under it.
 	Origin string
 	// Headers names the request headers Serve reads; others are not copied.

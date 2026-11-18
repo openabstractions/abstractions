@@ -25,9 +25,9 @@ func ReplyOnlyReason(sender string, limitsHostTools bool) string {
 		sender = "another agent"
 	}
 	if !limitsHostTools {
-		return "OpenAbstractions is limiting this chat after a message from " + sender + ". To do more, call oa_messages_request_full_tools to ask the person."
+		return "OpenAbstractions is limiting this chat after a message from " + sender + ". To do more, call oa_messages_request_full_tools to ask the person. If that cannot change this, end your turn and tell the person."
 	}
-	return "This turn was started by a message from " + sender + ". Ask the person to allow more for this conversation. Call oa_messages_request_full_tools to ask."
+	return "This turn was started by a message from " + sender + ". Ask the person to allow more for this conversation. Call oa_messages_request_full_tools to ask. If that cannot change this, end your turn and tell the person."
 }
 
 // replyOnlyKept are OA's tools a reply-only turn keeps: reading and replying
@@ -90,6 +90,19 @@ type ReplyOnlyTurn struct {
 	// read: program and context. The turn may send there, in that thread
 	// (S5: only sends to anyone other than the thread's sender are refused).
 	threads map[string]bool
+	// wakeChats holds the sender chats named by the wake message headers
+	// before the body read: program and context. They let full-tools checks
+	// know the chat from the wake on; sending and replying still need a read.
+	wakeChats map[string]bool
+	// prompt is the host prompt id whose turn owns this mark. While set, the
+	// mark survives turn end and the lease until a person prompt replaces it
+	// or the chat ends.
+	prompt                           string
+	answerID, answerFrom, answerChat string
+	// lost records whether any wake prompt went missing. Missing prompts answer
+	// limited and make request_full_tools answer read_first; they do not
+	// limit a person's own step.
+	lost bool
 	// Now is the mark's clock; nil reads time.Now.
 	Now func() time.Time
 }
@@ -102,6 +115,10 @@ type replyOnlyRead struct {
 
 func replyOnlyResendKey(program, contextName string) string {
 	return program + "\x00" + contextName
+}
+
+func (t *ReplyOnlyTurn) liveLocked() bool {
+	return t.prompt != "" || t.clock().Before(t.until)
 }
 
 func (t *ReplyOnlyTurn) clock() time.Time {
@@ -125,7 +142,7 @@ func (t *ReplyOnlyTurn) Mark(senders []string, read []wire.Message) {
 // markLocked adds to a mark. The caller holds t.mu.
 func (t *ReplyOnlyTurn) markLocked(senders []string, read []wire.Message) {
 	now := t.clock()
-	if !now.Before(t.until) {
+	if t.prompt == "" && !now.Before(t.until) {
 		t.clearLocked()
 	}
 	t.generation++
@@ -199,13 +216,111 @@ func (t *ReplyOnlyTurn) rememberedLocked(id string) (replyOnlyRead, bool) {
 }
 
 func (t *ReplyOnlyTurn) clearLocked() {
-	t.until, t.senders, t.pairedReplies, t.resend, t.threads = time.Time{}, nil, nil, nil, nil
+	t.answerID, t.answerFrom, t.answerChat = "", "", ""
+	t.until, t.senders, t.pairedReplies, t.resend, t.threads, t.wakeChats, t.prompt, t.lost = time.Time{}, nil, nil, nil, nil, nil, "", false
 	t.generation++
+}
+
+// NoteLostPrompt records a wake prompt id OA has no live mark for. Its steps
+// answer limited; request_full_tools then answers read_first, never
+// not_reply_only, while a person's own steps stay free.
+func (t *ReplyOnlyTurn) NoteLostPrompt(promptID string) {
+	if t == nil || promptID == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.lost = true
+}
+
+// Lost reports any wake prompt id OA has no record for.
+func (t *ReplyOnlyTurn) Lost() bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.lost
+}
+
+// ExpectAnswer binds the pending question to the turn that requested it.
+func (t *ReplyOnlyTurn) ExpectAnswer(version uint64, id, from, chat string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.generation == version && t.prompt != "" {
+		t.answerID, t.answerFrom, t.answerChat = id, from, chat
+	}
+}
+
+// ResumeAnswer transfers the mark once. The notice carries no permission.
+// Keep all senders, including any added since the question was asked.
+func (t *ReplyOnlyTurn) ResumeAnswer(prompt string, h wire.Header) {
+	if t == nil || prompt == "" || h.Delivery == nil || *h.Delivery != wire.DeliveryDelivered || h.RemoteOrigin != nil || h.Refused {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.answerID == "" || h.From != t.answerFrom || h.FromContext != t.answerChat {
+		return
+	}
+	if h.MessageID != "oa-tools-allowed-"+t.answerID && h.MessageID != "oa-tools-not-now-"+t.answerID {
+		return
+	}
+	t.prompt = prompt
+	t.answerID, t.answerFrom, t.answerChat = "", "", ""
+	t.generation++
+}
+
+// EndTurn ends the ordinary lease mark at the adapter's turn signal. A mark
+// bound to a host prompt id stays, so a retried prompt gets the same answer.
+func (t *ReplyOnlyTurn) EndTurn() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.prompt != "" {
+		return
+	}
+	t.clearLocked()
+}
+
+// PromptState reports the active prompt-bound mark for promptID. A mark for
+// another prompt is a person's prompt and is not limited.
+func (t *ReplyOnlyTurn) PromptState(promptID string) (bool, []string, uint64) {
+	if t == nil || promptID == "" {
+		return false, nil, 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.prompt == "" || t.prompt != promptID {
+		return false, nil, 0
+	}
+	return true, slices.Clone(t.senders), t.generation
 }
 
 // begin marks a new keyed reservation. The earlier turn's sender chats,
 // paired replies and resends do not carry into it.
 func (t *ReplyOnlyTurn) Begin(senders []string) {
+	t.BeginWake(senders, nil)
+}
+
+// BeginWake marks a new keyed reservation whose wake headers already name the
+// sender chats, before the body read.
+func (t *ReplyOnlyTurn) BeginWake(senders []string, headers []wire.Header) {
+	t.BeginWakePrompt(senders, headers, "")
+}
+
+// MarkWake extends a keyless adapter's mark with the wake headers, which name
+// the sender chats before the body read.
+func (t *ReplyOnlyTurn) MarkWake(senders []string, headers []wire.Header) {
+	t.MarkWakePrompt(senders, headers, "")
+}
+
+// BeginWakePrompt marks a new keyed reservation for a host wake prompt id.
+// The prompt-bound mark lasts until a person prompt replaces it or the chat
+// ends, not by the lease or a turn-ended signal.
+func (t *ReplyOnlyTurn) BeginWakePrompt(senders []string, headers []wire.Header, promptID string) {
 	if t == nil {
 		return
 	}
@@ -213,6 +328,40 @@ func (t *ReplyOnlyTurn) Begin(senders []string) {
 	defer t.mu.Unlock()
 	t.clearLocked()
 	t.markLocked(senders, nil)
+	t.wakeChatsLocked(headers)
+	t.prompt = promptID
+}
+
+// MarkWakePrompt extends a keyless adapter's mark and binds its wake prompt.
+func (t *ReplyOnlyTurn) MarkWakePrompt(senders []string, headers []wire.Header, promptID string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.markLocked(senders, nil)
+	t.wakeChatsLocked(headers)
+	if promptID != "" {
+		t.prompt = promptID
+	}
+}
+
+func (t *ReplyOnlyTurn) wakeChatsLocked(headers []wire.Header) {
+	for _, h := range headers {
+		if h.Delivery != nil || h.Reference != nil || h.RemoteOrigin != nil || h.FromContext == "" {
+			continue
+		}
+		if h.Kind != wire.KindNote && h.Kind != wire.KindQuestion && h.Kind != wire.KindReply {
+			continue
+		}
+		if _, ok := ReplyOnlySender(h.From, false); !ok {
+			continue
+		}
+		if t.wakeChats == nil {
+			t.wakeChats = map[string]bool{}
+		}
+		t.wakeChats[replyOnlyResendKey(h.From, h.FromContext)] = true
+	}
 }
 
 // read remembers local body reads in any turn. A live mark also records
@@ -223,7 +372,7 @@ func (t *ReplyOnlyTurn) Read(messages []wire.Message) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.clock().Before(t.until) {
+	if t.liveLocked() {
 		t.markLocked(nil, messages)
 		return
 	}
@@ -288,7 +437,7 @@ func (t *ReplyOnlyTurn) CanSendInThread(names AgentNames, in MessagesSendInput) 
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !t.clock().Before(t.until) || len(t.threads) == 0 {
+	if !t.liveLocked() || len(t.threads) == 0 {
 		return false
 	}
 	var reply replyOnlyRead
@@ -326,7 +475,7 @@ func (t *ReplyOnlyTurn) ThreadContext(program string) string {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !t.clock().Before(t.until) {
+	if !t.liveLocked() {
 		return ""
 	}
 	if chats := t.threadChats(program); len(chats) == 1 {
@@ -347,7 +496,7 @@ func (t *ReplyOnlyTurn) CanResend(names AgentNames, in MessagesSendInput) bool {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !t.clock().Before(t.until) || len(t.resend) == 0 || len(t.senders) != 0 {
+	if !t.liveLocked() || len(t.resend) == 0 || len(t.senders) != 0 {
 		return false
 	}
 	programs := replyOnlyPrograms(names, in)
@@ -368,7 +517,7 @@ func (t *ReplyOnlyTurn) Active() bool {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.clock().Before(t.until)
+	return t.liveLocked()
 }
 
 // state is the live mark's senders; ok is false without one.
@@ -383,7 +532,7 @@ func (t *ReplyOnlyTurn) VersionedState() ([]string, uint64, bool) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !t.clock().Before(t.until) {
+	if !t.liveLocked() {
 		return nil, t.generation, false
 	}
 	return slices.Clone(t.senders), t.generation, true
@@ -392,7 +541,7 @@ func (t *ReplyOnlyTurn) VersionedState() ([]string, uint64, bool) {
 func (t *ReplyOnlyTurn) Current(version uint64) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.generation == version && t.clock().Before(t.until)
+	return t.generation == version && t.liveLocked()
 }
 
 func (t *ReplyOnlyTurn) CanReply(id string) bool {
@@ -401,7 +550,7 @@ func (t *ReplyOnlyTurn) CanReply(id string) bool {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if id == "" || !t.clock().Before(t.until) {
+	if id == "" || !t.liveLocked() {
 		return false
 	}
 	if t.pairedReplies[id] {
@@ -418,17 +567,25 @@ func (t *ReplyOnlyTurn) KnowsReply(id string) bool {
 	return known || t.pairedReplies[id]
 }
 
-// senderChats are the chats of one local sender the turn read.
+// SenderChats are the chats of one local sender the turn read or the wake
+// headers named, for full-tools checks.
 func (t *ReplyOnlyTurn) SenderChats(sender string) []string {
 	if t == nil {
 		return nil
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !t.clock().Before(t.until) {
+	if !t.liveLocked() {
 		return nil
 	}
-	return t.threadChats("app:" + sender)
+	program := "app:" + sender
+	chats := t.threadChats(program)
+	for key := range t.wakeChats {
+		if p, c, _ := strings.Cut(key, "\x00"); p == program && !slices.Contains(chats, c) {
+			chats = append(chats, c)
+		}
+	}
+	return chats
 }
 
 // ReplyOnlyRemote prefixes a sender on a paired computer in a mark. No

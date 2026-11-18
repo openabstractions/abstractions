@@ -312,6 +312,13 @@ function withoutRegistrationSources(context) {
   await retry.onclick();
   assert(element('questions-status').textContent.includes('Permission saved:'));
   assert(descendants(history.children[0]).some(node=>node.textContent.includes('Permission saved.')));
+  questionPage={...questionPage,ruleStates:{q4:'changed'}};
+  await context.questions();
+  assert(descendants(history.children[0]).some(node=>node.textContent.includes('Permission not saved. A newer setting was kept. Retry replaces it.')));
+  assert(itemButtons(history.children[0]).some(button=>button.textContent==='Retry saving permission'));
+  const keptRule=(Action,Permit)=>context.questionRule({ruleOutcome:'changed',rule:{Action,Permit,Resource:'credential:deepseek',Subject:{Program:'app.exe'}}});
+  assert(keptRule('abstraction.model/lookup',true).endsWith('A newer setting was kept. Retry replaces it.'));
+  assert(keptRule('abstraction.credentials/apply',false).endsWith('A newer setting was kept.'),'a provider Never has no button that replaces the setting');
   questionPage={...questionPage,ruleStates:{q4:'delegated'}};
   await context.questions();
   assert(descendants(history.children[0]).some(node=>node.textContent.includes("Answered through Answering access. Check Permissions to see what's allowed.")));

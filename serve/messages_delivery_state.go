@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
@@ -127,9 +128,63 @@ func messageDeliveryReport(record *messageRecord, request *msg.SendRequest, stat
 // messageDeliveryReportBody is the OA sentence a report's page carries: the
 // message it is about and what happened to it. It derives from the body-free
 // report header alone.
+const (
+	messageFullToolsAllowedNotice     = "oa-tools-allowed-"
+	messageFullToolsNotNowNotice      = "oa-tools-not-now-"
+	messageMessageAccessAllowedNotice = "oa-access-allowed-"
+	messageMessageAccessNotNowNotice  = "oa-access-not-now-"
+	messageMessageAccessExpiredNotice = "oa-access-expired-"
+)
+
+type permissionAnswerNoticeKind int
+
+const (
+	permissionAnswerAllowed permissionAnswerNoticeKind = iota
+	permissionAnswerNotNow
+	permissionAnswerExpired
+)
+
+// permissionAnswerNotice reads whether header is an answer notice and which
+// answer it carries.
+func permissionAnswerNotice(h *msg.Header) (area string, kind permissionAnswerNoticeKind, ok bool) {
+	if h == nil {
+		return "", 0, false
+	}
+	switch {
+	case strings.HasPrefix(h.MessageID, messageFullToolsAllowedNotice):
+		return "tools", permissionAnswerAllowed, true
+	case strings.HasPrefix(h.MessageID, messageFullToolsNotNowNotice):
+		return "tools", permissionAnswerNotNow, true
+	case strings.HasPrefix(h.MessageID, messageMessageAccessAllowedNotice):
+		return "access", permissionAnswerAllowed, true
+	case strings.HasPrefix(h.MessageID, messageMessageAccessNotNowNotice):
+		return "access", permissionAnswerNotNow, true
+	case strings.HasPrefix(h.MessageID, messageMessageAccessExpiredNotice):
+		return "access", permissionAnswerExpired, true
+	default:
+		return "", 0, false
+	}
+}
+
 func messageDeliveryReportBody(h *msg.Header) string {
 	if h.Delivery == nil {
 		return ""
+	}
+	if area, kind, ok := permissionAnswerNotice(h); ok {
+		if area == "tools" {
+			if kind == permissionAnswerAllowed {
+				return "OpenAbstractions: the tools are allowed for this conversation. Continue the task."
+			}
+			return "OpenAbstractions: the person chose Not now. The turn stays reply-only."
+		}
+		switch kind {
+		case permissionAnswerAllowed:
+			return "OpenAbstractions: the person allowed messaging. Continue the task."
+		case permissionAnswerExpired:
+			return "OpenAbstractions: the permission request expired unanswered. You can ask again."
+		default:
+			return "OpenAbstractions: the person chose Not now. Go on without it."
+		}
 	}
 	to := h.From
 	if h.FromContext != "" {
@@ -671,6 +726,45 @@ func (s *messageStore) deliveryReportPending(ctx context.Context, actor messageA
 // messageReleaseChange names the one queued event a held send's release
 // posts to its sender.
 func messageReleaseChange(token string) string { return "released-" + token }
+
+// publishPermissionAnswerNotice tells the chat that asked the person's answer
+// and wakes it as a delivery report does. A full event log or a lost write
+// drops the notice and logs nothing more.
+func (s *messageStore) publishPermissionAnswerNotice(ctx context.Context, actor messageActor, questionID, keyLabel, tokenLabel, prefix string, h msg.Header) error {
+	if s == nil || questionID == "" {
+		return nil
+	}
+	key := messageDigest(keyLabel + "\x00" + questionID)
+	token := messageDigest(tokenLabel + "\x00" + questionID)[:48]
+	h.MessageID = prefix + messageDigest(questionID)[:32]
+	h.Kind = msg.KindNote
+	h.ContextID = h.Context
+	h.ExpiresUnixMs = math.MaxInt64
+	h.Delivery = new(msg.DeliveryDelivered)
+	h.Count = new(int64(1))
+	ref := messageEventRef{Key: key, Token: token, Change: "delivery-" + token, Version: 1, ExpiresUnixMs: math.MaxInt64,
+		AcceptedAt: s.now().UnixMilli(), DeliveryReport: string(msg.EncodeHeader(&h))}
+	s.eventMu.Lock()
+	defer s.eventMu.Unlock()
+	if err := s.recoverDeliveryEvent(ctx, actor); err != nil {
+		return err
+	}
+	published, err := s.deliveryReportPending(ctx, actor, ref)
+	if err != nil || published {
+		return err
+	}
+	if err := s.reserveMessageEvent(ctx, actor, ref, s.checkEvent); err != nil {
+		if errors.Is(err, errMessageEventsFull) {
+			return nil
+		}
+		return err
+	}
+	if err := s.publishMessageEvent(ctx, actor, ref, func() error { return nil }); err != nil {
+		return err
+	}
+	s.advance()
+	return nil
+}
 
 // publishReleaseReport tells the sender's chat that the person allowed its
 // held send and the message is in the receiver's inbox. The event wakes the

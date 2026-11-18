@@ -73,7 +73,9 @@ func resetJournalFolders(state string, roaming func() (string, error)) ([]string
 // absent and its backup is in place. A 0.9.0 reset left the record and the
 // audit behind, and this tells that reset apart from a lost policy by
 // content, never by clock: any audited edit after the reset ends the proof.
-// Empty when nothing proves such a reset.
+// A later reset moves the record too; its journal then names the record, and
+// the record's backup is compared in its place. Empty when nothing proves
+// such a reset.
 func policyResetBeforeRecord(ctx context.Context, state string, roaming func() (string, error), record string) string {
 	_, parents, err := resetJournalFolders(state, roaming)
 	if err != nil {
@@ -107,6 +109,22 @@ func resetMovedPolicyBeforeRecord(ctx context.Context, journal, policy, record s
 	if err != nil || json.Unmarshal(data, &m) != nil || m.Version != 1 || len(m.Entries) == 0 || m.Created == "" ||
 		strings.ContainsAny(m.Created, "/\\:") || !identity.SamePathName(journal, m.Entries[0].Backup+resetManifestSuffix) {
 		return ""
+	}
+	kept, err := savedResetPathExists(ctx, record)
+	if err != nil {
+		return ""
+	}
+	if !kept {
+		at := slices.IndexFunc(m.Entries, func(entry resetTarget) bool {
+			return identity.SamePathName(entry.Path, record) && entry.Backup == entry.Path+resetBackupInfix+m.Created
+		})
+		if at < 0 {
+			return ""
+		}
+		record = m.Entries[at].Backup
+		if saved, err := savedResetPathExists(ctx, record); err != nil || !saved {
+			return ""
+		}
 	}
 	for _, entry := range m.Entries {
 		if !identity.SamePathName(entry.Path, policy) || entry.Backup != entry.Path+resetBackupInfix+m.Created {

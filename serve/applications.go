@@ -14,6 +14,7 @@ import (
 	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	watch "github.com/openabstractions/abstraction-watch/go"
 	"log"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -33,6 +34,7 @@ import (
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	rightspolicy "github.com/openabstractions/abstraction-rights/go"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
@@ -163,6 +165,14 @@ func (d *applicationDirectory) expireAttemptsLocked() {
 }
 
 type applicationDirectory struct {
+	// partyRefresh is the messaging facts preparation in flight, shared by
+	// every caller that asks for it meanwhile (refreshMessagePartyFacts).
+	partyRefreshMu sync.Mutex
+	partyRefresh   *messagePartyRefresh
+	// partyPrepared counts messaging facts preparations.
+	partyPrepared atomic.Int64
+	// imageStanding is rights' standing of an image against a pin.
+	imageStanding func(context.Context, identity.ImageEvidence, rightspolicy.ImagePin) rightspolicy.ImageStanding
 	// ownedApplicationSet holds the variables an application this runtime
 	// starts receives (applicationEnvironment); nil names none.
 	ownedApplicationSet     atomic.Pointer[[]string]
@@ -251,10 +261,51 @@ type applicationDirectory struct {
 	// descriptor, outside the directory lock: the runtime lets its operator
 	// programs read and start the entry.
 	registeredSelf func(name string)
+	// receiveGrant checks the person's grant of a receiver name to the app
+	// registering itself, asking on first registration, and reports a name
+	// another app holds. Nil grants every name.
+	receiveGrant func(ctx context.Context, s rights.Subject, publisher func() asks.Publisher, name string, code identity.Code, proof identity.Proof) (refusal string)
+	// receiveAwait waits, by push, for the person's answer to the open
+	// question, by id, for a program's receiver name. It reports true once the name
+	// is permitted, and false on a Deny, an expiry, a withdrawn question or
+	// the end of ctx. Nil holds no refused registration.
+	receiveAwait func(ctx context.Context, s rights.Subject, question string) bool
+	// takeOverName moves name, with every rule of its holder, to the
+	// installed integration image to and returns the former holder's
+	// program, or "" when nothing moved. Nil moves nothing.
+	takeOverName func(ctx context.Context, name string, to rights.Subject) (string, error)
+	// nameRefused reports a Never allow on a name's receive for an account.
+	nameRefused func(ctx context.Context, name, account string) (bool, error)
+	// receiveGrantAsked is receiveGrant that also returns the id of the
+	// name question it left open, or "". Nil uses receiveGrant.
+	receiveGrantAsked func(ctx context.Context, s rights.Subject, publisher func() asks.Publisher, name string, code identity.Code, proof identity.Proof) (refusal, question string)
+	// heldPanelRegistered gives the Panel's read and activate rows for an
+	// entry a held Panel registration created after the person's Allow.
+	heldPanelRegistered func(ctx context.Context, caller rights.Subject, name string)
+	// pendingLife bounds the held registrations' waits: the runtime's
+	// lifetime. Nil holds none.
+	pendingLife context.Context
+	// pending holds, in memory, a program's own or an operator's registration refused
+	// while its name waits for the person (application_v3_name_pending.go).
+	pending pendingNames
+	// registeredV3 runs after a held registration is applied, as the
+	// applications@3 gateway runs after an applied Register.
+	registeredV3 func(context.Context)
+	// receiveReleased frees the receiver name of a removed registration:
+	// its application.receive permit goes and the app's other rules stay.
+	// It runs after the directory lock is released; nil frees nothing.
+	receiveReleased func(ctx context.Context, name, program string)
+	// releasedNames are the names removed under the current lock, each
+	// with the program its registration named.
+	releasedNames []releasedReceiver
 	// keepRetired holds the ids of the Keep questions an earlier version
 	// asked about entries the open repaired; the runtime retires them once
 	// its asks service starts (retireKeepQuestions).
 	keepRetired []string
+	// waitedAtOpen names the entries this start registered that an earlier
+	// version left waiting for the person's Keep. The person never kept
+	// them, and the receiver-name upgrade pass gives them no name.
+	waitedAtOpen map[string]bool
 	// askKeep, when set, has the runtime ask the person whether to keep the
 	// self-registered entry name (runtime_self_registered.go).
 	askKeep func(name string) error
@@ -275,12 +326,16 @@ type applicationDirectory struct {
 	// identity before recording a click. keepConnected, when set, keeps a
 	// waiting registration a Connect click matched; connectReport reports a
 	// Connect record that could not be written.
-	connects             connectExpectations
-	connectPanel         func(program string) bool
-	connectPeer          func(context.Context, *identity.Peer) bool
-	keepConnected        func(name, revision string) (string, bool)
-	connectReport        func(error)
-	connectRules         *runtimeRights
+	connects      connectExpectations
+	connectPanel  func(program string) bool
+	connectPeer   func(context.Context, *identity.Peer) bool
+	keepConnected func(name, revision string) (string, bool)
+	connectReport func(error)
+	connectRules  *runtimeRights
+	pendingEnds   *rightspolicy.DecisionPolicy
+	// adminConnectApply writes the manifest's Connect rules for an app an
+	// admin Connect entry kept (admin_connect.go).
+	adminConnectApply    func(ctx context.Context, name, revision, program string)
 	forgetUpgradeConnect func(context.Context, string) error
 	// catalogueHostHold reopens the installed host held by an agent Keep.
 	// Tests substitute only the platform image proof.
@@ -450,23 +505,17 @@ func openApplications(state, owner string, decide func(context.Context, rights.S
 	// An entry an earlier version left unconfirmed is registered: its mark
 	// goes, its rules stay, and its open question is retired when the asks
 	// service starts (retireKeepQuestions). A Remove in progress keeps its
-	// mark and finishes. An entry whose name or title claims a catalogue app
-	// its pinned program does not prove (catalogueClaim) stays waiting.
+	// mark and finishes.
 	migrated := maps.Clone(d.unconfirmed)
-	var refused []string
 	for name, mark := range migrated {
 		if mark.genericPending() && !mark.Removing {
-			pin := d.pins[name]
-			if outcome, _ := catalogueClaim(name, d.descriptors[name].Title, pin.Code, pin.Proof); outcome != wire.ApplicationOutcomeApplied {
-				refused = append(refused, name)
-				continue
-			}
 			for _, question := range []string{mark.Question, mark.UnboundQuestion} {
 				if question != "" {
 					d.keepRetired = append(d.keepRetired, question)
 				}
 			}
 			delete(migrated, name)
+			d.noteWaitedAtOpen(name)
 		}
 	}
 	if len(migrated) != len(d.unconfirmed) {
@@ -475,26 +524,14 @@ func openApplications(state, owner string, decide func(context.Context, rights.S
 		}
 		log.Printf("applications: registered %d entries that waited for a Keep before 0.9.1", len(d.unconfirmed)-len(migrated))
 	}
-	if len(refused) != 0 {
-		slices.Sort(refused)
-		log.Printf("applications: %s still wait: the name or title reads as a catalogue app whose publisher the program does not prove", strings.Join(refused, ", "))
-	}
 	// Setup's Keep records of earlier versions name nothing now.
 	_ = os.Remove(filepath.Join(d.dir, "setup-kept.json"))
+	d.seedEnrollmentPlacesAtOpen()
 	d.loadStarts()
 	if err := d.initializeMessageStarts(); err != nil {
 		return nil, err
 	}
 	return d, nil
-}
-
-// connectorApplicationName reports a name of the agent connectors' form,
-// "oa-<agent>-integration" with any suffix. Setup registers its connectors
-// through application.manage; a program registering itself may not take
-// such a name, which the Panel would read as the agent it connects.
-func connectorApplicationName(name string) bool {
-	rest, ok := strings.CutPrefix(name, "oa-")
-	return ok && strings.Contains(rest, "-integration")
 }
 
 // selfRegisteredFile holds the unconfirmed self-registered entries.
@@ -610,6 +647,9 @@ func (d *applicationDirectory) persistUnconfirmedAtDescriptorLocked(ctx context.
 	if err != nil {
 		return err
 	}
+	if err = d.narrowRegistrationEnrollments(ctx, next); err != nil {
+		return err
+	}
 	if err = rawcas.ChangeLimitContext(ctx, filepath.Join(d.dir, selfRegisteredFile), d.store.MaxBytes, func(current []byte) ([]byte, error) {
 		if (current == nil) != (d.selfBase.Data == nil) || !bytes.Equal(current, d.selfBase.Data) {
 			return nil, rawcas.ErrMoved
@@ -648,6 +688,7 @@ func (d *applicationDirectory) persistUnconfirmedAtDescriptorLocked(ctx context.
 	d.selfBase = cas.Value{Data: raw}
 	d.unconfirmed = next
 	d.agentUpdateRetired = append(d.agentUpdateRetired, retired...)
+	d.writeRegistrationEnrollments(ctx, next)
 	return nil
 }
 
@@ -711,13 +752,6 @@ func validApplicationInterface(v wire.ApplicationInterface) bool {
 func (d *applicationDirectory) authorized(ctx context.Context, s rights.Subject, action, resource string) wire.ApplicationOutcome {
 	if ctx.Err() != nil {
 		return wire.ApplicationOutcomeUnavailable
-	}
-	if movedConnectorCaller(s.Program) {
-		standing, kept := d.movedConnectorStanding(ctx, s)
-		if !kept {
-			return wire.ApplicationOutcomeForbidden
-		}
-		s = standing
 	}
 	if s.Account != d.owner || s.Program == "" {
 		return wire.ApplicationOutcomeForbidden
@@ -813,12 +847,19 @@ func (d *applicationDirectory) unlock() {
 func (d *applicationDirectory) unlockWithProviderFence(release func()) {
 	retired := d.agentUpdateRetired
 	d.agentUpdateRetired = nil
+	released, free := d.releasedNames, d.receiveReleased
+	d.releasedNames = nil
 	k := d.agentQuestions
 	d.releaseDirectoryLock()
 	if release != nil {
 		release()
 	}
 	drainRetiredAgentUpdateQuestions(k, retired)
+	if free != nil {
+		for _, r := range released {
+			free(r.ctx, r.name, r.program)
+		}
+	}
 }
 
 // releaseDirectoryLock is the mutex release shared by canceled admission,
@@ -905,6 +946,17 @@ func (d *applicationDirectory) registerWithCreation(ctx context.Context, s right
 }
 
 func (d *applicationDirectory) registerWithCreationChecked(ctx context.Context, s rights.Subject, publisher asks.Publisher, v wire.ApplicationDescriptor, recheck func() error) (wire.ApplicationChange, bool) {
+	return d.registerWithCreationHeld(ctx, s, publisher, v, recheck, nil, nil)
+}
+
+// registerWithCreationHeld is registerWithCreationChecked. A registration
+// refused while its name waits for the person is held and applied after
+// Allow. still is set when this call is that apply: it holds nothing, reads
+// the program image the refusal read, held, refuses when either read failed,
+// and stores the entry only while
+// still reports true under the directory lock.
+func (d *applicationDirectory) registerWithCreationHeld(ctx context.Context, s rights.Subject, publisher asks.Publisher, v wire.ApplicationDescriptor, recheck func() error, still func() bool, held *applicationLegacyPin) (wire.ApplicationChange, bool) {
+	applying := still != nil
 	// A descriptor names a program file the runtime opens to pin and later
 	// starts outside every box. A caller inside an OA box (identity ID-O1)
 	// reaches files only through its grants, and its registration is refused
@@ -932,8 +984,41 @@ func (d *applicationDirectory) registerWithCreationChecked(ctx context.Context, 
 	if appservice.ReservedApplicationTitle(v.Title) {
 		return appChange(wire.ApplicationOutcomeInvalid, "title"), false
 	}
-	if own && (connectorApplicationName(v.Name) || !catalogueReadable()) {
+	if own && !catalogueReadable() {
 		return appChange(wire.ApplicationOutcomeInvalid, "name"), false
+	}
+	// The program's signer or image pin is read once, before the lock.
+	pin := d.observeLegacyPin(ctx, v.Program)
+	if still != nil && (pin == nil || held == nil || !reflect.DeepEqual(*pin, *held)) {
+		slog.Info("applications: the held registration was dropped: the program's image changed", "app", v.Name, "program", v.Program)
+		return appChange(wire.ApplicationOutcomeConflict, "changed"), false
+	}
+	if d.removedLegacyBeforeName(ctx, v, pin) {
+		return appChange(wire.ApplicationOutcomeForbidden, "removed"), false
+	}
+	if d.receiveGrant != nil {
+		// The operator path checks the registered program's name the same
+		// way; the question names that program, not the operator.
+		named, namedPublisher := s, func() asks.Publisher { return publisher }
+		if !own {
+			named, namedPublisher = rights.Subject{Account: s.Account, Program: v.Program}, func() asks.Publisher { return asks.Publisher{} }
+		}
+		grant := func(ctx context.Context, s rights.Subject, publisher func() asks.Publisher, name string, code identity.Code, proof identity.Proof) (string, string) {
+			return d.receiveGrant(ctx, s, publisher, name, code, proof), ""
+		}
+		if d.receiveGrantAsked != nil {
+			grant = d.receiveGrantAsked
+		}
+		if refusal, question := grant(ctx, named, namedPublisher, v.Name, identity.Code{}, identity.ProofUnsigned); refusal != "" {
+			if refusal == receiveNamePending && !applying {
+				via := "operator"
+				if own {
+					via = "self"
+				}
+				d.holdLegacyNamePending(s, named, via, question, publisher, v, pin, via == "operator" && heldPanelCaller(ctx))
+			}
+			return appChange(wire.ApplicationOutcomeForbidden, refusal), false
+		}
 	}
 	if recheck != nil {
 		finish, err := d.hostBindingOwner.Load().joinStartupHostMutation(ctx, false)
@@ -951,20 +1036,11 @@ func (d *applicationDirectory) registerWithCreationChecked(ctx context.Context, 
 			return appChange(out, ""), false
 		}
 	}
-	// The program's signer or image pin is read once, before the lock.
-	pin := d.observeLegacyPin(ctx, v.Program)
-	var code identity.Code
-	var proof identity.Proof
-	if pin != nil {
-		code, proof = pin.Code, pin.Proof
-	}
-	if own {
-		if outcome, reason := catalogueClaim(v.Name, v.Title, code, proof); outcome != wire.ApplicationOutcomeApplied {
-			return appChange(outcome, reason), false
-		}
-	}
 	// Registration asks nothing: the entry is registered.
-	change, created := d.addDescriptorPinned(ctx, v, nil, pin)
+	change, created := d.addDescriptorGuarded(ctx, v, nil, pin, still)
+	if change.Outcome == wire.ApplicationOutcomeApplied && !applying {
+		d.pending.withdraw(v.Program, v.Name)
+	}
 	if own && change.Outcome == wire.ApplicationOutcomeApplied {
 		if d.registeredSelf != nil {
 			d.registeredSelf(v.Name)
@@ -986,10 +1062,22 @@ func (d *applicationDirectory) addDescriptor(ctx context.Context, v wire.Applica
 // when none could be read: a new entry records it, and an update must carry
 // the entry's recorded one (updateSameProgramLocked).
 func (d *applicationDirectory) addDescriptorPinned(ctx context.Context, v wire.ApplicationDescriptor, mark *selfMark, pin *applicationLegacyPin) (wire.ApplicationChange, bool) {
+	return d.addDescriptorGuarded(ctx, v, mark, pin, nil)
+}
+
+// addDescriptorGuarded is addDescriptorPinned that, with still set, stores
+// nothing unless still reports true under the directory lock.
+func (d *applicationDirectory) addDescriptorGuarded(ctx context.Context, v wire.ApplicationDescriptor, mark *selfMark, pin *applicationLegacyPin, still func() bool) (wire.ApplicationChange, bool) {
 	if !d.lock(ctx) {
 		return appChange(wire.ApplicationOutcomeUnavailable, ""), false
 	}
 	defer d.unlock()
+	if still != nil {
+		// A held apply never replaces an entry registered since its refusal.
+		if _, exists := d.descriptors[v.Name]; exists || !still() {
+			return appChange(wire.ApplicationOutcomeConflict, "changed"), false
+		}
+	}
 	if d.refuseRemovedLegacyLocked(ctx, v, pin) {
 		return appChange(wire.ApplicationOutcomeForbidden, "removed"), false
 	}
@@ -1132,6 +1220,21 @@ func (d *applicationDirectory) removeLocked(ctx context.Context, name string) (w
 	// Every step writes: the removal and its record cleanup finish together.
 	ctx, cancel := durableFinish(ctx)
 	defer cancel()
+	program := d.descriptors[name].Program
+	expected := d.base
+	if d.pendingEnds != nil {
+		if err := d.finishRefusalsLocked(ctx, d.pendingEnds); err != nil {
+			return wire.ApplicationOutcomeUnavailable, err
+		}
+	}
+	if err := d.withRegistrationAtBaseLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
+		if err := d.endProgramLocked(ctx, program, legacy); err != nil {
+			return err
+		}
+		return d.removeEnrollmentPlacesLocked(ctx, name)
+	}, nil, false, false, &expected); err != nil {
+		return wire.ApplicationOutcomeUnavailable, err
+	}
 	if d.forgetUpgradeConnect != nil {
 		if err := d.forgetUpgradeConnect(ctx, name); err != nil {
 			return wire.ApplicationOutcomeUnavailable, err
@@ -1149,6 +1252,7 @@ func (d *applicationDirectory) removeLocked(ctx context.Context, name string) (w
 		}
 	}
 	records := d.clearRemovedRecordsLocked(ctx, name)
+	d.releasedNames = append(d.releasedNames, releasedReceiver{ctx: context.WithoutCancel(ctx), name: name, program: program})
 
 	for key, l := range d.instances {
 		if l.application == name {
@@ -1182,6 +1286,9 @@ func (d *applicationDirectory) clearRemovedRecordsLocked(ctx context.Context, na
 	if err := d.setLegacyPinLocked(ctx, name, nil); err != nil {
 		errs = append(errs, fmt.Errorf("clearing the legacy pin of removed application %s: %w", name, err))
 	}
+	if err := d.removeEnrollmentPlacesLocked(ctx, name); err != nil {
+		errs = append(errs, fmt.Errorf("clearing the enrollment place of removed application %s: %w", name, err))
+	}
 	return errors.Join(errs...)
 }
 
@@ -1202,7 +1309,7 @@ func (d *applicationDirectory) askConfirmation(ctx context.Context, s rights.Sub
 	_, ok := d.descriptors[name]
 	waiting := false
 	if d.v3 != nil {
-		if e, exists := d.v3.entries[name]; exists && !connectorEntryName(name) {
+		if e, exists := d.v3.entries[name]; exists {
 			waiting = e.State == "pending" || e.State == "removing"
 		}
 	}
@@ -1227,7 +1334,7 @@ func (d *applicationDirectory) selfEntry(name string) (wire.ApplicationDescripto
 	d.mu.Lock()
 	defer d.unlock()
 	if d.v3 != nil {
-		if e, ok := d.v3.entries[name]; ok && !connectorEntryName(name) {
+		if e, ok := d.v3.entries[name]; ok {
 			return d.applicationV3SelfEntryLocked(name, e)
 		}
 	}
@@ -1245,6 +1352,32 @@ func (d *applicationDirectory) applicationTitle(name string) string {
 	d.mu.Lock()
 	defer d.unlock()
 	return d.descriptors[name].Title
+}
+
+// applicationTitleForProgram is the registered title of an app whose program
+// is program, or the empty string when none is registered.
+func (d *applicationDirectory) applicationTitleForProgram(program string) string {
+	d.mu.Lock()
+	name := ""
+	for candidate, v := range d.descriptors {
+		if samePrograms(v.Program, program) && v.Title != "" {
+			name = candidate
+			break
+		}
+	}
+	if name == "" && d.v3 != nil {
+		for candidate, e := range d.v3.entries {
+			if e.servesApplication(candidate) && samePrograms(d.v3.files[candidate].Source.Program, program) {
+				name = candidate
+				break
+			}
+		}
+	}
+	d.unlock()
+	if name == "" {
+		return ""
+	}
+	return d.applicationTitle(name)
 }
 
 // selfEntries lists the unconfirmed entries with their marks.
@@ -1277,7 +1410,7 @@ func (d *applicationDirectory) selfEntries() map[string]selfMark {
 // with question as its registration's question.
 func (d *applicationDirectory) ownedLocked(name, program, question string) bool {
 	if d.v3 != nil {
-		if e, ok := d.v3.entries[name]; ok && !connectorEntryName(name) {
+		if e, ok := d.v3.entries[name]; ok {
 			return (e.State == "pending" || e.State == "removing") && question != "" && e.Question == question && samePrograms(d.v3.files[name].Source.Program, program)
 		}
 	}
@@ -1294,7 +1427,7 @@ func (d *applicationDirectory) setQuestion(ctx context.Context, name, program, q
 	}
 	defer d.unlock()
 	if d.v3 != nil {
-		if _, ok := d.v3.entries[name]; ok && !connectorEntryName(name) {
+		if _, ok := d.v3.entries[name]; ok {
 			return false
 		}
 	}
@@ -1329,9 +1462,9 @@ func (d *applicationDirectory) keepOwned(ctx context.Context, name, program, que
 		}
 	}()
 	if d.v3 != nil {
-		if e, ok := d.v3.entries[name]; ok && !connectorEntryName(name) {
+		if e, ok := d.v3.entries[name]; ok {
 			if e.LegacyJoin.Predecessor == "" {
-				if rosterDeclarationName(name) && e.State == "enabled" && e.OwnKeep.Question == question &&
+				if e.State == "enabled" && e.OwnKeep.Question == question &&
 					e.OwnKeep.CommittedRevision == e.Revision && samePrograms(d.v3.files[name].Source.Program, program) {
 					return true
 				}
@@ -1376,7 +1509,7 @@ func (d *applicationDirectory) removeOwned(ctx context.Context, name, program, q
 	}
 	defer d.unlock()
 	if d.v3 != nil {
-		if _, ok := d.v3.entries[name]; ok && !connectorEntryName(name) {
+		if _, ok := d.v3.entries[name]; ok {
 			return false, nil // @3 person Remove must reserve its Rights-block intent.
 		}
 	}
@@ -1496,9 +1629,9 @@ func (d *applicationDirectory) persistLocked(ctx context.Context, next map[strin
 			if len(legacy)+len(d.v3.entries)-d.overlappingLegacyRows(legacy) > 64 {
 				return nil, errors.New("applications: shared capacity")
 			}
-			for _, r := range rosterDeclarations() {
-				if !reflect.DeepEqual(currentLegacy[r.name], legacy[r.name]) {
-					if err := d.checkDeclarationJoinEditLocked(r.name); err != nil {
+			for _, name := range d.declarationStageNames() {
+				if !reflect.DeepEqual(currentLegacy[name], legacy[name]) {
+					if err := d.checkDeclarationJoinEditLocked(name); err != nil {
 						return nil, err
 					}
 				}
@@ -1616,8 +1749,6 @@ func (d *applicationDirectory) announceFromCaller(ctx context.Context, s rights.
 	if session == "" {
 		return appChange(wire.ApplicationOutcomeForbidden, "")
 	}
-	// A moved-aside helper announces as the program whose kept image it runs.
-	s, _ = d.movedConnectorStanding(ctx, s)
 	if out := d.authorized(ctx, s, ActionApplicationAnnounce, "app:"+p.Application); out != wire.ApplicationOutcomeApplied {
 		return appChange(out, "")
 	}
@@ -2029,8 +2160,6 @@ func (d *applicationDirectory) withdrawInSession(ctx context.Context, s rights.S
 	if session == "" {
 		return appChange(wire.ApplicationOutcomeForbidden, "")
 	}
-	// A moved-aside helper announces as the program whose kept image it runs.
-	s, _ = d.movedConnectorStanding(ctx, s)
 	if out := d.authorized(ctx, s, ActionApplicationAnnounce, "app:"+name); out != wire.ApplicationOutcomeApplied {
 		return appChange(out, "")
 	}
@@ -2083,7 +2212,7 @@ func (d *applicationDirectory) snapshot(ctx context.Context, s rights.Subject) (
 		mark, unconfirmed := d.unconfirmed[name]
 		unconfirmed = unconfirmed && mark.genericPending()
 		if d.v3 != nil {
-			if e, ok := d.v3.entries[name]; ok && !connectorEntryName(name) {
+			if e, ok := d.v3.entries[name]; ok {
 				unconfirmed = e.State == "pending" || e.State == "removing"
 			}
 		}

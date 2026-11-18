@@ -20,7 +20,7 @@ func TestRuntimeFirstUseRequireRetainsQuestionAndDecisionShape(t *testing.T) {
 	}
 	r, _, _ := inputAsks(t)
 	calls := 0
-	r.firstUse = func(got rightswire.Subject, _ func() asks.Publisher, action, resource string) string {
+	r.firstUse = func(_ context.Context, got rightswire.Subject, _ func() asks.Publisher, action, resource string) string {
 		calls++
 		if got != subject || action != grants.JobSubmitAction || resource != "job:inference" {
 			t.Fatal(got, action, resource)

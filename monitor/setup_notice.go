@@ -107,6 +107,17 @@ func (p *servicePanel) setupInstallCancel(w http.ResponseWriter, r *http.Request
 		panelFail(w, err, http.StatusConflict)
 		return
 	}
+	if record.CodingModelPlanID != "" {
+		c, err := p.codingModelController()
+		if err != nil {
+			panelFail(w, err, http.StatusConflict)
+			return
+		}
+		if err := c.Cancel(ctx); err != nil {
+			panelFail(w, err, http.StatusConflict)
+			return
+		}
+	}
 	panelJSON(w, map[string]any{"install": record})
 }
 

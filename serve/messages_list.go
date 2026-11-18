@@ -264,6 +264,13 @@ func (o *messageObserver) inboxSnapshotWithDiscovery(needs *[]msg.AgentApplicati
 		}
 		return sameAppSender != "" && sameAppProjects[contextName] == sameAppSender
 	}
+	// Message permission covers an application. Decide it once for all
+	// its live chats in this snapshot. Each row still proves its own
+	// process and enrollment. The disclosure pass starts with a fresh map.
+	type livePermission struct {
+		allowed, reused bool
+	}
+	permissions := make(map[string]livePermission)
 	for _, row := range rows {
 		if o.titleApplication != "" && row.application != o.titleApplication {
 			continue
@@ -279,11 +286,20 @@ func (o *messageObserver) inboxSnapshotWithDiscovery(needs *[]msg.AgentApplicati
 			ownContexts[row.context] = true
 		}
 		if !own {
-			decision := r.host.messageRights.decide(r.ctx, o.subject, ActionApplicationMessage, "app:"+row.application)
-			if decision.Outcome == rights.DecisionOutcomeUnavailable {
-				return nil, "", errors.New("messages: list permission unavailable")
+			permission, known := permissions[row.application]
+			if !known {
+				decision := r.host.messageRights.decide(r.ctx, o.subject, ActionApplicationMessage, "app:"+row.application)
+				if decision.Outcome == rights.DecisionOutcomeUnavailable {
+					return nil, "", errors.New("messages: list permission unavailable")
+				}
+				permission.allowed = decision.Outcome == rights.DecisionOutcomePermitted
 			}
-			if decision.Outcome != rights.DecisionOutcomePermitted {
+			// A receipt reads one target directly and keeps its per-row checks.
+			if o.titleApplication == "" {
+				permission.reused = known
+				permissions[row.application] = permission
+			}
+			if !permission.allowed {
 				continue
 			}
 		}
@@ -473,13 +489,10 @@ func (o *messageObserver) inboxSnapshotWithDiscovery(needs *[]msg.AgentApplicati
 		if err := o.check(); err != nil {
 			return nil, "", err
 		}
-		if r.host.messageRights.decide(r.ctx, o.subject, ActionApplicationMessage, "app:"+o.titleApplication).Outcome != rights.DecisionOutcomePermitted {
+		if o.titleApplication != o.actor.Application && r.host.messageRights.decide(r.ctx, o.subject, ActionApplicationMessage, "app:"+o.titleApplication).Outcome != rights.DecisionOutcomePermitted {
 			return nil, "", errors.New("messages: receipt title permission unavailable")
 		}
 		return visible, "", nil
-	}
-	for i, row := range visible {
-		names[messageInboxStartKey(row.Program, row.Context)] = facts[i]
 	}
 	raw, err := json.Marshal(struct {
 		Epoch, Account, Program, Image string
@@ -495,6 +508,18 @@ func (o *messageObserver) inboxSnapshotWithDiscovery(needs *[]msg.AgentApplicati
 	}
 	if err := r.host.messageRights.policy.CheckState(r.ctx); err != nil {
 		return nil, "", err
+	}
+	// A shared grant may have been withdrawn while collecting later chats.
+	for app, permission := range permissions {
+		if !permission.reused || !permission.allowed {
+			continue
+		}
+		if r.host.messageRights.decide(r.ctx, o.subject, ActionApplicationMessage, "app:"+app).Outcome != rights.DecisionOutcomePermitted {
+			return nil, "", errors.New("messages: shared inbox permission changed")
+		}
+	}
+	for i, row := range visible {
+		names[messageInboxStartKey(row.Program, row.Context)] = facts[i]
 	}
 	return visible, d.epoch + "." + messageDigest(string(raw)), nil
 }

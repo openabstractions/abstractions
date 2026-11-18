@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	thenoise "github.com/openabstractions/abstraction-provider-thenoise/go"
 )
 
 func shortTheNoiseHome(t *testing.T) string {
@@ -393,7 +392,7 @@ func ownedTheNoiseFixture(t *testing.T) (Journal, string, fwire.DeclarationWithE
 	if err := os.WriteFile(j.Path, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{filepath.Join(providerState, "audit.jsonl"), filepath.Join(providerState, "content", "personal.png"), filepath.Join(models, "personal.safetensors"), filepath.Join(providerState, thenoise.EngineFolderName+".manifest"), filepath.Join(providerState, thenoise.EngineFolderName+".files")} {
+	for _, path := range []string{filepath.Join(providerState, "audit.jsonl"), filepath.Join(providerState, "content", "personal.png"), filepath.Join(models, "personal.safetensors"), filepath.Join(providerState, theNoiseEngineFolder+".manifest"), filepath.Join(providerState, theNoiseEngineFolder+".files")} {
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)
 		}

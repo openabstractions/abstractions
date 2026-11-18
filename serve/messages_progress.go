@@ -9,6 +9,7 @@ import (
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
+	"github.com/openabstractions/abstraction-identity/go/budget"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
@@ -147,7 +148,15 @@ func (h *applicationsHost) reconcileMessageStateIn(ctx context.Context, key stri
 	if subject.Program == "" {
 		subject.Program = record.Actor.Program
 	}
-	decision := h.messageRights.decide(ctx, subject, ActionApplicationMessage, request.To)
+	var decision rights.Decision
+	if sourceCurrent && subject.Program == sourceImage.Program && sourceImage.Hash != "" {
+		check, cancel := budget.Within(ctx, decisionBudget, decisionBudget)
+		decision = h.messageRights.policy.DecideRetainedMessageContext(check, subject, request.To, sourceImage.Hash, sourceImage.imageSize)
+		decision = h.messageRights.servingStanding(check, subject, ActionApplicationMessage, request.To, decision)
+		cancel()
+	} else {
+		decision = h.messageRights.decide(ctx, subject, ActionApplicationMessage, request.To)
+	}
 	if decision.Outcome == rights.DecisionOutcomeUnavailable {
 		return state, false, errors.Join(errors.New("messages: current permission unavailable"), ctx.Err())
 	}

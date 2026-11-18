@@ -94,3 +94,62 @@ func TestResourceLayout(t *testing.T) {
 		t.Fatalf("layout admission wrote resources: %v %v", entries, err)
 	}
 }
+
+// An integration helper's resource script carries the ProductName identity
+// reads, taken from its application manifest's title, and its file name.
+func TestIntegrationScriptNamesTheHelpersProduct(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "oa-example-integration")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range integrationManifestFiles {
+		if err := os.WriteFile(filepath.Join(dir, m.file), []byte(`{"title":"Example integration"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rc, err := integrationManifestRC(dir, "0.9.1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"ProductName",      "Example integration"`, `"OriginalFilename", "oa-example-integration.exe"`} {
+		if !strings.Contains(rc, want) {
+			t.Fatalf("resource script lacks %s:\n%s", want, rc)
+		}
+	}
+}
+
+// The agent release object holds the agent release document and the
+// program's VERSIONINFO in one resource script, so the Go linker sees one
+// .rsrc section.
+func TestAgentReleaseRecipeCarriesTheProgramsVersion(t *testing.T) {
+	info, err := versionInfoRC("0.9.1", resourceIdentity{description: "openabstractions-mcp", internal: "openabstractions-mcp",
+		original: "openabstractions-mcp.exe", product: "OpenAbstractions"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipe := nativeDataRecipe("OA_AGENT_RELEASE", t.TempDir(), "", info)
+	for _, want := range []string{`OA_AGENT_RELEASE RCDATA "agent-release.json"`, `"ProductName",      "OpenAbstractions"`,
+		`"OriginalFilename", "openabstractions-mcp.exe"`} {
+		if !strings.Contains(recipe, want) {
+			t.Fatalf("recipe lacks %s:\n%s", want, recipe)
+		}
+	}
+}
+
+// A manifest title that would close the RC string and start a directive is
+// refused before the resource compiler reads it.
+func TestIntegrationScriptRefusesATitleThatLeavesItsString(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "oa-example-integration")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	title := `{"title":"Example\"\r\nEND\r\nEND\r\n2 RCDATA \"C:/secret.txt\"\r\n"}`
+	for _, m := range integrationManifestFiles {
+		if err := os.WriteFile(filepath.Join(dir, m.file), []byte(title), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rc, err := integrationManifestRC(dir, "0.9.1", ""); err == nil {
+		t.Fatalf("an injecting title compiled:\n%s", rc)
+	}
+}

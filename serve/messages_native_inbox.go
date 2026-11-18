@@ -89,6 +89,8 @@ type nativeInboxView struct {
 	outcome, holder, revision, context string
 	opened                             time.Time
 	cause                              error
+	// rule names the check that answered forbidden, for the log.
+	rule string
 	// checkpoint writes the chat's coarse durable last-seen time. The
 	// handler runs it after the directory lock is released.
 	checkpoint func() error
@@ -99,6 +101,8 @@ type nativeInboxView struct {
 
 var errNativeInboxEvidenceExpired = errors.New("inbox: native evidence expired")
 var errNativeInboxEnrollmentDeferred = errors.New("inbox: enrollment check deferred by directory custody")
+var errNativeInboxSourceRetired = errors.New("inbox: native source retired")
+var errNativeInboxClaimRetired = errors.New("inbox: chat claim retired")
 
 func (d *applicationDirectory) tryBackgroundAgentAdmission(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
@@ -278,7 +282,7 @@ func (d *applicationDirectory) openNativeInboxClaim(ctx context.Context, call *l
 func nativeChatBindingFailure(err error) nativeInboxView {
 	if errors.Is(err, errMessageChatEnrollmentChanged) || errors.Is(err, errMessageChatEnrollmentMissing) ||
 		errors.Is(err, errMessageChatEnrollmentUnproven) || errors.Is(err, errMessageChatSucceeded) {
-		return nativeInboxView{outcome: "ended"}
+		return nativeInboxView{outcome: "ended", rule: "chat_binding", cause: err}
 	}
 	return nativeInboxView{outcome: "unavailable", cause: err}
 }
@@ -310,14 +314,14 @@ func (d *applicationDirectory) openNativeInboxClaimOnce(ctx context.Context, cal
 	}()
 	p, subject, session, proc, err := nativeInboxPeer(pin, d.now())
 	if err != nil && subject.Account != "" && subject.Account != d.owner {
-		return nativeInboxView{outcome: "forbidden", cause: errPresenceCallerRefused}
+		return nativeInboxView{outcome: "forbidden", rule: "account", cause: errPresenceCallerRefused}
 	}
 	if err != nil {
 		err = nativeInboxPeerFailure(err)
 		return nativeInboxView{outcome: presenceCallerOutcome(err), cause: err}
 	}
 	if subject.Account != d.owner {
-		return nativeInboxView{outcome: "forbidden", cause: errPresenceCallerRefused}
+		return nativeInboxView{outcome: "forbidden", rule: "account", cause: errPresenceCallerRefused}
 	}
 	boxScope := ""
 	var boxImage applicationAgentImage
@@ -329,7 +333,7 @@ func (d *applicationDirectory) openNativeInboxClaimOnce(ctx context.Context, cal
 	if boxed != nil {
 		boxScope, boxImage, err = (*boxed)(ctx, proc, subject.Account, session, vendorChat)
 		if err != nil || boxScope != "" && claim != nil && claim.Launch != nil {
-			return nativeInboxView{outcome: "forbidden", cause: errPresenceCallerRefused}
+			return nativeInboxView{outcome: "forbidden", rule: "box_claim", cause: errPresenceCallerRefused}
 		}
 	}
 	var store *messageStore
@@ -344,9 +348,9 @@ func (d *applicationDirectory) openNativeInboxClaimOnce(ctx context.Context, cal
 	l, exists := d.instances[instance]
 	d.unlock()
 	if !exists {
-		return nativeInboxView{outcome: "forbidden"}
+		return nativeInboxView{outcome: "forbidden", rule: "instance_unknown"}
 	}
-	view := nativeInboxView{outcome: "forbidden"}
+	view := nativeInboxView{outcome: "forbidden", rule: "instance_changed"}
 	var admission applicationAgentAdmission
 	var checkpoint func() error
 	var bindFinish func()
@@ -364,6 +368,8 @@ func (d *applicationDirectory) openNativeInboxClaimOnce(ctx context.Context, cal
 		}
 		if d.nativeInboxes != nil && d.nativeInboxes.sourceRetired(subject, proc, contextName) {
 			view.outcome = "ended"
+			view.rule = "source_retired"
+			view.cause = errNativeInboxSourceRetired
 			return nil
 		}
 		if store != nil && vendorChat == "" && validLauncherContext(contextName) {
@@ -550,7 +556,7 @@ func (d *applicationDirectory) openNativeInboxClaimOnce(ctx context.Context, cal
 		return nativeInboxView{outcome: "unavailable", cause: err, finish: bindFinish}
 	}
 	if !allowed {
-		return nativeInboxView{outcome: "forbidden", finish: bindFinish}
+		return nativeInboxView{outcome: "forbidden", rule: "no kept enrollment admits this image", finish: bindFinish}
 	}
 	if view.outcome == "opened" {
 		view.checkpoint = checkpoint
@@ -595,7 +601,7 @@ func (d *applicationDirectory) acquireNativeInboxLocked(pin *identity.Binding, s
 	d.expireLocked()
 	l, exists := d.instances[instance]
 	if !exists || l.owner.Account != subject.Account || !samePrograms(l.owner.Program, subject.Program) || l.session != session {
-		return nativeInboxView{outcome: "forbidden"}, false
+		return nativeInboxView{outcome: "forbidden", rule: "instance_owner"}, false
 	}
 	found := false
 	for _, c := range l.value.Contexts {
@@ -605,10 +611,10 @@ func (d *applicationDirectory) acquireNativeInboxLocked(pin *identity.Binding, s
 		}
 	}
 	if !found || contextName == "" {
-		return nativeInboxView{outcome: "forbidden"}, false
+		return nativeInboxView{outcome: "forbidden", rule: "context_unknown"}, false
 	}
 	if _, _, _, _, err := nativeInboxPeer(pin, d.now()); err != nil {
-		return nativeInboxView{outcome: "forbidden"}, false
+		return nativeInboxView{outcome: "forbidden", rule: "peer_evidence"}, false
 	}
 	b := d.nativeInboxes
 	if b == nil {
@@ -622,8 +628,11 @@ func (d *applicationDirectory) acquireNativeInboxLocked(pin *identity.Binding, s
 	if b.closed {
 		return nativeInboxView{outcome: "unavailable"}, false
 	}
-	if b.retiredClaims[instance+"\x00"+contextName] || b.sourceRetired(subject, proc, contextName) {
-		return nativeInboxView{outcome: "ended"}, false
+	if b.retiredClaims[instance+"\x00"+contextName] {
+		return nativeInboxView{outcome: "ended", rule: "claim_retired", cause: errNativeInboxClaimRetired}, false
+	}
+	if b.sourceRetired(subject, proc, contextName) {
+		return nativeInboxView{outcome: "ended", rule: "source_retired", cause: errNativeInboxSourceRetired}, false
 	}
 	key := l.application + "\x00" + contextName
 	var old *nativeInbox

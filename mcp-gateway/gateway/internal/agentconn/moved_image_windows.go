@@ -14,6 +14,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go-core/childproc"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/handover"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 	"golang.org/x/sys/windows"
@@ -34,10 +35,20 @@ func processImagePath(process windows.Handle) string {
 	return windows.UTF16ToString(buf[:n])
 }
 
-// ownImageMoved reports whether Setup moved this process's image aside.
+// startImagePath is the path this process started from.
+var startImagePath = ownImagePath()
+
+// ownImageMoved reports whether this process's image has moved from the path
+// it started from, as Setup moves it aside when it publishes an update.
 func ownImageMoved() bool {
-	_, moved := nativecli.MovedAgentImage(ownImagePath())
-	return moved
+	now := ownImagePath()
+	return startImagePath != "" && now != "" && !identity.SamePathName(filepath.Clean(now), filepath.Clean(startImagePath))
+}
+
+// startImageTitle names the app whose helper this process started as.
+func startImageTitle() string {
+	e, _ := integrations.ForHelperFile(filepath.Base(startImagePath), "windows")
+	return e.Title
 }
 
 // routeMovedImageCall serves one tool call of the helper whose stdio ctx
@@ -80,18 +91,8 @@ func routeMovedImageCall(ctx context.Context, request mcp.Request, local func(co
 			return movedImageAnswer(handover.ParkedSentence), nil
 		}
 	}
-	title, _ := nativecli.MovedAgentImage(ownImagePath())
-	return movedImageAnswer(nativecli.MovedAgentImageSentence(title)), nil
+	return movedImageAnswer(nativecli.MovedAgentImageSentence(startImageTitle())), nil
 }
-
-// agentImageSigned reports a signed build: this process's moved image
-// carries a trusted embedded signer. A test replaces it.
-var agentImageSigned = func(program string) bool { return installed.Signed(program) }
-
-// agentSuccessorAuthentic decides, on a signed build, whether the held
-// candidate is signed by the same publisher key as reference, this process's
-// moved image. A test replaces it.
-var agentSuccessorAuthentic = func(program, reference string) bool { return installed.SameSignerAs(program, reference) }
 
 // agentSuccessorBeforeStart runs after the candidate is verified and held,
 // before it starts; a test tries to replace the file there.
@@ -119,12 +120,12 @@ var agentChildImageKey = func(ctx context.Context, pid int) (string, error) {
 // agentSuccessorLauncher starts the published connector at program, the path
 // this process started from, with the arguments and environment this process
 // started with, in folder. The candidate is opened with links refused and
-// held without write or delete sharing from its verification until the
-// started process is confirmed to run that same file; nothing reaches it
-// before. It returns nil when program is not a connector.
-func agentSuccessorLauncher(program, folder string, args, env []string, read agentEnrollmentRead) func(context.Context) (*handover.Successor, error) {
-	application := dedicatedAgentApplication(program)
-	if application == "" || folder == "" || read == nil {
+// held without write or delete sharing until the started process is
+// confirmed to run that same file; nothing reaches it before. The runtime
+// identifies the started process when it connects and decides its standing.
+// It returns nil when program is not a connector.
+func agentSuccessorLauncher(program, folder string, args, env []string) func(context.Context) (*handover.Successor, error) {
+	if dedicatedAgentApplication(program) == "" || folder == "" {
 		return nil
 	}
 	args, env = append([]string(nil), args...), append([]string(nil), env...)
@@ -148,15 +149,6 @@ func agentSuccessorLauncher(program, folder string, args, env []string, read age
 		candidate := held.Name()
 		if info, err := held.Stat(); err != nil || !info.Mode().IsRegular() {
 			return nil, errors.New("handover: no published connector")
-		}
-		// The runtime's kept image is the authority (CONNECTOR-HANDOVER-AUTH,
-		// ruling c): it reads enrolled only while the file at the enrolled
-		// path carries the key it recorded at Keep or at the update's commit.
-		if err := agentEnrollmentHolds(ctx, read, application, candidate); err != nil {
-			return nil, err
-		}
-		if RefusesSuccessor(candidate, moved) {
-			return nil, fmt.Errorf("%w: the published connector %s is not signed by this connector's publisher", handover.ErrHandoverRefused, candidate)
 		}
 		agentSuccessorBeforeStart(candidate)
 		// The helper has no console of its own; its successor opens none.
@@ -272,11 +264,4 @@ func reapWindowsAgentSuccessor(cmd *exec.Cmd, exited, retired chan<- struct{}) {
 	}
 	//unchecked: fixed diagnostics go to the helper's stderr
 	fmt.Fprintf(os.Stderr, "handover: successor exit unconfirmed: %v\n", errors.Join(handleErr, waitErr))
-}
-
-// RefusesSuccessor reports a published connector that may not succeed this
-// process's moved image: on a signed build, one the moved image's publisher
-// did not sign.
-func RefusesSuccessor(candidate, moved string) bool {
-	return agentImageSigned(moved) && !agentSuccessorAuthentic(candidate, moved)
 }

@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"context"
@@ -136,7 +136,7 @@ func TestFacadeResolverTracksLiveMediationGeneration(t *testing.T) {
 		}
 	})
 	// Use the same provider notification path that the committed wake invokes.
-	p.notify()
+	p.notify("test event provider_mediation_test 9")
 	if starting := resolve(); starting.Status != wire.ResolutionStatusNotReady || starting.Reference != nil {
 		t.Fatalf("reserved generation endpoint was offered before mediation started: %+v", starting)
 	}
@@ -188,7 +188,7 @@ func TestFacadeResolverTracksLiveMediationGeneration(t *testing.T) {
 	if stopped := resolve(); stopped.Status == wire.ResolutionStatusResolved || stopped.Reference != nil {
 		t.Fatalf("resolver still offers the stopped mediation generation: %+v", stopped)
 	}
-	p.notify()
+	p.notify("test event provider_mediation_test 10")
 	if reopened := liveRoute(); reopened == route {
 		t.Fatal("ordinary reconciliation reused the stopped listener")
 	}

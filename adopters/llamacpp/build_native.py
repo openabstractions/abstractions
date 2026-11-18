@@ -52,6 +52,9 @@ ZIP_TIME = (1980, 1, 1, 0, 0, 0)
 # The build ZIP, and the chat engine package the repin phase writes.
 BUILD_ZIP = "llama-b13171-oa.1-build-win-vulkan-x64.zip"
 PACKAGE_VERSION = "b13171-oa.1"
+# The Linux x64 CPU server: one ZIP is both its build archive and its bundle.
+LINUX_ZIP = "llama-b13171-oa.1-linux-cpu-x64.zip"
+LINUX_REVIEW = "research/security-reviews/llama.cpp-b13171-linux-cpu-x64.md"
 MANIFEST = HERE.parent.parent / "openabstractions-flat" / "abstraction-provider-modelhost" / "go" / "host" / "packages" / "llama.cpp-vulkan" / "oa-engine.json"
 
 sys.path.insert(0, str(HERE))
@@ -478,6 +481,40 @@ def bundle(work: Path, name: str, pin: dict) -> dict:
     return receipt
 
 
+def pack_linux(work: Path, pin: dict, manifest: Path = MANIFEST) -> dict:
+    """Pack the Linux CPU build's llama-server (mode 0755) and llama.cpp's
+    licence text into work/LINUX_ZIP, sorted, stored, 1980 times, and pin it
+    as the package's linux/x64 build. The ZIP links only the C and C++
+    runtimes the system carries, so it is both the archive and the bundle."""
+    work = Path(work)
+    program = work / "build" / "bin" / "llama-server"
+    if not program.is_file() or program.is_symlink():
+        raise Refused("build the Linux CPU server into --work first")
+    entries = [("llama-server", program, 0o755)]
+    entries += [(l["name"], (work / "src").joinpath(*PurePosixPath(l["source"]).parts), 0o644) for l in pin["build"]["licences"]]
+    target = work / LINUX_ZIP
+    if target.exists():
+        target.unlink()
+    files = []
+    with zipfile.ZipFile(target, "x", compression=zipfile.ZIP_STORED) as zf:
+        for name, path, mode in sorted(entries):
+            data = path.read_bytes()
+            info = zipfile.ZipInfo(name, date_time=ZIP_TIME)
+            info.external_attr = (0o100000 | mode) << 16
+            info.create_system = 3
+            zf.writestr(info, data)
+            files.append({"path": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+    size, digest = measured(target)
+    value = json.loads(Path(manifest).read_text(encoding="utf-8"), object_pairs_hook=strict_object)
+    build = {"os": "linux", "arch": "x64", "backend": "cpu", "program": "llama-server", "files": files,
+             "archive": {"name": LINUX_ZIP, "size": size, "sha256": digest, "source_commit": pin["upstream"]["commit"]},
+             "bundle": {"name": LINUX_ZIP, "size": size, "sha256": digest},
+             "review": LINUX_REVIEW}
+    value["builds"] = [b for b in value["builds"] if (b["os"], b["arch"]) != ("linux", "x64")] + [build]
+    Path(manifest).write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return build
+
+
 def repin(work: Path, runtime: Path, manifest: Path = MANIFEST) -> dict:
     """Pin the chat engine package to the build ZIP in work and derive the
     installer's engine bundle beside it.
@@ -542,11 +579,15 @@ def main(argv=None) -> int:
     posix_native.add_build_arguments(b)
     b.add_argument("--product", default="server", choices=("server", "engine"),
                    help="llama-server, or llama-oa-engine, OA's IPC engine program (Windows)")
-    b.add_argument("--backend", default="vulkan", choices=("vulkan", "hip"), help="the engine's GPU backend")
+    b.add_argument("--backend", default="vulkan", choices=("vulkan", "hip", "cpu"),
+                   help="the engine's backend; cpu is the Linux x64 server with no GPU")
     b.add_argument("--hip-sdk", type=Path, help="the HIP SDK folder for --backend hip")
     z = sub.add_parser("bundle")
     z.add_argument("--work", required=True, type=Path)
     z.add_argument("--name", default=BUILD_ZIP)
+    k = sub.add_parser("pack-linux", help="pack and pin the Linux x64 CPU server")
+    k.add_argument("--work", required=True, type=Path)
+    k.add_argument("--manifest", default=MANIFEST, type=Path)
     r = sub.add_parser("repin")
     r.add_argument("--work", required=True, type=Path)
     r.add_argument("--runtime", required=True, type=Path)
@@ -563,12 +604,18 @@ def main(argv=None) -> int:
                 if (args.backend == "vulkan") != (args.vulkan_sdk is not None) or (args.backend == "hip") != (args.hip_sdk is not None):
                     b.error("--backend vulkan takes --vulkan-sdk and --backend hip takes --hip-sdk")
                 build_engine(args.work.resolve(), pin, args.backend, args.vcvars, args.cmake, args.vulkan_sdk, args.hip_sdk, HERE.parent.parent)
+            elif args.backend == "cpu":
+                if args.platform != "linux-x64":
+                    b.error("--backend cpu is the Linux x64 server build")
+                build_posix(args, pin)
             elif args.backend != "vulkan" or args.hip_sdk is not None:
                 b.error("--backend hip builds the engine: add --product engine")
             elif args.platform == "windows-x64":
                 build(args.work.resolve(), pin, *posix_native.windows_tool_arguments(b, args))
             else:
                 build_posix(args, pin)
+        elif args.phase == "pack-linux":
+            print(json.dumps(pack_linux(args.work.resolve(), pin, args.manifest.resolve())["bundle"]))
         elif args.phase == "bundle":
             print(json.dumps(bundle(args.work.resolve(), args.name, pin)["bundle"]))
         else:

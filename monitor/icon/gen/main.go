@@ -64,12 +64,40 @@ func main() {
 	agentArch := flag.String("agent-release-arch", "", "agent release object architecture: amd64 or arm64")
 	historyJSON := flag.String("installer-history-json", "", "compile verified prior installer gateway pins into this Panel's own resource")
 	historyPanel := flag.String("installer-history-panel-dir", "", "existing Panel resource directory; compose icon, manifest, version and predecessor data into one object")
+	integrationDir := flag.String("integration-manifests", "", "compile an integration command folder's application-manifest.json and panel-manifest.json into its rsrc_windows_ARCH.syso")
+	integrationArch := flag.String("integration-arch", "amd64", "integration object architecture: amd64 or arm64")
+	versionObject := flag.String("version-object", "", "compile one program's VERSIONINFO into this absolute *_windows_ARCH.syso (with -version, -version-product, -version-file, -integration-arch)")
+	versionProduct := flag.String("version-product", "", "the program's ProductName")
+	versionFile := flag.String("version-file", "", "the program's file name, its OriginalFilename")
 	flag.Parse()
+	if *versionObject != "" {
+		if *historyJSON != "" || *agentJSON != "" || *integrationDir != "" || *resources || *syso || *sanitize != "" || *panelDir != "" || flag.NArg() != 0 {
+			fail(fmt.Errorf("version object compilation is a separate operation"))
+		}
+		if err := buildVersionObject(*versionObject, *integrationArch, *version, *versionProduct, *versionFile, *vcvars); err != nil {
+			fail(err)
+		}
+		return
+	}
+	if *integrationDir != "" {
+		if *historyJSON != "" || *agentJSON != "" || *resources || *syso || *sanitize != "" || *panelDir != "" || flag.NArg() != 0 {
+			fail(fmt.Errorf("integration manifest compilation is a separate operation"))
+		}
+		integrationVersion := *version
+		if integrationVersion == "" {
+			integrationVersion = "0.0.0"
+		}
+		output := filepath.Join(*integrationDir, "rsrc_windows_"+*integrationArch+".syso")
+		if err := buildIntegrationObject(*integrationDir, output, *integrationArch, integrationVersion, *versionFile, *vcvars); err != nil {
+			fail(err)
+		}
+		return
+	}
 	if *historyJSON != "" {
 		if *agentJSON != "" || *version != "" || *resources || *syso || *sanitize != "" || *panelDir != "" || flag.NArg() != 0 {
 			fail(fmt.Errorf("installer history compilation is a separate operation"))
 		}
-		if err := buildNativeDataObject(*historyJSON, *agentObject, *agentArch, *vcvars, "OA_INSTALLER_GATEWAY_HISTORY", *historyPanel); err != nil {
+		if err := buildNativeDataObject(*historyJSON, *agentObject, *agentArch, *vcvars, "OA_INSTALLER_GATEWAY_HISTORY", *historyPanel, ""); err != nil {
 			fail(err)
 		}
 		return
@@ -78,10 +106,21 @@ func main() {
 		fail(fmt.Errorf("installer history Panel directory requires history data"))
 	}
 	if *agentJSON != "" || *agentObject != "" || *agentArch != "" {
-		if *version != "" || *resources || *syso || *sanitize != "" || *panelDir != "" || flag.NArg() != 0 {
+		if *resources || *syso || *sanitize != "" || *panelDir != "" || flag.NArg() != 0 {
 			fail(fmt.Errorf("agent release resource compilation is a separate operation"))
 		}
-		if err := buildAgentReleaseObject(*agentJSON, *agentObject, *agentArch, *vcvars); err != nil {
+		info := ""
+		if *version != "" || *versionProduct != "" || *versionFile != "" {
+			var err error
+			if *versionProduct == "" || *versionFile == "" {
+				fail(fmt.Errorf("the agent release object's VERSIONINFO needs -version, -version-product and -version-file"))
+			}
+			if info, err = versionInfoRC(*version, resourceIdentity{description: strings.TrimSuffix(*versionFile, ".exe"),
+				internal: strings.TrimSuffix(*versionFile, ".exe"), original: *versionFile, product: *versionProduct}); err != nil {
+				fail(err)
+			}
+		}
+		if err := buildAgentReleaseObject(*agentJSON, *agentObject, *agentArch, *vcvars, info); err != nil {
 			fail(err)
 		}
 		return
@@ -154,6 +193,12 @@ func sanitizeCOFF(path string) error {
 func fail(err error) {
 	fmt.Fprintln(os.Stderr, "gen:", err) //unchecked: the error is already being reported; nothing is left to say if stderr is gone
 	os.Exit(1)
+}
+
+// toolTempDir creates a temporary folder for this build tool under the OS
+// temporary directory.
+func toolTempDir(pattern string) (string, error) {
+	return os.MkdirTemp(os.TempDir(), pattern)
 }
 
 // layout finds monitor/icon (this program's parent package directory) and
@@ -454,24 +499,41 @@ func writePresenterRC(path, version string) error {
 }
 
 func identityScript(version string, id resourceIdentity) ([]byte, error) {
-	parts := strings.Split(version, ".")
-	if len(parts) != 3 {
-		return nil, fmt.Errorf("selected OA version must be X.Y.Z")
+	info, err := versionInfoRC(version, id)
+	if err != nil {
+		return nil, err
 	}
-	for _, part := range parts {
-		value, err := strconv.ParseUint(part, 10, 16)
-		if err != nil || strconv.FormatUint(value, 10) != part {
-			return nil, fmt.Errorf("selected OA version must have canonical 16-bit components: %q", version)
-		}
-	}
-	numeric := strings.Join(parts, ",") + ",0"
 	rc := `// Generated by ` + "`go generate ./monitor/icon/...`" + ` (monitor/icon/gen/main.go).
 // Edit the brand mark or this generator, not this file, by hand.
 
 1 ICON "icon/panel.ico"
 1 24 "panel.manifest"
 ` + applicationManifest(id) + `
-1 VERSIONINFO
+` + info
+	return []byte(rc), nil
+}
+
+// versionInfoRC is one program's VERSIONINFO block for version X.Y.Z.
+func versionInfoRC(version string, id resourceIdentity) (string, error) {
+	parts := strings.Split(version, ".")
+	if len(parts) != 3 {
+		return "", fmt.Errorf("selected OA version must be X.Y.Z")
+	}
+	for _, part := range parts {
+		value, err := strconv.ParseUint(part, 10, 16)
+		if err != nil || strconv.FormatUint(value, 10) != part {
+			return "", fmt.Errorf("selected OA version must have canonical 16-bit components: %q", version)
+		}
+	}
+	// Each value lands inside an RC string literal: a quote, backslash or
+	// control character would end it or start a directive.
+	for _, value := range []string{id.description, id.internal, id.original, id.product} {
+		if strings.ContainsFunc(value, func(r rune) bool { return r == '"' || r == '\\' || r < 0x20 || r == 0x7f }) {
+			return "", fmt.Errorf("a VERSIONINFO value must be plain text: %q", value)
+		}
+	}
+	numeric := strings.Join(parts, ",") + ",0"
+	return `1 VERSIONINFO
 FILEVERSION     ` + numeric + `
 PRODUCTVERSION  ` + numeric + `
 FILEFLAGSMASK   0x3fL
@@ -499,8 +561,7 @@ BEGIN
         VALUE "Translation", 0x409, 1200
     END
 END
-`
-	return []byte(rc), nil
+`, nil
 }
 
 // applicationManifest is the Panel's embedded application manifest block.
@@ -573,7 +634,12 @@ rc.exe /nologo /fo %[3]s %[4]s || exit /b 1
 cvtres.exe /NOLOGO /MACHINE:X64 /OUT:%[5]s %[3]s || exit /b 1
 cvtres.exe /NOLOGO /MACHINE:ARM64 /OUT:%[6]s %[3]s || exit /b 1
 `, vcvars, monitorDir, filepath.Base(resPath), pkg.script, filepath.Join(pkg.dir, "rsrc_windows_amd64.syso"), filepath.Join(pkg.dir, "rsrc_windows_arm64.syso"))
-		batPath := filepath.Join(os.TempDir(), "oa-panel-syso.bat")
+		tmpDir, err := toolTempDir("oa-panel-syso-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(tmpDir)
+		batPath := filepath.Join(tmpDir, "oa-panel-syso.bat")
 		if err := os.WriteFile(batPath, []byte(bat), 0o644); err != nil {
 			return err
 		}

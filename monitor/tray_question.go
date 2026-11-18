@@ -379,7 +379,7 @@ func unsignedAnswerNotice(record askclient.RecordMetadata, publisher trayPublish
 	case "keep":
 		return title + " will keep working.", true
 	case "not_now":
-		return title + " is paused until you review it.", true
+		return title + " lost its earlier permissions.", true
 	}
 	return "", false
 }
@@ -819,6 +819,12 @@ func firstUseHeadingPhrase(names *programTitler, action, resource string) string
 	switch action {
 	case grants.ApplicationMessageStartAction:
 		return verb + " " + object
+	case grants.ApplicationReceiveAction:
+		// "“notes”; other apps reach it by that name …" reads up to its
+		// semicolon.
+		if as, _, ok := strings.Cut(object, ";"); ok {
+			return verb + " " + as
+		}
 	case grants.ApplicationMessageAction:
 		// "to “codex”, which receives them as tasks …" reads up to its comma.
 		if to, _, ok := strings.Cut(object, ","); ok && !strings.Contains(to, " on paired computer ") {
@@ -1089,6 +1095,13 @@ const maxProgramName = 64
 // alone: no heading or identity row carries "(not registered)" (owner, popup
 // wording 2026-11-10). A description is shortened to maxProgramName runes.
 func programDisplayName(publisher trayPublisher, program string) string {
+	if publisher.Prompt {
+		// A prompt names a registered app by its held name: it is unique on
+		// the machine and is the address rules target.
+		if name, ok := publisher.Names.registeredName(program); ok {
+			return name
+		}
+	}
 	signed := publisher.Trusted && publisher.Description != ""
 	if !(publisher.Prompt && signed) {
 		if title, ok := publisher.Names.title(program); ok {

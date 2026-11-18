@@ -51,6 +51,13 @@ func (image *EnrolledAgentImage) InstallerReceipt(ctx context.Context) (string, 
 // installation orchestration. An existing candidate must still be the exact
 // installed payload. Replacement and enrollment remain the native review flow.
 func PrepareInstallerAgentImage(ctx context.Context, party AgentParty) (*AgentImage, error) {
+	// The helper an administrator installed is the image; Setup copies
+	// nothing into its private folder.
+	if installed, err := HoldInstalledAgentImage(ctx, party); err == nil {
+		return installed, nil
+	} else if !errors.Is(err, ErrNoInstalledAgentImage) {
+		return nil, err
+	}
 	source, err := AgentGatewayProgram(ctx)
 	if err != nil {
 		return nil, err

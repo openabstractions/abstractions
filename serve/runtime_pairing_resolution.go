@@ -36,7 +36,7 @@ type pairedResolutionRoute struct {
 }
 
 func (m *pairedResolution) current(ctx context.Context, route *pairedResolutionRoute) error {
-	if err := messageGeneration(ctx, m.p.state, route.key, route.generation); err != nil {
+	if err := messagePeerWaitedGeneration(ctx, m.p.state, route.key, route.generation); err != nil {
 		return err
 	}
 	files, _, err := m.p.services.providers.read()

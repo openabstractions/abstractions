@@ -24,7 +24,7 @@ func TestRuntimePinsAnUnsignedAppsGrantToItsImage(t *testing.T) {
 	var questions []rwire.Subject
 	start := func() *runtimeRights {
 		r := testRights(t, state)
-		r.firstUse = func(subject rwire.Subject, _ func() asks.Publisher, _, _ string) string {
+		r.firstUse = func(_ context.Context, subject rwire.Subject, _ func() asks.Publisher, _, _ string) string {
 			questions = append(questions, subject)
 			return ""
 		}
@@ -66,6 +66,7 @@ func TestRuntimePinsAnUnsignedAppsGrantToItsImage(t *testing.T) {
 	if got := require(r, peer); got != "permitted" {
 		t.Fatalf("after Allow: %s", got)
 	}
+	r.firstUse = nil
 	stop()
 	r.close()
 
@@ -75,16 +76,26 @@ func TestRuntimePinsAnUnsignedAppsGrantToItsImage(t *testing.T) {
 	if got := require(r, peer); got != "permitted" || len(questions) != 1 {
 		t.Fatalf("after a restart: %s, questions %d", got, len(questions))
 	}
+	r.firstUse = nil
 	stop()
 
-	// A new image written at the same path gets nothing and is asked.
-	installPublisherApp(t, app, publisherAppBuild(t, self, "unsigned-2"))
-	peer, stop = connectPublisherApp(t, app)
-	if got := require(r, peer); got != "not_granted" || len(questions) != 2 {
-		t.Fatalf("rewritten image: %s, questions %d", got, len(questions))
+	// A new image written at the same path keeps the permits stored and
+	// switched off, and no separate first-use question replaces the review.
+	second := publisherAppBuild(t, self, "unsigned-2")
+	oldPin := r.policy.PinOf(context.Background(), rwire.Subject{Account: r.owner, Program: identity.CanonicalProgramPath(app)}).Digest
+	askedChanged := 0
+	r.policy.AskChangedProgram = func(_ context.Context, subject rwire.Subject, approved string, now rights.AppImage) bool {
+		askedChanged++
+		return approved == oldPin && now.Digest == buildSHA(second)
 	}
-	if err := r.policy.Set(questions[1], action, resource, true); err != nil {
-		t.Fatal(err)
+	installPublisherApp(t, app, second)
+	peer, stop = connectPublisherApp(t, app)
+	if got := require(r, peer); got != "not_granted" || len(questions) != 1 || askedChanged != 1 {
+		t.Fatalf("rewritten image: %s, first-use questions %d, changed questions %d", got, len(questions), askedChanged)
+	}
+	subject := rwire.Subject{Account: r.owner, Program: identity.CanonicalProgramPath(app)}
+	if changed, err := r.policy.ResolveChangedProgram(context.Background(), subject, oldPin, buildSHA(second), true); err != nil || !changed {
+		t.Fatalf("Allow for the new image = %v, %v", changed, err)
 	}
 	if got := require(r, peer); got != "permitted" {
 		t.Fatalf("after the person's Allow for the new image: %s", got)

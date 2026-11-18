@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -24,7 +25,7 @@ func messageConsentRecord(t *testing.T, run *selfRegisteredRun, subject rwire.Su
 			t.Fatal("paired question", pending, err)
 		}
 	} else {
-		id = run.f.a.admitFirstUse(subject, nil, action, resource)
+		id = run.f.a.admitFirstUse(context.Background(), subject, nil, action, resource)
 	}
 	record, found, err := run.f.a.book.ApplicationRecord(id)
 	if err != nil || !found || !record.Pending() {

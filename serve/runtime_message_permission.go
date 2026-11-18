@@ -319,6 +319,11 @@ func (a *runtimeAsks) prepareMessagePermission(ctx context.Context, peer *identi
 		}
 		return ctx.Err()
 	}
+	if prepared.Outcome == askswire.PermissionOutcomePending {
+		if contextName, ok := messageAccessContextFromKey(intent.RequestKey); ok {
+			a.noteMessageAccessTarget(p.Digest, messageAccessTarget{Account: subject.Account, Program: sender.Image.Program, Application: sender.Enrollment.Application, Context: contextName})
+		}
+	}
 	return prepared, nil
 }
 

@@ -130,6 +130,9 @@ func (d *applicationDirectory) publishMessageLegacyLocked(ctx context.Context, v
 		if err != nil {
 			return err
 		}
+		if err := d.narrowRegistrationEnrollments(ctx, next); err != nil {
+			return err
+		}
 		err = cas.ChangeLimitContext(ctx, filepath.Join(d.dir, selfRegisteredFile), d.store.MaxBytes, func(current []byte) ([]byte, error) {
 			if (current == nil) != (base.Data == nil) || !bytes.Equal(current, base.Data) {
 				return nil, cas.ErrMoved
@@ -139,6 +142,7 @@ func (d *applicationDirectory) publishMessageLegacyLocked(ctx context.Context, v
 		if err == nil {
 			d.unconfirmed = next
 			d.selfBase = store.Value{Data: raw}
+			d.writeRegistrationEnrollments(ctx, next)
 		}
 		return err
 	})

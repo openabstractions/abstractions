@@ -223,7 +223,7 @@ func logsWithConsent(ctx context.Context, read func() error, permission func(con
 	}
 	asks, perr := permission(ctx)
 	if perr != nil {
-		fmt.Fprintln(diagnostics, "Permission refused: the native logging service did not permit this read, and the permission prompt is unavailable. Review the log-read permission in the OpenAbstractions Panel.")
+		fmt.Fprintln(diagnostics, logview.NeedsPersonsAnswer+" No Panel session can ask now.")
 		return err
 	}
 	// Each run makes its own request; the Asks book answers it from a
@@ -373,7 +373,7 @@ func logsRefusal(outcome wire.HistoryPageOutcome, output io.Writer) error {
 	}
 	refusal := errors.New(message)
 	if outcome == wire.HistoryPageOutcomeNotPermitted {
-		message = "Permission refused: the native logging service did not permit this read. Review the log-read permission in the OpenAbstractions Panel."
+		message = logview.NeedsPersonsAnswer
 		refusal = fmt.Errorf("%w: %s", errLogsNotPermitted, message)
 	}
 	if _, err := fmt.Fprintln(output, message); err != nil {

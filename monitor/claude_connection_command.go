@@ -47,6 +47,8 @@ func (e *panelConfigurationError) Error() string {
 	}
 	if e.pluginOperation == "connections" {
 		message += "; Claude connections; reason: " + e.pluginReason
+	} else if agent, ok := strings.CutPrefix(e.pluginOperation, setupOperationPrefix); ok {
+		message += "; " + agent + " setup; reason: " + e.pluginReason
 	} else if e.pluginOperation != "" {
 		message += "; Claude plugin: " + e.pluginOperation + "; reason: " + e.pluginReason
 	}
@@ -68,9 +70,10 @@ func panelConfigurationBudget(args []string) time.Duration {
 
 // Never forward raw vendor stderr, which may contain profile or credential
 // values. Accept only the gateway's closed diagnostic vocabulary:
-// "OA_CLAUDE_PLUGIN_ERROR <operation> <reason>" from a plugin command and
-// "OA_CLAUDE_CONNECTIONS_ERROR <reason>" from the connection inventory. The
-// operation of an inventory failure reads "connections".
+// "OA_CLAUDE_PLUGIN_ERROR <operation> <reason>" from a plugin command and "OA_CLAUDE_CONNECTIONS_ERROR
+// <reason>" from the connection inventory, and "OA_AGENT_SETUP_ERROR <agent> <reason>" from a
+// setup command. The operation of an inventory failure reads "connections", of a setup failure
+// "setup_<agent>".
 func panelPluginDiagnostic(raw []byte) (operation, reason string) {
 	for _, line := range strings.Split(string(raw), "\n") {
 		fields := strings.Fields(line)
@@ -88,6 +91,11 @@ func panelPluginDiagnostic(raw []byte) (operation, reason string) {
 			default:
 				continue
 			}
+		case len(fields) == 3 && fields[0] == "OA_AGENT_SETUP_ERROR":
+			if agentSetupReasons[fields[2]] == "" || fields[1] != "claude" && fields[1] != "codex" {
+				continue
+			}
+			op, why = setupOperationPrefix+fields[1], fields[2]
 		case len(fields) == 2 && fields[0] == "OA_CLAUDE_CONNECTIONS_ERROR":
 			op, why = "connections", fields[1]
 			switch why {
@@ -124,6 +132,9 @@ func panelConfigurationSentence(err error) string {
 			"deadline":      "Reading the Claude connections took too long. Check again.",
 			"other":         "OpenAbstractions couldn't read the saved Claude connections. Check again.",
 		}[command.pluginReason]
+	}
+	if agent, ok := strings.CutPrefix(command.pluginOperation, setupOperationPrefix); ok {
+		return agentSetupSentence(agent, command.pluginReason)
 	}
 	if command.pluginOperation == "" {
 		return ""
@@ -169,7 +180,10 @@ func (e *panelConfigurationError) reason() string {
 	return e.stage
 }
 
-func panelConfigurationEnvironment(temporary string, codex bool) ([]string, error) {
+// panelConfigurationEnvironment is the environment of a connection command:
+// the account's own folders and the agent's chosen settings folder. Tests
+// replace it to keep the command in a stand-in account.
+var panelConfigurationEnvironment = func(temporary string, codex bool) ([]string, error) {
 	names := []string{"APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"}
 	set := []string{"DISABLE_UPDATES=1", "DISABLE_TELEMETRY=1", "DISABLE_ERROR_REPORTING=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "ENABLE_CLAUDEAI_MCP_SERVERS=false"}
 	if codex {

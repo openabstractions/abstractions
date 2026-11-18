@@ -784,7 +784,6 @@ static HRESULT WINAPI actionsProc(BA_FUNCTIONS_MESSAGE message, const LPVOID arg
         BA_FUNCTIONS_ONTHEMECONTROLLOADED_RESULTS* output = static_cast<BA_FUNCTIONS_ONTHEMECONTROLLOADED_RESULTS*>(results);
         if (input->wId == OA_OPEN_CHECKBOX_ID) {
             current->openBox = input->hWnd;
-            SendMessageW(input->hWnd, BM_SETCHECK, BST_CHECKED, 0);
             output->fProcessed = TRUE;
         } else if (input->wzName && !wcscmp(input->wzName, L"OverallProgressPackageText")) {
             current->packageText = input->hWnd;

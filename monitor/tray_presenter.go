@@ -1012,8 +1012,8 @@ func presenterResultReport(result presentResult) presenterReport {
 	}
 	notWritten := result.Err != nil || answered.RuleOutcome != "" || answered.Rule != nil && (answered.Edit == nil || answered.Edit.Outcome != rightsclient.PolicyEditOutcomeApplied)
 	unconfirmed := unconfirmedEffect || answered.RuleOutcome == "unavailable" || answered.Edit != nil && answered.Edit.Outcome == rightsclient.PolicyEditOutcomeUnavailable
-	if notWritten && !unconfirmed && (decision.Record.Yes || decision.Record.Option == "allow") {
-		return permissionNotSavedNotice(result.Requester)
+	if notWritten && !unconfirmed && (decision.Record.Yes || decision.Record.Option == "allow" || decision.Record.Option == "never") {
+		return permissionUnwrittenNotice(result)
 	}
 	return presenterReport{}
 }
@@ -1029,6 +1029,30 @@ func permissionNotSavedReport(result presentResult) (presenterReport, bool) {
 		return presenterReport{}, false
 	}
 	return permissionNotSavedNotice(result.Requester), true
+}
+
+// permissionUnwrittenNotice reports a recorded answer whose permission was not
+// saved and which nothing released: the app does not ask again, and the person
+// finishes it on the Questions page.
+func permissionUnwrittenNotice(result presentResult) presenterReport {
+	// offered is the Questions page's control that saves the answer.
+	body, offered := "Choose Retry saving permission on the Questions page.", "Retry"
+	rule := result.Answered.Rule
+	if result.TypedAnswered != nil {
+		body, offered = "Review it on the Questions page.", ""
+	} else if rule != nil && rule.Action == "abstraction.credentials/apply" {
+		body, offered = "Finish setup on the Questions page.", "Finish setup"
+		if !rule.Permit {
+			body, offered = "Review it on the Questions page.", ""
+		}
+	}
+	if result.TypedAnswered == nil && result.Answered.RuleOutcome == grants.RuleChanged {
+		body = "A newer setting was kept."
+		if offered != "" {
+			body += " " + offered + " on the Questions page replaces it."
+		}
+	}
+	return presenterReport{Notice: &presenterNotice{Title: grants.PermissionNotSavedTitle, Body: body}}
 }
 
 // permissionNotSavedNotice is "Couldn't save that permission" / "<App> will

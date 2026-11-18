@@ -65,10 +65,9 @@ func TestUnsignedProgramKeepQuestionWords(t *testing.T) {
 func TestUnsignedProgramChangedReviewWords(t *testing.T) {
 	record, retained := unsignedReviewFixture(t)
 	view := trayQuestionViewForContent(record, trayPublisher{}, nil, "", retained)
-	// Architect popup ruling 2026-11-10, row 11.
-	if view.Title != "OpenAbstractions" || view.Instruction != "Use the changed program for ComfyUI?" ||
-		view.Content != "Allow OpenAbstractions to use this file if you updated the program yourself." ||
-		!strings.HasPrefix(view.Details, "Program: "+unsignedFixtureProgram+"\nCurrent file SHA-256: ") || choiceLabels(view) != "keep=Use it,not_now=Not now" || view.Default != "not_now" || view.Dismiss != "not_now" {
+	if view.Title != "OpenAbstractions" || view.Instruction != "ComfyUI was changed. Let it keep its permissions?" ||
+		view.Content != "" ||
+		!strings.HasPrefix(view.Details, `Folder: C:\Users\person\OAComfy`+"\nOpenAbstractions cannot check who made the new version") || choiceLabels(view) != "keep=Allow,not_now=Don't allow" || view.Default != "not_now" || view.Dismiss != "not_now" {
 		t.Fatalf("%+v", view)
 	}
 	if strings.Contains(view.Instruction+view.Content, strings.Repeat("a", 64)) {
@@ -83,9 +82,9 @@ func TestRetainedUnsignedProgramReviewKeepsItsChoicesAfterWordingChange(t *testi
 	record, retained := unsignedReviewFixture(t)
 	record.Text = "Use it only if you updated it yourself."
 	view := trayQuestionViewForContent(record, trayPublisher{}, nil, "", retained)
-	if view.Instruction != "Use the changed program for ComfyUI?" ||
-		view.Content != "Allow OpenAbstractions to use this file if you updated the program yourself." ||
-		choiceLabels(view) != "keep=Use it,not_now=Not now" {
+	if view.Instruction != "ComfyUI was changed. Let it keep its permissions?" ||
+		view.Content != "" ||
+		choiceLabels(view) != "keep=Allow,not_now=Don't allow" {
 		t.Fatalf("%+v", view)
 	}
 	record.Text = "Use another file."
@@ -106,7 +105,7 @@ func TestUnsignedProgramAnswerNotices(t *testing.T) {
 		{keep, keepContent, "keep", "ComfyUI stays in OpenAbstractions."},
 		{keep, keepContent, "remove", "ComfyUI was removed from OpenAbstractions."},
 		{review, reviewContent, "keep", "ComfyUI will keep working."},
-		{review, reviewContent, "not_now", "ComfyUI is paused until you review it."},
+		{review, reviewContent, "not_now", "ComfyUI lost its earlier permissions."},
 	} {
 		if got, ok := unsignedAnswerNotice(test.record, trayPublisher{}, test.content, test.option); !ok || got != test.want {
 			t.Fatalf("%s %s: %q", test.record.Key, test.option, got)

@@ -326,6 +326,13 @@ type OfferFile struct
   Name string
   Artifact oaImported2
   Sources []oaImported3
+  Path string
+type OfferResources struct
+  Base *int64
+  Peak *int64
+type OfferOption struct
+  Name string
+  Values []string
 type ModelOffer struct
   Model string
   Title string
@@ -334,6 +341,11 @@ type ModelOffer struct
   License string
   Terms string
   Files []OfferFile
+  LicenseURL string
+  SourcePage string
+  Sizes []string
+  Resources *OfferResources
+  Options []OfferOption
 type ModelOffers struct
   Offers []ModelOffer
 type ScopedModel struct
@@ -688,6 +700,14 @@ func DecodeOfferFileAt(in []byte, depth, limit int) (*OfferFile, int, error)
 func EncodeOfferFileAt(v *OfferFile, depth int) []byte
 func EncodeOfferFile(v *OfferFile) []byte
 func DecodeOfferFile(in []byte) (*OfferFile, error)
+func DecodeOfferResourcesAt(in []byte, depth, limit int) (*OfferResources, int, error)
+func EncodeOfferResourcesAt(v *OfferResources, depth int) []byte
+func EncodeOfferResources(v *OfferResources) []byte
+func DecodeOfferResources(in []byte) (*OfferResources, error)
+func DecodeOfferOptionAt(in []byte, depth, limit int) (*OfferOption, int, error)
+func EncodeOfferOptionAt(v *OfferOption, depth int) []byte
+func EncodeOfferOption(v *OfferOption) []byte
+func DecodeOfferOption(in []byte) (*OfferOption, error)
 func DecodeModelOfferAt(in []byte, depth, limit int) (*ModelOffer, int, error)
 func EncodeModelOfferAt(v *ModelOffer, depth int) []byte
 func EncodeModelOffer(v *ModelOffer) []byte

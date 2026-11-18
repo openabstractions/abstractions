@@ -75,7 +75,7 @@ func appPagePanel(t *testing.T, activation bool) (*appPageDirectory, *servicePan
 	absent := client.NewVerified(listen.Endpoint(fmt.Sprintf("absent-app-page-%d", time.Now().UnixNano())), listen.ServerExpectation{Principal: principal, Program: exe})
 	previous := panelMachine
 	panelMachine = func() *facade.Machine { return absent }
-	t.Cleanup(func() { panelMachine = previous })
+	t.Cleanup(func() { appConnectEnrollments.Wait(); panelMachine = previous })
 	d := fwire.ApplicationDescriptor{Name: "example", Program: filepath.Join(t.TempDir(), "Example", "example.exe"), Title: "Example <b>"}
 	if activation {
 		d.Activation = &fwire.ApplicationActivationRecipe{Readiness: fwire.ApplicationInterface{Name: "ready", Protocol: "example", Contract: "example/ready@1"}, ReadinessTimeoutMs: 1000}
@@ -319,14 +319,14 @@ func TestPromptPutsTheSignedDescriptionFirstAndPagesTheTitle(t *testing.T) {
 	program := filepath.Join(t.TempDir(), "coder.exe")
 	names := newProgramTitler([]fwire.ApplicationEntry{{Descriptor: fwire.ApplicationDescriptor{Name: "coder", Program: program, Title: "Coder"}, Scope: fwire.ScopeLocal}})
 	signed := trayPublisher{Trusted: true, Subject: "Example Corp", Description: "Coder Studio"}
-	if got := programDisplayName(signed.forPrompt(names), program); got != "Coder Studio" {
-		t.Errorf("the prompt names a signed program %q", got)
+	if got := programDisplayName(signed.forPrompt(names), program); got != "coder" {
+		t.Errorf("the prompt names a signed registered program %q", got)
 	}
 	if got := programDisplayName(signed.withNames(names), program); got != "Coder" {
 		t.Errorf("a page names a signed registered program %q", got)
 	}
 	unsigned := trayPublisher{Description: "Forged Name"}
-	if got := programDisplayName(unsigned.forPrompt(names), program); got != "Coder" {
+	if got := programDisplayName(unsigned.forPrompt(names), program); got != "coder" {
 		t.Errorf("the prompt names an unsigned registered program %q", got)
 	}
 	if got := programDisplayName(unsigned.forPrompt(nil), program); got != "coder" {

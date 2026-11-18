@@ -18,7 +18,6 @@ import (
 	"slices"
 	"strings"
 
-	torch "github.com/openabstractions/abstraction-provider-pytorch/go/torch"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
@@ -256,6 +255,16 @@ func setupEngineChoice(app AppID, provider, graphics string) Choice {
 	return Choice{ID: app, Title: engine.ChoiceTitle, Display: display, Components: []string{engine.Component}, Host: provider, Graphics: graphics}
 }
 
+// catalogTarget is the device target of the first build of the catalog's
+// package manifest for the engines.tsv id, or "" when it names none.
+func catalogTarget(id string) string {
+	m, ok := product.CatalogEnginePackage(id)
+	if !ok || len(m.Builds) == 0 || len(m.Builds[0].Targets) == 0 {
+		return ""
+	}
+	return m.Builds[0].Targets[0]
+}
+
 func compiledCatalog() Catalog {
 	return Catalog{
 		// Pictures run in the optimized engine where it fits (VISION
@@ -270,8 +279,8 @@ func compiledCatalog() Catalog {
 			// Titles are identity (the catalog digest); Display is shown.
 			setupEngineChoice(Lemonade, lemonadeProviderID, ""),
 			setupEngineChoice(TheNoise, theNoiseProviderID, ""),
-			// The PyTorch stack's declared target family (torch.TargetFamily).
-			setupEngineChoice(PyTorch, pyTorchProviderID, torch.TargetFamily()),
+			// The PyTorch package's declared target family.
+			setupEngineChoice(PyTorch, pyTorchProviderID, catalogTarget(pyTorchPackage)),
 		},
 		Components: []Component{
 			// The OA build earlier releases installed: no release pins it,

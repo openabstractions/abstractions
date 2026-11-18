@@ -14,6 +14,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	identity "github.com/openabstractions/abstraction-identity"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 )
 
 // Registration facts remain separate from policy. Only the authenticated local
@@ -125,6 +126,9 @@ func (p *servicePanel) appsRegistrations(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
+	if source == "applications" {
+		view.Entries = mergeAgentHostRows(view.Entries)
+	}
 	if source == "applications" && r.URL.Query().Get("process") == "true" {
 		addAppsProcessStatus(ctx, account, view.Entries)
 	}
@@ -228,4 +232,39 @@ func projectChoosers(view *appsRegistrationPage, rows []registrationwire.Registr
 			break
 		}
 	}
+}
+
+// mergeAgentHostRows shows an agent integration as one row: when both the
+// agent's host app (named by its integrations.json entry) and its helper are
+// registered, the host's row keeps its program and publisher details, takes
+// the agent's title, and opens the helper's page, whose Connect enrolls the
+// helper; the helper's own row is left out. Every agent follows this rule.
+func mergeAgentHostRows(entries []appsRegistration) []appsRegistration {
+	helpers := map[string]int{}
+	for i, e := range entries {
+		if _, ok := integrations.ForHelper(e.Name); ok {
+			helpers[e.Name] = i
+		}
+	}
+	drop := map[int]bool{}
+	for i := range entries {
+		agent, ok := integrations.Named(entries[i].Name)
+		if !ok {
+			continue
+		}
+		helper := integrations.HelperOf(agent.Name)
+		at, found := helpers[helper]
+		if !found || at == i {
+			continue
+		}
+		entries[i].Name, entries[i].Title = helper, agent.Title
+		drop[at] = true
+	}
+	out := entries[:0]
+	for i, e := range entries {
+		if !drop[i] {
+			out = append(out, e)
+		}
+	}
+	return out
 }

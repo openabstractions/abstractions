@@ -89,6 +89,7 @@ func TestMaxEncodedCompatibility(t *testing.T) {
 		{"", `,max_encoded="32"`, false},
 		{`,max_encoded="32"`, `,max_encoded="31"`, false},
 		{`,max_encoded="32"`, `,max_encoded="33"`, true},
+		{`,max_encoded="32"`, `,max_encoded="67108864"`, true},
 		{`,max_encoded="32"`, "", true},
 	} {
 		old := strings.Replace(base, `,max_encoded="32"`, change.old, 1)

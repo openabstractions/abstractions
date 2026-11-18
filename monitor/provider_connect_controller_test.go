@@ -126,6 +126,10 @@ type providerRetryRules struct {
 	failFirst bool
 }
 
+func (r *providerRetryRules) ReadRuleContext(context.Context, rightsclient.Subject, string, string) (rightsclient.RuleRead, error) {
+	return rightsclient.RuleRead{Outcome: rightsclient.RuleReadOutcomeUnknown, Revision: "r1"}, nil
+}
+
 func (r *providerRetryRules) ApplyFirstUseAllowContext(context.Context, string, string) (rightsclient.PolicyEdit, error) {
 	out := r.outcomes[r.calls]
 	r.calls++

@@ -3,3 +3,4 @@ number ipcClientMaxFrame
 number ipcDefaultCallBudgetMs
 number ipcDefaultMaxFrame
 number ipcInvalidArgument
+number ipcTooLarge

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"github.com/openabstractions/abstraction-identity/go/budget"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -59,13 +60,15 @@ var firstUseRefuseInterval = grants.FirstUseRefuseInterval
 type runtimeAsks struct {
 	// openAsk orders an open question's pending read and its admission
 	// (applicationV3OneCall); it is never held while waiting for an answer.
-	openAsk  sync.Mutex
-	book     *asks.Book
-	endpoint string
-	rights   *runtimeRights
-	report   func(error)
-	scope    string
-	display  string
+	openAsk        sync.Mutex
+	changedMu      sync.Mutex
+	changedReviews map[string]*changedReview
+	book           *asks.Book
+	endpoint       string
+	rights         *runtimeRights
+	report         func(error)
+	scope          string
+	display        string
 	// launcherRefusals holds the diagnostic history across Wait connections.
 	launcherRefusals launcherRefusalLog
 	// boxes is the runtime's box root, where OA records every box and its
@@ -91,7 +94,8 @@ type runtimeAsks struct {
 	// Host-bound Allows join startup before the retained Book is pinned.
 	hostBindingOwner *runtimeProviders
 	// boxFolders owns box.folder.change: its folder checks and its effect.
-	boxFolders boxFolderAsks
+	boxFolders    boxFolderAsks
+	messageAccess messageAccessRequests
 }
 
 // maxAppliedEffects bounds the applied-effect record, the same bound as the
@@ -293,6 +297,9 @@ func composeAsks(options runtimeFlags, r *runtimeRights, report func(error)) (*r
 	r.pairedInput = a.admitPairedInput
 	r.pairedInputWithContext = a.admitPairedInputWithContext
 	r.typedFirstUse = a.admitTypedService
+	if r.policy != nil {
+		r.policy.AskChangedProgram = a.askChangedProgram
+	}
 	return a, nil
 }
 
@@ -366,6 +373,9 @@ func (a *runtimeAsks) applyOperatorAllow(ctx context.Context, by rwire.Subject, 
 	result, provider, attempted, unsaved, err := a.saveOperatorAllow(ctx, by, expected, id, authorize)
 	if err == nil && result.Outcome == rwire.PolicyEditOutcomeApplied {
 		unsavedReasks.saved(key)
+	} else if err != nil || result.Outcome != rwire.PolicyEditOutcomeConflict || result.Revision != expected {
+		// A conflict at the caller's own revision is an Allow saved before.
+		slog.Warn("asks: an Allow's permission was not saved by this attempt", "question_id", id, "outcome", result.Outcome.String(), "error", grants.PermissionErrorClass(err))
 	}
 	if !provider && attempted && unsaved && result.Outcome != rwire.PolicyEditOutcomeConflict && allowNotSaved(result.Outcome, err) {
 		a.releasePermissionAllow(id, by, result.Outcome.String(), err, authorize, true)
@@ -641,7 +651,7 @@ func (a *runtimeAsks) requestAnswering(ctx context.Context, peer *identity.Peer)
 func (a *runtimeAsks) askForAnswering(ctx context.Context, who answerer) rwire.Decision {
 	decision := a.answeringEligibility(ctx, who)
 	if decision.Outcome == rwire.DecisionOutcomeNotGranted && a.rights.firstUse != nil {
-		a.rights.firstUse(who.subject, func() asks.Publisher { return who.publisher }, asks.AnswerAction, rights.MetaScopeApps)
+		a.rights.firstUse(ctx, who.subject, func() asks.Publisher { return who.publisher }, asks.AnswerAction, rights.MetaScopeApps)
 	}
 	return decision
 }
@@ -712,10 +722,7 @@ func peerPublisher(peer *identity.Peer) asks.Publisher {
 // only when a new question is admitted, and its evidence is recorded with it
 // (ASK-A6). It returns the id of the question pending for the target, or ""
 // when none is: the gateway window holds a call open on it (INF-W10).
-func (a *runtimeAsks) admitFirstUse(subject rwire.Subject, publisher func() asks.Publisher, action, resource string) string {
-	if movedConnectorCaller(subject.Program) {
-		return ""
-	}
+func (a *runtimeAsks) admitFirstUse(ctx context.Context, subject rwire.Subject, publisher func() asks.Publisher, action, resource string) string {
 	if strings.HasPrefix(action, "abstraction.facade/command.") {
 		return "" // the native owner admits its complete typed occurrence
 	}
@@ -724,12 +731,38 @@ func (a *runtimeAsks) admitFirstUse(subject rwire.Subject, publisher func() asks
 	if grants.FirstUseMode(action, resource) != rwire.PermissionFirstUseExact {
 		return ""
 	}
+	if a.heldByAnother(ctx, subject, action, resource) {
+		return ""
+	}
+	if id := a.changedProgramQuestion(subject.Program); id != "" {
+		return id
+	}
 	if action == inference.ActionComplete {
 		if permission, ok := a.providerCompletionPermission(firstUseSubject(subject), resource); ok {
 			return a.admitPermissionPrepared(subject, publisher, permission)
 		}
 	}
 	return a.admit(subject, publisher, action, resource)
+}
+
+// heldByAnother reports a target of an exclusive action, such as a receiver
+// name, that another subject holds, or whose holder cannot be read. No
+// question is admitted for it: an Allow could not be saved.
+func (a *runtimeAsks) heldByAnother(ctx context.Context, subject rwire.Subject, action, resource string) bool {
+	if a.rights == nil || a.rights.policy == nil || !a.rights.policy.Definitions.Exclusive(action) {
+		return false
+	}
+	holder, held, err := a.rights.policy.ExclusiveHolder(ctx, subject.Account, action, resource)
+	if err != nil {
+		slog.Warn("asks: no question: the holder could not be read", "action", action, "resource", resource, "error", err)
+		return true
+	}
+	if held && !identity.SameSubjectProgram(holder.Program, subject.Program) {
+		slog.Info("asks: no question: another app holds the target", "action", action, "resource", resource,
+			"program", subject.Program, "holder", holder.Program)
+		return true
+	}
+	return false
 }
 
 // admitFirstUseFromExtension is admitFirstUse for a call a browser extension
@@ -741,8 +774,8 @@ func (a *runtimeAsks) admitFirstUse(subject rwire.Subject, publisher func() asks
 // admits content.write on a paired resource alone, as admitPairedInput does.
 // Without it, admission follows admitFirstUse: exact first-use actions only,
 // and no bare input-profile question (INF-V4).
-func (a *runtimeAsks) admitFirstUseFromExtension(subject rwire.Subject, publisher func() asks.Publisher, action, resource string, extension asks.ExtensionDisplay, paired bool) string {
-	if movedConnectorCaller(subject.Program) || identity.ValidOneBoxSubject(subject.Program) {
+func (a *runtimeAsks) admitFirstUseFromExtension(ctx context.Context, subject rwire.Subject, publisher func() asks.Publisher, action, resource string, extension asks.ExtensionDisplay, paired bool) string {
+	if identity.ValidOneBoxSubject(subject.Program) {
 		return ""
 	}
 	if paired && (action != contentWriteAction || !grants.Paired(action, resource)) {
@@ -750,6 +783,12 @@ func (a *runtimeAsks) admitFirstUseFromExtension(subject rwire.Subject, publishe
 	}
 	if !paired && (strings.HasPrefix(action, "abstraction.facade/command.") || grants.FirstUseMode(action, resource) != rwire.PermissionFirstUseExact) {
 		return ""
+	}
+	if !paired && a.heldByAnother(ctx, subject, action, resource) {
+		return ""
+	}
+	if id := a.changedProgramQuestion(subject.Program); id != "" {
+		return id
 	}
 	if action == inference.ActionComplete {
 		if permission, ok := a.providerCompletionPermission(firstUseSubject(subject), resource); ok {
@@ -770,9 +809,6 @@ func (a *runtimeAsks) admitFirstUseFromExtension(subject rwire.Subject, publishe
 // that program was refused for want of (INF-V4, INF-S7). Its allow writes content.write and
 // content.read on that resource (grants.FirstUseRules, authorizeResponder).
 func (a *runtimeAsks) admitPairedInput(subject rwire.Subject, publisher func() asks.Publisher, resource string) string {
-	if movedConnectorCaller(subject.Program) {
-		return ""
-	}
 	if !grants.Paired(contentWriteAction, resource) {
 		return ""
 	}
@@ -780,7 +816,7 @@ func (a *runtimeAsks) admitPairedInput(subject rwire.Subject, publisher func() a
 }
 
 func (a *runtimeAsks) admitPairedInputWithContext(ctx context.Context, subject rwire.Subject, publisher func() asks.Publisher, resource string) string {
-	if movedConnectorCaller(subject.Program) || !grants.Paired(contentWriteAction, resource) {
+	if !grants.Paired(contentWriteAction, resource) {
 		return ""
 	}
 	return a.admitPreparedContext(ctx, subject, publisher, contentWriteAction, resource, nil)
@@ -936,7 +972,7 @@ type permissionQuestionEdits interface {
 // from the box root when box is nil (ASK-B1). A browser extension's question
 // pins extension (inference ruling 39).
 func (a *runtimeAsks) admitPermissionWith(ctx context.Context, subject rwire.Subject, publisher func() asks.Publisher, permission asks.PermissionRequest, box *asks.BoxDisplay, extension *asks.ExtensionDisplay) string {
-	if !asks.ValidPermissionRequest(permission) || a.rights == nil || subject.Account != a.rights.owner || movedConnectorCaller(subject.Program) {
+	if !asks.ValidPermissionRequest(permission) || a.rights == nil || subject.Account != a.rights.owner {
 		return ""
 	}
 	// A boxed caller's question targets every box of its app (ASK-B1).
@@ -1036,6 +1072,13 @@ func (a *runtimeAsks) admitPermissionWith(ctx context.Context, subject rwire.Sub
 // each question is answered otherwise or gone, or ctx ends. An answer and each committed
 // rights change read the questions again; nothing polls. A question about
 // another program than subject is not waited on.
+// questionRecheckFirst and questionRecheckMax bound the doubling recheck of
+// a question wait.
+const (
+	questionRecheckFirst = 250 * time.Millisecond
+	questionRecheckMax   = 15 * time.Second
+)
+
 func (a *runtimeAsks) awaitQuestions(ctx context.Context, subject rwire.Subject, ids []string) bool {
 	return a.awaitQuestionsChecking(ctx, subject, ids, nil)
 }
@@ -1053,6 +1096,10 @@ func (a *runtimeAsks) awaitQuestionsChecking(ctx context.Context, subject rwire.
 	}
 	stop := a.rights.policy.OnChange(signal)
 	defer stop()
+	// Each wait also ends on a doubling recheck, so an answer whose change
+	// signal was missed is still read.
+	recheck := questionRecheckFirst
+	rechecked := false
 	for {
 		if ctx.Err() != nil {
 			return false
@@ -1070,6 +1117,21 @@ func (a *runtimeAsks) awaitQuestionsChecking(ctx context.Context, subject rwire.
 			if !found {
 				continue
 			}
+			if target, ok := changedProgramTarget(record); ok && samePrograms(target.Program, subject.Program) {
+				if record.Pending() {
+					open = true
+					pending = append(pending, id)
+					continue
+				}
+				if record.AnsweredBy == asks.AnsweredByOperator && record.Option == "keep" {
+					pin := a.rights.policy.PinOf(ctx, subject)
+					if strings.EqualFold(strings.TrimPrefix(pin.Digest, "sha256:"), target.Image) {
+						return true
+					}
+					open = true
+				}
+				continue
+			}
 			permission, ok := asks.PermissionForRecord(a.rights.owner, record)
 			isTyped := record.TypedPermission != nil && typed != nil && record.TypedPermission.Effect.Subject == subject
 			if !isTyped && (!ok || !questionAbout(permission.Targets[0].Program, subject.Program)) {
@@ -1085,11 +1147,11 @@ func (a *runtimeAsks) awaitQuestionsChecking(ctx context.Context, subject rwire.
 				if ctx.Err() != nil {
 					return false
 				}
-				if permitted {
-					return true
-				}
-				if denied {
-					return false
+				if permitted || denied {
+					if rechecked {
+						slog.Warn("asks: a question wait read its answer only on a recheck", "questions", ids, "permitted", permitted)
+					}
+					return permitted
 				}
 				// An unanswered question may be settled by a saved rule/default;
 				// an Allow's effect may still be waiting for its rights commit.
@@ -1115,10 +1177,16 @@ func (a *runtimeAsks) awaitQuestionsChecking(ctx context.Context, subject rwire.
 				}
 			}()
 		}
+		timer := time.NewTimer(recheck)
+		rechecked = false
 		select {
 		case <-wake:
+		case <-timer.C:
+			rechecked = true
+			recheck = min(recheck*2, questionRecheckMax)
 		case <-ctx.Done():
 		}
+		timer.Stop()
 		close(done)
 		for _, stop := range stops {
 			stop()
@@ -1274,15 +1342,20 @@ const decisionBudget = rights.DecisionReadBudget
 // decide reads one decision within the caller's deadline, at least decisionBudget. A
 // decision that does not read in time is unavailable. Nothing is cached.
 func (r *runtimeRights) decide(ctx context.Context, subject rwire.Subject, action, resource string) rwire.Decision {
-	if movedConnectorCaller(subject.Program) {
-		return rwire.Decision{Outcome: rwire.DecisionOutcomeDenied}
-	}
+	decision, _ := r.decideNoted(ctx, subject, action, resource)
+	return decision
+}
+
+// decideNoted is decide that also reports whether the elevated-callers
+// default permitted the decision.
+func (r *runtimeRights) decideNoted(ctx context.Context, subject rwire.Subject, action, resource string) (rwire.Decision, bool) {
 	ctx, cancel := budget.Within(ctx, decisionBudget, decisionBudget)
 	defer cancel()
 	ctx, note := r.bindCaller(ctx, subject)
 	decision := r.servingStanding(ctx, subject, action, resource, r.policy.DecideContext(ctx, subject, action, resource))
-	r.admitted(note, decision.Outcome == rwire.DecisionOutcomePermitted, subject, action, resource)
-	return decision
+	permitted := decision.Outcome == rwire.DecisionOutcomePermitted
+	r.admitted(note, permitted, subject, action, resource)
+	return decision, permitted && note.covered.Load()
 }
 
 // Require decides through the in-process policy, within decisionBudget. A
@@ -1399,9 +1472,9 @@ func (r *runtimeRights) askFirstUse(ctx context.Context, subject rwire.Subject, 
 		return ""
 	}
 	if extension != nil {
-		return r.firstUseExtension(subject, publisher, action, resource, *extension, false)
+		return r.firstUseExtension(ctx, subject, publisher, action, resource, *extension, false)
 	}
-	return r.firstUse(subject, publisher, action, resource)
+	return r.firstUse(ctx, subject, publisher, action, resource)
 }
 
 // askInput is inference.Config.AskInput: a consuming request of s (image edit,
@@ -1459,7 +1532,7 @@ func (r *runtimeRights) askPairedQuestion(ctx context.Context, s inference.Subje
 	if e, ok := inference.ExtensionFromContext(ctx); ok && r.firstUseExtension != nil {
 		publisher := requesterPublisher(boundPeer(ctx, subject))
 		if display, ok := r.extensionDisplay(subject.Program, e.Origin, publisher()); ok {
-			return r.firstUseExtension(subject, publisher, contentWriteAction, resource, display, true)
+			return r.firstUseExtension(ctx, subject, publisher, contentWriteAction, resource, display, true)
 		}
 	}
 	return r.pairedInput(subject, requesterPublisher(boundPeer(ctx, subject)), resource)

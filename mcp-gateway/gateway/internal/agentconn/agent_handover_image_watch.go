@@ -75,8 +75,7 @@ func watchNativeAgentHandover(ctx context.Context, stdio *agentStdio, program st
 			next := generation{image: candidate, runtime: runtimeGeneration, enrollment: enrollment}
 			if next != attempted && parked {
 				original, originalErr := agentPublishedImageKey(ctx, ownImagePath())
-				if candidateErr == nil && originalErr == nil && candidate != original &&
-					agentEnrollmentHolds(ctx, read, dedicatedAgentApplication(program), program) == nil {
+				if candidateErr == nil && originalErr == nil && candidate != original {
 					err := stdio.Recover(ctx)
 					if !errors.Is(err, handover.ErrPublicationPending) {
 						attempted = next

@@ -466,7 +466,12 @@ func TestInstallMoveCarriesManyRulesQuickly(t *testing.T) {
 	if n := carried(); n != 200 {
 		t.Fatalf("carried %d rules, want 200", n)
 	}
-	if took := time.Since(start); took > 5*time.Second {
+	limit := 5 * time.Second
+	if raceBuild {
+		// Race instrumentation slows the in-memory rule work several times.
+		limit *= 4
+	}
+	if took := time.Since(start); took > limit {
 		t.Fatalf("the repair took %s", took)
 	}
 	moved := rwire.Subject{Account: r.owner, Program: filepath.Join(user, "inventory.exe")}

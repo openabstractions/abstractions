@@ -58,7 +58,7 @@ func TestClaudeNativeSessionLifecycleBindsOnlyDocumentedChildIdentity(t *testing
 				}
 			}
 			launchReason := "none"
-			if !validClaudeSessionID(id) {
+			if !validHostSessionID(id) {
 				launchReason = "invalid_child_session"
 			}
 			assertDiagnostic("awaiting_start", "none", launchReason)
@@ -154,16 +154,16 @@ func TestClaudeNativeSessionLifecycleBindsOnlyDocumentedChildIdentity(t *testing
 func TestClaudeOpaqueCorrelationPreservesBoundsAndCodexGrammar(t *testing.T) {
 	for _, id := range []string{"local_a9343ad9", "vendor-owned-session", codexAttachThread, strings.Repeat("x", 256)} {
 		b := new(messagesBackend)
-		if err := b.bindClaudeChat(id); err != nil || b.chatID != id || b.chatContext != "" {
+		if err := b.bindHostChat(id); err != nil || b.chatID != id || b.chatContext != "" {
 			t.Fatal(id, b.chatID, err)
 		}
-		if err := b.bindClaudeChat(id + "changed"); err == nil || b.chatID != id {
+		if err := b.bindHostChat(id + "changed"); err == nil || b.chatID != id {
 			t.Fatal("changed child replaced retained correlation", id, err)
 		}
 	}
 	for _, id := range []string{"", "invalid\n", "invalid\x00", strings.Repeat("x", 257), string([]byte{0xff})} {
 		b := new(messagesBackend)
-		if err := b.bindClaudeChat(id); err == nil || b.chatID != "" {
+		if err := b.bindHostChat(id); err == nil || b.chatID != "" {
 			t.Fatal("invalid correlation admitted", id, err)
 		}
 	}
@@ -469,7 +469,7 @@ func TestClaudeOpaqueWakeCustodyKeepsIndependentSessionsAcrossColdConnection(t *
 	_, ctx, _ := mainDiagnosticFixture(t)
 	open := func(session, suffix string) *wakeTicketState {
 		t.Helper()
-		state, err := claudeWakeReceipt(ctx, "oa-claude-integration", "chat-"+strings.Repeat(suffix, 48), session)
+		state, err := hostWakeReceipt(ctx, "oa-claude-integration", "chat-"+strings.Repeat(suffix, 48), session)
 		if err != nil {
 			t.Fatal(err)
 		}

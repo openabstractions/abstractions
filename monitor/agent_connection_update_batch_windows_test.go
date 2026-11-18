@@ -692,6 +692,7 @@ func TestClaudeConnectionReadyRequiresActualLoadedCache(t *testing.T) {
 				t.Fatal(args)
 				return nil, nil
 			}}
+			throughGateway(t, c)
 			err := readyClaudeConnectionRows(context.Background(), c, image, []claudeSavedConnection{{Kind: "user", Registration: "saved", Program: image.Program(), ProgramKey: image.FileKey(), ModState: "update"}})
 			if (err == nil) != (cache == "current") || installs != 1 {
 				t.Fatal("CLI exit zero substituted for loaded cache proof", cache, installs, err)

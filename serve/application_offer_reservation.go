@@ -125,7 +125,11 @@ func (d *applicationDirectory) reserveModelOffer(ctx context.Context, caller mod
 		if err != nil || !p.offerViewCurrent(d, bindings, view) {
 			return unavailable
 		}
-		if p.keptOfferBinding(view.files[plan.identity.Facet.Name], bindings.view, disabled) != "" {
+		binding, ready := p.keptOfferBinding(view.files[plan.identity.Facet.Name], bindings, disabled)
+		if !ready {
+			return unavailable
+		}
+		if binding != "" {
 			if submissions, err = exactOfferSubmissions(plan, view.rows); err != nil {
 				return unavailable
 			}

@@ -77,6 +77,14 @@ func retainedCatalogueQuestionView(record askclient.RecordMetadata, publisher tr
 				case "repair":
 					choice.Label = "Repair"
 				}
+				if unsigned {
+					switch want {
+					case "keep":
+						choice.Label = "Allow"
+					case "not_now":
+						choice.Label = "Don't allow"
+					}
+				}
 				ordered = append(ordered, choice)
 			}
 		}

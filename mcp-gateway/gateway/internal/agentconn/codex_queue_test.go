@@ -55,14 +55,35 @@ func TestCodexReceiverZeroExitWarningIsUnknownAndConsumed(t *testing.T) {
 		queues++
 		return codexCLIResult{Diagnostic: []byte("resume failed")}, nil
 	}
+	pendingUntil := time.Now().Add(min(time.Minute, testBound(t))).UnixMilli()
 	watch := codexReceiverTestWatch(func(context.Context, gateway.MessagesWatchInput) (gateway.MessagesWatchResult, error) {
-		return gateway.MessagesWatchResult{Page: watchwire.Page{Outcome: watchwire.OutcomePage, Revision: "same", PendingUntilUnixMs: time.Now().Add(time.Minute).UnixMilli(), Wake: "0001"}, WatchMetadata: gateway.WatchMetadata{Context: b.context}}, nil
+		return gateway.MessagesWatchResult{Page: watchwire.Page{Outcome: watchwire.OutcomePage, Revision: "same", PendingUntilUnixMs: pendingUntil, Wake: "0001"}, WatchMetadata: gateway.WatchMetadata{Context: b.context}}, nil
 	})
 	stop := errors.New("done")
 	pause := func(context.Context, time.Duration) error { return stop }
 	err := runCodexInboxReceiverProgress(context.Background(), b, watch, run, time.Now, pause, p)
 	var uncertain *codexReceiverQueueError
 	if !errors.As(err, &uncertain) || queues != 1 {
+		t.Fatal(err, queues, p)
+	}
+}
+
+func TestCodexReceiverZeroExitKnownWarningIsAccepted(t *testing.T) {
+	b := codexReceiverTestBinding(t)
+	p := new(codexReceiverProgress)
+	queues := 0
+	run := func(context.Context, string, string, []string) (codexCLIResult, error) {
+		queues++
+		return codexCLIResult{Diagnostic: []byte("could not resume thread abc: start a local daemon")}, nil
+	}
+	pendingUntil := time.Now().Add(min(time.Minute, testBound(t))).UnixMilli()
+	watch := codexReceiverTestWatch(func(context.Context, gateway.MessagesWatchInput) (gateway.MessagesWatchResult, error) {
+		return gateway.MessagesWatchResult{Page: watchwire.Page{Outcome: watchwire.OutcomePage, Revision: "same", PendingUntilUnixMs: pendingUntil, Wake: "0001"}, WatchMetadata: gateway.WatchMetadata{Context: b.context}}, nil
+	})
+	stop := errors.New("done")
+	pause := func(context.Context, time.Duration) error { return stop }
+	err := runCodexInboxReceiverProgress(context.Background(), b, watch, run, time.Now, pause, p)
+	if !errors.Is(err, stop) || queues != 1 {
 		t.Fatal(err, queues, p)
 	}
 }

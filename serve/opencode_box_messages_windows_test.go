@@ -309,7 +309,8 @@ func keepBoxMessagingAgent(t *testing.T, ctx context.Context, machine *client.Ma
 	if err != nil {
 		t.Fatal(err)
 	}
-	if change, err := directory.WithContext(ctx).Register(wire.ApplicationDescriptor{Name: name, Program: identity.CanonicalProgramPath(program), Title: title}); err != nil || change.Outcome != wire.ApplicationOutcomeApplied {
+	descriptor := wire.ApplicationDescriptor{Name: name, Program: identity.CanonicalProgramPath(program), Title: title}
+	if change, err := registerAllowingName(t, ctx, machine, name, func() (wire.ApplicationChange, error) { return directory.WithContext(ctx).Register(descriptor) }); err != nil || change.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatalf("register %s: %+v %v", name, change, err)
 	}
 	binding, err := machine.ResolveService(ctx, "abstraction.facade/applications@3", local)

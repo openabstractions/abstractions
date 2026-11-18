@@ -23,9 +23,6 @@ import (
 //go:embed integrations.json
 var document []byte
 
-// ReleaseSigner is the signer value naming the current OA release signer.
-const ReleaseSigner = "openabstractions-release"
-
 // Integration is one catalogue entry.
 type Integration = applications.Integration
 

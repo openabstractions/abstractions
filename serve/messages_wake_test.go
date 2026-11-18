@@ -152,7 +152,7 @@ func TestMessageStartHopLimit(t *testing.T) {
 			continue
 		}
 		asked := false
-		h.messageRights.firstUse = func(rights.Subject, func() asks.Publisher, string, string) string {
+		h.messageRights.firstUse = func(context.Context, rights.Subject, func() asks.Publisher, string, string) string {
 			asked = true
 			return "pending"
 		}

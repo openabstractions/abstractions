@@ -110,7 +110,7 @@ func pinFirstUnsignedRegistrationImage(ctx context.Context, image applicationV3S
 // observation of an unverified initial legacy image; an accepted prior image's
 // contradictory evidence becomes changed and never broadens eligibility.
 func observeRegistrationImage(ctx context.Context, program string, prior *applicationV3Source) (registration.Verification, string, *applicationV3Source) {
-	key, code, proof, verifyErr := observeRegistryLegacyImage(program)
+	key, code, proof, verifyErr := observeRegistryLegacyImage(ctx, program)
 	if verifyErr != nil {
 		if errors.Is(verifyErr, os.ErrNotExist) {
 			return registration.VerificationMissing, "identity:missing", nil
@@ -244,7 +244,7 @@ func (p *runtimeProviders) adoptProgramRegistrations(ctx context.Context) error 
 		p.requestProgramReview()
 		return nil
 	}
-	d.localEngineHostsChanged = p.notify
+	d.localEngineHostsChanged = func() { p.notify("registry migrated") }
 	d.unlock()
 	return p.discoverProviderRegistrations(ctx, d, false)
 }

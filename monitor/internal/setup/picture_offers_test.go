@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	torch "github.com/openabstractions/abstraction-provider-pytorch/go/torch"
 )
 
 func TestFindPictureChoiceKeepsTheControllerEngine(t *testing.T) {
@@ -54,7 +53,7 @@ func TestPyTorchPictureOffersAreSeparateToggles(t *testing.T) {
 	if full.ID != "efce852a5085946e4eb4d4f61e520b81e5dbb3bef8c5d3d042f39bb89e572553" {
 		t.Fatalf("the full-precision Klein's recorded identity changed: %s", full.ID)
 	}
-	if compact.Model != torch.Flux2Klein4BCompactTorch.Name || compact.DownloadBytes != 8270932042 || full.DownloadBytes != 16148181284 {
+	if compact.Model != kleinCompact || compact.DownloadBytes != 8270932042 || full.DownloadBytes != 16148181284 {
 		t.Fatalf("plan sizes %s %d %d", compact.Model, compact.DownloadBytes, full.DownloadBytes)
 	}
 	if got := compact.Assets[0].Download.URL; got != "https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8/resolve/5b4408e59397a4a37ccb46afe426d8ed86379441/flux-2-klein-4b-fp8.safetensors" ||
@@ -62,7 +61,7 @@ func TestPyTorchPictureOffersAreSeparateToggles(t *testing.T) {
 		t.Fatalf("the FP8 transformer is fetched from %s and staged at %s", got, compact.Assets[0].Path)
 	}
 	offers := PictureModelOffers(PyTorch)
-	if len(offers) != 3 || offers[0].Plan.ID != compact.ID || !offers[0].Recommended || offers[1].Plan.ID != full.ID || offers[1].Recommended || offers[2].Plan.Model != torch.ZImageTurboTorch.Name || offers[2].Recommended {
+	if len(offers) != 3 || offers[0].Plan.ID != compact.ID || !offers[0].Recommended || offers[1].Plan.ID != full.ID || offers[1].Recommended || offers[2].Plan.Model != zImage || offers[2].Recommended {
 		t.Fatalf("offers %+v", offers)
 	}
 	journal := Journal{Path: filepath.Join(t.TempDir(), "plan.json")}

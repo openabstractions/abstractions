@@ -7,7 +7,6 @@ import (
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/cacheproducer"
 	"io"
-	"os"
 	"path/filepath"
 	"time"
 )
@@ -62,6 +61,10 @@ func claudePluginCommand(args []string, output, diagnostics io.Writer) int {
 	f.StringVar(&o.state, "state-dir", "", "absolute private integration state directory")
 	f.StringVar(&o.cli, "claude", "", "absolute selected Claude Code executable")
 	f.StringVar(&o.registeredProgram, "registered-program", "", "owned registered helper locator for removal/read-only status; never executed")
+	var helper setupHelper
+	if o.action == "install" || o.action == "update" {
+		helper.flags(f)
+	}
 	if err := f.Parse(args[3:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -71,15 +74,16 @@ func claudePluginCommand(args []string, output, diagnostics io.Writer) int {
 	if f.NArg() != 0 || (o.scope != "user" && o.scope != "local") || (o.scope == "local" && !filepath.IsAbs(o.project)) || (o.scope == "user" && o.project != "") || !filepath.IsAbs(o.state) || !filepath.IsAbs(o.cli) || (o.action != "install" && o.action != "update" && o.action != "remove" && !(o.action == "status" && o.scope == "user")) {
 		return 2
 	}
-	if o.registeredProgram != "" && ((o.action != "remove" && o.action != "status") || !filepath.IsAbs(o.registeredProgram)) {
+	if !helper.valid() || o.registeredProgram != "" && ((o.action != "remove" && o.action != "status") || !filepath.IsAbs(o.registeredProgram)) {
 		return 2
-	}
-	self, err := os.Executable()
-	if err != nil {
-		return 1
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	self, err := helper.resolve(ctx)
+	if err != nil {
+		checkLine(diagnostics, "OpenAbstractions plugin: "+err.Error())
+		return 1
+	}
 	err = applyClaudePlugin(ctx, o, self, runClaudeSetupCLI)
 	if o.action == "status" {
 		state := "unknown"

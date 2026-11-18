@@ -40,6 +40,9 @@ const (
 	// ToolMessagesRequestFullTools asks the person for full use of this
 	// agent's tools in a turn another agent's message started (S5).
 	ToolMessagesRequestFullTools = "oa_messages_request_full_tools"
+	// MessagesListReceiverUnknown is the reason of a receiver listing whose
+	// receiver names no agent or app listed for this chat.
+	MessagesListReceiverUnknown = "receiver_unknown"
 )
 
 const messagesWakeInstructions = "If a wake prompt includes a ticket, pass it to oa_messages_read as wake_ticket. In 'OpenAbstractions: another message (...)', the code in parentheses is the ticket. Stop if nothing is new."
@@ -71,7 +74,8 @@ func messagesReceiverInstructions(b MessagesBackend) string {
 }
 
 // MessagesFullToolsOutput reports the S5 promotion outcome: allowed, pending,
-// not_allowed, unavailable, or not_reply_only when no reply-only mark is live.
+// read_first when the wake's sender chat is not known until the message is
+// read, not_allowed, unavailable, or not_reply_only when no reply-only mark is live.
 type MessagesFullToolsOutput struct {
 	Outcome string `json:"outcome"`
 	// Question is the open popup's Asks question id, which the agent tells
@@ -94,6 +98,7 @@ type PeerFullToolsBackend interface {
 // messagesFullToolsSteps are the assistant's next step for each answer.
 var messagesFullToolsSteps = map[string]string{
 	"allowed":        "The person allowed full use of your tools in this conversation. Continue the task.",
+	"read_first":     "Call oa_messages_read with the wake ticket to read the message first, then call oa_messages_request_full_tools again.",
 	"pending":        `OA asked the person in a popup. Tell the person: "I asked to use all my tools in this conversation; please answer the OpenAbstractions popup." and give the question id it names. Then end the turn, or call this tool again to check.`,
 	"not_allowed":    "The person has not allowed it. Reply in the thread with what you can do without changing anything, and do not ask again in this turn.",
 	"unavailable":    "OA cannot ask the person for this conversation now. Reply in the thread with what you can do without changing anything.",
@@ -269,7 +274,7 @@ func addMessageToolsMode(s *mcp.Server, b MessagesBackend, bounded func(context.
 	idempotent := &mcp.ToolAnnotations{IdempotentHint: true, OpenWorldHint: boolp(true)}
 	read := &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: boolp(true)}
 	if access, ok := b.(MessagesAccessBackend); ok && !receiverOnly {
-		mcp.AddTool(s, &mcp.Tool{Name: "oa_messages_request_access", Description: "Ask the person to allow messaging an agent: receiver is " + receiverChoice(names, "an app:<name> from needs_permission") + ". Repeat with the same idempotency_key to check.", Annotations: idempotent, InputSchema: map[string]any{"type": "object", "properties": map[string]any{"receiver": map[string]any{"type": "string", "minLength": 1, "maxLength": 68}, "idempotency_key": map[string]any{"type": "string", "minLength": 1, "maxLength": 128}}, "required": []string{"receiver", "idempotency_key"}, "additionalProperties": false}}, func(ctx context.Context, _ *mcp.CallToolRequest, in MessagesAccessInput) (r *mcp.CallToolResult, _ any, err error) {
+		mcp.AddTool(s, &mcp.Tool{Name: "oa_messages_request_access", Description: "Ask the person to allow messaging an agent: receiver is " + receiverChoice(names, "an app:<name> from needs_permission") + ". Answers pending at once; the person's answer arrives in this chat. Repeat with the same idempotency_key to check.", Annotations: idempotent, InputSchema: map[string]any{"type": "object", "properties": map[string]any{"receiver": map[string]any{"type": "string", "minLength": 1, "maxLength": 68}, "idempotency_key": map[string]any{"type": "string", "minLength": 1, "maxLength": 128}}, "required": []string{"receiver", "idempotency_key"}, "additionalProperties": false}}, func(ctx context.Context, _ *mcp.CallToolRequest, in MessagesAccessInput) (r *mcp.CallToolResult, _ any, err error) {
 			err = bounded(ctx, func(ctx context.Context) error {
 				var out askswire.PermissionObservation
 				var notice string
@@ -338,7 +343,13 @@ func addMessageToolsMode(s *mcp.Server, b MessagesBackend, bounded func(context.
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: ToolMessagesInboxesList, OutputSchema: messagesInboxPageSchema(), Description: "The chats you may message, by program, title and context, with last_exchanged_unix_ms when each last exchanged a message with yours; mine marks your own chat. needs_permission lists agents the person must allow first via oa_messages_request_access with that app:<name>.", Annotations: read, InputSchema: map[string]any{"type": "object", "properties": map[string]any{"cursor": map[string]any{"type": "string", "maxLength": 256}, "peer_key": map[string]any{"type": "string", "pattern": "^[0-9a-f]{64}$"}, "receiver": map[string]any{"type": "string", "minLength": 1, "maxLength": 68}}, "additionalProperties": false}}, func(ctx context.Context, _ *mcp.CallToolRequest, in MessagesListInput) (r *mcp.CallToolResult, _ any, err error) {
 		err = bounded(ctx, func(ctx context.Context) error {
-			out, e := b.MessagesInboxesList(ctx, in)
+			var out wire.InboxPage
+			var e error
+			if in.Receiver != "" && in.PeerKey == "" {
+				out, e = messagesListReceiver(ctx, b, in)
+			} else {
+				out, e = b.MessagesInboxesList(ctx, in)
+			}
 			if e == nil {
 				if otherThread(ctx) {
 					out = otherThreadListing(out)
@@ -349,6 +360,9 @@ func addMessageToolsMode(s *mcp.Server, b MessagesBackend, bounded func(context.
 						Text:        "The counts in other_chats include conversations this chat has never messaged. To find a destination, call oa_messages_prepare with the program name and your message. Prepare sends nothing and shows the available choices.",
 						Annotations: &mcp.Annotations{Audience: []mcp.Role{"assistant"}},
 					})
+				}
+				if out.Outcome == wire.OutcomeInvalid && out.Reason == MessagesListReceiverUnknown {
+					r.Content = append(r.Content, assistantText("No agent or app named "+fmt.Sprintf("%q", messageHeaderLabel(in.Receiver))+" is listed for this chat. Call oa_messages_inboxes_list without receiver to see the chats you may message."))
 				}
 			}
 			return e
@@ -552,6 +566,82 @@ func messageHeaderLabel(value string) string {
 		}
 		return r
 	}, value)
+}
+
+// messagesListReceiver lists the chats of the one agent a receiver label
+// names. The local runtime listing refuses a receiver, so it lists every
+// permitted chat and keeps the ones that belong to that agent.
+func messagesListReceiver(ctx context.Context, b MessagesBackend, in MessagesListInput) (wire.InboxPage, error) {
+	names := agentNamesOf(b)
+	target := messagesReceiverProgramKey(names, ReceiverResource(names, in.Receiver))
+	cursor := in.Cursor
+	seen := map[string]bool{}
+	if cursor != "" {
+		seen[cursor] = true
+	}
+	var needs []wire.AgentApplication
+	var others []wire.ProgramChats
+	for {
+		page, err := b.MessagesInboxesList(ctx, MessagesListInput{Cursor: cursor})
+		if err != nil {
+			return wire.InboxPage{}, err
+		}
+		if page.Outcome != wire.OutcomePage {
+			return page, nil
+		}
+		rows := make([]wire.Inbox, 0, len(page.Inboxes))
+		for _, row := range page.Inboxes {
+			if messagesReceiverProgramKey(names, row.Program) == target {
+				rows = append(rows, row)
+			}
+		}
+		for _, need := range page.NeedsPermission {
+			if messagesReceiverProgramKey(names, need.Program) == target {
+				needs = append(needs, need)
+			}
+		}
+		for _, other := range page.OtherChats {
+			if messagesReceiverProgramKey(names, other.Program) == target {
+				others = append(others, other)
+			}
+		}
+		if len(rows) != 0 {
+			return wire.InboxPage{Outcome: wire.OutcomePage, Cursor: page.Cursor, Inboxes: rows, NeedsPermission: needs, OtherChats: others}, nil
+		}
+		if page.Cursor == "" {
+			if len(needs) != 0 || len(others) != 0 {
+				return wire.InboxPage{Outcome: wire.OutcomePage, Inboxes: []wire.Inbox{}, NeedsPermission: needs, OtherChats: others}, nil
+			}
+			if messagesReceiverKnown(names, in.Receiver) {
+				return wire.InboxPage{Outcome: wire.OutcomePage, Inboxes: []wire.Inbox{}}, nil
+			}
+			return wire.InboxPage{Outcome: wire.OutcomeInvalid, Inboxes: []wire.Inbox{}, Reason: MessagesListReceiverUnknown}, nil
+		}
+		if seen[page.Cursor] {
+			return wire.InboxPage{Outcome: wire.OutcomeUnavailable, Inboxes: []wire.Inbox{}}, nil
+		}
+		seen[page.Cursor] = true
+		cursor = page.Cursor
+	}
+}
+
+// messagesReceiverProgramKey names an app resource as the one agent it
+// belongs to, across its title, helper base and versioned helper image.
+func messagesReceiverProgramKey(names AgentNames, program string) string {
+	if title, ok := names.AgentTitle(strings.TrimPrefix(program, "app:")); ok {
+		return "title:" + title
+	}
+	return program
+}
+
+// messagesReceiverKnown reports a receiver label the agent name table knows
+// even when the listing shows no chat or permission row for it.
+func messagesReceiverKnown(names AgentNames, label string) bool {
+	if ReceiverName(names, label) != label {
+		return true
+	}
+	_, ok := names.AgentTitle(strings.TrimPrefix(ReceiverResource(names, label), "app:"))
+	return ok
 }
 
 // otherThreadListing is the listing a thread other than the bound chat sees,

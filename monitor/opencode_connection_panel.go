@@ -54,8 +54,9 @@ func (p *servicePanel) installedAgentConnectionRoutesWith(mux *http.ServeMux, ke
 				view.Outcome = "unavailable"
 			}
 			view.Reason = err.Error()
-			view.Guidance = installedAgentSentence(err, connection.title, "connect")
+			view.Guidance = agentConnectFailure(err, connection.title)
 			p.connectFailed(party, connection.title, view.Guidance)
+			logConnectFailure(connection.title, view.Guidance, err)
 		}
 		panelJSON(w, view)
 	}))
@@ -70,9 +71,6 @@ func (c installedAgentConnection) page() string {
 func installedAgentSentence(err error, title, step string) string {
 	if sentence := agentSetupBlocker(err, title); sentence != "" {
 		return sentence
-	}
-	if step == "connect" {
-		return "OpenAbstractions couldn't connect " + title + ". Select Check again."
 	}
 	return "OpenAbstractions couldn't read the " + title + " connection. Select Check again."
 }

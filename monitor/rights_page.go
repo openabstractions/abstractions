@@ -4,17 +4,6 @@ import "strings"
 
 const desktopQuestionDetailsSlot = "<!-- desktop question details -->"
 
-// developerMachineSlot is where the Permissions page shows its one line while
-// identity.DeveloperMachine reports a developer machine.
-const developerMachineSlot = "<!-- developer mode -->"
-
-// developerMachineRow is that line, with a link to Windows' Developer
-// settings.
-func developerMachineRow() string {
-	return `<div id="developer-mode" class="oa-group">` +
-		oaRowNav("Developer Mode", "OA keeps permissions for its own unsigned tools when they update.", "ms-settings:developers") + `</div>`
-}
-
 // rightsPage is the Permissions page (research/panel-redesign/SPEC.md §4,
 // S3): what your apps may do. Its words follow
 // research/vocabulary/DECISION.md: permissions, Allow and Block (D53);
@@ -56,7 +45,6 @@ var rightsPage = pageOwnsReady(oaPageHead("rights", "Permissions", "What your ap
 	`<div id="assistant-list"></div><p class="oa-status" id="assistant-status" role="status" aria-live="polite" data-state="idle"></p>` +
 	`<details class="oa-expander"><summary>Choose an app that answers<span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><form id="assistant-form"><label for="assistant-program-select">App that answers</label> <select id="assistant-program-select"></select><input id="assistant-program" hidden data-oa-other><div id="assistant-warning"></div><label><input id="assistant-confirm" type="checkbox"> I have read this.</label> <button id="assistant-save" data-status="assistant-status" disabled>Let it answer</button><p class="oa-caption" id="assistant-lapse">Stays on until you stop it.</p></form></div></details>` +
 	`<details class="oa-expander"><summary>Answered for you<span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><div id="answered-list"></div></div></details><p class="oa-status" id="answered-status" role="status" aria-live="polite" data-state="idle"></p></section>` +
-	developerMachineSlot +
 	`<section id="rights-advanced" data-runtime-echo class="oa-group"><h2>Advanced</h2><p class="oa-caption">Exact permissions.</p>` +
 	`<details id="rights-editor" class="oa-expander"><summary id="rights-editor-heading">Permission editor<span class="oa-row-chevron" aria-hidden="true"></span></summary><div class="oa-expander-body"><form id="rights-grant"><p class="oa-caption">Choose Other… to enter an account, app path or exact resource that is not listed. All three are required.</p>
 <label>Account <select id="rights-account-select" aria-label="Account"></select><input id="rights-account" required hidden data-oa-other></label>
@@ -181,12 +169,14 @@ const questionText={forbidden:'This Panel is not authorized as an operator of Op
 function questionStatus(o){return questionText[o]||'Question service outcome: '+o}
 function ruleExpiryText(value,expired){const at=new Date(value);if(!value||Number.isNaN(at.getTime()))return '';return ((expired===undefined?at.getTime()<=Date.now():expired)?' (expired ':' (expires ')+at.toLocaleString()+')'}
 const delegatedAnswerText="Answered through Answering access. Check Permissions to see what's allowed.";
+function keptRuleText(offered){return 'A newer setting was kept.'+(offered?' '+offered+' replaces it.':'')}
 function questionRule(r){
  if(r.ruleOutcome==='delegated')return '\n'+delegatedAnswerText;
  if(!r.rule)return r.partialError?'\nThe answer was recorded, but the permission needs review: '+r.partialError:'';
  const what=(r.rule.Permit?'allow ':'block ')+rulePhrase(rightsActionPlainCache,r.rule.Action)+(r.paired?' and '+rulePhrase(rightsActionPlainCache,r.paired.Action):'')+' on '+rightsTargetLabel(r.rule.Resource)+' for '+rightsAppName(r.rule.Subject.Program);
  if(r.edit&&r.edit.Outcome==='applied'&&(!r.paired||(r.pairedEdit&&r.pairedEdit.Outcome==='applied')))return '\nPermission saved: '+what+' (asked at first use).';
  if(r.partialError)return '\nThe answer was recorded, but the permission may not have been saved: '+what+'. '+r.partialError+' List the questions and choose Retry saving permission.';
+ if(r.ruleOutcome==='changed'){const provider=r.rule.Action==='abstraction.credentials/apply';return '\nThe permission was not saved: '+what+'. '+keptRuleText(provider?(r.rule.Permit?'Finish setup':''):'Retry')}
  return '\nThe permission was not saved ('+(r.edit?r.edit.Outcome:r.ruleOutcome||'no decision')+'): '+what+'. List the questions and choose Retry saving permission.';
 }
 const ruleStateText={written:'Permission saved.',not_written:'Permission not saved.',delegated:delegatedAnswerText};
@@ -253,10 +243,10 @@ async function questionsPass(){
    const box=rightsKeep(questionItems,JSON.stringify([q,(p.programs||{})[q.ID],(p.sentences||{})[q.ID],details,(p.askers||{})[q.ID],(p.choices||{})[q.ID],(p.ruleStates||{})[q.ID],(p.nativePrompts||{})[q.ID]]),()=>{
    const s=questionSentence(q,(p.programs||{})[q.ID],(p.sentences||{})[q.ID],(p.askers||{})[q.ID]),choices=questionChoiceList(p,q);
    const answered=(choices.find(c=>c.option===q.Option)||{label:q.Option}).label,state=(p.ruleStates||{})[q.ID];
-   const lines=s.line.split('\n'),status=(q.Option?'Answered: '+answered:'Waiting for your answer')+(state?' · '+(ruleStateText[state]||'Permission state: '+state):'');
+   const lines=s.line.split('\n'),status=(q.Option?'Answered: '+answered:'Waiting for your answer')+(state?' · '+(state==='changed'?'Permission not saved. '+keptRuleText((p.nativePrompts||{})[q.ID]?(q.Option==='allow'?'Finish setup':''):'Retry'):ruleStateText[state]||'Permission state: '+state):'');
    const providerSetupRow=(p.nativePrompts||{})[q.ID]&&q.Option==='allow',finishProvider=providerSetupRow&&state!=='written';
    const controls=[];if(providerSetupRow){const b=document.createElement('button');b.textContent=finishProvider?'Finish setup':'Check setup';b.onclick=()=>questionAct({action:'finish_provider',id:q.ID});controls.push(b)}else if(!q.Option)for(const c of choices){const b=document.createElement('button');b.textContent=c.label;b.onclick=()=>questionAct({action:'answer',id:q.ID,option:c.option});controls.push(b)}
-   if(state==='not_written'&&!(p.nativePrompts||{})[q.ID]){const retry=document.createElement('button');retry.textContent='Retry saving permission';retry.onclick=()=>questionAct({action:'rule',id:q.ID});controls.push(retry)}
+   if((state==='not_written'||state==='changed')&&!(p.nativePrompts||{})[q.ID]){const retry=document.createElement('button');retry.textContent='Retry saving permission';retry.onclick=()=>questionAct({action:'rule',id:q.ID});controls.push(retry)}
    if((p.nativePrompts||{})[q.ID])lines.push('Finish setup in the native OpenAbstractions permission prompt.');
    if(!providerSetupRow){const dismiss=document.createElement('button');dismiss.textContent='Dismiss';dismiss.onclick=()=>questionAct({action:'retire',id:q.ID});controls.push(dismiss)}
    const raw=details||s.raw;

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +15,11 @@ import (
 // without the message right reads the generic word.
 func TestMessagesNativePrepareReportsReceiverEndToPermittedSender(t *testing.T) {
 	f := messagesObserveFixture(t)
+	// The clock is set before any inbox watch reads it; the test moves it
+	// through an atomic offset.
+	base := f.run.d.now
+	var ahead atomic.Int64
+	f.run.d.now = func() time.Time { return base().Add(time.Duration(ahead.Load())) }
 	si, sender := messagesStateOpen(t, f, f.reader, "native-agent", "source")
 	pin, err := f.other.call.RetainProcess()
 	if err != nil {
@@ -52,9 +58,8 @@ func TestMessagesNativePrepareReportsReceiverEndToPermittedSender(t *testing.T) 
 	if presence.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatal(presence)
 	}
-	base := f.run.d.now
 	// Past the receiver's one-second lease, within the sender's own.
-	f.run.d.now = func() time.Time { return base().Add(2 * time.Second) }
+	ahead.Store(int64(2 * time.Second))
 	if got := prepare(); got.Reason != "receiver_lapsed" {
 		t.Fatal("lapsed", got)
 	}

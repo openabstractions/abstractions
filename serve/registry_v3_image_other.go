@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !linux
 
 package main
 
@@ -12,7 +12,7 @@ func openRegistryProgramImage(context.Context, fileid.Peer, string) (*heldApplic
 	return nil, errApplicationManifestUnsupported
 }
 
-func observeRegistryLegacyImage(program string) (string, identity.Code, identity.Proof, error) {
+func observeRegistryLegacyImage(ctx context.Context, program string) (string, identity.Code, identity.Proof, error) {
 	key, err := fileid.FileKey(program)
 	if err != nil {
 		return "", identity.Code{}, 0, err

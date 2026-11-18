@@ -765,7 +765,7 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 		hostOptions.LogProtectedSources = protectedSources
 	}
 	rightsState.requireApplicationRoles()
-	applications, applicationsEndpoint, appErr := composeApplications(options, rightsState, report)
+	applications, applicationsEndpoint, appErr := composeApplications(ctx, options, rightsState, report)
 	if appErr == nil && applications != nil {
 		// Each record the directory set aside at its open, and from here
 		// on, is one Activity line (records_set_aside.go).
@@ -791,6 +791,7 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 		if questions != nil && rightsState != nil {
 			applications.messageFullTools = newMessageFullTools(ctx, questions, func() string { return rightsState.self().Program })
 		}
+		configureMessageAccessNotices(ctx, questions, applications, report)
 		if err := composeCollision("runtime native applications:", enableApplicationV3(ctx, applications, rightsState, questions, sink)); err != nil {
 			return err
 		}
@@ -835,6 +836,11 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 			applications.directory.hostBindingOwner.Store(inference.providers)
 			inference.providers.followInstallationDiscovery(ctx)
 		}
+		if applications.v3 != nil {
+			applications.directory.followIntegrationDiscovery(ctx)
+		} else {
+			slog.Warn("applications: integration discovery off: applications@3 is not attached")
+		}
 		// The download operator names each app by its directory title
 		// [DL-O2].
 		downloadTitles.Store(applications.directory)
@@ -844,6 +850,7 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 	composedActions := runtimeComposedActions(hostOptions)
 	gateByRights(&hostOptions, rightsState.decider())
 	hostOptions.LogApplicationHistoryPolicy.Person = rightsState.panelLogReads(hostOptions.LogHistoryPolicy)
+	hostOptions.ConfigKeyEditPolicy = rightsState.panelOnlyConfigKeys()
 	hostOptions.LogApplicationHistoryPolicy.RuntimeTargets = runtimeLogTargets(runtimeLogEmitter, report)
 	var agentDirectory *applicationDirectory
 	if applications != nil {
@@ -872,6 +879,19 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 		if err := rightsState.withdrawInstalledRemovalRules(hostOptions); err != nil {
 			complain("runtime storage removal:", err)
 		}
+		if applications != nil && applications.directory != nil && applications.messages != nil {
+			if err := applications.directory.upgradeReceiverGrants(ctx, rightsState.permitReceiverOnUpgrade); err != nil {
+				complain("runtime receiver names:", err)
+			}
+		}
+		if applications != nil && applications.directory != nil {
+			names, err := applications.directory.registeredApplicationNames(ctx)
+			if err != nil {
+				complain("runtime application listing permissions:", err)
+			} else if err := rightsState.permitRegisteredApplications(ctx, names); err != nil {
+				complain("runtime application listing permissions:", err)
+			}
+		}
 		// A declaration that names a card resource loads weights into it
 		// itself, so its own program holds the resource; the operators' rules
 		// are not its rules. This covers the installation's and a product's
@@ -887,6 +907,7 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 				writeMemoryHoldRules(inference.operator, inference.providers),
 				writeEnginePackageHoldRules(inference.operator, inference.providers),
 				writeStoreRules(inference.operator, inference.providers),
+				writeHostedApplyRules(ctx, inference.operator, inference.providers),
 			} {
 				written()
 				inference.providers.watchDeclarations(written)

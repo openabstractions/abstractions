@@ -75,29 +75,7 @@ func TestAgentApplicationForPartyUsesOnlyTheConnectorRoster(t *testing.T) {
 	}
 }
 
-func TestMovedAgentImageNamesOnlySetupsMovedCopies(t *testing.T) {
-	folder := `C:\Users\p\AppData\Roaming\OpenAbstractions\setup\agent-integrations\`
-	hex := strings.Repeat("ab", 32)
-	for _, c := range []struct {
-		program, title string
-		moved          bool
-	}{
-		{folder + "oa-claude-integration.exe." + hex + ".tmp.previous", "Claude", true},
-		{folder + "OA-Codex-Integration.EXE." + hex + ".TMP.previous.previous", "Codex", true},
-		{folder + "oa-opencode-integration.exe." + hex + ".tmp.previous", "OpenCode", true},
-		{folder + ".oa-helper-old-123456", "", true},
-		{folder + "oa-claude-integration.exe", "", false},
-		{folder + "oa-claude-integration.exe." + hex + ".tmp", "", false},
-		{folder + "oa-claude-integration.exe.xyz.tmp.previous", "", false},
-		{folder + ".oa-helper-old-12a", "", false},
-		{`C:\Elsewhere\oa-claude-integration.exe.` + hex + ".tmp.previous", "", false},
-		{"/Users/p/Library/agent-integrations/.oa-helper-old-7", "", true},
-	} {
-		title, moved := MovedAgentImage(c.program)
-		if title != c.title || moved != c.moved {
-			t.Errorf("%s: %q %v", c.program, title, moved)
-		}
-	}
+func TestMovedAgentImageSentence(t *testing.T) {
 	if got := MovedAgentImageSentence("OpenCode"); got != "Restart OpenCode to use the updated connector." {
 		t.Fatal(got)
 	}

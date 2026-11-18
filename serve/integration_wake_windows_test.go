@@ -256,7 +256,7 @@ func exampleIntegrationWakeFlow(t *testing.T, folder string) {
 	// nobody is asked, nothing is woken, and the send says receiver_closed.
 	key, r, _ := send(0)
 	asked := 0
-	h.messageRights.firstUse = func(_ rights.Subject, _ func() asks.Publisher, action, resource string) string {
+	h.messageRights.firstUse = func(_ context.Context, _ rights.Subject, _ func() asks.Publisher, action, resource string) string {
 		asked++
 		return "pending"
 	}
@@ -276,7 +276,7 @@ func exampleIntegrationWakeFlow(t *testing.T, folder string) {
 	// The sender's start permit toward the integration is asked once, as for
 	// every start, and allowed.
 	resource := ""
-	h.messageRights.firstUse = func(_ rights.Subject, _ func() asks.Publisher, action, target string) string {
+	h.messageRights.firstUse = func(_ context.Context, _ rights.Subject, _ func() asks.Publisher, action, target string) string {
 		resource = target
 		return "pending"
 	}

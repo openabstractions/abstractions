@@ -49,6 +49,9 @@ const selfRegisteredWhy = "removed by the person when it added itself"
 
 // selfRegisteredQuestions admits and follows the questions for one runtime.
 type selfRegisteredQuestions struct {
+	// work counts the goroutines that follow and carry out answers. Each ends
+	// with ctx; a caller that removes the state folder waits for them.
+	work          sync.WaitGroup
 	programReview *shippedProgramReview
 	a             *runtimeAsks
 	d             *applicationDirectory
@@ -340,13 +343,13 @@ func (k *selfRegisteredQuestions) resumeProgramRemovalsAfter(adopted <-chan stru
 	case <-adopted:
 		resume()
 	default:
-		go func() {
+		k.work.Go(func() {
 			select {
 			case <-k.ctx.Done():
 			case <-adopted:
 				resume()
 			}
-		}()
+		})
 	}
 }
 
@@ -362,7 +365,7 @@ func (k *selfRegisteredQuestions) follow(id, name, program string) {
 	k.following[id] = true
 	k.mu.Unlock()
 	decided := k.a.book.Decided(id)
-	go func() {
+	k.work.Go(func() {
 		defer func() {
 			k.mu.Lock()
 			delete(k.following, id)
@@ -381,7 +384,7 @@ func (k *selfRegisteredQuestions) follow(id, name, program string) {
 		if found {
 			k.apply(record, name, program)
 		}
-	}()
+	})
 }
 
 // followed reports whether a goroutine waits for the question id.

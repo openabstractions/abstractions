@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"context"
@@ -125,7 +125,7 @@ func newProviderMediation(base string, provider *inference.Provider, providers *
 		m.Close()
 		return nil, err
 	}
-	providers.watchCheckedHosts(func(ctx context.Context) {
+	providers.watchCheckedHosts(func(ctx context.Context, reason string) {
 		//unchecked: keep the report inside reconciliation's shutdown join
 		_ = m.reconcileContext(ctx, report)
 	})
@@ -296,7 +296,7 @@ func (m *providerMediation) sweepLocked(bindingID string, route *providerMediati
 		}
 		m.mu.Unlock()
 		if removed {
-			m.providers.notify()
+			m.providers.notify("provider mediation endpoint changed")
 		}
 	}()
 }
@@ -371,7 +371,7 @@ func (m *providerMediation) checkRouteReady(bindingID string, route *providerMed
 		if err == nil {
 			m.readinessRecovered(label, lastError)
 			if changed {
-				m.providers.notifyWatchers(true)
+				m.providers.notifyWatchers("provider mediation changed", true)
 			}
 			return
 		}
@@ -438,7 +438,7 @@ func (m *providerMediation) routeStopped(bindingID string, route *providerMediat
 	}
 	m.mu.Unlock()
 	if changed {
-		m.providers.notifyWatchers(true)
+		m.providers.notifyWatchers("provider mediation changed", true)
 	}
 }
 
@@ -595,7 +595,7 @@ func (m *providerMediation) Close() error {
 	}
 	m.workers.Wait()
 	if published {
-		m.providers.notifyWatchers(true)
+		m.providers.notifyWatchers("provider mediation changed", true)
 	}
 	m.closeErr = closeErr
 	close(m.closeDone)

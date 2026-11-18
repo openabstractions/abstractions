@@ -24,11 +24,15 @@ var agentHomeIsolated = func() bool {
 
 // agentSetupBlocker is the sentence for a failure that comes from
 // OpenAbstractions' own installation rather than from the agent: an
-// isolated home, or the installed connection helper missing. It answers ""
+// isolated home, the agent's integration not installed, or
+// OpenAbstractions' own connection helper missing. It answers ""
 // for every other failure.
 func agentSetupBlocker(err error, agent string) string {
 	if agentHomeIsolated() {
 		return "Connecting " + agent + " needs the installed OpenAbstractions. Open OpenAbstractions from the Start menu, then select Check again."
+	}
+	if errors.Is(err, setup.ErrNoInstalledAgentImage) {
+		return "OpenAbstractions for " + agent + " isn't installed. Install it from the Catalog, then connect."
 	}
 	if err != nil && errors.Is(err, os.ErrNotExist) {
 		return "OpenAbstractions is missing its connection helper. Reinstall OpenAbstractions, then select Check again."

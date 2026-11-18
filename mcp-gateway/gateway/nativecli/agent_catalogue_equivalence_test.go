@@ -108,22 +108,7 @@ func TestCatalogueAgentsEqualLegacyTable(t *testing.T) {
 			t.Errorf("receiver(%q) = %q, want %q", label, got, want)
 		}
 	}
-	for _, program := range []string{
-		`C:\x\agent-integrations\oa-codex-integration.exe.0a1b.tmp.previous`,
-		`C:\x\agent-integrations\OA-CLAUDE-INTEGRATION.EXE.ff.tmp.previous.previous`,
-		`C:\x\agent-integrations\oa-example-integration.exe.0a.tmp.previous`,
-	} {
-		title, moved := MovedAgentImage(program)
-		want := ""
-		for _, b := range legacyAgentApplications {
-			if strings.Contains(strings.ToLower(program), b+".exe.") {
-				want = legacyTitle(legacyDeclaration(b))
-			}
-		}
-		if title != want || moved != (want != "") {
-			t.Errorf("moved(%q) = %q %v, want %q", program, title, moved, want)
-		}
-	}
+
 }
 
 // TestCatalogueCopyMatchesInstaller keeps the compiled catalogue equal to the

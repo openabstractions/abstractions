@@ -38,7 +38,7 @@ func TestAgentStartCaptureSubmissionAndFailureRemainIncomplete(t *testing.T) {
 
 func TestAgentStartDirectInvocationHasNoRuntimeAdmission(t *testing.T) {
 	folder := t.TempDir()
-	p := startprofile.Profile{Name: "claude-v1", Context: "registered-inbox", Folder: folder, StateDir: filepath.Join(folder, "state"), CLIFileID: "registered-saved-image", Model: "registered-model", TimeoutMS: 1000, OutputBytes: 4096, MemoryBytes: 256 << 20, BudgetCents: 100}
+	p := startprofile.Profile{Name: "claude-v1", Context: "registered-inbox", Folder: folder, StateDir: filepath.Join(folder, "state"), CLIFileID: "registered-saved-image", Model: "registered-model", TimeoutMS: 1000, OutputBytes: 4096, MemoryBytes: fixtureAgentMemory, BudgetCents: 100}
 	// Even the complete canonical operator recipe carries no invocation permit.
 	resolve := registeredAgentStartResolver(p.Arguments())
 	if r, err := resolve(context.Background(), p.Name, p.Context); r != nil || err == nil || err.Error() != "runtime_start_admission_unavailable" {

@@ -24,7 +24,6 @@ import (
 )
 
 func TestApplicationPresenceNativeCaseSensitiveContexts(t *testing.T) {
-	standInForOfficialProgram(t)
 	ctx := context.Background()
 	state := privatetest.Dir(t)
 	app := rights.Subject{Account: "account", Program: filepath.Join(state, "opencode.exe")}
@@ -706,7 +705,9 @@ func TestApplicationRuntimeCompositionAndOperatorAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	descriptor := wire.ApplicationDescriptor{Name: "editor", Program: filepath.Join(options.stateDir, "editor.exe"), Title: "Editor"}
-	result, err := apps.WithContext(ctx).Register(descriptor)
+	result, err := registerAllowingName(t, ctx, client.NewVerified(options.endpoint, runtimeExpectation(t)), descriptor.Name, func() (wire.ApplicationChange, error) {
+		return apps.WithContext(ctx).Register(descriptor)
+	})
 	if err != nil || result.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatal(result, err)
 	}

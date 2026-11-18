@@ -235,6 +235,32 @@ func TestMessagesInboxesListShowsEveryPermittedChat(t *testing.T) {
 	}
 }
 
+func TestMessagesListingRechecksSharedGrantBeforeReturning(t *testing.T) {
+	r := newRoutingRun(t)
+	r.open("live-one", "Pictures")
+	r.open("live-two", "Reports")
+	r.closed("closed-one", "Old taxes")
+	observer, outcome := r.f.reader.messageObserver("")
+	if observer == nil {
+		t.Fatal(outcome)
+	}
+	defer observer.pin.Close()
+	// Discovery starts after collecting the live rows. Withdraw their
+	// shared grant inside this single snapshot, before disclosure.
+	revoked := false
+	r.f.run.d.messageAttachWarm = func(context.Context, []string) bool {
+		if err := r.f.reader.host.messageRights.policy.Set(r.f.self, ActionApplicationMessage, "app:"+routingClaude, false); err != nil {
+			t.Fatal(err)
+		}
+		revoked = true
+		return true
+	}
+	rows, _, names, _, err := observer.inboxNamedSnapshot()
+	if !revoked || err == nil || len(rows) != 0 || len(names) != 0 {
+		t.Fatalf("shared grant revoked=%v rows=%v err=%v", revoked, rows, err)
+	}
+}
+
 func TestMessagesReceiptTitleUsesAuthorizedSiblingsWithoutDiscovery(t *testing.T) {
 	r := newRoutingRun(t)
 	r.closed("retained-fixture", "Other")

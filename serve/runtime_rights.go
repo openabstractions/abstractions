@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	configservice "github.com/openabstractions/abstraction-config/go/service"
 	"github.com/openabstractions/abstraction-identity/go/budget"
 	"log/slog"
 	"os"
@@ -57,6 +58,8 @@ type runtimeRights struct {
 	// roles refresh, under rolesRefreshMu.
 	rolesRefreshMu     sync.Mutex
 	rolesRefreshFailed bool
+	// stopDevTrust stops the watch of the development trust list folder.
+	stopDevTrust func()
 	// rightsRecovery wakes a caller whose decision met an unpublished host
 	// binding or a policy change; nil without inference.
 	rightsRecovery       *inferenceRightsRecovery
@@ -78,6 +81,7 @@ type runtimeRights struct {
 	kind                     string
 	endpoint                 string
 	operators                []string
+	operatorsSettled         sync.Once
 	panels                   panelRoster
 	applications             *applicationDirectory
 	messagePairing           *runtimePairingState
@@ -89,14 +93,18 @@ type runtimeRights struct {
 	// firstUse admits the first-use question for a not_granted spending
 	// decision (runtime_asks.go) and returns the id of the question that is
 	// pending for it, or "". Nil admits none. Assign before serving.
-	firstUse func(subject rwire.Subject, publisher func() asks.Publisher, action, resource string) string
+	firstUse func(ctx context.Context, subject rwire.Subject, publisher func() asks.Publisher, action, resource string) string
+	// adminConnectAnswer reports that an admin Connect entry answers a
+	// program's name question the rights decision left not granted
+	// (admin_connect.go).
+	adminConnectAnswer func(ctx context.Context, program string) bool
 	// firstUseHost admits a complete question for the host selection in ctx.
 	firstUseHost func(ctx context.Context, subject rwire.Subject, publisher func() asks.Publisher, resource string, extension *asks.ExtensionDisplay) string
 	// firstUseExtension is firstUse for a call a browser extension made
 	// through the gateway window (inference ruling 39): the question targets
 	// the browser program and names the extension beside it. Nil admits none.
 	// Assign before serving.
-	firstUseExtension func(subject rwire.Subject, publisher func() asks.Publisher, action, resource string, extension asks.ExtensionDisplay, paired bool) string
+	firstUseExtension func(ctx context.Context, subject rwire.Subject, publisher func() asks.Publisher, action, resource string, extension asks.ExtensionDisplay, paired bool) string
 	// awaitQuestions waits for the first-use questions firstUse returned
 	// (runtime_asks.go, INF-W10). Nil waits for none. Assign before serving.
 	awaitQuestions func(ctx context.Context, subject rwire.Subject, ids []string) bool
@@ -119,6 +127,10 @@ type runtimeRights struct {
 	// peerElevated classifies a bound peer for the elevated-callers default
 	// (runtime_elevated.go); nil is identity's bound attribute. Tests set it.
 	peerElevated func(*identity.Peer) bool
+	// shellElevated reports whether this account's desktop shell runs
+	// elevated, so no Presenter can ask the person; nil reads
+	// desktopShellElevated.
+	shellElevated func() bool
 	// elevated records what the elevated-callers default admitted.
 	elevated elevatedAdmissions
 	// changes is the operator change gate (runtime_rights_changes.go, rights
@@ -282,6 +294,7 @@ func composeRightsBeforeLoad(start context.Context, options runtimeFlags) (retai
 		}
 	}
 	r.policy.Logger = slog.Default()
+	r.policy.OwnPublisher = ownRuntimePublisher
 	if !r.policyOutage {
 		r.policy.UseIntegrityRecord(integrityRecordPath(state))
 	}
@@ -294,7 +307,7 @@ func composeRightsBeforeLoad(start context.Context, options runtimeFlags) (retai
 		}
 	}
 	r.policy.BeforeRemoval = r.recordAutomaticPermissionRemoval
-	r.policy.NewImageKeepsRules = newImageKeepsRules
+	r.stopDevTrust = followDevTrust(start)
 	r.serving = runtimeServingProcess(func(err error) { slog.Warn(err.Error()) })
 	// Account-wide defaults (rights RIGHTS-R22, VISION 2026-10-07): every
 	// program of this account may register itself, ask, announce, notify and
@@ -628,6 +641,9 @@ func (p *panelRoster) close() {
 
 func (r *runtimeRights) close() {
 	if r != nil {
+		if r.stopDevTrust != nil {
+			r.stopDevTrust()
+		}
 		r.flushAutomaticReceipts(context.Background())
 		r.reportAutomaticReceiptFailure()
 		r.panels.close()
@@ -668,6 +684,26 @@ func boxedPeer(peer *identity.Peer) bool {
 	// cannot show it is outside a box and counts as boxed.
 	u, err := peer.User.AtLeast(identity.ProofKernel)
 	return err != nil || u.Container.In()
+}
+
+// panelOnlyKeys are the configuration keys only the person's Panel edits:
+// a store root names a folder the storage inventory reads as a store.
+var panelOnlyKeys = map[string]bool{"storage.local_store_roots": true}
+
+// errNotPanelKeyEditor refuses a change of a Panel-only key by another
+// program.
+var errNotPanelKeyEditor = errors.New("runtime: only the Panel changes this setting")
+
+// panelOnlyConfigKeys refuses a typed replacement that changes a Panel-only
+// key unless the caller is the person's Panel by file identity. Other keys
+// stay with the configuration edit rule.
+func (r *runtimeRights) panelOnlyConfigKeys() configservice.KeyEditPolicy {
+	return func(ctx context.Context, peer *identity.Peer, key string) error {
+		if !panelOnlyKeys[key] || r.isPanelPeer(ctx, peer) {
+			return nil
+		}
+		return errNotPanelKeyEditor
+	}
 }
 
 // errNotPanelLogReader refuses the person's memory read to every caller but
@@ -815,11 +851,42 @@ func (r *runtimeRights) installContext(ctx context.Context, actions []string, ru
 			return !slices.Contains(registered, rule.Action)
 		})
 	}
+	r.settleOperatorImages(ctx)
 	var edits []rwire.PolicyRule
 	for _, program := range r.operators {
+		r.returnOperatorRules(ctx, program, rules)
 		edits = append(edits, r.permissionRules(program, rules)...)
 	}
 	return r.ensureAutomaticPermissions(ctx, edits, rights.RuleEdit{By: r.self(), Why: installationWhy})
+}
+
+// settleOperatorImages drops, once per start and before the first permit this
+// start writes, the permits an operator program held for the file an update
+// replaced. Otherwise the start finds them in place and writes none, and the
+// program's first check removes them for the rest of the session.
+func (r *runtimeRights) settleOperatorImages(ctx context.Context) {
+	if r.policyOutage {
+		return
+	}
+	r.operatorsSettled.Do(func() {
+		for _, program := range r.operators {
+			if _, err := r.policy.SettleOwnProgramImage(ctx, rwire.Subject{Account: r.owner, Program: program}); err != nil {
+				slog.Warn("rights: an updated operator's permits could not be settled; its first check asks again", "program", program, "err", err)
+			}
+		}
+	})
+}
+
+// returnOperatorRules gives an operator program back the rules a publisher
+// move took from its path, and logs the repair or its failure.
+func (r *runtimeRights) returnOperatorRules(ctx context.Context, program string, rules []installationRule) {
+	changed, err := r.policy.ReturnOwnProgram(ctx, rwire.Subject{Account: r.owner, Program: program}, r.permissionRules(program, rules), registeredApplicationRule)
+	switch {
+	case err != nil:
+		slog.Warn("rights: could not return an operator's rules from its publisher subject", "program", program, "err", err)
+	case changed:
+		slog.Info("rights: returned an operator's rules from its publisher subject", "program", program)
+	}
 }
 
 func (r *runtimeRights) mayRegisterActions(markerErr error) bool {
@@ -849,6 +916,7 @@ func (r *runtimeRights) installFor(ctx context.Context, programs []string, rules
 	if _, err := r.startMarker(); err != nil {
 		return err
 	}
+	r.settleOperatorImages(ctx)
 	var edits []rwire.PolicyRule
 	for _, program := range programs {
 		edits = append(edits, r.permissionRules(program, rules)...)
@@ -858,12 +926,13 @@ func (r *runtimeRights) installFor(ctx context.Context, programs []string, rules
 
 // permitOperators writes a missing operator permission once. A later self
 // registration keeps the person's removal and any existing rule.
-func (r *runtimeRights) permitOperators(rules []installationRule, why string) error {
+func (r *runtimeRights) permitOperators(ctx context.Context, rules []installationRule, why string) error {
+	r.settleOperatorImages(ctx)
 	var edits []rwire.PolicyRule
 	for _, program := range r.operators {
 		edits = append(edits, r.permissionRules(program, rules)...)
 	}
-	return r.ensureAutomaticPermissions(context.Background(), edits, rights.RuleEdit{By: r.self(), Why: why})
+	return r.ensureAutomaticPermissions(ctx, edits, rights.RuleEdit{By: r.self(), Why: why})
 }
 
 // setRuleOnce writes one permit rule with why at the current revision, unless a
@@ -1322,4 +1391,36 @@ func rightsRevisionLabel(boxOwnApps []string) string {
 		label += " box-own:" + strings.Join(boxOwnApps, ",")
 	}
 	return label
+}
+
+// unsignedImageStanding is rights' standing of an unsigned image at a path,
+// refused while the policy is unavailable.
+func (r *runtimeRights) unsignedImageStanding(ctx context.Context, s rwire.Subject, digest string, size int64) rights.ImageStanding {
+	if r == nil || r.policy == nil {
+		return rights.ImageStanding{Outcome: rights.ImageRefused}
+	}
+	ev := identity.ImageEvidence{Program: s.Program, Proof: identity.ProofUnsigned, SHA256: digest, Size: size}
+	return r.policy.ImageStanding(ctx, ev, r.policy.PinOf(ctx, s))
+}
+
+// imageStanding is rights' standing of an image against a pin, refused
+// while the policy is unavailable.
+func (r *runtimeRights) imageStanding(ctx context.Context, ev identity.ImageEvidence, pin rights.ImagePin) rights.ImageStanding {
+	if r == nil || r.policy == nil {
+		return rights.ImageStanding{Outcome: rights.ImageRefused}
+	}
+	return r.policy.ImageStanding(ctx, ev, pin)
+}
+
+// peerImageStanding is rights' standing of the image peer runs, refused
+// while the policy is unavailable.
+func (r *runtimeRights) peerImageStanding(ctx context.Context, peer *identity.Peer) rights.ImageStanding {
+	if r == nil || r.policy == nil {
+		return rights.ImageStanding{Outcome: rights.ImageRefused}
+	}
+	ev, subject, ok := r.policy.PeerImageEvidence(peer)
+	if !ok {
+		return rights.ImageStanding{Outcome: rights.ImageRefused}
+	}
+	return r.policy.ImageStanding(ctx, ev, r.policy.PinOf(ctx, subject))
 }

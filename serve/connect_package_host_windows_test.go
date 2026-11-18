@@ -6,6 +6,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,36 +18,62 @@ import (
 	"github.com/openabstractions/abstraction-identity/fileid"
 )
 
-type fakePackageImage struct{ program, key string }
+type fakePackageImage struct {
+	f   *os.File
+	key string
+}
 
-func (f fakePackageImage) Program() string { return f.program }
-func (f fakePackageImage) FileKey() string { return f.key }
-func (fakePackageImage) Close() error      { return nil }
+func (p *fakePackageImage) Program() string             { return p.f.Name() }
+func (p *fakePackageImage) FileKey() string             { return p.key }
+func (p *fakePackageImage) File() *os.File              { return p.f }
+func (p *fakePackageImage) Check(context.Context) error { return nil }
+func (p *fakePackageImage) Close() error                { return p.f.Close() }
 
 // A Connect host declared as an MSIX package is held from the installed
-// package: a missing package and another signer are refused, and box
-// launch stays path only.
+// package's held image and opens no path: the program sits under a folder
+// this account may not open, as WindowsApps is for a standard account. A
+// missing package and another signer are refused, and box launch stays path
+// only.
 func TestConnectHoldsADeclaredPackageHost(t *testing.T) {
-	program, code, key := signedRuntimeImageFixture(t)
-	f, err := os.Open(program)
-	if err != nil {
+	fixture, code, key := signedRuntimeImageFixture(t)
+	root := filepath.Join(t.TempDir(), "WindowsApps")
+	program := filepath.Join(root, "Vendor.App_1.0.0.0_x64__aaaaaaaaaaaaa", "vendor.exe")
+	if err := os.MkdirAll(filepath.Dir(program), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fileKey, err := fileid.FileKeyOf(f)
-	f.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
+	copyFile(t, fixture, program)
+
 	installed := true
 	saved := openInstalledPackageImage
 	t.Cleanup(func() { openInstalledPackageImage = saved })
 	openInstalledPackageImage = func(_ context.Context, family, rel string) (packageImage, error) {
-		if !installed || family != "Vendor.App_aaaaaaaaaaaaa" || rel != "app/vendor.exe" {
+		if !installed || family != "Vendor.App_aaaaaaaaaaaaa" || rel != "vendor.exe" {
 			return nil, packaged.ErrNotRegistered
 		}
-		return fakePackageImage{program, fileKey}, nil
+		f, err := os.Open(program)
+		if err != nil {
+			return nil, err
+		}
+		k, err := fileid.FileKeyOf(f)
+		if err != nil {
+			f.Close()
+			return nil, err
+		}
+		return &fakePackageImage{f, k}, nil
 	}
-	host := &registrationwire.AgentHost{PackageFamily: "Vendor.App_aaaaaaaaaaaaa", Program: "app/vendor.exe", Signer: key}
+	who, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("icacls", root, "/deny", who.Username+":(RD)").CombinedOutput(); err != nil {
+		t.Fatalf("deny %s: %v %s", root, err, out)
+	}
+	t.Cleanup(func() { exec.Command("icacls", root, "/remove:d", who.Username).Run() })
+	if f, err := os.Open(root); err == nil {
+		f.Close()
+		t.Fatal("the denied folder still opens")
+	}
+	host := &registrationwire.AgentHost{PackageFamily: "Vendor.App_aaaaaaaaaaaaa", Program: "vendor.exe", Signer: key}
 
 	held, source, err := holdManifestConnectHost(t.Context(), host)
 	if err != nil {
@@ -52,6 +81,9 @@ func TestConnectHoldsADeclaredPackageHost(t *testing.T) {
 	}
 	if !identity.SameSubjectProgram(held.program, program) || source.Code != code || !source.signed() {
 		t.Fatalf("held %q, source %+v", held.program, source)
+	}
+	if err := held.Recheck(t.Context()); err != nil {
+		t.Fatalf("recheck: %v", err)
 	}
 	held.Close()
 

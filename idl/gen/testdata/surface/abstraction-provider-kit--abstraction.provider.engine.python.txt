@@ -29,6 +29,8 @@ dataclass EngineBuild
   bundle: PackageArchive | None
   excluded: list[str]
   review: str
+dataclass EngineLimits
+  install_folder_max_utf16: int
 dataclass EngineManifest
   name: str
   version: str
@@ -40,6 +42,10 @@ dataclass EngineManifest
   parts: list[PartShape]
   resources: EngineResources | None
   profile: dict[str, bytes | str]
+  supported_extensions: list[str]
+  limits: EngineLimits | None
+  folders: dict[str, str]
+  engine_ids: list[str]
 dataclass EngineResources
   device: Processor | None
   base: int | None

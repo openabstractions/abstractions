@@ -1,7 +1,9 @@
 package agentconn
 
 import (
+	"bytes"
 	"context"
+	"log"
 	"strings"
 	"testing"
 	"time"
@@ -80,8 +82,34 @@ func toolText(out *mcp.CallToolResult) string {
 	return strings.Join(text, "\n")
 }
 
-const replyOnlyRefusal = "This turn was started by a message from Peer. Ask the person to allow more for this conversation. Call oa_messages_request_full_tools to ask."
-const codexReplyOnlyRefusal = "OpenAbstractions is limiting this chat after a message from Peer. To do more, call oa_messages_request_full_tools to ask the person."
+const replyOnlyRefusal = "This turn was started by a message from Peer. Ask the person to allow more for this conversation. Call oa_messages_request_full_tools to ask. If that cannot change this, end your turn and tell the person."
+const codexReplyOnlyRefusal = "OpenAbstractions is limiting this chat after a message from Peer. To do more, call oa_messages_request_full_tools to ask the person. If that cannot change this, end your turn and tell the person."
+
+func TestReplyOnlyThreeRefusalsInARowLogOneWarning(t *testing.T) {
+	var logged bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	b := &messagesBackend{contextName: "chat", replyOnly: new(gateway.ReplyOnlyTurn)}
+	b.replyOnly.Mark([]string{"peer-app"}, nil)
+	for range 4 {
+		if reason := b.ReplyOnlyRefusal(context.Background(), gateway.ToolMessagesSend, nil); reason == "" {
+			t.Fatal("send was allowed")
+		}
+	}
+	if n := strings.Count(logged.String(), "three tool calls in a row"); n != 1 {
+		t.Fatalf("%d warnings after four refusals: %s", n, logged.String())
+	}
+	if reason := b.ReplyOnlyRefusal(context.Background(), gateway.ToolMessagesRead, nil); reason != "" {
+		t.Fatal("read was refused")
+	}
+	for range 3 {
+		_ = b.ReplyOnlyRefusal(context.Background(), gateway.ToolMessagesSend, nil)
+	}
+	if n := strings.Count(logged.String(), "three tool calls in a row"); n != 2 {
+		t.Fatalf("%d warnings after a second run of three: %s", n, logged.String())
+	}
+}
 
 // S5 ruling 2026-11-22, Codex test: an OA commit-class app command from a
 // wake-started turn is refused with the ruling's reason; reading and
@@ -223,7 +251,7 @@ func TestReplyOnlyAdapterReservationMarksAndTurnSignalEnds(t *testing.T) {
 	_, ctx, _ := mainDiagnosticFixture(t)
 	binding := codexReceiverTestBinding(t)
 	chat := "chat-" + strings.Repeat("6", 48)
-	state, err := claudeWakeReceipt(ctx, "oa-claude-integration", chat, binding.thread)
+	state, err := hostWakeReceipt(ctx, "oa-claude-integration", chat, binding.thread)
 	if err != nil {
 		t.Fatal(err)
 	}

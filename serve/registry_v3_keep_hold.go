@@ -46,17 +46,49 @@ var errKeptHoldReceiptsUnavailable = errors.New("integration holds: automatic pe
 // keptIntegrationImage reports that the application file f is OA's release
 // pin for the app: a panel_connect or installer_update record for it, of the
 // same program, whose pin is f's image (its unsigned SHA-256, or the file
-// identity of the image that hashed to the pin). An image that differs from
-// the recorded pin, such as one the person changed or an Undo restored, is
-// no kept integration.
-func keptIntegrationImage(f applicationV3ManifestFile, kept connectKept) bool {
+// identity of the image that hashed to the pin). A later image at the same
+// path stays kept when stands answers that it stands for the kept one, as an
+// installer update does (keptImageStands). Any other image, such as one the
+// person changed or an Undo restored, is no kept integration.
+func keptIntegrationImage(f applicationV3ManifestFile, kept connectKept, stands func(applicationV3ManifestFile) bool) bool {
 	if kept.Decision != connectDecisionSource && kept.Decision != installerUpdateSource || f.Source.Program == "" || !identity.SameSubjectProgram(kept.Program, f.Source.Program) {
 		return false
 	}
 	if f.Image != "" {
-		return strings.EqualFold(f.Image, kept.SHA256)
+		return strings.EqualFold(f.Image, kept.SHA256) || stands != nil && stands(f)
 	}
-	return kept.FileKey != "" && kept.FileKey == f.Source.FileKey
+	return kept.FileKey != "" && kept.FileKey == f.Source.FileKey || stands != nil && stands(f)
+}
+
+// keptImageStands asks rights whether f's image stands for the image kept
+// records at the same path. The pin is the publisher the record names. A
+// record without one pins an unsigned image by its digest and a signed image
+// not at all, and the next Connect writes a new record; a record with no
+// digest either pins no image.
+// publisher is the publisher the image stands for, empty when none.
+func (d *applicationDirectory) keptImageStands(ctx context.Context, name string, f applicationV3ManifestFile, kept connectKept) (stands bool, publisher string) {
+	if d.imageStanding == nil {
+		return false, ""
+	}
+	pin := rights.ImagePin{Publisher: kept.Publisher}
+	if pin.Publisher == "" {
+		if f.Image == "" || kept.SHA256 == "" {
+			return false, ""
+		}
+		pin.Digest = kept.SHA256
+	}
+	ev := identity.ImageEvidence{Program: f.Source.Program, FileKey: f.Source.FileKey,
+		Code: f.Source.Code, Proof: f.Source.Proof, SHA256: f.Image, Size: f.ImageSize}
+	if f.Image != "" {
+		ev.Proof = identity.ProofUnsigned
+	}
+	standing := d.imageStanding(ctx, ev, pin)
+	return standing.Outcome != rights.ImageRefused, standing.Publisher
+}
+
+func keptPublisher(source applicationV3Source) string {
+	publisher, _ := identity.PublisherSubject(source.Program, source.Code, source.Proof)
+	return publisher
 }
 
 // permitKeptHolds writes abstraction.resource/hold on card:0 and memory for a
@@ -181,7 +213,13 @@ func (d *applicationDirectory) keptIntegrations(ctx context.Context) (out []kept
 			for name, f := range d.v3.files {
 				e, listed := d.v3.entries[name]
 				kept, recorded := connected[name]
-				if listed && recorded && e.servesApplication(name) && e.State == "enabled" && e.Source == "self" && (f.Source == source || f.programImage() == source) && keptIntegrationImage(f, kept) {
+				if listed && recorded && e.servesApplication(name) && e.State == "enabled" && e.Source == "self" && (f.Source == source || f.programImage() == source) && keptIntegrationImage(f, kept, func(f applicationV3ManifestFile) bool {
+					stands, publisher := d.keptImageStands(ctx, name, f, kept)
+					if stands && kept.Publisher == "" {
+						kept.Publisher = publisher
+					}
+					return stands
+				}) {
 					question := ""
 					if currentKeep := approval.OwnKeep.forRevision(record.Revision); currentKeep != nil {
 						question = currentKeep.Question
@@ -352,7 +390,8 @@ func (d *applicationDirectory) writeKeptHoldsAfterKeep(ctx context.Context, fres
 
 // markHoldsWritten sets HoldsWritten on the records in written, each only
 // while it is still the record the holds were written for, and clears it on
-// every other record, whose Keep ended.
+// every other record, whose Keep ended. A record without a publisher takes
+// the publisher its image stood for.
 func (d *applicationDirectory) markHoldsWritten(ctx context.Context, written map[string]connectKept) error {
 	if !d.lock(ctx) {
 		return ctx.Err()
@@ -369,6 +408,11 @@ func (d *applicationDirectory) markHoldsWritten(ctx context.Context, written map
 			want := ok && was.Decision == record.Decision && was.At.Equal(record.At) && was.Program == record.Program && was.SHA256 == record.SHA256 && was.FileKey == record.FileKey
 			if record.HoldsWritten != want {
 				record.HoldsWritten = want
+				kept[name] = record
+				changed = true
+			}
+			if want && record.Publisher == "" && was.Publisher != "" {
+				record.Publisher = was.Publisher
 				kept[name] = record
 				changed = true
 			}

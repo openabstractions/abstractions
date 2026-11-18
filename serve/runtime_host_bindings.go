@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	identity "github.com/openabstractions/abstraction-identity"
@@ -25,8 +26,11 @@ type hostBindingDeclaration struct {
 type hostBindingView map[string]hostBindingDeclaration
 
 type hostBindingPublication struct {
+	stamp                hostSourceStamp
+	held                 bool
 	view                 hostBindingView
 	pending              int
+	reason               string
 	pendingDone          chan struct{}
 	adopting             bool
 	adopted              bool
@@ -66,10 +70,15 @@ type runtimeHostBindings struct {
 	startedRights  chan struct{}
 	rightsSignal   sync.Once
 
-	recovery   chan struct{}
-	recoveryMu sync.Mutex
-	healing    bool
-	healQueued bool
+	recovery      chan struct{}
+	recoveryMu    sync.Mutex
+	retrying      atomic.Bool
+	retryStart    time.Time
+	attempts      int
+	retrySignal   chan struct{}
+	healing       bool
+	healPublished bool
+	healQueued    bool
 
 	publicationMu sync.Mutex
 	published     chan struct{}
@@ -226,7 +235,7 @@ func (b *runtimeHostBindings) currentHostBinding(name string) (string, bool) {
 	}
 	host := publication.view[name]
 	if !host.serving {
-		return "", true
+		return "", !publication.held
 	}
 	return host.binding, true
 }
@@ -251,6 +260,12 @@ func (b *runtimeHostBindings) hostBindingChanged() <-chan struct{} {
 }
 
 func (b *runtimeHostBindings) hostBindingPublished() {
+	// The recovery survey can outlive its publication. Demand from a
+	// subsequent held view needs a successor even while that survey runs.
+	b.recoveryMu.Lock()
+	b.healPublished = true
+	b.recoveryMu.Unlock()
+
 	b.publicationMu.Lock()
 	defer b.publicationMu.Unlock()
 	if b.published != nil {
@@ -279,14 +294,14 @@ func (b *runtimeHostBindings) queueRecovery(sourceEvent, rightsEvent bool) {
 	if b == nil || b.recovery == nil {
 		return
 	}
-	if current := b.current.Load(); current != nil && current.view != nil && (!rightsEvent || !current.rightsPending) {
+	if current := b.current.Load(); current != nil && current.view != nil && !current.held && !b.retrying.Load() && (!rightsEvent || !current.rightsPending) {
 		return
 	}
 	b.recoveryMu.Lock()
 	defer b.recoveryMu.Unlock()
 	// An arriving request can use the current pass. A source change may
 	// be newer than that pass's reading, so retain one successor for it.
-	if b.healQueued || b.healing && !sourceEvent {
+	if b.healQueued || b.healing && !b.healPublished && !sourceEvent {
 		return
 	}
 	b.healQueued = true
@@ -294,20 +309,52 @@ func (b *runtimeHostBindings) queueRecovery(sourceEvent, rightsEvent bool) {
 }
 
 func (b *runtimeHostBindings) recover(ctx context.Context, refresh func(context.Context)) {
+	b.recoveryMu.Lock()
+	signal := b.retryChannelLocked()
+	b.recoveryMu.Unlock()
+	delay := 250 * time.Millisecond
 	for {
+		var tick <-chan time.Time
+		var timer *time.Timer
+		if b.retrying.Load() {
+			timer = time.NewTimer(delay)
+			tick = timer.C
+		} else {
+			delay = 250 * time.Millisecond
+		}
 		select {
 		case <-ctx.Done():
+			if timer != nil {
+				timer.Stop()
+			}
 			return
+		case <-signal:
+			if timer != nil {
+				timer.Stop()
+			}
+			continue
+		case <-tick:
+			delay = min(delay*2, time.Minute)
 		case <-b.recovery:
+			if timer != nil {
+				timer.Stop()
+			}
 		}
 		b.recoveryMu.Lock()
-		b.healQueued, b.healing = false, true
+		select {
+		case <-b.recovery:
+		default:
+		}
+		if b.retrying.Load() {
+			b.attempts++
+		}
+		b.healQueued, b.healing, b.healPublished = false, true, false
 		b.recoveryMu.Unlock()
 		startup := b.startedRights
 		for ctx.Err() == nil {
 			changed := b.hostBindingChanged()
 			current := b.current.Load()
-			if current.hostRightsReady() {
+			if current.hostRightsReady() && !current.held && !b.retrying.Load() {
 				break
 			}
 			// The adopting owner refuses every refresh until it publishes
@@ -353,10 +400,45 @@ func (b *runtimeHostBindings) fence(delta int) *hostBindingPublication {
 	return b.fenceWithWrite(delta, nil)
 }
 
-func (b *runtimeHostBindings) fenceWithWrite(delta int, write *hostAuthorityEdit) *hostBindingPublication {
+func (b *runtimeHostBindings) withdrawChangedHostBindings(files []providerFile) {
+	desired := map[string]string{}
+	for name, file := range selectedHostFiles(files) {
+		if hostRightsDeclaration(file) && !file.Disabled {
+			desired[name] = file.bindingID()
+		}
+	}
 	for {
 		prior := b.current.Load()
-		next := &hostBindingPublication{pending: delta}
+		if prior == nil || prior.view == nil {
+			return
+		}
+		nextView := maps.Clone(prior.view)
+		changed := false
+		for name, declaration := range nextView {
+			if binding, ok := desired[name]; !ok || binding != declaration.binding {
+				delete(nextView, name)
+				changed = true
+			}
+		}
+		if !changed {
+			return
+		}
+		next := *prior
+		next.view = nextView
+		if b.current.CompareAndSwap(prior, &next) {
+			return
+		}
+	}
+}
+
+func (b *runtimeHostBindings) fenceWithWrite(delta int, write *hostAuthorityEdit, reason ...string) *hostBindingPublication {
+	why := ""
+	if len(reason) > 0 {
+		why = reason[0]
+	}
+	for {
+		prior := b.current.Load()
+		next := &hostBindingPublication{pending: delta, reason: why}
 		if prior != nil {
 			if prior.adopting && delta > 0 {
 				return nil
@@ -365,6 +447,13 @@ func (b *runtimeHostBindings) fenceWithWrite(delta int, write *hostAuthorityEdit
 			next.adopting, next.adopted = prior.adopting, prior.adopted
 			next.refreshAfterAdoption = prior.refreshAfterAdoption
 			next.write = prior.write
+			if write == nil && delta != 0 && prior.view != nil {
+				next.view = prior.view
+				// A view kept across a reread proves the hosts it lists. The
+				// next complete view alone proves that a host is absent.
+				next.stamp, next.held = prior.stamp, true
+				next.rightsPending = prior.rightsPending
+			}
 		}
 		if write != nil {
 			next.write = hostBindingWrite{sequence: next.write.sequence + 1, owner: write}
@@ -433,8 +522,12 @@ func (p *runtimeProviders) beginHostAuthorityEdit(ctx context.Context, name stri
 	return ctx, func() { finish(ctx) }
 }
 
-func (p *runtimeProviders) beginHostBindingEdit(ctx context.Context) func() {
-	finish := p.startHostBindingEditFor(nil, true)
+func (p *runtimeProviders) beginHostBindingEdit(ctx context.Context, reason ...string) func() {
+	why := ""
+	if len(reason) > 0 {
+		why = reason[0]
+	}
+	finish := p.startHostBindingEditFor(nil, true, why)
 	if finish == nil {
 		return nil
 	}
@@ -454,15 +547,19 @@ func (p *runtimeProviders) beginHostRemovalEdit(ctx context.Context, name string
 }
 
 func (p *runtimeProviders) startHostBindingEdit() func(context.Context) {
-	return p.startHostBindingEditFor(nil, false)
+	return p.startHostBindingEditFor(nil, false, "")
 }
 
-func (p *runtimeProviders) startHostBindingEditFor(owner *hostAuthorityEdit, checkedRefresh bool) func(context.Context) {
+func (p *runtimeProviders) startHostBindingEditFor(owner *hostAuthorityEdit, checkedRefresh bool, reason ...string) func(context.Context) {
+	why := ""
+	if len(reason) > 0 {
+		why = reason[0]
+	}
 	if p == nil || p.hostBindings == nil {
 		return func(context.Context) {}
 	}
 	b := p.hostBindings
-	if b.fenceWithWrite(1, owner) == nil {
+	if b.fenceWithWrite(1, owner, why) == nil {
 		return nil
 	}
 	return func(ctx context.Context) {
@@ -793,10 +890,14 @@ func hostRightsDeclaration(f providerFile) bool {
 }
 
 func (p *runtimeProviders) hostBindingView(ctx context.Context) (hostBindingView, error) {
+	return p.observedHostBindingView(ctx, nil)
+}
+
+func (p *runtimeProviders) observedHostBindingView(ctx context.Context, stamp *hostSourceStamp) (hostBindingView, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	var evidence providerReadEvidence
+	evidence := providerReadEvidence{stamp: stamp}
 	files, _, _, err := p.readWithDisabledObservedContext(ctx, true, &evidence, true)
 	if cause := ctx.Err(); cause != nil {
 		return nil, cause
@@ -811,7 +912,7 @@ func (p *runtimeProviders) hostBindingView(ctx context.Context) (hostBindingView
 	for _, file := range servingView(files) {
 		if hostRightsDeclaration(file) {
 			if file.disabledWhy == programUnverifiedReason {
-				return nil, errors.New("host permissions: unproved declaration")
+				return nil, errUnprovedHost
 			}
 			out[file.Declaration.Name] = hostBindingDeclaration{
 				binding: file.bindingID(), declarer: file.DeclaredBy,
@@ -905,7 +1006,7 @@ func (p *runtimeProviders) reportUnpublishedHostBindings() {
 	if b.routerFailed.Load() {
 		reason = "the last router read was incomplete"
 	}
-	p.report(fmt.Errorf("host permissions: the binding view waits for the next change: %s", reason))
+	p.report(fmt.Errorf("host permissions: the binding view waits for the next change: %s (reason: %s)", reason, current.reason))
 }
 
 // Every startup attempt hands off to the same owner until Rights has an exact
@@ -1044,25 +1145,30 @@ func (p *runtimeProviders) reconcileHostBindingsOnce(ctx context.Context, startu
 		return hostBindingRetry{}, err
 	}
 	var fence *hostBindingPublication
+	var stamp hostSourceStamp
 	var next hostBindingView
 	for attempt := 0; ; attempt++ {
-		fence = b.fence(0)
+		fence = b.current.Load()
+		if fence == nil {
+			fence = b.fence(0)
+		}
 		if fence.pending != 0 {
 			return b.startupDisplaced(), nil
 		}
 		if b.routerFailed.Load() {
 			return hostBindingRetry{}, nil
 		}
-		next, err = p.hostBindingView(readCtx)
+		next, err = p.observedHostBindingView(readCtx, &stamp)
 		if err != nil {
+			p.failedHostRead(err)
 			return hostBindingRetry{}, err
 		}
-		if b.adopted || b.current.Load() == fence {
+		if b.current.Load() == fence {
 			break
 		}
 		// A Registry observation may itself have completed an admitted
 		// repair. Give the now-settled owner one new read before adoption.
-		if attempt != 0 {
+		if b.adopted || attempt != 0 {
 			return b.startupDisplaced(), nil
 		}
 	}
@@ -1073,6 +1179,7 @@ func (p *runtimeProviders) reconcileHostBindingsOnce(ctx context.Context, startu
 			host, declared := next[routed.Name]
 			if (declared || strings.HasPrefix(routed.BindingID, providerBindingPrefix)) &&
 				(!host.serving || host.binding != routed.BindingID) {
+				p.failedHostRead(errHostSourceChanged)
 				return hostBindingRetry{}, fmt.Errorf("host permissions for %s: router declaration is changing", routed.Name)
 			}
 		}
@@ -1158,7 +1265,7 @@ func (p *runtimeProviders) reconcileHostBindingsOnce(ctx context.Context, startu
 	if b.startupContext != nil && b.startupContext.Err() != nil {
 		return hostBindingRetry{}, errors.Join(append(problems, b.startupContext.Err())...)
 	}
-	if !b.current.CompareAndSwap(fence, &hostBindingPublication{view: next, adopted: b.adopted, rightsPending: !b.adopted, write: fence.write}) {
+	if !b.current.CompareAndSwap(fence, &hostBindingPublication{view: next, stamp: stamp, adopted: b.adopted, rightsPending: !b.adopted, write: fence.write}) {
 		return b.startupDisplaced(), errors.Join(problems...)
 	}
 	rightsReady = b.adopted
@@ -1166,6 +1273,9 @@ func (p *runtimeProviders) reconcileHostBindingsOnce(ctx context.Context, startu
 		// A complete live publication may supersede a canceled survey.
 		// Route collection, or a failed final Registry read, cannot.
 		p.startupEngineSurvey.Store(startupHostSurveyFrom(ctx))
+	}
+	if b.adopted {
+		b.setReadRetry(false, nil)
 	}
 	b.hostBindingPublished()
 	b.previous = maps.Clone(next)

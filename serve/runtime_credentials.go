@@ -703,7 +703,7 @@ func (c *runtimeCredentials) decide(ctx context.Context, subject cwire.Subject, 
 		if outcome == rwire.DecisionOutcomeNotGranted && c.firstUse != nil {
 			// The gateway window holds the refused call open on this question
 			// (INF-W10).
-			inference.AskedFrom(ctx).Add(c.firstUse(bound, requesterPublisher(boundPeer(ctx, bound)), action, resource))
+			inference.AskedFrom(ctx).Add(c.firstUse(ctx, bound, requesterPublisher(boundPeer(ctx, bound)), action, resource))
 		}
 		return outcome.String(), nil
 	}

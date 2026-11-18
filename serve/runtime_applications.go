@@ -10,6 +10,7 @@ import (
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
+	"strings"
 )
 
 // runtimeApplicationsEndpoint is the one name of the applications listener.
@@ -17,7 +18,7 @@ func runtimeApplicationsEndpoint(options runtimeFlags) (string, error) {
 	return options.companionEndpoint("applications-v1", "", "applications")
 }
 
-func composeApplications(options runtimeFlags, policy *runtimeRights, report func(error)) (*applicationsHost, string, error) {
+func composeApplications(ctx context.Context, options runtimeFlags, policy *runtimeRights, report func(error)) (*applicationsHost, string, error) {
 	if policy == nil {
 		return nil, "", errors.New("applications: rights policy unavailable")
 	}
@@ -39,11 +40,13 @@ func composeApplications(options runtimeFlags, policy *runtimeRights, report fun
 	if err != nil {
 		return nil, "", err
 	}
+	directory.repairRegistrationEnrollments(ctx)
 	// Only the operator programs read the start log (APPLICATIONS.md).
 	directory.operator = policy.isOperator
 	// Only the Panel records a person's Connect click (ExpectConnect).
 	directory.connectPanel = policy.isPanel
 	directory.connectPeer = policy.isPanelPeer
+	directory.imageStanding = policy.imageStanding
 	directory.connectReport = report
 	directory.programConfigKeep = policy.keepProviderConfig
 	directory.programConfigRemove = policy.removeProviderConfig
@@ -75,11 +78,19 @@ func composeApplications(options runtimeFlags, policy *runtimeRights, report fun
 	if err := policy.configureMessagePermits(directory); err != nil {
 		return nil, "", err
 	}
-	directory.registeredSelf = policy.permitOperatorsOnRegistration(report)
+	directory.registeredSelf = policy.permitOperatorsOnRegistration(ctx, report)
+	directory.receiveGrant = policy.receiveGrant
+	directory.receiveReleased = policy.releaseReceiveName
+	directory.receiveAwait = policy.awaitReceiveName
+	directory.receiveGrantAsked = policy.receiveGrantAsked
+	directory.takeOverName = policy.takeOverName
+	directory.nameRefused = policy.nameRefused
+	directory.heldPanelRegistered = policy.heldPanelRegistered(report)
 	directory.activity = policy.writeActivity
 	listener, err := openApplicationsListener(endpoint, directory, policy.owner, report)
 	if err == nil {
 		listener.registrationRights = policy
+		directory.pendingLife = listener.ctx
 		listener.stopProviderConfig = directory.followProviderConfig(listener.ctx)
 	}
 	// Engine check's own runtime serves no messaging: no message store, no
@@ -112,24 +123,59 @@ const registeredPanelWhy = "added when this app was first registered"
 func (r *applicationsReceiver) addPanelRegistrationPermissions(caller rwire.Subject, name string) {
 	policy, ctx, call := r.host.registrationRights, r.ctx, r.call
 	peer, err := call.Peer()
-	if err != nil || r.verifiedCaller(peer) != caller || caller.Program == "" {
-		return
-	}
-	if policy.authorizeOperator(ctx, peer) != nil || !policy.isPanelPeer(ctx, peer) || !policy.isPanel(caller.Program) {
+	if err != nil || !r.panelRegistrar(caller, peer) {
 		return
 	}
 	authorize := panelRegistrationAuthorization(ctx, call.Peer, peer)
 	if authorize() != nil {
 		return
 	}
+	policy.addPanelRegistrationRules(ctx, caller, name, authorize, r.host.report)
+}
+
+// panelRegistrar reports whether peer is this call's verified caller and the
+// person's Panel, an operator outside every box.
+func (r *applicationsReceiver) panelRegistrar(caller rwire.Subject, peer *identity.Peer) bool {
+	policy := r.host.registrationRights
+	if policy == nil || peer == nil || r.verifiedCaller(peer) != caller || caller.Program == "" {
+		return false
+	}
+	return policy.authorizeOperator(r.ctx, peer) == nil && policy.isPanelPeer(r.ctx, peer) && policy.isPanel(caller.Program)
+}
+
+// addPanelRegistrationRules records the Panel's read and activate rows for
+// the entry name it registered.
+func (r *runtimeRights) addPanelRegistrationRules(ctx context.Context, caller rwire.Subject, name string, authorize func() error, report func(error)) {
 	resource := "app:" + name
-	rules := policy.permissionRules(caller.Program, []installationRule{
+	rules := r.permissionRules(caller.Program, []installationRule{
 		{ActionApplicationRead, resource},
 		{ActionApplicationActivate, resource},
 	})
-	edit := rights.RuleEdit{By: policy.self(), Why: registeredPanelWhy, Exact: true}
-	if _, err := policy.ensureAutomaticPermissionState(ctx, rules, edit, authorize); err != nil && r.host.report != nil {
-		r.host.report(errors.New("applications: initial Panel permissions could not be recorded"))
+	edit := rights.RuleEdit{By: r.self(), Why: registeredPanelWhy, Exact: true}
+	if _, err := r.ensureAutomaticPermissionState(ctx, rules, edit, authorize); err != nil && report != nil {
+		report(errors.New("applications: initial Panel permissions could not be recorded"))
+	}
+}
+
+// heldPanelRegistered is addPanelRegistrationPermissions for an entry a held
+// Panel registration created after the person's Allow. The registering call
+// has ended, so the caller's standing is read again: its program must still
+// be an admitted Panel image and an operator of this account.
+func (r *runtimeRights) heldPanelRegistered(report func(error)) func(context.Context, rwire.Subject, string) {
+	return func(ctx context.Context, caller rwire.Subject, name string) {
+		standing := func() error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if caller.Account != r.owner || !r.isPanel(caller.Program) || !r.isOperator(caller.Program) {
+				return errors.New("applications: the registering Panel no longer stands")
+			}
+			return nil
+		}
+		if standing() != nil {
+			return
+		}
+		r.addPanelRegistrationRules(ctx, caller, name, ctx.Err, report)
 	}
 }
 
@@ -177,7 +223,7 @@ func configureApplications(o *host.Options, h *applicationsHost, endpoint string
 	if h.messages != nil {
 		// The full-tools rule is the receiving agent's own, read by its MCP
 		// connection for a turn another agent's message started (S5 ruling).
-		o.RightsActions = append(o.RightsActions, ActionApplicationMessage, grants.ApplicationMessageStartAction, grants.ApplicationMessageFullToolsAction)
+		o.RightsActions = append(o.RightsActions, ActionApplicationMessage, grants.ApplicationMessageStartAction, grants.ApplicationMessageFullToolsAction, grants.ApplicationReceiveAction)
 	}
 	if h.v3 != nil {
 		o.RightsActions = append(o.RightsActions, appmodel.CommandActions...)
@@ -204,14 +250,39 @@ const registeredSelfWhy = "registered by the app"
 // the entry for each operator with no rule there, a Block included, and
 // reports a failure without undoing the registration. The registering
 // program receives no rule.
-func (r *runtimeRights) permitOperatorsOnRegistration(report func(error)) func(name string) {
+func (r *runtimeRights) permitOperatorsOnRegistration(ctx context.Context, report func(error)) func(name string) {
 	return func(name string) {
 		resource := "app:" + name
 		rules := []installationRule{{ActionApplicationRead, resource}, {ActionApplicationActivate, resource}}
-		if err := r.permitOperators(rules, registeredSelfWhy); err != nil && report != nil {
+		if err := r.permitOperators(ctx, rules, registeredSelfWhy); err != nil && report != nil {
 			report(err)
 		}
 	}
+}
+
+// registeredApplicationWhy is the reason on the operator rules that list and
+// start a registered application.
+const registeredApplicationWhy = "listed by the operator programs"
+
+// registeredApplicationRule reports whether an operator program gets the rule
+// when an application registers.
+func registeredApplicationRule(action, resource string) bool {
+	return strings.HasPrefix(resource, "app:") && (action == ActionApplicationRead || action == ActionApplicationActivate)
+}
+
+// permitRegisteredApplications restores each operator program's read and
+// activate rules for names. Rules already present, and rules the person
+// removed, stay as they are.
+func (r *runtimeRights) permitRegisteredApplications(ctx context.Context, names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	rules := make([]installationRule, 0, 2*len(names))
+	for _, name := range names {
+		resource := "app:" + name
+		rules = append(rules, installationRule{ActionApplicationRead, resource}, installationRule{ActionApplicationActivate, resource})
+	}
+	return r.permitOperators(ctx, rules, registeredApplicationWhy)
 }
 
 // installedAgentGatewayKey finds the installed shared gateway image; tests

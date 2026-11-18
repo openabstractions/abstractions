@@ -21,10 +21,13 @@ import (
 // applicationRemovalsFile holds the person's removals beside the registration
 // index. The registration folder's readers never read it.
 const (
-	applicationRemovalsFile  = "removed.json"
-	applicationRemovalsLimit = 4 << 20
-	applicationRemovalsBound = 1024
-	applicationRemovalsWarn  = 900
+	applicationRemovalsFile = "removed.json"
+	// applicationRemovalsDamagedSuffix names the copy of an unreadable
+	// removed.json kept before it is rewritten.
+	applicationRemovalsDamagedSuffix = ".damaged"
+	applicationRemovalsLimit         = 4 << 20
+	applicationRemovalsBound         = 1024
+	applicationRemovalsWarn          = 900
 )
 
 var errRemovalsBound = errors.New("applications: removal bound reached")
@@ -129,12 +132,20 @@ func (s *applicationV3Registrations) recordRemoval(ctx context.Context, r applic
 // dropRemoval deletes the name's record. With revision set, only the record
 // of that revision goes, and found reports whether it existed.
 //
-// An unreadable record file is replaced with an empty one, logged, and found
-// reads true: the person's Connect is never locked out by a damaged file.
+// An unreadable record file is kept as removed.json.<UTC time>.damaged, so a
+// later damaged file keeps its own copy, and is replaced with an
+// empty one, logged, and found reads true: the person's Connect is never
+// locked out by a damaged file.
 func (s *applicationV3Registrations) dropRemoval(ctx context.Context, name, revision string) (found bool, err error) {
-	err = cas.ChangeLimitContext(ctx, applicationRemovalsPath(s.dir), applicationRemovalsLimit, func(cur []byte) ([]byte, error) {
+	path := applicationRemovalsPath(s.dir)
+	err = cas.ChangeLimitContext(ctx, path, applicationRemovalsLimit, func(cur []byte) ([]byte, error) {
 		if _, err := decodeApplicationRemovals(cur); err != nil {
-			log.Printf("applications: removal records unreadable, rewriting them empty for %s: %v", name, err)
+			kept := applicationRemovalsDamagedName(time.Now())
+			if keepErr := cas.ReplaceLimit(filepath.Join(filepath.Dir(path), kept), applicationRemovalsLimit, cur); keepErr != nil {
+				return nil, errors.Join(err, keepErr)
+			}
+			log.Printf("applications: removal records unreadable, kept as %s and rewritten empty for %s: %v",
+				kept, name, err)
 			found = true
 			return json.Marshal(applicationRemovals{Removals: []applicationRemoval{}})
 		}
@@ -307,4 +318,37 @@ func (d *applicationDirectory) removalsForPerson(ctx context.Context, who rwire.
 			Revision: r.Revision, RemovedAt: r.RemovedAt.UTC().Format(time.RFC3339), Publisher: r.Publisher})
 	}
 	return page
+}
+
+// removedBeforeName reports, under the directory lock, whether a new
+// applications@3 entry name is one the person removed. Registration checks
+// it before the name check, so a removed app is never asked its name again.
+func (d *applicationDirectory) removedBeforeName(ctx context.Context, name, title string, f applicationV3ManifestFile) bool {
+	if !d.lock(ctx) {
+		return false
+	}
+	defer d.unlock()
+	if d.v3 == nil {
+		return false
+	}
+	if _, exists := d.v3.entries[name]; exists {
+		return false
+	}
+	return d.refuseRemovedLocked(ctx, name, title, f)
+}
+
+// removedLegacyBeforeName is removedBeforeName for an applications@2
+// descriptor.
+func (d *applicationDirectory) removedLegacyBeforeName(ctx context.Context, v wire.ApplicationDescriptor, pin *applicationLegacyPin) bool {
+	if !d.lock(ctx) {
+		return false
+	}
+	defer d.unlock()
+	return d.refuseRemovedLegacyLocked(ctx, v, pin)
+}
+
+// applicationRemovalsDamagedName names the kept copy of an unreadable record
+// file by the time it was found.
+func applicationRemovalsDamagedName(at time.Time) string {
+	return applicationRemovalsFile + "." + at.UTC().Format("20060102T150405.000000000Z") + applicationRemovalsDamagedSuffix
 }

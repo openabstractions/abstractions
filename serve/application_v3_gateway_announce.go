@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	legacy "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	identity "github.com/openabstractions/abstraction-identity"
@@ -70,7 +71,14 @@ func (g *applicationV3Gateway) announce(ctx context.Context, c applicationV3Call
 		g.directory.startAttempt(presence.Application, false)
 	}
 	quiet := func() error { return g.quiet(ctx, c, k, ActionApplicationAnnounce) }
-	if !samePrograms(k.program, c.subject.Program) || quiet() != nil {
+	if !samePrograms(k.program, c.subject.Program) {
+		slog.Info("presence: announce from another program than the registered one", "application", presence.Application, "registered", k.program, "caller", c.subject.Program)
+		return appChange(legacy.ApplicationOutcomeForbidden, "rights")
+	}
+	if err := quiet(); errors.Is(err, errQuietUnavailable) {
+		return appChange(legacy.ApplicationOutcomeUnavailable, "rights")
+	} else if err != nil {
+		slog.Info("presence: announce refused by rights", "application", presence.Application, "action", ActionApplicationAnnounce, "check", err.Error())
 		return appChange(legacy.ApplicationOutcomeForbidden, "rights")
 	}
 	// A child can connect immediately after Start, before its native owner has

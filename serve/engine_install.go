@@ -15,7 +15,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/client"
 	identity "github.com/openabstractions/abstraction-identity"
 	inference "github.com/openabstractions/abstraction-inference/go"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
+	"github.com/openabstractions/abstraction-provider-kit/go/abstraction/provider/engine"
 )
 
 // engineInstallProvider is the declaration name an installed package's
@@ -96,14 +96,20 @@ func engineInstall(args []string, output, diagnostics io.Writer) error {
 		//unchecked: the Download service keeps its own copy; a leftover staged archive is replaced by the next fetch
 		defer os.Remove(from)
 	}
+	fetch := func(a engine.PackageArchive) (string, error) {
+		return fetchBuildArchiveFor(w, command, source, machine, a, root, output)
+	}
 	call, done := w.call()
-	dir, err := installEnginePackage(call, entry, from, root)
+	dir, m, err := installEnginePackageFrom(call, entry, from, root, fetch)
 	done()
 	if err != nil {
 		return &exitError{exitRefusedCall, fmt.Errorf("%s: %s: %w", command, entry.Name, err)}
 	}
-	m, err := modelhost.ReadEnginePackage(dir)
-	if err != nil {
+	if k := m.Binding.Kind; k != engine.EngineBindingKindOAIPC && k != engine.EngineBindingKindOAEngine {
+		// The host whose offers name the package's engine IDs launches it,
+		// after holding and checking each file against its pin; OA's model
+		// host never starts it.
+		_, err = fmt.Fprintf(output, "installed %s %s by %s in %s for %s/%s; its host launches it\n", m.Name, m.Version, m.Publisher, dir, runtime.GOOS, runtime.GOARCH)
 		return err
 	}
 	provider := engineInstallProvider(entry.Name)
@@ -135,6 +141,24 @@ func fetchEngineArchive(w *waiting, command string, source endpointSource, machi
 	f := pinnedFile{url: entry.Archive.URL, sha256: entry.Archive.SHA256, size: entry.Archive.Size, name: name}
 	dest := filepath.Join(root, ".downloads", name)
 	if _, err := fmt.Fprintf(output, "downloading %s (%s)\n", name, humanBytes(f.size)); err != nil {
+		return "", err
+	}
+	if err := fetchPinned(w, command, source, machine, f, dest, "", fileProgress(output, f)); err != nil {
+		return "", err
+	}
+	return dest, nil
+}
+
+// fetchBuildArchiveFor has the runtime's Download service fetch a build's
+// publisher archive, by the SHA-256 and size its package's manifest pins,
+// into <root>/.downloads.
+func fetchBuildArchiveFor(w *waiting, command string, source endpointSource, machine *client.Machine, a engine.PackageArchive, root string, output io.Writer) (string, error) {
+	if a.Name == "" || filepath.Base(a.Name) != a.Name || a.URL == "" {
+		return "", fmt.Errorf("the package names no publisher archive to download")
+	}
+	f := pinnedFile{url: a.URL, sha256: a.SHA256, size: a.Size, name: a.Name}
+	dest := filepath.Join(root, ".downloads", a.Name)
+	if _, err := fmt.Fprintf(output, "downloading %s (%s)\n", a.Name, humanBytes(f.size)); err != nil {
 		return "", err
 	}
 	if err := fetchPinned(w, command, source, machine, f, dest, "", fileProgress(output, f)); err != nil {

@@ -4,9 +4,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/openabstractions/abstraction-identity/fileid"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 // PruneMovedAgentImages deletes the helper copies an update moved aside in
@@ -22,7 +22,7 @@ func PruneMovedAgentImages(ctx context.Context, root string) (removed, kept int)
 			return removed, kept
 		}
 		path := filepath.Join(root, entry.Name())
-		if _, moved := nativecli.MovedAgentImage(path); !moved || !entry.Type().IsRegular() {
+		if !movedAgentImageName(entry.Name()) || !entry.Type().IsRegular() {
 			continue
 		}
 		id, err := fileid.Resolve(ctx, fileid.Self, path, fileid.Options{Links: fileid.RefuseLinks})
@@ -46,4 +46,29 @@ func PruneInstalledMovedAgentImages(ctx context.Context) (removed, kept int) {
 		return 0, 0
 	}
 	return PruneMovedAgentImages(ctx, filepath.Join(home.Config, "agent-integrations"))
+}
+
+// movedAgentImageName reports a file name Setup gives a helper copy it moved
+// aside: "<helper>.exe.<hex>.tmp.previous" or ".oa-helper-old-<digits>".
+func movedAgentImageName(leaf string) bool {
+	lower := strings.ToLower(leaf)
+	if digits, ok := strings.CutPrefix(lower, ".oa-helper-old-"); ok {
+		return digits != "" && len(digits) <= 20 && strings.Trim(digits, "0123456789") == ""
+	}
+	if !strings.HasSuffix(lower, ".previous") {
+		return false
+	}
+	for strings.HasSuffix(lower, ".previous") {
+		lower = strings.TrimSuffix(lower, ".previous")
+	}
+	stem, ok := strings.CutSuffix(lower, ".tmp")
+	if !ok {
+		return false
+	}
+	i := strings.LastIndex(stem, ".exe.")
+	if i <= 0 {
+		return false
+	}
+	digest := stem[i+len(".exe."):]
+	return digest != "" && len(digest) <= 128 && strings.Trim(digest, "0123456789abcdef") == ""
 }

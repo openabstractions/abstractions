@@ -38,7 +38,6 @@ require (
 	github.com/openabstractions/abstraction-logging/go v0.9.0
 	github.com/openabstractions/abstraction-model/go v0.9.0
 	github.com/openabstractions/abstraction-provider-modelhost/go v0.9.0
-	github.com/openabstractions/abstraction-provider-pytorch/go v0.9.0
 	github.com/openabstractions/abstraction-rights/go v0.9.0
 	github.com/openabstractions/abstraction-router/go v0.9.0
 	github.com/openabstractions/abstraction-storage/go v0.9.0

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -44,7 +45,7 @@ func TestRuntimeAsksScopeUsesObservedExecutable(t *testing.T) {
 				t.Fatalf("runtime scope %q; receiving executable scope %q", a.scope, want)
 			}
 			subject := rwire.Subject{Account: r.owner, Program: filepath.Clean(executable)}
-			id := a.admitFirstUse(subject, nil, host.ModelLookupAction, "hf")
+			id := a.admitFirstUse(context.Background(), subject, nil, host.ModelLookupAction, "hf")
 			if id == "" {
 				t.Fatal("runtime question was not admitted")
 			}

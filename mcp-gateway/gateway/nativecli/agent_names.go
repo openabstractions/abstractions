@@ -83,41 +83,6 @@ func AgentApplicationBase(application string) string {
 	return integrations.Family(application)
 }
 
-// MovedAgentImage reports a program path that is a connector copy Setup moved
-// aside when it published an update: "<helper>.exe.<hex>.tmp.previous" or
-// ".oa-helper-old-<digits>" in an "agent-integrations" folder. Windows names a
-// running helper by its moved file, so an app that kept running the previous
-// connector reaches OA under this path until it restarts. Title names the app
-// ("Claude", "Codex", "OpenCode") when the file name still says which.
-func MovedAgentImage(program string) (title string, moved bool) {
-	dir, leaf := splitProgramPath(program)
-	if !strings.EqualFold(lastPathElement(dir), "agent-integrations") {
-		return "", false
-	}
-	lower := strings.ToLower(leaf)
-	if digits, ok := strings.CutPrefix(lower, ".oa-helper-old-"); ok {
-		return "", digits != "" && len(digits) <= 20 && strings.Trim(digits, "0123456789") == ""
-	}
-	if !strings.HasSuffix(lower, ".previous") {
-		return "", false
-	}
-	for strings.HasSuffix(lower, ".previous") {
-		lower = strings.TrimSuffix(lower, ".previous")
-	}
-	for _, base := range helperBases("windows") {
-		digest, ok := strings.CutPrefix(lower, strings.ToLower(base)+".exe.")
-		if !ok {
-			continue
-		}
-		digest, ok = strings.CutSuffix(digest, ".tmp")
-		if ok && digest != "" && len(digest) <= 128 && strings.Trim(digest, "0123456789abcdef") == "" {
-			e, _ := integrations.ForHelperFile(base+".exe", "windows")
-			return e.Title, true
-		}
-	}
-	return "", false
-}
-
 // MovedAgentImageSentence is what OA tells an app still running a connector
 // copy Setup moved aside.
 func MovedAgentImageSentence(title string) string {
@@ -125,21 +90,6 @@ func MovedAgentImageSentence(title string) string {
 		title = "the agent app"
 	}
 	return "Restart " + title + " to use the updated connector."
-}
-
-// splitProgramPath splits at the last separator of either platform, so a
-// Windows program path classifies the same on every host.
-func splitProgramPath(program string) (string, string) {
-	i := strings.LastIndexAny(program, `\/`)
-	if i < 0 {
-		return "", program
-	}
-	return program[:i], program[i+1:]
-}
-
-func lastPathElement(dir string) string {
-	_, leaf := splitProgramPath(strings.TrimRight(dir, `\/`))
-	return leaf
 }
 
 func agentApplicationBase(application, platform string) string {

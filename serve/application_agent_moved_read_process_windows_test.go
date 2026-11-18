@@ -24,15 +24,17 @@ type movedReadAnswer struct {
 	Outcome, State, Program, Error string
 }
 
-// movedEnrollmentReadChild waits for one line on stdin, then reads the
-// batch-claude enrollment from the runtime at endpoint over a fresh
-// connection, as a moved helper's handover check does, and prints the answer.
+// movedEnrollmentReadChild reads the batch-claude enrollment once at start,
+// as a helper connects when it starts, then waits for one line on stdin,
+// reads it again over a fresh connection and prints the answer.
 func movedEnrollmentReadChild(endpoint string) int {
+	client := applications.NewApplicationsClient(listen.FrameClient{Endpoint: endpoint, Timeout: 10 * time.Second, MaxFrame: 1 << 20})
+	//unchecked: the first read only introduces this process to the runtime
+	client.ReadAgentEnrollment("batch-claude")
 	fmt.Print("READY 1\n")
 	if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
 		return 3
 	}
-	client := applications.NewApplicationsClient(listen.FrameClient{Endpoint: endpoint, Timeout: 10 * time.Second, MaxFrame: 1 << 20})
 	result, err := client.ReadAgentEnrollment("batch-claude")
 	answer := movedReadAnswer{Outcome: result.Outcome.String()}
 	if err != nil {
@@ -68,10 +70,10 @@ func copyFile(t *testing.T, from, to string) {
 
 // The ruling's acceptance at the runtime boundary: a real helper process
 // keeps running its connector image while a committed update publishes over
-// it and Setup moves the image aside. Its next fresh connection reaches the
-// real Applications host under the moved path, and its own enrollment read
-// answers enrolled at the published path. A process the update never kept
-// is refused the same read.
+// it and Setup moves the image aside. The runtime keeps identifying it as it
+// first did, so its next fresh connection reads its own enrollment enrolled
+// at the published path. A process first seen under a moved-copy name is
+// refused the same read.
 func TestMovedConnectorProcessReadsItsEnrollmentOverTheRuntime(t *testing.T) {
 	run := agent1478Fixture(t)
 	run.d.agentCompanionProducer = &agentCompanionFixture{}

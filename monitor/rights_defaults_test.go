@@ -19,12 +19,14 @@ import (
 func panelDefaultsRuntime(t *testing.T, allow *atomic.Bool, configure ...func(*rights.DecisionPolicy)) *rights.DecisionPolicy {
 	t.Helper()
 	var outage atomic.Bool
-	policy := panelRightsRuntimeWithActions(t, allow, &outage, nil, []string{panelRightsAction}, configure...)
 	defaults := append(grants.RuntimeAccountDefaults(), rights.AccountDefault{Name: agentMessagesDefault, Action: "abstraction.facade/application.message", EveryResource: true, Off: true, Covers: func(context.Context, wire.Subject, string) bool { return false }})
-	if err := policy.ConfigureDefaults(rightsSubject(exploreSelf()).Account, defaults, nil); err != nil {
-		t.Fatal(err)
-	}
-	return policy
+	// The defaults are configured before the host serves the policy.
+	configure = append([]func(*rights.DecisionPolicy){func(policy *rights.DecisionPolicy) {
+		if err := policy.ConfigureDefaults(rightsSubject(exploreSelf()).Account, defaults, nil); err != nil {
+			t.Fatal(err)
+		}
+	}}, configure...)
+	return panelRightsRuntimeWithActions(t, allow, &outage, nil, []string{panelRightsAction}, configure...)
 }
 
 // rights RIGHTS-O13: the Panel lists every default with its switch, turns one
@@ -80,13 +82,14 @@ func TestOffDefaultNamesAnAppWithItsOwnConnectRule(t *testing.T) {
 	own(t)
 	var allow atomic.Bool
 	allow.Store(true)
-	policy := panelDefaultsRuntime(t, &allow)
 	actor := rightsSubject(exploreSelf())
 	program := filepath.Join(t.TempDir(), "notes.exe")
 	caller := wire.Subject{Account: actor.Account, Program: program}
-	if err := policy.ConfigureDefaults(actor.Account, grants.RuntimeAccountDefaults(), func(s wire.Subject) bool { return s == caller }); err != nil {
-		t.Fatal(err)
-	}
+	policy := panelDefaultsRuntime(t, &allow, func(policy *rights.DecisionPolicy) {
+		if err := policy.ConfigureDefaults(actor.Account, grants.RuntimeAccountDefaults(), func(s wire.Subject) bool { return s == caller }); err != nil {
+			t.Fatal(err)
+		}
+	})
 	if err := policy.RegisterAction(grants.JobSubmitAction); err != nil {
 		t.Fatal(err)
 	}

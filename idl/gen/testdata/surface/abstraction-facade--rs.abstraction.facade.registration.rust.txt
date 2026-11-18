@@ -158,6 +158,13 @@ pub struct OfferFile
   name: ::std::string::String
   artifact: OAImported2
   sources: ::std::vec::Vec<OAImported3>
+  path: ::std::string::String
+pub struct OfferResources
+  base: ::std::option::Option<i64>
+  peak: ::std::option::Option<i64>
+pub struct OfferOption
+  name: ::std::string::String
+  values: ::std::vec::Vec<::std::string::String>
 pub struct ModelOffer
   model: ::std::string::String
   title: ::std::string::String
@@ -166,6 +173,11 @@ pub struct ModelOffer
   license: ::std::string::String
   terms: ::std::string::String
   files: ::std::vec::Vec<OfferFile>
+  license_url: ::std::string::String
+  source_page: ::std::string::String
+  sizes: ::std::vec::Vec<::std::string::String>
+  resources: ::std::option::Option<OfferResources>
+  options: ::std::vec::Vec<OfferOption>
 pub struct ModelOffers
   offers: ::std::vec::Vec<ModelOffer>
 pub struct ScopedModel
@@ -421,6 +433,10 @@ pub fn encode_model_recipe_document(v: &ModelRecipe) -> ::std::result::Result<::
 pub fn decode_model_recipe_document(data: &[u8]) -> ::std::result::Result<ModelRecipe, Refusal>
 pub fn encode_offer_file_document(v: &OfferFile) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_offer_file_document(data: &[u8]) -> ::std::result::Result<OfferFile, Refusal>
+pub fn encode_offer_resources_document(v: &OfferResources) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_offer_resources_document(data: &[u8]) -> ::std::result::Result<OfferResources, Refusal>
+pub fn encode_offer_option_document(v: &OfferOption) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_offer_option_document(data: &[u8]) -> ::std::result::Result<OfferOption, Refusal>
 pub fn encode_model_offer_document(v: &ModelOffer) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_model_offer_document(data: &[u8]) -> ::std::result::Result<ModelOffer, Refusal>
 pub fn encode_model_offers_document(v: &ModelOffers) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -523,6 +539,12 @@ pub mod internal
   pub fn decode_offer_file_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::OfferFile, usize), super::Refusal>
   pub fn check_offer_file(v: &super::OfferFile, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_offer_file_at(v: &super::OfferFile, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_offer_resources_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::OfferResources, usize), super::Refusal>
+  pub fn check_offer_resources(v: &super::OfferResources, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_offer_resources_at(v: &super::OfferResources, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_offer_option_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::OfferOption, usize), super::Refusal>
+  pub fn check_offer_option(v: &super::OfferOption, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_offer_option_at(v: &super::OfferOption, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_model_offer_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ModelOffer, usize), super::Refusal>
   pub fn check_model_offer(v: &super::ModelOffer, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_model_offer_at(v: &super::ModelOffer, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

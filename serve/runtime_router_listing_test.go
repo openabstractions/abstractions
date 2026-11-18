@@ -47,7 +47,7 @@ func TestProviderCallerHostListingNeverAsksOrReadsSavedSecret(t *testing.T) {
 	}
 	rights.policy.Definitions = definitions
 	var questions atomic.Int64
-	rights.firstUse = func(rwire.Subject, func() asks.Publisher, string, string) string {
+	rights.firstUse = func(context.Context, rwire.Subject, func() asks.Publisher, string, string) string {
 		questions.Add(1)
 		return "unexpected-question"
 	}

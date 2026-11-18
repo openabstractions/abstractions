@@ -2,7 +2,10 @@ package agentconn
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -29,7 +32,7 @@ import (
 
 // replyOnlyHostTools are the host adapters' lifecycle tools a reply-only turn
 // keeps beside OA's own (gateway.ReplyOnlyKeeps).
-var replyOnlyHostTools = map[string]bool{ToolChatStart: true, ToolChatEnd: true, "oa_claude_session_start": true, "oa_claude_session_end": true, modBackgroundWatchTool: true}
+var replyOnlyHostTools = map[string]bool{ToolChatStart: true, ToolChatEnd: true, "oa_claude_session_start": true, "oa_claude_session_end": true, openCodeChatStartTool: true, modBackgroundWatchTool: true}
 
 const replyOnlyEarlierMessage = "This turn can't answer that earlier message. Send a new message to a chat whose message this turn has read, or call oa_messages_request_full_tools to ask the person."
 const replyOnlyAsksRefusal = "This chat can't answer questions after a message from another agent. The question stays open for you."
@@ -116,6 +119,9 @@ func (b *messagesBackend) MessagesRequestFullTools(ctx context.Context) (gateway
 	t := b.turnBackend()
 	senders, version, ok := t.replyOnly.VersionedState()
 	if !ok {
+		if t.replyOnly.Lost() {
+			return gateway.MessagesFullToolsOutput{Outcome: "read_first"}, nil
+		}
 		return gateway.MessagesFullToolsOutput{Outcome: "not_reply_only"}, nil
 	}
 	unavailable := gateway.MessagesFullToolsOutput{Outcome: "unavailable"}
@@ -154,7 +160,7 @@ func (b *messagesBackend) MessagesRequestFullTools(ctx context.Context) (gateway
 		}
 		chats := t.replyOnly.SenderChats(sender)
 		if len(chats) == 0 {
-			return gateway.MessagesFullToolsOutput{Outcome: "not_allowed"}, nil
+			return gateway.MessagesFullToolsOutput{Outcome: "read_first"}, nil
 		}
 		slices.Sort(chats)
 		for _, chat := range chats {
@@ -168,6 +174,10 @@ func (b *messagesBackend) MessagesRequestFullTools(ctx context.Context) (gateway
 			case out.Outcome == wire.FullToolsOutcomeAllowed:
 				continue
 			case out.Outcome == wire.FullToolsOutcomePending:
+				if out.Question != "" {
+					digest := sha256.Sum256([]byte(out.Question))
+					t.replyOnly.ExpectAnswer(version, hex.EncodeToString(digest[:16]), "app:"+sender, chat)
+				}
 				return gateway.MessagesFullToolsOutput{Outcome: "pending", Question: out.Question}, nil
 			case out.Outcome == wire.FullToolsOutcomeNotAllowed:
 				return gateway.MessagesFullToolsOutput{Outcome: "not_allowed"}, nil
@@ -202,6 +212,28 @@ func (b *messagesBackend) peerFullTools(ctx context.Context, includeSender bool)
 		title = ""
 	}
 	return &full, title
+}
+
+// promptLimit answers a host step's prompt-id question: a step for a person's
+// prompt is allowed; a marked wake prompt is allowed when full tool use holds,
+// otherwise limited with the refusal and sender.
+func (b *messagesBackend) promptLimit(ctx context.Context, promptID string) (*bool, string, string) {
+	t := b.turnBackend()
+	active, senders, version := t.replyOnly.PromptState(promptID)
+	allowed := true
+	if !active {
+		// The plugin asks only about wake prompts, so an unknown id is a
+		// record OA lost: limit it and keep the record for request_full_tools.
+		t.replyOnly.NoteLostPrompt(promptID)
+		allowed = false
+		return &allowed, "", "OpenAbstractions no longer has this wake prompt's record, so this turn stays limited. End your turn and tell the person."
+	}
+	title := t.senderTitle(ctx, senders)
+	allowed = t.fullTools(ctx, senders) && t.replyOnly.Current(version)
+	if allowed {
+		return &allowed, title, ""
+	}
+	return &allowed, title, gateway.ReplyOnlyReason(title, true)
 }
 
 // PeerFullTools reports the live mark only for Codex body reads. Adapter
@@ -246,8 +278,24 @@ func (b *messagesBackend) senderTitle(ctx context.Context, senders []string) str
 }
 
 // ReplyOnlyRefusal is the gateway's check before any tool call: the
-// refusal text for a call a reply-only turn may not make, or "".
+// refusal text for a call a reply-only turn may not make, or "". Three
+// refused calls in a row write one warning to OA's log.
 func (b *messagesBackend) ReplyOnlyRefusal(ctx context.Context, name string, arguments json.RawMessage) string {
+	reason := b.replyOnlyRefusal(ctx, name, arguments)
+	b.replyRefusalMu.Lock()
+	if reason == "" {
+		b.replyRefusalRow = 0
+	} else {
+		b.replyRefusalRow++
+		if b.replyRefusalRow == 3 {
+			log.Printf("messages: WARN reply-only refused three tool calls in a row in chat %s; the agent was told to end its turn and tell the person", b.contextName)
+		}
+	}
+	b.replyRefusalMu.Unlock()
+	return reason
+}
+
+func (b *messagesBackend) replyOnlyRefusal(ctx context.Context, name string, arguments json.RawMessage) string {
 	t := b.turnBackend()
 	senders, version, ok := t.replyOnly.VersionedState()
 	if !ok || gateway.ReplyOnlyKeeps(name) || replyOnlyHostTools[name] {
@@ -331,23 +379,40 @@ func (b *messagesBackend) readOnlyCommand(ctx context.Context, arguments json.Ra
 	return false
 }
 
-// eligibleWakeSenders are the application names whose messages make this
-// inbox's wake, as wakeSender reads them.
-func (b *messagesBackend) eligibleWakeSenders(headers []wire.Header) []string {
-	var names []string
+// eligibleWakeHeaders are the message headers that make this inbox's wake, as
+// wakeSender reads them.
+func (b *messagesBackend) eligibleWakeHeaders(headers []wire.Header) []wire.Header {
+	var eligible []wire.Header
 	now := time.Now().UnixMilli()
 	for _, h := range headers {
-		// A delivery report is OA's notice about this chat's own message;
-		// it names no sender of the turn.
+		// A delivery report is OA's notice about this chat's own message; it
+		// names no sender of the turn.
 		if h.Delivery != nil || h.To != "app:"+b.application || h.Context != b.contextName || h.Refused || h.ExpiresUnixMs <= now {
 			continue
 		}
-		eligible := h.Kind == wire.KindReply || h.Kind == wire.KindNote || h.Kind == wire.KindQuestion && h.TaskState != nil && *h.TaskState == wire.TaskStateSubmitted && h.AnswerByUnixMs > now
-		if name, ok := gateway.ReplyOnlySender(h.From, h.RemoteOrigin != nil); eligible && ok && !slices.Contains(names, name) {
+		wake := h.Kind == wire.KindReply || h.Kind == wire.KindNote || h.Kind == wire.KindQuestion && h.TaskState != nil && *h.TaskState == wire.TaskStateSubmitted && h.AnswerByUnixMs > now
+		if _, ok := gateway.ReplyOnlySender(h.From, h.RemoteOrigin != nil); wake && ok {
+			eligible = append(eligible, h)
+		}
+	}
+	return eligible
+}
+
+// wakeSendersOf names the distinct senders in eligible wake headers.
+func (b *messagesBackend) wakeSendersOf(headers []wire.Header) []string {
+	var names []string
+	for _, h := range headers {
+		if name, ok := gateway.ReplyOnlySender(h.From, h.RemoteOrigin != nil); ok && !slices.Contains(names, name) {
 			names = append(names, name)
 		}
 	}
 	return names
+}
+
+// eligibleWakeSenders are the application names whose messages make this
+// inbox's wake, as wakeSender reads them.
+func (b *messagesBackend) eligibleWakeSenders(headers []wire.Header) []string {
+	return b.wakeSendersOf(b.eligibleWakeHeaders(headers))
 }
 
 // incomingMessages are a page's messages addressed to this inbox's own

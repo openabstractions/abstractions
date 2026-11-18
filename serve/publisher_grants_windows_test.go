@@ -112,7 +112,7 @@ func TestRuntimeKeepsASignedAppsGrantAcrossUpdatesAndAsksAgainForAnotherPublishe
 		publisher asks.Publisher
 	}
 	var questions []asked
-	r.firstUse = func(subject rwire.Subject, publisher func() asks.Publisher, action, resource string) string {
+	r.firstUse = func(_ context.Context, subject rwire.Subject, publisher func() asks.Publisher, action, resource string) string {
 		questions = append(questions, asked{subject, publisher()})
 		return ""
 	}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -89,15 +90,24 @@ func TestMessagesFullToolsOnlyThePersonAllowsOneThreadFor24Hours(t *testing.T) {
 	if pending.Outcome != msg.FullToolsOutcomePending || pending.Question != id {
 		t.Fatal("pending returns the question id", pending, id)
 	}
-	// A repeat, and a request about another thread of the same receiving
-	// program, answer with the open question and raise no second one.
-	for _, again := range []messageFullToolsThread{thread, other} {
-		if got := f.decide(again, true, fullToolsWords, fullToolsOpen); got.Outcome != msg.FullToolsOutcomePending || got.Question != id {
-			t.Fatal("a second request while one is open", got)
-		}
+	// A repeat of the same chat pair answers with its own open question.
+	if got := f.decide(thread, true, fullToolsWords, fullToolsOpen); got.Outcome != msg.FullToolsOutcomePending || got.Question != id {
+		t.Fatal("a repeat while one is open", got)
 	}
+	// Another chat pair gets its own question and its own id.
+	otherPending := f.decide(other, true, fullToolsWords, fullToolsOpen)
+	if otherPending.Outcome != msg.FullToolsOutcomePending || otherPending.Question == "" || otherPending.Question == id {
+		t.Fatal("another chat pair's question", otherPending, id)
+	}
+	if got := f.decide(other, true, fullToolsWords, fullToolsOpen); got.Question != otherPending.Question {
+		t.Fatal("the other chat pair's own id on repeat", got, otherPending.Question)
+	}
+	if _, outcome, err := book.RetirePendingApplicationAuthorized(otherPending.Question, func() error { return nil }); err != nil || outcome != "retired" {
+		t.Fatal("withdraw the other chat pair's question", outcome, err)
+	}
+	fullToolsSettled(t, f, other)
 	if n := fullToolsAsked(t, book); n != 1 {
-		t.Fatal("a second question was raised", n)
+		t.Fatal("the other chat pair's question did not retire", n)
 	}
 	record, found, err := book.ApplicationRecord(id)
 	if err != nil || !found || record.Key != asks.MessagesFullToolsKey || record.AskerProgram != probeSelf().Program {
@@ -152,6 +162,31 @@ func TestMessagesFullToolsOnlyThePersonAllowsOneThreadFor24Hours(t *testing.T) {
 	*now = answered.Answered.Add(24 * time.Hour)
 	if got := f.decide(thread, false, fullToolsWords, fullToolsOpen); got.Outcome != msg.FullToolsOutcomeNotAllowed {
 		t.Fatal("the Allow outlived 24 hours", got)
+	}
+}
+
+// A chat whose title OA does not know is left out of the popup's words:
+// the popup never calls it "Untitled chat" or shows an empty chat name.
+func TestMessagesFullToolsOmitsUnknownChatNames(t *testing.T) {
+	f, book, _ := fullToolsFixture(t)
+	thread := fullToolsThread("claude.exe", "chat-codex")
+	words := messageFullToolsWords{Sender: "Codex", Receiver: "Claude",
+		SenderChat: messageFullToolsChatWords(""), ReceiverChat: messageFullToolsChatWords("  ")}
+	pending := f.decide(thread, true, words, fullToolsOpen)
+	if pending.Outcome != msg.FullToolsOutcomePending {
+		t.Fatal(pending)
+	}
+	record, found, err := book.ApplicationRecord(pending.Question)
+	if err != nil || !found {
+		t.Fatal(record, found, err)
+	}
+	const want = "Let Codex's messages use all of Claude's tools in this conversation?"
+	view, ok := asks.QuestionPresentation(record.Key, "runtime", record.Content.Slots)
+	if !ok || view.Heading != want {
+		t.Fatalf("popup heading %q (%v), want %q", view.Heading, ok, want)
+	}
+	if strings.Contains(record.Text, "Untitled chat") || !strings.HasPrefix(record.Text, want+" ") {
+		t.Fatalf("record text %q", record.Text)
 	}
 }
 
@@ -222,18 +257,119 @@ func TestMessagesFullToolsEndsWithAnInboxAndPacesNotNow(t *testing.T) {
 	}
 }
 
-// A peer-steered agent cannot flood the person: one open question per
-// receiving program, and at most four across programs.
-func TestMessagesFullToolsBoundsOpenQuestions(t *testing.T) {
-	f, _, _ := fullToolsFixture(t)
-	for i := range messageFullToolsPending + 1 {
-		thread := fullToolsThread("agent-"+string(rune('a'+i))+".exe", "chat-codex")
-		want := msg.FullToolsOutcomePending
-		if i == messageFullToolsPending {
-			want = msg.FullToolsOutcomeUnavailable
+// An unanswered question is not the person's No. It starts no pause, answers
+// pending, and the next need asks again.
+func TestUnansweredFullToolsQuestionAsksAgain(t *testing.T) {
+	f, book, _ := fullToolsFixture(t)
+	thread := fullToolsThread("claude.exe", "chat-codex")
+	first := f.decide(thread, true, fullToolsWords, fullToolsOpen)
+	if first.Outcome != msg.FullToolsOutcomePending || first.Question == "" {
+		t.Fatal("the first request", first)
+	}
+	id := fullToolsQuestion(t, f, thread)
+	if _, outcome, err := book.RetirePendingApplicationAuthorized(id, func() error { return nil }); err != nil || outcome != "retired" {
+		t.Fatal("withdraw the unanswered question", outcome, err)
+	}
+	fullToolsSettled(t, f, thread)
+	second := f.decide(thread, true, fullToolsWords, fullToolsOpen)
+	if second.Outcome != msg.FullToolsOutcomePending || second.Question == "" || second.Question == id {
+		t.Fatal("the next need after an unanswered question", second)
+	}
+	if next := fullToolsQuestion(t, f, thread); next != second.Question {
+		t.Fatal("the second question", next, second)
+	}
+}
+
+// The person's Allow must outlive a failed model call and the same two chats'
+// inboxes opening again. That needs the stored Rights rule; the in-memory
+// Allow still ends when an inbox closes.
+func TestFullToolsAllowSurvivesFailedModelCallAndReopenedInboxes(t *testing.T) {
+	t.Skip("needs step 8: the full-tools yes is stored as a Rights rule; the in-memory Allow ends when an inbox closes")
+	f, book, _ := fullToolsFixture(t)
+	thread := fullToolsThread("claude.exe", "chat-codex")
+	if got := f.decide(thread, true, fullToolsWords, fullToolsOpen); got.Outcome != msg.FullToolsOutcomePending {
+		t.Fatal(got)
+	}
+	if _, outcome, err := book.AnswerApplicationIfPendingAuthorized(fullToolsQuestion(t, f, thread), "allow", nil); err != nil || outcome != "answered" {
+		t.Fatal(outcome, err)
+	}
+	fullToolsSettled(t, f, thread)
+	reopened := fullToolsOpen
+	reopened[0] = reopened[0].Add(time.Minute)
+	reopened[1] = reopened[1].Add(time.Minute)
+	if got := f.decide(thread, false, fullToolsWords, reopened); got.Outcome != msg.FullToolsOutcomeAllowed {
+		t.Fatal("the Allow did not survive the same chats' inboxes opening again", got)
+	}
+}
+
+func fullToolsThreadAt(program, receiverChat, senderChat string) messageFullToolsThread {
+	return messageFullToolsThread{Account: "account", Program: program, Application: "oa-claude-integration", Context: receiverChat, Sender: "app:oa-codex-integration", SenderContext: senderChat}
+}
+
+// Each chat pair gets its own question and id, a yes for one allows only that
+// one, and at most four questions are open per receiving program. The fifth
+// answers pending without a question id.
+func TestFullToolsChatsGetOwnQuestionsAndAllowOnlyOne(t *testing.T) {
+	f, book, _ := fullToolsFixture(t)
+	threads := make([]messageFullToolsThread, 5)
+	for i := range threads {
+		threads[i] = fullToolsThreadAt("claude.exe", "chat-claude-"+string(rune('a'+i)), "chat-codex-"+string(rune('a'+i)))
+	}
+	ids := map[messageFullToolsThread]string{}
+	seen := map[string]bool{}
+	for i := 0; i < messageFullToolsProgramPending; i++ {
+		got := f.decide(threads[i], true, fullToolsWords, fullToolsOpen)
+		if got.Outcome != msg.FullToolsOutcomePending || got.Question == "" || seen[got.Question] {
+			t.Fatal("chat", i, "did not get its own question", got)
 		}
-		if got := f.decide(thread, true, fullToolsWords, fullToolsOpen); got.Outcome != want {
-			t.Fatal(i, got)
+		seen[got.Question] = true
+		ids[threads[i]] = got.Question
+	}
+	if n := fullToolsAsked(t, book); n != messageFullToolsProgramPending {
+		t.Fatalf("open questions = %d, want %d", n, messageFullToolsProgramPending)
+	}
+	// At the receiving program's limit: pending with no question id.
+	blocked := f.decide(threads[4], true, fullToolsWords, fullToolsOpen)
+	if blocked.Outcome != msg.FullToolsOutcomePending || blocked.Question != "" {
+		t.Fatal("the fifth chat at the program limit", blocked)
+	}
+	if fullToolsAsked(t, book) != messageFullToolsProgramPending {
+		t.Fatal("a fifth question was raised at the program limit")
+	}
+	if _, outcome, err := book.AnswerApplicationIfPendingAuthorized(ids[threads[0]], "allow", nil); err != nil || outcome != "answered" {
+		t.Fatal("the person's Allow", outcome, err)
+	}
+	fullToolsSettled(t, f, threads[0])
+	if got := f.decide(threads[0], false, fullToolsWords, fullToolsOpen); got.Outcome != msg.FullToolsOutcomeAllowed {
+		t.Fatal("the allowed chat pair", got)
+	}
+	for i := 1; i < len(threads); i++ {
+		if got := f.decide(threads[i], false, fullToolsWords, fullToolsOpen); got.Outcome == msg.FullToolsOutcomeAllowed {
+			t.Fatal("the Allow bound another chat pair", i, got)
 		}
+	}
+}
+
+// At most 16 questions are open in one account.
+func TestFullToolsAccountQuestionLimit(t *testing.T) {
+	f, book, _ := fullToolsFixture(t)
+	opened := 0
+	for p := 0; p < messageFullToolsAccountPending/messageFullToolsProgramPending; p++ {
+		program := "agent-" + string(rune('a'+p)) + ".exe"
+		for i := 0; i < messageFullToolsProgramPending; i++ {
+			thread := fullToolsThreadAt(program, "chat-claude-"+string(rune('a'+i)), "chat-codex-"+string(rune('a'+i)))
+			got := f.decide(thread, true, fullToolsWords, fullToolsOpen)
+			if got.Outcome != msg.FullToolsOutcomePending || got.Question == "" {
+				t.Fatal("question", opened, got)
+			}
+			opened++
+		}
+	}
+	extra := fullToolsThreadAt("agent-extra.exe", "chat-claude", "chat-codex")
+	if got := f.decide(extra, true, fullToolsWords, fullToolsOpen); got.Outcome != msg.FullToolsOutcomePending || got.Question != "" {
+		t.Fatal("the seventeenth question", got)
+	}
+	if n := fullToolsAsked(t, book); n != messageFullToolsAccountPending {
+		t.Fatalf("open questions = %d, want %d", n, messageFullToolsAccountPending)
 	}
 }

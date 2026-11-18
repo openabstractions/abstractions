@@ -57,7 +57,9 @@ type inWindowResult struct {
 	wait, hold time.Duration
 	clicked    time.Time
 	shown      time.Time
-	closing    bool
+	// showing is set once the sentence shows; other goroutines read it.
+	showing atomic.Bool
+	closing bool
 	// text keeps the shown sentence's UTF-16 alive for the TaskDialog.
 	text []uint16
 }
@@ -101,6 +103,7 @@ func (r *inWindowResult) step(now time.Time) (inWindowStep, string) {
 			return inWindowClose, ""
 		}
 		r.shown = now
+		r.showing.Store(true)
 		return inWindowShow, sentence
 	default:
 	}

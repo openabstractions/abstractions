@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"bytes"
@@ -156,7 +156,7 @@ func (s *providerSupervisor) attachedProcessEnded(follow *attachedInventoryReadi
 	follow.invalidate()
 	<-follow.closed
 	if exited {
-		s.p.notify()
+		s.p.notify("provider inventory readiness exited")
 	}
 	return true
 }

@@ -358,7 +358,7 @@ directional grant. The native tools are:
 | Tool | Input | Existing owner |
 |---|---|---|
 | `oa_messages_prepare` | `{"receiver":"Codex","body":"Can you review this change?"}`; optional `context` (an exact context from authorized inbox discovery), `kind` (`question` by default, or `note`), one-line `subject`, `ttl_ms` (86400000 by default, 1000..604800000), and question `answer_within_ms` (defaults to its lifetime) | read-only intent construction using current native authorized inbox discovery; sends nothing and grants nothing |
-| `oa_messages_request_access` | `{"receiver":"app:oa-claude-integration","idempotency_key":"access-1"}`; the exact program from `needs_permission`, or Claude, Claude Code, Codex or OpenCode, and an explicit operation key (1–128 UTF-8 bytes, no control characters); additional fields refused | caller-bound `abstraction.asks/permission@1 Request`, then up to four seconds of same-key observation and live inbox confirmation, using Facade's exact One `abstraction.facade/named-agent-message@1` profile. A pending question stays open. Resume only on the person's request, with the same receiver and key. |
+| `oa_messages_request_access` | `{"receiver":"app:oa-claude-integration","idempotency_key":"access-1"}`; the exact program from `needs_permission`, or Claude, Claude Code, Codex or OpenCode, and an explicit operation key (1–128 UTF-8 bytes, no control characters); additional fields refused | caller-bound `abstraction.asks/permission@1 Request` using Facade's exact One `abstraction.facade/named-agent-message@1` profile. Answers pending at once when the person must decide; the answer (allowed, not now or expired) arrives in the asking chat as an OA notice. Repeat with the same receiver and key to check a saved permission. |
 
 Guided setup registers Codex as `oa-codex-integration` and Claude as
 `oa-claude-integration`. The service validates current native enrollment of both
@@ -380,13 +380,11 @@ the tools and never asks the person for internal application or context names.
    and the person's message. Prepare sends nothing, and its outcome gives the
    next step. Otherwise use the returned program without guessing names.
 2. Explicitly call Request Access for that program. It creates no dummy message.
-   The active call waits within the existing two-minute gateway budget for the
-   same request's decision. Allow and rule application are separate commits;
-   the tool confirms current permission and an authorized live inbox before
-   returning permitted. A pending/answered result at the deadline supplies no
-   permission proof or idle-model wake; any later continuation is explicit.
-   The person reviews the native directional consent. Only that person's Allow,
-   completed through the existing Rights effect owner, grants the direction.
+   When permission exists already, the call confirms it at once. Otherwise it
+   answers pending at once while the person reviews the native directional
+   consent; the answer reaches this chat as a notice. A pending result supplies
+   no permission proof. Only that person's Allow, completed through the existing
+   Rights effect owner, grants the direction.
 3. Call `oa_messages_inboxes_list` to discover authorized inbox metadata and the
    receiver's opaque context. Pending or refused access reveals no receiver inboxes.
 4. Call `oa_messages_prepare` with the discovered program and message text. It

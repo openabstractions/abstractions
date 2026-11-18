@@ -25,6 +25,58 @@
         "sha256": "b5c92cfd708dd648485d8c283e0e367b8ecc91b1b242c6d0506543d6390a3ced"
       },
       "signature": "unsigned"
+    },
+    {
+      "name": "lemonade-kokoros",
+      "version": "b17",
+      "publisher": "OpenAbstractions",
+      "manifest_sha256": "669a1e1d7388657a683326c0c532093e71f53f050b7bc999e0b79397a80e2f46",
+      "archive": {
+        "name": "lemonade-kokoros-b17-windows-x64.tar.gz",
+        "url": "https://github.com/openabstractions/redist/releases/download/v0.9.1/lemonade-kokoros-b17-windows-x64.tar.gz",
+        "size": 18827,
+        "sha256": "3c7c98e9ad45e6f93d7bcc19a176b2d51219600a32c91191a87fa8554fdf2727"
+      },
+      "signature": "unsigned"
+    },
+    {
+      "name": "lemonade-llama.cpp",
+      "version": "b10825",
+      "publisher": "OpenAbstractions",
+      "manifest_sha256": "08a4201bb8aad04f6e7fbd03a048052af0c90a12dd9b0e28e2e9fbf03d576805",
+      "archive": {
+        "name": "lemonade-llama.cpp-b10825-windows-x64.tar.gz",
+        "url": "https://github.com/openabstractions/redist/releases/download/v0.9.1/lemonade-llama.cpp-b10825-windows-x64.tar.gz",
+        "size": 317329,
+        "sha256": "ee3c55bcbb3076133ea79a5a889d89fc5dbca3b5ad4303d2ca162ae94bed9521"
+      },
+      "signature": "unsigned"
+    },
+    {
+      "name": "lemonade-stable-diffusion.cpp",
+      "version": "master-843-462d675",
+      "publisher": "OpenAbstractions",
+      "manifest_sha256": "c9261ffe01b8b7f92a064fac6439eec82d6e47c2a5b4073747c122879e329129",
+      "archive": {
+        "name": "lemonade-stable-diffusion.cpp-master-843-462d675-windows-x64.tar.gz",
+        "url": "https://github.com/openabstractions/redist/releases/download/v0.9.1/lemonade-stable-diffusion.cpp-master-843-462d675-windows-x64.tar.gz",
+        "size": 1745,
+        "sha256": "e21aef6ba45d9bb70ab78f9ab9c5bcd730c612bd5d31b51ff58deb13a2199190"
+      },
+      "signature": "unsigned"
+    },
+    {
+      "name": "lemonade-whisper.cpp",
+      "version": "v1.8.4",
+      "publisher": "OpenAbstractions",
+      "manifest_sha256": "9be2362ac20e54a209d7c5f7ba11853414aaccaf0844517d8743677b1314eb6d",
+      "archive": {
+        "name": "lemonade-whisper.cpp-v1.8.4-windows-x64.tar.gz",
+        "url": "https://github.com/openabstractions/redist/releases/download/v0.9.1/lemonade-whisper.cpp-v1.8.4-windows-x64.tar.gz",
+        "size": 1341,
+        "sha256": "513610ccedbbfe1fb76e7a3e73e20b5544fb5f1f64a55348a72d95f338eae83a"
+      },
+      "signature": "unsigned"
     }
   ]
 }

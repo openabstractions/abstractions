@@ -17,7 +17,8 @@ import (
 // image.
 
 // errApplicationV3ImageChanged is an unsigned registration whose current image
-// differs from its pin.
+// differs from the one it registered with, and which rights does not let
+// stand at its path.
 var errApplicationV3ImageChanged = errors.New("applications@3: unsigned program changed since it registered")
 
 // applicationImageUnsigned reports a verdict that names no trusted publisher:

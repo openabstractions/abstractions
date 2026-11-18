@@ -178,7 +178,7 @@ func agent1478Question(t *testing.T, run *selfRegisteredRun, name string) asks.R
 // test's wait deadline: a person answer applies on the questions follower.
 func agent1478Wait(t *testing.T, run *selfRegisteredRun, name, state string) {
 	t.Helper()
-	until := testWaitDeadline(t)
+	start, until := time.Now(), testWaitDeadline(t)
 	for {
 		run.d.mu.Lock()
 		m := run.d.unconfirmed[name]
@@ -187,7 +187,7 @@ func agent1478Wait(t *testing.T, run *selfRegisteredRun, name, state string) {
 			return
 		}
 		if time.Now().After(until) {
-			t.Fatal("agent state timeout", state, m)
+			t.Fatalf("agent %s did not reach %q after %s: the test deadline arrived (the package -timeout, shared by every earlier test); last mark %+v", name, state, time.Since(start).Round(time.Millisecond), m)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

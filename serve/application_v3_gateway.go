@@ -119,14 +119,24 @@ func (g *applicationV3Gateway) close() error {
 	return err
 }
 
+// errQuietUnavailable reports a rights decision that could not be made now,
+// such as one whose caller ended first. A later request may be permitted.
+var errQuietUnavailable = errors.New("rights unavailable")
+
 func (g *applicationV3Gateway) quiet(ctx context.Context, c applicationV3Caller, k *applicationV3Kept, action string) error {
-	if !c.valid(g.directory.owner) || ctx.Err() != nil {
+	if !c.valid(g.directory.owner) {
 		return errors.New("caller")
+	}
+	if ctx.Err() != nil {
+		return errQuietUnavailable
 	}
 	if err := k.recheck(ctx); err != nil {
 		return err
 	}
 	d := g.policy.decide(ctx, c.subject, action, "app:"+k.manifest.Name)
+	if d.Outcome == rights.DecisionOutcomeUnavailable {
+		return errQuietUnavailable
+	}
 	if d.Outcome != rights.DecisionOutcomePermitted {
 		return errors.New("rights")
 	}

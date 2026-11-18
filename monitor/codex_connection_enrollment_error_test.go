@@ -55,7 +55,7 @@ func TestCodexEnrollmentQuestionUnavailableRetainsNativeFactsWithoutExecution(t 
 }
 
 func TestCodexEnrollmentUnknownNativeReasonIsNotCopied(t *testing.T) {
-	err := codexEnrollmentFailureFor(applications.AgentEnrollmentResult{Outcome: applications.OutcomeUnavailable, Reason: "private/path SECRET"}).(*codexEnrollmentFailure)
+	err := enrollmentFailureFor(applications.AgentEnrollmentResult{Outcome: applications.OutcomeUnavailable, Reason: "private/path SECRET"}).(*enrollmentFailure)
 	if err.reason != "unknown" || strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "SECRET") {
 		t.Fatal(err)
 	}

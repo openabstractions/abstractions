@@ -144,6 +144,8 @@ func (m MediaServer) Setup(ctx context.Context) error {
 // adoptPlaced gives a file an earlier install placed at from a second name
 // at dest in the picture store, after proving its size and SHA-256. It copies
 // nothing; a store already holding dest, or no earlier place, does nothing.
+// The new name is proven again after the link and removed when its bytes
+// differ from the pin.
 func adoptPlaced(from, dest string, f modelhost.VideoModelFile) error {
 	if from == "" {
 		return nil
@@ -151,7 +153,25 @@ func adoptPlaced(from, dest string, f modelhost.VideoModelFile) error {
 	if info, err := os.Stat(dest); err == nil && info.Size() == f.Size {
 		return nil
 	}
-	file, err := os.Open(from)
+	if err := matchesPin(from, f); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+		return err
+	}
+	if err := os.Link(from, dest); err != nil {
+		return err
+	}
+	if err := matchesPin(dest, f); err != nil {
+		return errors.Join(err, os.Remove(dest))
+	}
+	return nil
+}
+
+// matchesPin reads path whole and reports whether its size and SHA-256 are
+// the pin's.
+func matchesPin(path string, f modelhost.VideoModelFile) error {
+	file, err := os.Open(path)
 	if err != nil {
 		return err
 	}
@@ -164,8 +184,5 @@ func adoptPlaced(from, dest string, f modelhost.VideoModelFile) error {
 	if n != f.Size || hex.EncodeToString(sum.Sum(nil)) != f.SHA256 {
 		return errors.New("its bytes differ from the pin")
 	}
-	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
-		return err
-	}
-	return os.Link(from, dest)
+	return nil
 }

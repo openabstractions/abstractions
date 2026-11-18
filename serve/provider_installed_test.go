@@ -29,6 +29,10 @@ func withInstalledStoresPinned(run func() int) int {
 	}
 	defer os.RemoveAll(dir)
 	installedStoresRoot = func() (string, error) { return dir, nil }
+	// Tests never read the machine's installed integrations; a test that
+	// needs them points these roots at its own folder.
+	integrationMachineRoot = func() string { return "" }
+	integrationAccountRoot = func() string { return "" }
 	return run()
 }
 

@@ -23,6 +23,9 @@ type EngineFacts interface {
 	// PictureSetupModel is the picture model Setup offers: its name, its
 	// title and the engine that runs it.
 	PictureSetupModel() (name, title, engine string, ok bool)
+	// PictureSetupNeeds is that model's download and the bytes a launch
+	// of it leases.
+	PictureSetupNeeds() (download, lease int64)
 }
 
 type noEngineFacts struct{}
@@ -33,6 +36,7 @@ func (noEngineFacts) PictureEngineMissing(string) bool           { return false 
 func (noEngineFacts) PictureSetupModel() (string, string, string, bool) {
 	return "", "", "", false
 }
+func (noEngineFacts) PictureSetupNeeds() (int64, int64) { return 0, 0 }
 
 type engineFactsBox struct{ facts EngineFacts }
 

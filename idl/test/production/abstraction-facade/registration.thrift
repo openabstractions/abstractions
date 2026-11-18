@@ -37,6 +37,7 @@ refusal {
 typedef string timestamp(write="rfc3339-micros",read="rfc3339-wide")
 typedef string Name(length="1..64",pattern="no_control")
 typedef string Revision(length="0..256",pattern="no_control")
+typedef string OfferWord(length="1..64",pattern="no_control")
 typedef string ModelName(length="1..256",pattern="no_control")
 typedef string Modality(length="1..128",pattern="no_control")
 typedef string ServiceName(length="1..128",pattern="no_control")
@@ -151,7 +152,16 @@ struct OfferFile {
  2: required string name(length="1..256",pattern="no_control")
  3: required request.Artifact artifact
  4: required list<request.Source> sources(length="1..16")
-}(unknown_fields="refuse",doc="One file of a model offer. role is the model part's role, name is for display, and artifact fixes the digest and positive size. sources are the exact ordered sources of its Download request.")
+ 5: optional string path(omit="zero",length="1..512",pattern="no_control")
+}(unknown_fields="refuse",doc="One file of a model offer. role is the model part's role, name is for display, and artifact fixes the digest and positive size. sources are the exact ordered sources of its Download request. path is where the provider reads the file, slash-separated and relative to its model root; a path that is absolute or has an empty, . or .. segment is invalid. It is launch data and grants nothing.")
+struct OfferResources {
+ 1: optional i64 base(omit="absent",range="0..9223372036854775807")
+ 2: optional i64 peak(omit="absent",range="0..9223372036854775807")
+}(unknown_fields="refuse",doc="What a launch of an offered model needs, as launch data that grants nothing. base is the bytes a launch of the model leases, and peak its measured peak commit in bytes.")
+struct OfferOption {
+ 1: required string name(length="1..64",pattern="no_control")
+ 2: required list<OfferWord> values(length="1..32")
+}(unknown_fields="refuse",doc="One choice a person may make for an offered model: its name and the values it takes. It is launch data the engine reads and grants nothing.")
 struct ModelOffer {
  1: required string model(length="1..256",pattern="no_control")
  2: required string title(length="1..128",pattern="no_control")
@@ -160,7 +170,12 @@ struct ModelOffer {
  5: required string license(length="1..256",pattern="no_control")
  6: optional string terms(omit="zero",length="1..4096",pattern="no_control")
  7: required list<OfferFile> files(length="1..64")
-}(unknown_fields="refuse",doc="A model offered by a declared engine. model uses the name its recipe uses when installed, title is display text, engine names its EngineFact, and modalities name its uses. license is an SPDX identifier or the terms' name. terms is the licence URL when the licence is not an SPDX identifier. Every file is required. An offer conveys no readiness or download authority.")
+ 8: optional string license_url(omit="zero",length="1..2048",pattern="no_control")
+ 9: optional string source_page(omit="zero",length="1..2048",pattern="no_control")
+ 10: optional list<OfferWord> sizes(omit="zero",length="..32")
+ 11: optional OfferResources resources(omit="absent")
+ 12: optional list<OfferOption> options(omit="zero",length="..16")
+}(unknown_fields="refuse",doc="A model offered by a declared engine. model uses the name its recipe uses when installed, title is display text, engine names its EngineFact, and modalities name its uses. license is an SPDX identifier or the terms' name. terms is the licence URL when the licence is not an SPDX identifier. Every file is required. license_url is the page of the licence text and source_page the model's publisher page, both display data. sizes are the output sizes the model makes, each WIDTHxHEIGHT as an image request spells its size. resources are what a launch of the model leases, and options the choices a person may make for it, both launch data. An offer conveys no readiness or download authority, and none of its fields grants anything.")
 struct ModelOffers {
  1: required list<ModelOffer> offers(length="0..256")
 }(unknown_fields="refuse",doc="Complete model offers decoded from models.json in an admitted provider package. It does not assert readiness or download authority.")

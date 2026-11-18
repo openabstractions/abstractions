@@ -85,7 +85,7 @@ func (c *claudeColdBinding) matches(ctx context.Context, actualSession string, s
 // Source admission and retirement stay with the ordinary presence owners.
 func runConfiguredClaudeReceiver(ctx context.Context, b *messagesBackend, c *claudeColdBinding, actualSession string, startup fileid.FileID) {
 	// A copy binds the original conversation's chat, whose inbox it answers.
-	if !c.matches(ctx, actualSession, startup) || b.bindClaudeChat(c.launch.Session) != nil {
+	if !c.matches(ctx, actualSession, startup) || b.bindHostChat(c.launch.Session) != nil {
 		return
 	}
 	b.chatMu.Lock()

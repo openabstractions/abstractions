@@ -9,6 +9,7 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -140,6 +141,7 @@ func resolveLogsView(ctx context.Context, machine *client.Machine) (logsViewRead
 func readLogsView(ctx context.Context, views logsViewReader, request logsViewRequest, output, diagnostics io.Writer) error {
 	said := map[string]bool{}
 	cursor := ""
+	printed, refused := 0, false
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -170,6 +172,7 @@ func readLogsView(ctx context.Context, views logsViewReader, request logsViewReq
 		if request.ask && cursor == "" && len(request.selection.Programs) == 1 && slices.Contains(page.Refused, request.selection.Programs[0]) {
 			return &exitError{exitRefusedCall, errLogsNotPermitted}
 		}
+		refused = refused || len(page.Refused) > 0
 		if notice := logsViewNotice(page.Refused, page.Gaps); notice != "" && !said[notice] {
 			said[notice] = true
 			fmt.Fprintln(diagnostics, notice)
@@ -181,12 +184,16 @@ func readLogsView(ctx context.Context, views logsViewReader, request logsViewReq
 			if err := printViewRow(row, output, request.asJSON); err != nil {
 				return err
 			}
+			printed++
 		}
 		if request.follow {
 			cursor = page.Follow
 			continue
 		}
 		if page.AtEnd || page.Next == "" {
+			if printed == 0 && refused {
+				fmt.Fprintln(diagnostics, "The sources you may read have no rows in this window.")
+			}
 			return nil
 		}
 		cursor = page.Next
@@ -194,11 +201,11 @@ func readLogsView(ctx context.Context, views logsViewReader, request logsViewReq
 }
 
 // logsViewNotice names the refused programs and sources and the sources that
-// may have lost rows, in one sentence.
+// may have lost rows, in one line. Rows from every other source are shown.
 func logsViewNotice(refused, gaps []string) string {
 	var parts []string
 	if len(refused) > 0 {
-		parts = append(parts, "Not permitted to read: "+strings.Join(refused, ", ")+". Review the log-read permission in the OpenAbstractions Panel")
+		parts = append(parts, "Showing every other source. Not permitted to read: "+strings.Join(refused, ", ")+". "+strings.TrimSuffix(strings.Replace(logview.NeedsPersonsAnswer, "Permission refused: this", "This", 1), "."))
 	}
 	if len(gaps) > 0 {
 		parts = append(parts, "Rows may be missing from: "+strings.Join(gaps, ", "))
@@ -249,6 +256,20 @@ func printViewRow(row wire.ViewRow, output io.Writer, asJSON bool) error {
 	line := fmt.Sprintf("%s %-5s %s: %s", row.Record.Time, viewLevelWord(row.Record.Level), who, row.Record.Msg)
 	if row.Record.Msg == "crash" && row.Record.Level >= wire.CrashLevel {
 		line += " [crash " + strings.TrimSpace(row.Record.Attrs["crash.kind"]+" "+row.Record.Attrs["crash.value"]) + "]"
+	}
+	keys := make([]string, 0, len(row.Record.Attrs))
+	for key := range row.Record.Attrs {
+		if key != logstore.AttrContext && !strings.HasPrefix(key, "crash.") {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		value := row.Record.Attrs[key]
+		if value == "" || strings.ContainsAny(value, " =\"\t\r\n") {
+			value = strconv.Quote(value)
+		}
+		line += " " + key + "=" + value
 	}
 	switch mark := row.Record.Attrs[logstore.AttrContext]; mark {
 	case "before_error":

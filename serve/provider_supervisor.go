@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"context"
@@ -327,7 +327,7 @@ func (s *providerSupervisor) set(readiness wire.DeclarationReadiness, why string
 	changed := s.setLocked(readiness, why)
 	s.mu.Unlock()
 	if changed {
-		s.p.notify()
+		s.p.notify("provider supervisor reading changed")
 	}
 }
 
@@ -839,7 +839,7 @@ func (s *providerSupervisor) launch(launches int) (more, everReady bool) {
 		// A program removed since the last reading is skipped by the router
 		// from now on; the launch keeps its backoff and finds it if restored.
 		if s.recheckProgram() {
-			s.p.notify()
+			s.p.notify("provider program rechecked")
 		}
 		s.set(wire.DeclarationReadinessRestarting, "launch:"+err.Error())
 		return true, false
@@ -1197,7 +1197,7 @@ func (s *providerSupervisor) publishChildReadiness(child *providerChildServer, r
 	s.mu.Unlock()
 	p.mu.Unlock()
 	if changed {
-		p.notify()
+		p.notify("provider endpoint probe changed")
 	}
 	return readiness == wire.DeclarationReadinessReady
 }
@@ -1243,14 +1243,14 @@ func (s *providerSupervisor) probeAttached(ctx context.Context) (wire.Declaratio
 		return s.refuseAttachedProbe(refused)
 	}
 	if changed {
-		s.p.notify()
+		s.p.notify("provider attached probe changed")
 	}
 	return readiness, why
 }
 
 func (s *providerSupervisor) refuseAttachedProbe(why string) (wire.DeclarationReadiness, string) {
 	if s.setAttachedProbe(wire.DeclarationReadinessNotReady, why, why, providerEndpointReading{}) {
-		s.p.notify()
+		s.p.notify("provider attached probe refused")
 	}
 	return wire.DeclarationReadinessNotReady, why
 }

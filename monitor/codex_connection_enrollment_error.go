@@ -7,12 +7,12 @@ import (
 
 // These are native result facts, not a person's answer. Unknown service text
 // is never copied into the page or mistaken for a refusal by the person.
-type codexEnrollmentFailure struct{ outcome, reason string }
+type enrollmentFailure struct{ outcome, reason string }
 
-func (e *codexEnrollmentFailure) Error() string {
+func (e *enrollmentFailure) Error() string {
 	return "The permission request could not be completed."
 }
-func codexEnrollmentFailureFor(result applications.AgentEnrollmentResult) error {
+func enrollmentFailureFor(result applications.AgentEnrollmentResult) error {
 	outcome := applications.OutcomeUnknown.String()
 	switch result.Outcome {
 	case applications.OutcomeApplied, applications.OutcomePage, applications.OutcomeUnknown,
@@ -29,5 +29,5 @@ func codexEnrollmentFailureFor(result applications.AgentEnrollmentResult) error 
 			reason = "unknown"
 		}
 	}
-	return &codexEnrollmentFailure{outcome: outcome, reason: reason}
+	return &enrollmentFailure{outcome: outcome, reason: reason}
 }

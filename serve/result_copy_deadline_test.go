@@ -47,8 +47,14 @@ func TestResultCopyLastsAsLongAsItsWork(t *testing.T) {
 	digest := hex.EncodeToString(sum[:])
 	savedBudget, savedSink, savedLink := callBudget, resultSink, linkResults
 	t.Cleanup(func() { callBudget, resultSink, linkResults = savedBudget, savedSink, savedLink })
-	callBudget, linkResults = time.Second, false
-	resultSink = func(f *os.File) io.Writer { return &slowSink{Writer: f, delay: 2 * time.Second} }
+	// A race-instrumented runtime needs longer than one second to accept
+	// the download; the copy still takes twice the per-call bound.
+	bound := time.Second
+	if raceBuild {
+		bound = 5 * time.Second
+	}
+	callBudget, linkResults = bound, false
+	resultSink = func(f *os.File) io.Writer { return &slowSink{Writer: f, delay: 2 * bound} }
 
 	sink := t.TempDir()
 	if err := downloadCommand([]string{served(t, body), "--endpoint", endpoint, "--out", sink, "--sha256", digest}, io.Discard, io.Discard); err != nil {

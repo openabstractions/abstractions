@@ -44,6 +44,13 @@ func TestAnswererRoutineTierRequiresOnMachineEndpoint(t *testing.T) {
 	ollama.BindingID = p.supervisors["ollama"].file.bindingID()
 	litellm := router.OpenAICompatible("litellm", "http://127.0.0.1:4000", "/v1", []string{"model"})
 	remote := router.OpenAICompatible("operator-remote", "https://192.0.2.11:443", "/v1", []string{"model"})
+	// The runtime publishes each native declaration's standing as it builds
+	// the native hosts; the routine tier reads that publication.
+	managed := map[string]bool{}
+	for _, s := range p.supervisors {
+		managed[s.file.bindingID()] = p.managedFile(s.file)
+	}
+	p.publishManagedBindings(managed, true)
 	var a runtimeAsks
 	a.useTierFacts(func() []*router.Host {
 		return []*router.Host{ollama, litellm, remote, installed, registered, productNative, localai, misplaced}

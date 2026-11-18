@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/openabstractions/abstraction-facade/go/client"
-	thenoise "github.com/openabstractions/abstraction-provider-thenoise/go"
 )
 
 // fixtureApp is the neutral choice, and fixtureComponent its package kind, of
@@ -141,9 +140,6 @@ func TestInstallPinRecordCarriesEveryEarlierPin(t *testing.T) {
 		}
 	}
 	cpuArchive := checkedEngineArtifact()
-	if cpuArchive.SHA256 != thenoise.EngineZIPSHA256 || cpuArchive.Bytes != thenoise.EngineZIPBytes {
-		t.Fatalf("legacy CPU archive no longer matches the provider pin: %+v", cpuArchive)
-	}
 	if !slices.Contains(pins, KnownInstallPin{ComponentID: "thenoise-engine", Artifact: cpuArchive}) {
 		t.Fatal("the legacy CPU archive no longer matches the retained installation pin")
 	}

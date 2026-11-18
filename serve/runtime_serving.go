@@ -45,7 +45,7 @@ func operatorAdministration(action string) bool {
 // person gave carries another reason.
 func runtimeWrittenWhy(why string) bool {
 	switch why {
-	case installationWhy, installMovedWhy, hostAddWhy, credentialStoreWhy, providerAddWhy, keptHoldWhy, registeredSelfWhy, registeredPanelWhy, engineCheckWhy:
+	case installationWhy, installMovedWhy, hostAddWhy, credentialStoreWhy, hostedApplyStartWhy, providerAddWhy, keptHoldWhy, registeredSelfWhy, registeredPanelWhy, registeredApplicationWhy, engineCheckWhy:
 		return true
 	}
 	return false

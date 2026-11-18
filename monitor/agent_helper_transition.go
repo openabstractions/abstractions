@@ -47,7 +47,7 @@ func (c *claudePanelConnections) transitionHelper(ctx context.Context, row claud
 	if err := errors.Join(image.Check(ctx), cli.Check(ctx)); err != nil {
 		return err
 	}
-	_, err = c.command(ctx, image.Program(), agentTransitionArguments("claude", state, cli.Program(), prior)...)
+	_, err = runAgentSetup(ctx, c.image, image, c.command, agentTransitionArguments("claude", state, cli.Program(), prior)...)
 	return errors.Join(err, image.Check(ctx), cli.Check(ctx), ctx.Err())
 }
 
@@ -70,6 +70,6 @@ func (c *codexPanelConnections) transitionHelper(ctx context.Context, old string
 	if err := errors.Join(image.Check(ctx), cli.Check(ctx)); err != nil {
 		return err
 	}
-	_, err = c.command(ctx, image.Program(), agentTransitionArguments("codex", state, cli.Program(), prior)...)
+	_, err = runAgentSetup(ctx, c.manager, image, c.command, agentTransitionArguments("codex", state, cli.Program(), prior)...)
 	return errors.Join(err, image.Check(ctx), cli.Check(ctx), ctx.Err())
 }

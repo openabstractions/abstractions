@@ -55,7 +55,7 @@ func TestMessageStartPermitUnderEarlierSentenceAsksAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 		asked := ""
-		h.messageRights.firstUse = func(_ rights.Subject, _ func() asks.Publisher, _ string, resource string) string {
+		h.messageRights.firstUse = func(_ context.Context, _ rights.Subject, _ func() asks.Publisher, _ string, resource string) string {
 			asked = resource
 			return "pending"
 		}

@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -117,5 +119,40 @@ func TestSupervisorStartsNoPresenterWithoutImageOrDuringUpgrade(t *testing.T) {
 func TestInstalledPresenterClaimMatchesPresenter(t *testing.T) {
 	if installedPresenterClaim != `Local\OpenAbstractions.QuestionPresenter.e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` {
 		t.Fatal(installedPresenterClaim)
+	}
+}
+
+// An elevated desktop shell is logged once when the supervisor finds it and
+// once when the shell is unelevated again, never on every check.
+func TestSupervisorLogsAnElevatedShellOnce(t *testing.T) {
+	image := filepath.Join(t.TempDir(), presenterImage)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f := &presenterFake{}
+	s := f.supervision(t, image, 6, cancel, nil)
+	attempts := 0
+	launch := s.launch
+	s.launch = func(image, dir string, args ...string) error {
+		attempts++
+		if attempts <= 4 {
+			return fmt.Errorf("%w: %w", errNoShell, errShellElevated)
+		}
+		return launch(image, dir, args...)
+	}
+	s.alive = func() bool { f.mu.Lock(); defer f.mu.Unlock(); return false }
+	var lines []string
+	s.logf = func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+	s.run(ctx)
+	elevated, unelevated := 0, 0
+	for _, line := range lines {
+		if strings.Contains(line, "the desktop shell is elevated") {
+			elevated++
+		}
+		if strings.Contains(line, "unelevated again") {
+			unelevated++
+		}
+	}
+	if attempts < 5 || elevated != 1 || unelevated != 1 {
+		t.Fatalf("attempts %d, log lines %q", attempts, lines)
 	}
 }

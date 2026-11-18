@@ -20,6 +20,7 @@ import (
 )
 
 type messagesObserveRun struct {
+	stopOther                 func()
 	run                       *selfRegisteredRun
 	reader, other             *messagesReceiver
 	store                     *messageStore
@@ -176,7 +177,7 @@ func messagesObserveFixtureNamed(t *testing.T, other, leaf string, personConsent
 	answer(t, run.f, question.ID, "keep")
 	agent1478Wait(t, run, other, "enrolled")
 	call, _ := messages1608Call(t)
-	otherCall, _ := messages1608CallImage(t, otherImage)
+	otherCall, stopOther := messages1608CallImage(t, otherImage)
 	pin, err := call.RetainProcess()
 	if err != nil {
 		t.Fatal(err)
@@ -228,7 +229,7 @@ func messagesObserveFixtureNamed(t *testing.T, other, leaf string, personConsent
 	// framed call's does; here that is the test's own.
 	calls, cancelCalls := runtimeTestContext(t, run.ctx)
 	t.Cleanup(cancelCalls)
-	return &messagesObserveRun{run: run, reader: &messagesReceiver{host: host, call: call, ctx: calls}, other: &messagesReceiver{host: host, call: otherCall, ctx: calls}, store: store, now: &now, self: self, otherSubject: otherSubject, selfProgram: identity.NormalizeSubjectProgram(exe), otherProgram: identity.NormalizeSubjectProgram(otherImage)}
+	return &messagesObserveRun{stopOther: stopOther, run: run, reader: &messagesReceiver{host: host, call: call, ctx: calls}, other: &messagesReceiver{host: host, call: otherCall, ctx: calls}, store: store, now: &now, self: self, otherSubject: otherSubject, selfProgram: identity.NormalizeSubjectProgram(exe), otherProgram: identity.NormalizeSubjectProgram(otherImage)}
 }
 
 func TestMessagesHeadersUnreadQueueBoundRefusalAndExpiry(t *testing.T) {

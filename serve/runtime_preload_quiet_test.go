@@ -18,9 +18,9 @@ func TestPreloadWithoutGrantAsksNothingAndLoadsNothing(t *testing.T) {
 	asks, effects := 0, 0
 	a, _ := firstUseBook(t)
 	a.rights = r
-	r.firstUse = func(s rwire.Subject, p func() askapi.Publisher, action, resource string) string {
+	r.firstUse = func(_ context.Context, s rwire.Subject, p func() askapi.Publisher, action, resource string) string {
 		asks++
-		return a.admitFirstUse(s, p, action, resource)
+		return a.admitFirstUse(context.Background(), s, p, action, resource)
 	}
 	p, err := inference.New(inference.Config{Router: router.New(router.OpenAICompatible("engine", "http://engine0.modelhost.invalid", "/v1", []string{"tiny"})), Decide: r.decideInference,
 		Apply: func(context.Context, inference.Subject, string, string, string) (map[string]string, string) {

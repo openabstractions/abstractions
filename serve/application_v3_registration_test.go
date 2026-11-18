@@ -173,7 +173,9 @@ func TestApplicationV3DeclaredRoleExternalCommitReachesQuietAndAnswerUse(t *test
 	}
 }
 
-func TestApplicationV3DeclaredRoleCancelledOuterReloadInvalidatesFacts(t *testing.T) {
+// A cancelled reload answers unavailable and leaves the published roles for
+// the next caller.
+func TestApplicationV3DeclaredRoleCancelledOuterReloadKeepsPublishedRoles(t *testing.T) {
 	f := newAnswererFixture(t)
 	d := registration1459Directory(t, t.TempDir())
 	d.roleDecode = func([]byte, string) (bool, error) { return false, nil }
@@ -196,8 +198,8 @@ func TestApplicationV3DeclaredRoleCancelledOuterReloadInvalidatesFacts(t *testin
 	cancel()
 	select {
 	case got := <-done:
-		if got.Outcome != rights.DecisionOutcomeUnavailable || got.PolicyRevision != "" || got.Source != nil || d.roles.Load() != nil {
-			t.Fatal("cancelled refresh retained facts", got)
+		if got.Outcome != rights.DecisionOutcomeUnavailable || got.PolicyRevision != "" || got.Source != nil || d.roles.Load() == nil {
+			t.Fatal("cancelled refresh answered or dropped the published roles", got)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("cancelled refresh did not join")

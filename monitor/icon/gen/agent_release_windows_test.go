@@ -39,10 +39,10 @@ func TestCompiledAgentReleaseResource(t *testing.T) {
 				if err := os.WriteFile(payload, body, 0600); err != nil {
 					t.Fatal(err)
 				}
-				if err := buildNativeDataObject(payload, object, arch, vcvars, resourceName, panelDir); err != nil {
+				if err := buildNativeDataObject(payload, object, arch, vcvars, resourceName, panelDir, ""); err != nil {
 					t.Fatal(err)
 				}
-				if err := buildAgentReleaseObject(payload, object, arch, vcvars); err == nil {
+				if err := buildAgentReleaseObject(payload, object, arch, vcvars, ""); err == nil {
 					t.Fatal("existing resource object replaced")
 				}
 				machine := "x64"

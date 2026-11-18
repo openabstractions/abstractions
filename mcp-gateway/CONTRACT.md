@@ -95,6 +95,7 @@ fails when either differs from this table.
 | `oa_asks_answer` | `abstraction.asks/responder@1` Answer | answer | listed only while MCPG-A7 binds the answerer; exact listed question and option IDs, each 1..128 characters; current native enrollment and party checks | printed |
 | `oa_asks_answer_choice` | `abstraction.asks/responder@1` AnswerChoice | answer | listed only while MCPG-A7 binds the answerer; exact shared choice and option IDs, each 1..128 characters; no permission effect | printed |
 | `oa_tools_more` | this MCP session's tool list (MCPG-T1) | read | an optional group name; with none, each group and its tool names; with one, the added tools' names, descriptions and input schemas, and `notifications/tools/list_changed`; reaches no OA service | printed |
+| `oa_tools_call` | the gateway's tool inventory (MCPG-T1) | command | an OA tool name and that tool's arguments object; calls any OA tool the gateway serves by name, listed or not, with the inner call carrying the inner tool's authority; refuses itself; reaches no OA service of its own | not printed |
 
 **[MCPG-T1] The current projected set.** The tool inventory above is the
 shared generic gateway's callable set, with each tool's class as its
@@ -102,7 +103,8 @@ annotations. A call to any other tool name is refused as an unknown tool. A
 session's `tools/list` MUST hold the core plus the groups `oa_tools_more`
 added in that session (architect ruling 27, 2026-11-24). The core is the
 seven `oa_messages_*` tools the server instructions name, `oa_models_list`,
-`oa_inference_complete`, `oa_applications_describe`, `oa_tools_more`, the
+`oa_inference_complete`, `oa_applications_describe`, `oa_tools_more`,
+`oa_tools_call`, the
 host's own session tools and the picture and video tools under their
 conditions below. A host adapter that reaches OA only through the host's tool
 list keeps the tools it calls listed: the Claude Mod's `oa_messages_watch`.
@@ -563,27 +565,18 @@ Messages readers require a helper update before receiving newer observation
 fields; changing the server schema cannot change those binaries.
 
 A connector update publishes over a running helper (owner R16, 2026-11-09).
-Windows then names that helper by its moved image, and the runtime denies it
-every admission, so its own presence ends refused. On Windows a dedicated
-helper whose image Setup moved aside keeps the host's stdio and hands the
-connection to the published connector at the path it started from (owner,
-2026-11-10: a person never restarts an agent app to fix messaging). The
-gap while Setup has moved the old copy and the replacement file is still
-absent keeps the chat waiting without starting a launch cooldown. The
-candidate is opened with links refused and held without write or delete
-sharing from its check until the started process is confirmed to run that
-same file. The runtime's kept connector image is the authority
-(CONNECTOR-HANDOVER-AUTH, ruling c): the helper's `ReadAgentEnrollment` for
-its own application must answer `page`, state `enrolled` and a program equal
-to the held path. On a signed build, where the moved image carries a trusted
-embedded signer, Windows must also verify the candidate signed by the same
-publisher key (`product.SameSignerAs`). A candidate failing any step is never
-started, and the moved helper then answers each tool call with the restart
-sentence. Every connection the moved helper opens reaches the runtime under
-the moved path; the runtime answers that caller this one read, for the
-application whose image it runs, when the file at the moved path has the key
-of the image the person kept before that application's latest committed
-update (serve `readMovedConnectorEnrollment`). The successor starts with the arguments and environment
+The runtime keeps identifying that helper as it was first identified until
+it exits. On Windows a dedicated helper whose image path differs from the
+path it started from keeps the host's stdio and hands the connection to the
+published connector at that start path (owner, 2026-11-10: a person never
+restarts an agent app to fix messaging). The gap while Setup has moved the
+old copy and the replacement file is still absent keeps the chat waiting
+without starting a launch cooldown. The candidate is opened with links
+refused and held without write or delete sharing until the started process
+is confirmed to run that same file. The runtime identifies the successor when
+it connects, and rights decide its standing (`ImageStanding`); a refused
+successor gets no inbox and is stopped, and the moved helper keeps serving.
+The successor starts with the arguments and environment
 the helper started with, before the OpenCode owner removed its adapter key.
 It receives the host's recorded `initialize` and `notifications/initialized`
 when the host's protocol has them, and the latest session binding call
@@ -616,8 +609,7 @@ its MCP connection; when the host closes stdio, the moved helper closes the
 successor's stdin and ends after it. A runtime restart, upgrade or lapsed
 lease needs no handover: the supervisor re-admits the same context, as above.
 Held by `mcp-gateway/gateway/internal/agentconn/agent_handover_test.go`,
-`mcp-gateway/gateway/internal/agentconn/agent_handover_process_windows_test.go` and
-`mcp-gateway/product/standing_test.go` (`TestSameSignerAsUsesTheReferenceFile`).
+and `mcp-gateway/gateway/internal/agentconn/agent_handover_process_windows_test.go`.
 
 The runtime's opaque ordered Page.wake owns eligibility. Adapters compare its
 UTF-8 bytes with a durable per-binding submitted high-water and forward only a
@@ -819,8 +811,14 @@ allows more, in the words of the architect ruling
 - The gateway marks the inbox's turn at the adapter's keyed wake
   reservation, at a read that confirms a wake key, and, for Codex, at a body
   read while the queued pointer is held. The adapter's keyed turn signal or
-  the 30-minute wake lease ends the mark; the model cannot end it. While it
-  stands, every OA tool outside the ruling's list is refused before admission
+  the 30-minute wake lease ends the mark; the model cannot end it. A wake
+  waits until the chat is idle; if a person's prompt entered first, the wake
+  is put back and marks nothing. The mark is
+  set on the wake prompt's own message id, and a tool call is limited only
+  when its assistant message answers that prompt (the host's parent message id). A
+  person's prompt that arrives during a woken turn is normal for every step
+  that answers it; calls already running stay limited. Without a proven step
+  association a step in a previously woken chat stays limited. While the mark stands, every OA tool outside the ruling's list is refused before admission
   with the ruling's reason. `oa_messages_reply` may answer a local message
   the helper remembers from an exact sender chat read during the live mark.
   The last 256 local body reads are kept through mark changes, with only
@@ -838,7 +836,9 @@ allows more, in the words of the architect ruling
   backend checks the exact chat Prepare chose before it sends and answers
   `forbidden` with reason `reply_only_thread` for any other. A send to anyone
   else, a new thread, a withdrawal and a paired route stay refused.
-  `oa_messages_prepare` sends nothing and passes.
+  `oa_messages_prepare` sends nothing and passes. A refusal tells the agent
+  to end its turn and tell the person when asking cannot change it; three
+  refused calls in a row write one warning to the log.
   (`messages_reply_only.go`, `gateway/reply_only.go`)
 - The person's rule `abstraction.facade/application.message_full_tools`
   on `app:<sender>`, held by the receiving agent's own program, lifts the
@@ -856,9 +856,15 @@ allows more, in the words of the architect ruling
   `ask`. The runtime raises its person-only question `messages.full_tools`:
   "Let <sender>'s messages (chat '<title>') use all of <receiver>'s tools in
   this conversation (chat '<title>')?" with "Allow for this conversation"
-  and "Not now". The tool answers `allowed`, `pending` with the question id,
-  `not_allowed`, `unavailable` (a paired sender, or no runtime) or
-  `not_reply_only`. With a live mark but no sender the result is
+  and   "Not now". One question is open per chat pair; each caller gets only its
+  own question's id, and another chat pair gets its own question. Questions
+  appear one popup at a time, at most four open per receiving program and 16
+  per account; at a limit the result is `pending` without a question id.
+  After Not now (including closing the popup) that chat pair asks again in
+  10 minutes; an unanswered question starts no pause and the next need asks
+  again. The tool answers `allowed`, `pending` with the question id (absent
+  at a limit), `not_allowed`, `unavailable` (a paired sender, or no runtime)
+  or `not_reply_only`. With a live mark but no sender the result is
   `unavailable` and no question is asked. Missing or expired marks confer
   no permission. Full use also holds when the person allowed every chat of
   a sender that the turn read. `peer_full_tools` reports it, and the host
@@ -1067,6 +1073,18 @@ only project-scoped Claude Code registration through its supported vendor CLI.
 Disconnect also accepts `--registered-program ABSOLUTE_PATH`: a trusted management
 image removes only the exact command owned by the existing marker/current entry,
 without opening or executing that configured target. Connect refuses this flag.
+The agent `connect` modes, the project plugin `install|update` modes and the
+agent `update` modes accept `--helper-program ABSOLUTE_PATH --helper-key FILE_KEY`
+together. They save that agent helper in the agent's settings. The gateway opens
+the helper for its file identity, refuses it when the key differs, and never
+starts it. Without the pair they save the gateway itself. An inactive ownership
+record blocks no Connect. An active record whose exact entry is still in the
+settings moves to the named helper. A failed setup command prints
+`OA_AGENT_SETUP_ERROR <agent> <reason>` on standard error, where the
+reason is `record`, `settings_file`, `foreign_entry`, `cli`, `not_saved`,
+`helper`, `deadline` or `other`. An agent integration's own program serves
+`--oa-instance`, `--state-dir ABSOLUTE_PATH` and an empty command line, and exits
+2 with one line for any other.
 The vendor CLI is the public configuration writer. Exact public project-record
 readback and a bounded private ownership marker guard idempotence and removal;
 foreign, changed or unowned same-name entries are preserved at preflight. The

@@ -457,16 +457,20 @@ func (p *runtimeProviders) offerViewCurrent(d *applicationDirectory, bindings *h
 	}
 }
 
-func (p *runtimeProviders) keptOfferBinding(file providerFile, bindings hostBindingView, disabled map[string]bool) string {
+func (p *runtimeProviders) keptOfferBinding(file providerFile, bindings *hostBindingPublication, disabled map[string]bool) (string, bool) {
 	name := file.Declaration.Name
 	if name == "" || file.Source != declarationSourceOperator && disabled[name] {
-		return ""
+		return "", true
+	}
+	selected, known := bindings.view[name]
+	if !known && bindings.held {
+		return "", false
 	}
 	binding := p.withCurrentProductObservations([]providerFile{file})[0].bindingID()
-	if selected, known := bindings[name]; known && (!selected.serving || selected.binding != binding) {
-		return ""
+	if known && (!selected.serving || selected.binding != binding) {
+		return "", true
 	}
-	return binding
+	return binding, true
 }
 
 func (p *runtimeProviders) routerModelOffers(ctx context.Context, hosts []*router.Host, held []router.HeldObject) ([]router.ModelEngine, func() bool, error) {
@@ -514,7 +518,10 @@ func (p *runtimeProviders) routerModelOffers(ctx context.Context, hosts []*route
 	}
 	var out []router.ModelEngine
 	for _, offers := range pages {
-		binding := p.keptOfferBinding(view.files[offers.Provider], bindings.view, disabled)
+		binding, ready := p.keptOfferBinding(view.files[offers.Provider], bindings, disabled)
+		if !ready {
+			return nil, nil, errOffersUnreadable
+		}
 		if binding == "" {
 			continue
 		}

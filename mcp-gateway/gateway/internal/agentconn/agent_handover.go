@@ -13,7 +13,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
-	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/handover"
 )
@@ -53,7 +52,7 @@ var agentBindingTools = map[string]string{
 var agentsByBase map[string]Agent
 
 func init() {
-	agentsByBase = map[string]Agent{"oa-claude-integration": agentValue{serve: overTransport(runClaudeChatServer), personTurn: true}, "oa-codex-integration": agentValue{serve: runNativeMCPConnection, hostTools: true, presence: true, relay: true}, "oa-opencode-integration": agentValue{serve: overTransport(runOpenCodeChatServer)}}
+	agentsByBase = map[string]Agent{"oa-claude-integration": agentValue{serve: overTransport(runClaudeChatServer), personTurn: true, presence: true, chatTools: addHostSessionTools}, "oa-codex-integration": agentValue{serve: runNativeMCPConnection, hostTools: true, presence: true, relay: true}, "oa-opencode-integration": agentValue{serve: overTransport(runOpenCodeChatServer), presence: true}}
 }
 
 // agentPrivateStart reports an OpenCode start carrying a headers watch: the
@@ -143,26 +142,6 @@ type agentEnrollmentRead func(context.Context, string) (applications.AgentEnroll
 // without a runtime.
 var agentEnrollmentOverride agentEnrollmentRead
 
-// agentEnrollmentHolds requires the runtime to read application enrolled at
-// exactly the held candidate's path. Any other answer, or none, refuses the
-// handover.
-func agentEnrollmentHolds(ctx context.Context, read agentEnrollmentRead, application, candidate string) error {
-	result, err := read(ctx, application)
-	if err != nil {
-		return fmt.Errorf("handover: the runtime did not read this connector's enrollment: %w", err)
-	}
-	if result.Outcome != applications.OutcomePage || result.Enrollment == nil {
-		return fmt.Errorf("handover: the runtime answered this connector's enrollment read %s", result.Outcome.String())
-	}
-	if result.Enrollment.State != applications.AgentEnrollmentStateEnrolled {
-		return fmt.Errorf("handover: this connector's enrollment is %s", result.Enrollment.State.String())
-	}
-	if !identity.SameSubjectProgram(result.Enrollment.Program, candidate) {
-		return fmt.Errorf("%w: the runtime keeps this connector at another path", handover.ErrHandoverRefused)
-	}
-	return nil
-}
-
 type agentStdioMode uint8
 
 const (
@@ -183,7 +162,7 @@ func startAgentStdio(ctx context.Context, program string, args, environment []st
 			read = agentEnrollmentOverride
 		}
 		folder, _ := os.Getwd()
-		launch = agentSuccessorLauncher(program, folder, args, environment, read)
+		launch = agentSuccessorLauncher(program, folder, args, environment)
 	}
 	agent := agentFor(dedicatedAgentApplication(program))
 	threadBound := agent != nil && agent.Relay()

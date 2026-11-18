@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/openabstractions/abstractions/monitor/win"
 )
@@ -93,6 +95,7 @@ const panelScreenshotReadyScript = `<script>(function(){
 // returns once the window closes.
 func runResourceWindow(run *panelRun, quiet bool) error {
 	if !resourceWindowAvailable() {
+		slog.Warn("panel window: not opened: WebView2 is unavailable", "page", run.start.path)
 		return errNoWebView2
 	}
 	resources, start := run.resources(panelResourceOriginWindows)
@@ -172,11 +175,15 @@ func runResourceWindow(run *panelRun, quiet bool) error {
 			}
 			return win.ResourceResponse{Status: out.Status, Header: out.Header, Body: out.Body, Aborted: out.Aborted}
 		}}
+	var ended string
+	serve.Ended = func(how string) { ended = how }
 	if run.owned == nil {
 		serve.SettingsInstance = "installed"
 		if panelExplicit != nil {
 			serve.SettingsInstance = panelExplicit.Endpoint
 		}
+		serve.Page = run.start.name
+		serve.OpenPage = run.pageHandoff(panelResourceOriginWindows)
 	}
 	if run.owned != nil {
 		serve.DocumentURL = start
@@ -193,10 +200,18 @@ func runResourceWindow(run *panelRun, quiet bool) error {
 	// change of Windows accent colour onto the open page
 	// (panelAccentScript) for static/skin-windows.css
 	// (research/panel-redesign/SPEC.md §5).
+	opened := time.Now()
 	if !resourceWindowOpen(title, panelWindowWidth, panelWindowHeight,
 		panelWindowMinWidth, panelWindowMinHeight, start, serve, openExternal, panelAccentScript) {
+		slog.Warn("panel window: could not open", "page", run.start.path, "after", time.Since(opened).Round(time.Millisecond).String(), "cause", ended)
 		return errors.New("The Panel window could not open.")
 	}
+	// Each exit of the window says when it closed, so an early exit shows.
+	if ended == "forwarded" {
+		slog.Info("panel window: handed to the open Panel window", "page", run.start.path)
+		return nil
+	}
+	slog.Info("panel window: closed", "page", run.start.path, "open_for", time.Since(opened).Round(time.Millisecond).String())
 	return nil
 }
 
@@ -212,4 +227,20 @@ func openExternal(rawURL string) {
 		return
 	}
 	launch(rawURL)
+}
+
+// pageHandoff answers a page name another launch handed to this open window
+// with that page's keyed URL under origin. Names outside the Panel's page
+// list are ignored. Each handoff writes one log line.
+func (run *panelRun) pageHandoff(origin string) func(string) (string, bool) {
+	return func(name string) (string, bool) {
+		start, err := parsePanelStartPage(name)
+		if err != nil {
+			slog.Warn("panel window: handed page ignored", "page", name)
+			return "", false
+		}
+		slog.Info("panel window: handed page", "page", name)
+		u := origin + start.path + "?" + url.Values{"k": {run.key}}.Encode()
+		return withStartOperation(u, start), true
+	}
 }

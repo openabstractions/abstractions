@@ -815,6 +815,7 @@ int main(int argc, char** argv) {
         abstraction::ipc::ReceiverOptions receiver_options;
         receiver_options.log = log_line;
         receiver_options.capabilities = abstraction::ipc::kCapabilityTimeout;
+        receiver_options.max_request = abstraction::ipc::kMaxRequestFrame;
         abstraction::ipc::Receiver receiver(options.endpoint, receiver_options);
         load_backends();
         llama_backend_init();

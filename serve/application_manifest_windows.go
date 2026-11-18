@@ -36,15 +36,22 @@ type heldApplicationManifest struct {
 	file         *os.File
 	program, key string
 	stamp        windows.ByHandleFileInformation
+	// pkg is the installed package image this hold came from; its folder
+	// holds replace the path recheck, which a standard account cannot walk.
+	pkg packageImage
 }
 
 func (h *heldApplicationManifest) Close() error {
 	if h == nil || h.file == nil {
 		return nil
 	}
-	f := h.file
-	h.file = nil
-	return f.Close()
+	f, pkg := h.file, h.pkg
+	h.file, h.pkg = nil, nil
+	err := f.Close()
+	if pkg != nil {
+		err = errors.Join(err, pkg.Close())
+	}
+	return err
 }
 
 func (h *heldApplicationManifest) Recheck(ctx context.Context) error {
@@ -67,6 +74,9 @@ func (h *heldApplicationManifest) Recheck(ctx context.Context) error {
 	key, err := fileid.FileKeyOf(h.file)
 	if err != nil || key != h.key {
 		return errors.Join(errors.New("application manifest: held file identity changed"), err)
+	}
+	if h.pkg != nil {
+		return h.pkg.Check(ctx)
 	}
 	named, err := fileid.Open(ctx, fileid.Self, h.program, fileid.Options{Links: fileid.RefuseLinks})
 	if err != nil {

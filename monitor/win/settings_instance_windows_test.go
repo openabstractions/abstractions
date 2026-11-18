@@ -28,7 +28,7 @@ func TestSettingsEnumerationCallbackRetainsSearch(t *testing.T) {
 
 func TestSettingsInstanceOwnsStartupAndReleases(t *testing.T) {
 	key := fmt.Sprintf("test-%d-%s", os.Getpid(), t.Name())
-	owner, forwarded, err := claimSettingsInstance(key)
+	owner, forwarded, err := claimSettingsInstance(key, "")
 	if err != nil || forwarded || owner == nil {
 		t.Fatalf("claim: %v, %v", forwarded, err)
 	}
@@ -48,7 +48,7 @@ func TestSettingsInstanceOwnsStartupAndReleases(t *testing.T) {
 	if !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
 		t.Fatalf("startup exclusion: %v", err)
 	}
-	restarted, forwarded, err := claimSettingsInstance(key)
+	restarted, forwarded, err := claimSettingsInstance(key, "")
 	if err != nil || forwarded || restarted == nil {
 		t.Fatalf("restart: %v, %v", forwarded, err)
 	}
@@ -57,7 +57,7 @@ func TestSettingsInstanceOwnsStartupAndReleases(t *testing.T) {
 
 func TestSettingsInstanceRecoversOwnerDuringStartup(t *testing.T) {
 	key := fmt.Sprintf("test-%d-%s", os.Getpid(), t.Name())
-	owner, _, err := claimSettingsInstance(key)
+	owner, _, err := claimSettingsInstance(key, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestSettingsInstanceRecoversOwnerDuringStartup(t *testing.T) {
 		owner.close() // Kernel cleanup has the same effect when an owner crashes.
 		close(closed)
 	}()
-	replacement, forwarded, err := claimSettingsInstance(key)
+	replacement, forwarded, err := claimSettingsInstance(key, "")
 	<-closed
 	if err != nil || forwarded || replacement == nil {
 		t.Fatalf("recover startup: %v, %v", forwarded, err)
@@ -97,5 +97,50 @@ func TestSettingsInstanceValidatesUserAndSession(t *testing.T) {
 	}
 	if !windows.EqualSid(other, user.User.Sid) && settingsSameUserSession(pid, other, session) {
 		t.Fatal("different user accepted")
+	}
+}
+
+func TestSettingsInstanceHandsPageToOpenWindow(t *testing.T) {
+	key := fmt.Sprintf("test-%d-%s", os.Getpid(), t.Name())
+	owner, _, err := claimSettingsInstance(key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.close()
+	resources := &Resources{Origin: "oa://panel", OpenPage: func(page string) (string, bool) {
+		if page != "questions" {
+			return "", false
+		}
+		return "oa://panel/rights?k=key", true
+	}}
+	handed := make(chan string, 4)
+	opened := make(chan *Window, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- Run("page handoff test", 200, 120, func(w *Window) {
+			if !owner.mark(w.Handle()) {
+				t.Error("mark")
+			}
+			w.copyData = func(kind uintptr, data []byte) bool {
+				target, ok := pageHandoffTarget(resources, kind, data)
+				handed <- target
+				return ok
+			}
+			opened <- w
+		})
+	}()
+	w := <-opened
+	defer func() { w.Do(w.Close); <-done }()
+	for _, page := range []string{"questions", "no-such-page"} {
+		_, forwarded, err := claimSettingsInstance(key, page)
+		if err != nil || !forwarded {
+			t.Fatalf("%s: forwarded=%v err=%v", page, forwarded, err)
+		}
+	}
+	if got := <-handed; got != "oa://panel/rights?k=key" {
+		t.Fatalf("questions: %q", got)
+	}
+	if got := <-handed; got != "" {
+		t.Fatalf("unknown page navigated to %q", got)
 	}
 }

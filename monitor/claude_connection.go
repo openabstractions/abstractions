@@ -22,12 +22,7 @@ import (
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
-type claudePanelImage interface {
-	Program() string
-	FileKey() string
-	Check(context.Context) error
-	Close() error
-}
+type claudePanelImage = agentImage
 
 type claudePanelCLI interface {
 	claudePanelImage
@@ -72,38 +67,45 @@ type claudePanelView struct {
 	ReasonCode string `json:"reason_code,omitempty"`
 
 	// ReconnectAvailable: the saved Code command could not be verified and
-	// the running Claude Code verifies; Connect adopts the running one.
+	// the running CLI verifies; Connect adopts the running one.
 	ReconnectAvailable bool `json:"reconnect_available,omitempty"`
+
+	// Reconnect: the saved link starts a helper OpenAbstractions no longer
+	// runs; ReconnectReason is its closed token.
+	Reconnect       bool   `json:"reconnect,omitempty"`
+	ReconnectReason string `json:"reconnect_reason,omitempty"`
 }
 
 // This is one Panel adapter. The gateway remains the configuration/marker
 // owner; native application enrollment and OA consent retain their owners.
 type claudePanelConnections struct {
-	title                string // the agent's name in logs and Activity
-	mu                   sync.Mutex
-	actionMu             sync.Mutex
-	startRecipe          sync.Mutex // one start recipe registration at a time
-	revision             uint64
-	rows                 []claudeSavedConnection
-	selection            uint64
-	project              fileid.FileID
-	activeCancel         context.CancelFunc
-	window               context.Context
-	closed               bool
-	image                func(context.Context) (claudePanelImage, error)
-	cli                  func(context.Context) (claudePanelCLI, error)
-	open                 func(context.Context) error
-	command              func(context.Context, string, ...string) ([]byte, error)
-	state                func() (string, error)
-	picker               func(context.Context) (string, error)
-	prepare              func(context.Context) (claudePanelImage, error)
-	enroll               func(context.Context, claudePanelImage) (string, error)
-	declare              func(context.Context, claudePanelImage, string) error
-	admit                func(context.Context, claudePanelImage) (claudePanelImage, error)
-	heldImage            claudePanelImage // serialized by actionMu; retained for this Panel lifetime
-	register             func(context.Context, fileid.FileID) (claudeConnectionSaved, error)
-	projectRequired      bool
-	update               agentHelperUpdater
+	title           string // the agent's name in logs and Activity
+	mu              sync.Mutex
+	actionMu        sync.Mutex
+	startRecipe     sync.Mutex // one start recipe registration at a time
+	revision        uint64
+	rows            []claudeSavedConnection
+	selection       uint64
+	project         fileid.FileID
+	activeCancel    context.CancelFunc
+	window          context.Context
+	closed          bool
+	image           func(context.Context) (claudePanelImage, error)
+	cli             func(context.Context) (claudePanelCLI, error)
+	open            func(context.Context) error
+	command         func(context.Context, string, ...string) ([]byte, error)
+	state           func() (string, error)
+	picker          func(context.Context) (string, error)
+	prepare         func(context.Context) (claudePanelImage, error)
+	enroll          func(context.Context, claudePanelImage) (string, error)
+	declare         func(context.Context, claudePanelImage, string) error
+	admit           func(context.Context, claudePanelImage) (claudePanelImage, error)
+	heldImage       claudePanelImage // serialized by actionMu; retained for this Panel lifetime
+	register        func(context.Context, fileid.FileID) (claudeConnectionSaved, error)
+	projectRequired bool
+	update          agentHelperUpdater
+	// enrolled reads whether the integration at program is still enrolled.
+	enrolled             func(context.Context, string) (bool, error)
 	helperState          func(context.Context, string, string) agentHelperReading
 	userMod              bool
 	backgroundReview     func(context.Context, claudePanelCLI, string) (bool, error)
@@ -117,7 +119,7 @@ type claudePanelConnections struct {
 	updateFrom           agentHelperUpdaterFrom
 	retire               func(context.Context, setup.AgentEnrollmentCapture) error
 
-	// liveCLI selects the running, authenticated Claude Code. Only the
+	// liveCLI selects the running, authenticated CLI. Only the
 	// person's Connect uses it in place of an unverifiable saved command.
 	liveCLI func(context.Context) (claudePanelCLI, error)
 }
@@ -174,6 +176,7 @@ func (p *servicePanel) claudeConnectionsForPanel() *claudePanelConnections {
 			return prepareClaudePanelImage(ctx)
 		}
 		control.enroll = p.registerClaudeImage
+		control.enrolled = p.agentEnrolled(claudeIntegrationApplication)
 		control.helperState = func(ctx context.Context, program, key string) agentHelperReading {
 			return panelAgentHelperReading(ctx, setup.AgentClaude, program, key)
 		}
@@ -292,33 +295,13 @@ func (c *claudePanelConnections) read(ctx context.Context) (view claudePanelView
 	if err = image.Check(ctx); err != nil {
 		return view, err
 	}
-	raw, err := c.command(ctx, image.Program(), "connections", "claude", "--state-dir", state)
+	rows, err := c.savedConnections(ctx, image, state)
 	if err != nil {
 		return view, err
 	}
-	if err = image.Check(ctx); err != nil {
-		return view, err
-	}
-	var page struct {
-		Outcome     string                  `json:"outcome"`
-		Connections []claudeSavedConnection `json:"connections"`
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if len(raw) > 1<<20 || decoder.Decode(&page) != nil || decoder.Decode(new(any)) != io.EOF || page.Outcome != "page" || page.Connections == nil || len(page.Connections) > 64 {
-		return view, errors.New("saved connection inventory unavailable")
-	}
-	seen := make(map[string]bool)
-	for _, row := range page.Connections {
-		key := row.Kind + "\x00" + row.ProjectKey + "\x00" + row.ProgramKey + "\x00" + row.Name
-		if (row.Kind != "" && row.Kind != "plugin" && row.Kind != "user") || row.ProjectKey == "" || !filepath.IsAbs(row.Project) || !filepath.IsAbs(row.Program) || row.Name == "" || len(row.Name) > 64 || seen[key] || (row.Registration != "saved" && row.Registration != "changed" && row.Registration != "absent") {
-			return view, errors.New("saved connection inventory invalid")
-		}
-		seen[key] = true
-	}
 	currency := make(map[string]agentHelperReading)
-	for i := range page.Connections {
-		row := &page.Connections[i]
+	for i := range rows {
+		row := &rows[i]
 		row.HelperState = "unknown"
 		if row.Registration == "saved" && c.helperState != nil {
 			key := row.Program + "\x00" + row.ProgramKey
@@ -332,9 +315,13 @@ func (c *claudePanelConnections) read(ctx context.Context) (view claudePanelView
 		if c.userMod && row.Kind == "user" && row.Registration == "saved" {
 			row.ModState = c.readUserModState(ctx, image, state, row.Program)
 		}
+		if row.Kind == "user" && row.Registration == "saved" {
+			view.ReconnectReason = agentReconnectReason(ctx, setup.AgentClaude, row.Program, c.enrolled)
+			view.Reconnect = view.ReconnectReason != ""
+		}
 	}
 	if c.userMod {
-		for _, row := range page.Connections {
+		for _, row := range rows {
 			if row.Kind == "user" && row.Registration == "saved" {
 				view.Background = c.readBackground(ctx)
 				view.BackgroundAsks = c.readBackgroundScope(ctx, "asks")
@@ -348,10 +335,39 @@ func (c *claudePanelConnections) read(ctx context.Context) (view claudePanelView
 	if ctx.Err() != nil || c.revision != revision {
 		return view, errors.New("saved connection view changed")
 	}
-	c.rows = append([]claudeSavedConnection(nil), page.Connections...)
+	c.rows = append([]claudeSavedConnection(nil), rows...)
 	view.Outcome = "page"
-	view.Connections = page.Connections
+	view.Connections = rows
 	return view, nil
+}
+
+// savedConnections reads the saved connections with the held gateway.
+func (c *claudePanelConnections) savedConnections(ctx context.Context, image claudePanelImage, state string) ([]claudeSavedConnection, error) {
+	raw, err := c.command(ctx, image.Program(), "connections", "claude", "--state-dir", state)
+	if err != nil {
+		return nil, err
+	}
+	if err = image.Check(ctx); err != nil {
+		return nil, err
+	}
+	var page struct {
+		Outcome     string                  `json:"outcome"`
+		Connections []claudeSavedConnection `json:"connections"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if len(raw) > 1<<20 || decoder.Decode(&page) != nil || decoder.Decode(new(any)) != io.EOF || page.Outcome != "page" || page.Connections == nil || len(page.Connections) > 64 {
+		return nil, errors.New("saved connection inventory unavailable")
+	}
+	seen := make(map[string]bool)
+	for _, row := range page.Connections {
+		key := row.Kind + "\x00" + row.ProjectKey + "\x00" + row.ProgramKey + "\x00" + row.Name
+		if (row.Kind != "" && row.Kind != "plugin" && row.Kind != "user") || row.ProjectKey == "" || !filepath.IsAbs(row.Project) || !filepath.IsAbs(row.Program) || row.Name == "" || len(row.Name) > 64 || seen[key] || (row.Registration != "saved" && row.Registration != "changed" && row.Registration != "absent") {
+			return nil, errors.New("saved connection inventory invalid")
+		}
+		seen[key] = true
+	}
+	return page.Connections, nil
 }
 
 func (c *claudePanelConnections) chooseProject(ctx context.Context) (string, string, error) {
@@ -505,17 +521,10 @@ func (p *servicePanel) claudeConnectionRoutes(mux *http.ServeMux, key string) {
 		if err != nil {
 			// The page shows the first line when it is a plain sentence; the
 			// whole error is its Technical details.
-			sentence := panelConfigurationSentence(err)
-			if sentence == "" {
-				sentence = agentSetupBlocker(err, control.title)
-			}
-			if sentence != "" {
-				p.connectFailed("claude", claudeConnectionTitle, sentence)
-				http.Error(w, sentence+"\n"+err.Error(), http.StatusServiceUnavailable)
-				return
-			}
-			p.connectFailed("claude", claudeConnectionTitle, "OpenAbstractions couldn't connect Claude. Select Check again.")
-			panelError(w, err)
+			sentence := agentConnectFailure(err, control.title)
+			p.connectFailed("claude", claudeConnectionTitle, sentence)
+			logConnectFailure(control.title, sentence, err)
+			http.Error(w, sentence+"\n"+err.Error(), http.StatusServiceUnavailable)
 			return
 		}
 		// The saved connection gets its start recipe.

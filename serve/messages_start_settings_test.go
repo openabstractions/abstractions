@@ -32,7 +32,7 @@ func TestMessagesStartSettingsRefuseBeforeRightsAndProfile(t *testing.T) {
 				}
 				return settings, nil
 			}
-			h.messageRights.firstUse = func(rights.Subject, func() asks.Publisher, string, string) string {
+			h.messageRights.firstUse = func(context.Context, rights.Subject, func() asks.Publisher, string, string) string {
 				t.Fatal("disabled settings asked for a right")
 				return ""
 			}

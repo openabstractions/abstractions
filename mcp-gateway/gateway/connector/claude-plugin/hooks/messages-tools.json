@@ -1349,7 +1349,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Ask the person to allow messaging an agent: receiver is Claude, Codex, OpenCode or an app:\u003cname\u003e from needs_permission. Repeat with the same idempotency_key to check.",
+      "description": "Ask the person to allow messaging an agent: receiver is Claude, Codex, OpenCode or an app:\u003cname\u003e from needs_permission. Answers pending at once; the person's answer arrives in this chat. Repeat with the same idempotency_key to check.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

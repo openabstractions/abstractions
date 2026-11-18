@@ -93,6 +93,8 @@ pub struct EngineResources
   costs: ::std::collections::BTreeMap<::std::string::String, Raw>
   peak: ::std::option::Option<i64>
   memory_limit: ::std::option::Option<i64>
+pub struct EngineLimits
+  install_folder_max_utf16: i32
 pub struct EngineManifest
   name: ::std::string::String
   version: ::std::string::String
@@ -104,6 +106,10 @@ pub struct EngineManifest
   parts: ::std::vec::Vec<PartShape>
   resources: ::std::option::Option<EngineResources>
   profile: ::std::collections::BTreeMap<::std::string::String, Raw>
+  supported_extensions: ::std::vec::Vec<::std::string::String>
+  limits: ::std::option::Option<EngineLimits>
+  folders: ::std::collections::BTreeMap<::std::string::String, ::std::string::String>
+  engine_ids: ::std::vec::Vec<::std::string::String>
 pub fn encode(v: &EngineManifest) -> ::std::vec::Vec<u8>
 pub struct Refusal
   word: &'static str

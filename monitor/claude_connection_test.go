@@ -47,7 +47,7 @@ func (f *claudePanelFixtureImage) Program() string {
 	if f.program != "" {
 		return f.program
 	}
-	return "fixture-gateway"
+	return fixtureGatewayProgram
 }
 func (f *claudePanelFixtureImage) FileKey() string {
 	if f.key != "" {
@@ -98,7 +98,7 @@ func TestClaudeConnectionsPanelProjectUsesHeldImageAndConditionalKeep(t *testing
 		if image.closed || program != image.Program() {
 			t.Fatal("helper was not held through the command")
 		}
-		want := []string{"plugin", "claude", "install", "--project", path, "--state-dir", path, "--claude", "fixture-gateway"}
+		want := []string{"plugin", "claude", "install", "--project", path, "--state-dir", path, "--claude", fixtureGatewayProgram}
 		if !samePanelArgs(args, want) {
 			t.Fatalf("command=%q", args)
 		}
@@ -109,6 +109,7 @@ func TestClaudeConnectionsPanelProjectUsesHeldImageAndConditionalKeep(t *testing
 		return image, nil
 	}
 	c.register = c.saveProject
+	throughGateway(t, c)
 	for range 2 {
 		result, err := c.connect(ctx, "1")
 		if err != nil || result.Outcome != "saved" || result.Enrollment != "enrolled" {
@@ -148,7 +149,7 @@ func TestClaudeEnrollmentContinuationCancelsBlockingPoll(t *testing.T) {
 	changingQuestions(t, new(int))
 	outer := context.Background()
 	polled := false
-	client := claudeContextEnrollmentClient{read: func(ctx context.Context, _ string) (applications.AgentEnrollmentResult, error) {
+	client := contextEnrollmentClient{read: func(ctx context.Context, _ string) (applications.AgentEnrollmentResult, error) {
 		polled = true
 		if ctx == outer {
 			t.Fatal("poll retained outer context")
@@ -211,12 +212,12 @@ func TestClaudeConnectionsSingleAddContinuesAfterSameKeep(t *testing.T) {
 	}}
 	c := &claudePanelConnections{state: func() (string, error) { return root, nil }, prepare: func(context.Context) (claudePanelImage, error) { return image, nil }, cli: func(context.Context) (claudePanelCLI, error) { close(cliCalled); return &claudePanelFixtureCLI{}, nil }, command: func(_ context.Context, p string, args ...string) ([]byte, error) {
 		commands++
-		want := []string{"connect", "claude", "--state-dir", root, "--claude", "fixture-gateway"}
+		want := []string{"connect", "claude", "--state-dir", root, "--claude", fixtureGatewayProgram}
 		if commands == 2 {
-			want = []string{"watch-permission", "claude", "status", "--state-dir", root, "--claude", "fixture-gateway"}
+			want = []string{"watch-permission", "claude", "status", "--state-dir", root, "--claude", fixtureGatewayProgram}
 		}
 		if commands == 3 {
-			want = []string{"plugin", "claude", "install", "--scope", "user", "--state-dir", root, "--claude", "fixture-gateway"}
+			want = []string{"plugin", "claude", "install", "--scope", "user", "--state-dir", root, "--claude", fixtureGatewayProgram}
 		}
 		if p != program || !reflect.DeepEqual(args, want) {
 			t.Error("single Add left user scope", p, args)
@@ -243,6 +244,7 @@ func TestClaudeConnectionsSingleAddContinuesAfterSameKeep(t *testing.T) {
 		err    error
 	}
 	c.userMod = true
+	throughGateway(t, c)
 	done := make(chan answer, 1)
 	go func() { r, err := c.connect(ctx, ""); done <- answer{r, err} }()
 	select {
@@ -478,6 +480,7 @@ func TestClaudeConnectionsPanelPluginUpdateUsesHeldNativeImage(t *testing.T) {
 		}
 		return nil, nil
 	}}
+	throughGateway(t, c)
 	row := claudeSavedConnection{Project: path, ProjectKey: project.Key()}
 	if err := c.updatePlugin(ctx, row, image); err != nil || calls != 1 || !cli.closed || image.closed {
 		t.Fatal(calls, err)
@@ -499,9 +502,9 @@ func TestClaudeConnectionsPanelCompletedSetupAfterRevocationUsesManager(t *testi
 	image := &claudePanelFixtureImage{}
 	manager := &claudePanelFixtureImage{program: "installed-management", key: "manager-key"}
 	connected, removed := 0, 0
-	c := &claudePanelConnections{revision: 1, prepare: func(context.Context) (claudePanelImage, error) { return image, nil }, enroll: func(context.Context, claudePanelImage) (string, error) { return nativeState, nil }, image: func(context.Context) (claudePanelImage, error) { return manager, nil }, cli: func(context.Context) (claudePanelCLI, error) { return &claudePanelFixtureCLI{}, nil }, state: func() (string, error) { return path, nil }, command: func(_ context.Context, program string, args ...string) ([]byte, error) {
+	c := &claudePanelConnections{revision: 1, prepare: func(context.Context) (claudePanelImage, error) { return image, nil }, enroll: func(context.Context, claudePanelImage) (string, error) { return nativeState, nil }, image: func(context.Context) (claudePanelImage, error) { held := *manager; return &held, nil }, cli: func(context.Context) (claudePanelCLI, error) { return &claudePanelFixtureCLI{}, nil }, state: func() (string, error) { return path, nil }, command: func(_ context.Context, program string, args ...string) ([]byte, error) {
 		if args[0] == "connect" {
-			if !reflect.DeepEqual(args, []string{"connect", "claude", "--state-dir", path, "--claude", "fixture-gateway"}) {
+			if !reflect.DeepEqual(args, []string{"connect", "claude", "--state-dir", path, "--claude", fixtureGatewayProgram}) {
 				t.Fatal("basic setup required a project or plugin", args)
 			}
 			if nativeState != "enrolled" || program != image.Program() {
@@ -521,6 +524,7 @@ func TestClaudeConnectionsPanelCompletedSetupAfterRevocationUsesManager(t *testi
 		return image, nil
 	}
 	c.register = c.saveProject
+	throughGateway(t, c)
 	if _, err := c.connect(ctx, ""); err != nil {
 		t.Fatal(err)
 	}

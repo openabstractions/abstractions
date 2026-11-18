@@ -7,6 +7,7 @@ import (
 	chatpresence "github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/presence"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -32,6 +33,16 @@ type codexQueueNotStarted struct{ cause error }
 func (e *codexQueueNotStarted) Error() string { return e.cause.Error() }
 func (e *codexQueueNotStarted) Unwrap() error { return e.cause }
 
+// codexQueueWarningOnly reports the known resume-daemon warning on a queue
+// that exited 0, which still hands the turn to Codex Desktop.
+func codexQueueWarningOnly(result codexCLIResult) bool {
+	if result.Code != 0 || len(result.Diagnostic) == 0 {
+		return false
+	}
+	s := string(result.Diagnostic)
+	return strings.Contains(s, "could not resume thread") && strings.Contains(s, "start a local daemon")
+}
+
 type codexReceiverCLI interface {
 	Program() string
 	Check(context.Context) error
@@ -49,6 +60,7 @@ func (e *codexReceiverQueueError) Unwrap() error { return e.cause }
 // prove a thread binding, especially for forks and subagents.
 type codexReceiverBinding struct {
 	context, thread, directory string
+	hostTurn                   bool
 	cli                        codexReceiverCLI
 	current                    func(context.Context) error
 	observe                    func(string)
@@ -64,7 +76,9 @@ func (b codexReceiverBinding) check(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if !chatpresence.RoutingContext.MatchString(b.context) || !codexQueueThread.MatchString(b.thread) || !filepath.IsAbs(b.directory) || b.cli == nil || b.current == nil {
+	// Only the Codex CLI runner uses a working directory. A plug supplies
+	// its own validated chat and starts the turn through the host.
+	if !chatpresence.RoutingContext.MatchString(b.context) || !b.hostTurn && (!codexQueueThread.MatchString(b.thread) || !filepath.IsAbs(b.directory)) || b.cli == nil || b.current == nil {
 		return errors.New("Codex receiving requires an owned connection and thread binding")
 	}
 	if err := b.current(ctx); err != nil {
@@ -86,7 +100,7 @@ func (b codexReceiverBinding) dispatch(ctx context.Context, run codexSetupRunner
 	if errors.As(err, &notStarted) {
 		return notStarted.cause
 	}
-	if err != nil || result.Code != 0 || len(result.Diagnostic) != 0 {
+	if err != nil || result.Code != 0 || len(result.Diagnostic) != 0 && !codexQueueWarningOnly(result) {
 		return &codexReceiverQueueError{cause: errors.Join(call.Err(), err)}
 	}
 	err = b.check(ctx)

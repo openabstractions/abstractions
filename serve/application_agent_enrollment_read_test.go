@@ -1,9 +1,6 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
@@ -81,46 +78,3 @@ func TestApplicationAgentEnrollmentReadDoesNotAdmitOperatorWrites(t *testing.T) 
 	}
 }
 
-// CONNECTOR-HANDOVER-AUTH: after Setup publishes over a running connector,
-// Windows names that helper by its moved image, and every new connection it
-// opens reaches the runtime under that path. Such a caller reads its
-// enrollment only with the key of the image the person kept before that
-// application's latest committed update
-// (TestMovedConnectorReadsOnlyItsKeptApplicationEnrollment answers one). With
-// no committed update its read is refused, and an application.read grant
-// changes nothing: every rights decision for it stays denied.
-func TestApplicationAgentEnrollmentReadRefusesMovedConnectorCaller(t *testing.T) {
-	run := agent1478Fixture(t)
-	agent1478Register(t, run, "agent", run.f.answerer.Program)
-	agent1478Set(t, run, "agent", "", true)
-	answer(t, run.f, agent1478Question(t, run, "agent").ID, "keep")
-	agent1478Wait(t, run, "agent", "enrolled")
-	moved := run.f.answerer
-	moved.Program = filepath.Join(filepath.Dir(run.f.answerer.Program), "agent-integrations", "oa-claude-integration.exe."+strings.Repeat("ab", 32)+".tmp.previous")
-	if !movedConnectorCaller(moved.Program) {
-		t.Fatal("fixture path is not a moved connector")
-	}
-	// A real moved file: its key is not a kept image's.
-	if err := os.MkdirAll(filepath.Dir(moved.Program), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(moved.Program, []byte("moved copy"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if result := run.d.readAgentEnrollment(run.ctx, moved, "agent"); result.Outcome != applications.OutcomeForbidden || result.Enrollment != nil {
-		t.Fatal("a moved connector read its enrollment", result)
-	}
-	if err := run.f.a.rights.policy.RegisterAction(ActionApplicationRead); err != nil {
-		t.Fatal(err)
-	}
-	if err := run.f.a.rights.policy.Set(moved, ActionApplicationRead, "app:agent", true); err != nil {
-		t.Fatal(err)
-	}
-	if result := run.d.readAgentEnrollment(run.ctx, moved, "agent"); result.Outcome != applications.OutcomeForbidden || result.Enrollment != nil {
-		t.Fatal("a grant admitted a moved connector's read", result)
-	}
-	// The same read from the enrolled path itself answers enrolled.
-	if own := run.d.readAgentEnrollment(run.ctx, run.f.answerer, "agent"); own.Outcome != applications.OutcomePage || own.Enrollment == nil || own.Enrollment.State != applications.AgentEnrollmentStateEnrolled {
-		t.Fatal(own)
-	}
-}

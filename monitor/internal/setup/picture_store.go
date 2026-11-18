@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
@@ -19,7 +21,6 @@ import (
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelpack"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelplace"
-	torch "github.com/openabstractions/abstraction-provider-pytorch/go/torch"
 	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
 )
 
@@ -65,19 +66,19 @@ func pictureStoreCatalogue() ([]localsource.PinnedFile, []localsource.PinnedMode
 	var models []localsource.PinnedModel
 	seen := map[string]bool{}
 	for _, offer := range PictureModelOffers(PyTorch) {
-		set, ok := torch.TorchModelSetNamed(offer.Plan.Model)
-		if !ok || set.Profile != "image" {
+		set, ok := catalogOffer(pyTorchPackage, offer.Plan.Model)
+		if !ok || !slices.Contains(set.Modalities, "image") {
 			continue
 		}
-		model := localsource.PinnedModel{Name: set.Name}
+		model := localsource.PinnedModel{Name: set.Model}
 		for _, f := range set.Files {
-			p := path.Join(stage, f.Locators[len(f.Locators)-1])
+			p := path.Join(stage, f.Path)
 			model.Files = append(model.Files, p)
 			if seen[p] {
 				continue
 			}
 			seen[p] = true
-			files = append(files, localsource.PinnedFile{Path: p, Size: f.Size, SHA256: f.SHA256, Role: f.Role})
+			files = append(files, localsource.PinnedFile{Path: p, Size: f.Artifact.Size, SHA256: strings.TrimPrefix(f.Artifact.Digest, "sha256:"), Role: f.Role})
 		}
 		models = append(models, model)
 	}
@@ -201,7 +202,21 @@ func registerPictureStoreAt(ctx context.Context, journal Journal, home Home, pro
 			return err
 		}
 	}
+	KeepStoreConfigKeys(ctx, program, pictureStoreProvider)
 	return journal.changePictureStore(ctx, prior, &pictureStoreRecord{Declaration: declaration, Confirmed: true})
+}
+
+// KeepStoreConfigKeys lists inventoryd's configuration keys on its store
+// registration. A failure leaves the store served from its configuration
+// file, writes a log line, and is tried again on Setup's next run.
+func KeepStoreConfigKeys(ctx context.Context, program, facet string) {
+	registry, err := SetupStoreRegistry(ctx)
+	if err == nil {
+		err = EnsureStoreConfigKeys(ctx, registry, program, facet)
+	}
+	if err != nil {
+		log.Printf("setup: %s configuration keys not registered: %v", facet, err)
+	}
 }
 
 // declarePictureStore saves an unresolved mark before its one Declare
@@ -268,6 +283,7 @@ func refreshPictureStoreConfig(ctx context.Context, home Home) (string, error) {
 		}
 		return "", errPictureStoreConfigWrite
 	}
+	KeepStoreRoot(ctx, localsource.SetupPictureStore, selected.Path)
 	return file, nil
 }
 

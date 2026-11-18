@@ -171,12 +171,8 @@ func (p *runtimeProviders) hostFilesObserved(ctx context.Context, evidence *prov
 	p.productDeclarationsContext(ctx)
 	files, _, _, err := p.readWithDisabledObservedContext(ctx, true, evidence, evidence != nil)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil
-		}
-		p.invalidateHostBindings()
 		evidence.markIncomplete()
-		p.report(err)
+		p.failedHostRead(err)
 		return nil
 	}
 	var out []providerFile

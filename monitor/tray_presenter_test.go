@@ -518,6 +518,10 @@ type unappliedRules struct {
 	err error
 }
 
+func (r unappliedRules) SetRuleForContext(context.Context, string, rightsclient.PolicyRule, time.Duration, string) (rightsclient.PolicyEdit, error) {
+	return rightsclient.PolicyEdit{Outcome: rightsclient.PolicyEditOutcomeConflict}, r.err
+}
+
 func (r unappliedRules) ApplyFirstUseAllowContext(context.Context, string, string) (rightsclient.PolicyEdit, error) {
 	return rightsclient.PolicyEdit{Outcome: rightsclient.PolicyEditOutcomeConflict}, r.err
 }
@@ -532,6 +536,7 @@ func TestPresenterCompletesPermissionWithoutSuccessModal(t *testing.T) {
 		{name: "allow", option: "allow"},
 		{name: "refuse", option: "refuse"},
 		{name: "rule conflict", option: "allow", failure: true},
+		{name: "never conflict", option: "never", failure: true},
 		{name: "rule unavailable", option: "allow", failure: true, err: errors.New("rights unavailable")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -581,7 +586,7 @@ func TestPresenterCompletesPermissionWithoutSuccessModal(t *testing.T) {
 				wantNotices = 1
 			}
 			if opened != 0 || len(notices) != wantNotices ||
-				wantNotices == 1 && (notices[0].Title != "Couldn't save that permission" || notices[0].Body != "opencode will ask again.") {
+				wantNotices == 1 && (notices[0].Title != "Couldn't save that permission" || notices[0].Body != "Choose Retry saving permission on the Questions page.") {
 				t.Fatalf("answer reports: opened=%d notices=%+v", opened, notices)
 			}
 		})
@@ -839,7 +844,7 @@ func TestPresenterReportKeepsRecordedAnswerDistinctFromRule(t *testing.T) {
 	// Architect popup ruling 2026-11-10, row 31: an Allow whose rule was not
 	// written is the one "Couldn't save that permission" notification.
 	report := presenterResultReport(presentResult{Outcome: presentAnswered, Answered: answered, Requester: "OpenCode"})
-	if report.OpenQuestions || report.Notice == nil || report.Notice.Title != "Couldn't save that permission" || report.Notice.Body != "OpenCode will ask again." {
+	if report.OpenQuestions || report.Notice == nil || report.Notice.Title != "Couldn't save that permission" || report.Notice.Body != "Choose Retry saving permission on the Questions page." {
 		t.Fatalf("incomplete rule report = %+v", report)
 	}
 	refused := presenterResultReport(presentResult{Outcome: presentAnswered, Answered: grants.Answered{Decision: askclient.OperatorDecision{Outcome: askclient.OperatorDecisionOutcomeForbidden}}})

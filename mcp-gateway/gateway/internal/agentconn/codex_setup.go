@@ -30,6 +30,7 @@ type codexSetupOptions struct {
 	helperLifecycle                             bool
 	helperProgram, helperKey                    string
 	companionRequirement                        string
+	helper                                      setupHelper
 }
 type codexTransport struct {
 	Type    string            `json:"type"`
@@ -125,12 +126,13 @@ func codexSetupCommand(args []string, output, diagnostics io.Writer) int {
 		checkLine(diagnostics, "Codex configuration scope unavailable")
 		return 1
 	}
-	self, err := os.Executable()
-	if err != nil {
-		return 1
+	self, err := options.helper.resolve(ctx)
+	var page codexSetupPage
+	if err == nil {
+		page, err = applyCodexSetup(ctx, options, self, home, runCodexSetupCLI)
 	}
-	page, err := applyCodexSetup(ctx, options, self, home, runCodexSetupCLI)
 	if err != nil {
+		checkLine(diagnostics, "OA_AGENT_SETUP_ERROR codex "+setupReason(ctx, err))
 		checkLine(diagnostics, "Codex setup: "+err.Error()+". Preserve changed or unowned entries; inspect the named entry with codex mcp get --json.")
 		return 1
 	}
@@ -161,6 +163,9 @@ func parseCodexSetup(args []string, output io.Writer) (codexSetupOptions, error)
 	if options.action == "connections" {
 		flags.BoolVar(&options.helperLifecycle, "helper-lifecycle", false, "include bounded OA helper lifecycle diagnostics (read only)")
 	}
+	if options.action == "connect" {
+		options.helper.flags(flags)
+	}
 	if options.action == "disconnect" {
 		flags.StringVar(&options.registeredProgram, "registered-program", "", "owned saved target locator; never executed")
 	}
@@ -171,7 +176,7 @@ func parseCodexSetup(args []string, output io.Writer) (codexSetupOptions, error)
 	if err := flags.Parse(args[2:]); err != nil {
 		return options, err
 	}
-	if flags.NArg() != 0 || !filepath.IsAbs(options.state) || !filepath.IsAbs(options.cli) || !claudeSetupName(options.name) || (options.registeredProgram != "" && !filepath.IsAbs(options.registeredProgram)) {
+	if flags.NArg() != 0 || !options.helper.valid() || !filepath.IsAbs(options.state) || !filepath.IsAbs(options.cli) || !claudeSetupName(options.name) || (options.registeredProgram != "" && !filepath.IsAbs(options.registeredProgram)) {
 		return options, errors.New("options")
 	}
 	return options, nil
@@ -281,18 +286,29 @@ func applyCodexMCPSetup(ctx context.Context, options codexSetupOptions, self, ho
 		return page, err
 	}
 	var marker codexSetupMarker
+	saves := options.action == "connect" || options.action == "declare"
+	moved := false // the owned entry starts an earlier helper
 	if base != nil {
 		marker, err = decodeCodexSetupMarker(base)
 		if err != nil {
-			return page, errors.New("unknown Codex setup ownership")
+			return page, refuseSetup("record", "unknown Codex setup ownership")
 		}
+		page.Previous = marker.Previous
+	}
+	// An inactive record owns no entry, so the helper it names is history.
+	if base != nil && (marker.Active || !saves) {
 		// Reuse C1's held-directory and configured-command ownership checks.
 		compatible := claudeSetupMarker{Project: marker.Scope, Self: marker.Self, CLI: marker.CLI, State: marker.State, Entry: claudeEntry{Command: marker.Entry.Transport.Command}}
 		if !claudeMarkerIdentitiesMatch(ctx, compatible, handles, true) || marker.Name != options.name {
-			return page, errors.New("Codex setup ownership belongs to another scope")
+			return page, refuseSetup("record", "setup ownership belongs to another scope")
 		}
-		if options.action == "connect" && !codexEntriesMatch(marker.Entry, entry) {
-			return page, errors.New("Codex setup belongs to a different integration; preserved")
+		if saves && marker.Entry.Transport.Command != entry.Transport.Command {
+			moved = true
+		}
+		prior := entry
+		prior.Transport.Command = marker.Entry.Transport.Command
+		if options.action == "connect" && !codexEntriesMatch(marker.Entry, prior) {
+			return page, refuseSetup("record", "Codex setup belongs to a different integration; preserved")
 		}
 		if options.registeredProgram != "" && marker.Entry.Transport.Command != options.registeredProgram {
 			return page, errors.New("saved Codex target differs; preserved")
@@ -303,7 +319,6 @@ func applyCodexMCPSetup(ctx context.Context, options codexSetupOptions, self, ho
 			expected.Self = marker.Self
 			page.Program = entry.Transport.Command
 		}
-		page.Previous = marker.Previous
 	}
 	if base != nil {
 		expected.Companion = marker.Companion
@@ -316,6 +331,10 @@ func applyCodexMCPSetup(ctx context.Context, options codexSetupOptions, self, ho
 		expected.Companion = raw
 		expected.Active = base != nil && marker.Active
 		expected.Previous = marker.Previous
+		if moved {
+			// The record names the helper its saved entry starts.
+			expected.Self, expected.Entry = marker.Self, marker.Entry
+		}
 		if !setupIdentitiesCurrent(ctx, handles) {
 			return page, errors.New("declaration identities changed")
 		}
@@ -352,7 +371,7 @@ func applyCodexMCPSetup(ctx context.Context, options codexSetupOptions, self, ho
 	}
 	version, err := run(ctx, cliProgram, state.FileID().Path(), []string{"--version"})
 	if err != nil || version.Code != 0 || !bytes.HasPrefix(bytes.TrimSpace(version.Output), []byte("codex-cli ")) {
-		return page, errors.New("selected executable is not the supported Codex CLI")
+		return page, refuseSetup("cli", "selected executable is not the supported CLI")
 	}
 	current, err := readCodexEntry(ctx, run, cliProgram, state.FileID().Path(), options.name)
 	if err != nil {
@@ -370,13 +389,15 @@ func applyCodexMCPSetup(ctx context.Context, options codexSetupOptions, self, ho
 	if options.action == "connections" {
 		return page, nil
 	}
-	if current != nil && (base == nil || !marker.Active || !codexEntriesMatch(*current, marker.Entry) || options.action == "connect" && !codexEntriesMatch(*current, entry)) {
-		return page, errors.New("same-name Codex entry is foreign or changed; preserved")
+	// A move that stopped after the vendor saved the new entry finishes here.
+	landed := moved && current != nil && codexEntriesMatch(*current, entry)
+	if current != nil && !landed && (base == nil || !marker.Active || !codexEntriesMatch(*current, marker.Entry)) {
+		return page, refuseSetup("foreign_entry", "same-name entry is foreign or changed; preserved")
 	}
 	if options.action == "disconnect" && base == nil {
 		return page, errors.New("no positive Codex setup ownership; preserved")
 	}
-	if options.action == "connect" && current != nil {
+	if options.action == "connect" && current != nil && !moved {
 		if current.ToolTimeout != nil {
 			return page, nil
 		}
@@ -397,15 +418,22 @@ func applyCodexMCPSetup(ctx context.Context, options codexSetupOptions, self, ho
 	if err != nil || !reflect.DeepEqual(immediate, current) {
 		return page, errors.New("Codex registration changed before operation")
 	}
-	var args []string
+	remove := []string{"mcp", "remove", options.name}
+	commands := [][]string{remove}
 	if options.action == "connect" {
-		args = []string{"mcp", "add", options.name, "--", entry.Transport.Command, "--state-dir", entry.Transport.Args[1]}
-	} else {
-		args = []string{"mcp", "remove", options.name}
+		commands = [][]string{{"mcp", "add", options.name, "--", entry.Transport.Command, "--state-dir", entry.Transport.Args[1]}}
+		if current != nil {
+			commands = append([][]string{remove}, commands...)
+		}
 	}
-	reply, err := run(ctx, cliProgram, state.FileID().Path(), args)
-	if err != nil || reply.Code != 0 {
-		return page, errors.New("vendor operation reply unavailable; outcome unknown")
+	if landed {
+		commands = nil
+	}
+	for _, args := range commands {
+		reply, err := run(ctx, cliProgram, state.FileID().Path(), args)
+		if err != nil || reply.Code != 0 {
+			return page, refuseSetup("cli", "vendor operation reply unavailable; outcome unknown")
+		}
 	}
 	if !setupIdentitiesCurrent(ctx, handles) {
 		return page, errors.New("selected identity changed during operation; outcome unknown")
@@ -415,8 +443,8 @@ func applyCodexMCPSetup(ctx context.Context, options codexSetupOptions, self, ho
 		return page, errors.New("vendor readback unavailable; outcome unknown")
 	}
 	if options.action == "connect" {
-		if observed == nil || !reflect.DeepEqual(*observed, entry) {
-			return page, errors.New("Codex saved entry differs; ownership not established")
+		if observed == nil || !landed && !reflect.DeepEqual(*observed, entry) || !codexEntriesMatch(*observed, entry) {
+			return page, refuseSetup("not_saved", "saved entry differs; ownership not established")
 		}
 		ensureCodexToolTimeout(scope.FileID().Path(), options.name)
 		if timed, err := readCodexEntry(ctx, run, cliProgram, state.FileID().Path(), options.name); err == nil && timed != nil && codexEntriesMatch(*timed, entry) {
@@ -425,6 +453,7 @@ func applyCodexMCPSetup(ctx context.Context, options codexSetupOptions, self, ho
 			codexSetupLog("Codex setup: tool timeout readback differs; the entry keeps Codex's default")
 		}
 		page.Registration = "saved"
+		page.Program = command
 		page.Owned = true
 	} else {
 		if observed != nil {

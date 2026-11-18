@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,6 +15,8 @@ import (
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/client"
+	"github.com/openabstractions/abstraction-facade/go/grants"
+	identity "github.com/openabstractions/abstraction-identity"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
@@ -71,6 +74,24 @@ func TestApplicationsCommandListsFilteredMetadataAndReusesReadyPresence(t *testi
 	program := copyTestBinary(t, "oa-applications-command-fixture")
 	descriptor := wire.ApplicationDescriptor{Name: "editor", Title: "Example editor", Program: program, StartGuidance: "private guidance",
 		Activation: &wire.ApplicationActivationRecipe{Arguments: []string{"--must-not-launch"}, Readiness: wire.ApplicationInterface{Name: "tools", Protocol: "mcp", Contract: "example/tools@1"}, ReadinessTimeoutMs: 5000}}
+	// The person allowed the editor's name for its program: an operator's
+	// registration of another program meets the receiver-name check.
+	account, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rightsOperator, err := client.New(options.endpoint).ResolveRightsOperator(ctx, client.Requirements{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policyPage, err := rightsOperator.ListPolicyContext(ctx, "", 1)
+	if err != nil || policyPage.Outcome != rights.PolicyPageOutcomePage {
+		t.Fatalf("list policy: %+v %v", policyPage, err)
+	}
+	name := rights.PolicyRule{Subject: rights.Subject{Account: account.Uid, Program: identity.NormalizeSubjectProgram(program)}, Action: grants.ApplicationReceiveAction, Resource: "app:editor", Permit: true}
+	if edit, err := rightsOperator.SetRuleContext(ctx, policyPage.Revision, name); err != nil || edit.Outcome != rights.PolicyEditOutcomeApplied {
+		t.Fatalf("allow the editor's name: %+v %v", edit, err)
+	}
 	if change, err := apps.WithContext(ctx).Register(descriptor); err != nil || change.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatalf("register: %+v %v", change, err)
 	}
@@ -174,7 +195,8 @@ func TestApplicationsRemoveDeletesARegisteredApplicationAndReportsAnUnknownOne(t
 	}
 	program := copyTestBinary(t, "oa-applications-remove-fixture")
 	descriptor := wire.ApplicationDescriptor{Name: "editor", Title: "Example editor", Program: program}
-	if change, err := apps.WithContext(ctx).Register(descriptor); err != nil || change.Outcome != wire.ApplicationOutcomeApplied {
+	machine := client.NewVerified(options.endpoint, runtimeExpectation(t))
+	if change, err := registerAllowingName(t, ctx, machine, descriptor.Name, func() (wire.ApplicationChange, error) { return apps.WithContext(ctx).Register(descriptor) }); err != nil || change.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatalf("register: %+v %v", change, err)
 	}
 

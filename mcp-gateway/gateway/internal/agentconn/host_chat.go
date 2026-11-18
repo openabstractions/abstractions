@@ -32,6 +32,26 @@ type HostChat interface {
 	ChatOf(ctx context.Context, meta []byte) (wire.ChatBinding, error)
 }
 
+// HostChatTurnStarter is a HostChat that can start a turn for a message in
+// its open chat. inbox is the chat's mailbox, pointer the text the turn
+// starts with, and hostChat the host's own ID of the chat.
+type HostChatTurnStarter interface {
+	// StartsOpenTurns reports whether the host runs turns for open chats
+	// through StartTurn.
+	StartsOpenTurns() bool
+	StartTurn(ctx context.Context, inbox, pointer, hostChat string) (bool, error)
+}
+
+// startHostChatTurn starts a turn when host supports it. A host without
+// StartTurn, or one that leaves the wake to its open chat, changes nothing.
+func startHostChatTurn(ctx context.Context, host HostChat, inbox, pointer, hostChat string) (bool, error) {
+	starter, ok := host.(HostChatTurnStarter)
+	if !ok {
+		return false, nil
+	}
+	return starter.StartTurn(ctx, inbox, pointer, hostChat)
+}
+
 // Chat lifecycle tools a host piece calls when a chat opens and closes.
 const (
 	ToolChatStart = "oa_chat_start"
@@ -73,7 +93,11 @@ func ServeHostChatOn(ctx context.Context, host HostChat, application string, mac
 	if err != nil {
 		return err
 	}
-	hosted.Store(&hostedAgent{application: application, agent: agentValue{serve: hostChatServe(host), personTurn: true}})
+	var chatTools func(context.Context, *mcp.Server, *hostChatBinding) error
+	if agent := agentFor(application); agent != nil {
+		chatTools = agent.ChatTools()
+	}
+	hosted.Store(&hostedAgent{application: application, agent: agentValue{serve: hostChatServe(host, chatTools), personTurn: true, chatTools: chatTools}})
 	record := diagnostic.New(ctx, state, program)
 	record.SetParent(ctx)
 	defer record.Close()
@@ -110,13 +134,27 @@ func ServeHostChatOn(ctx context.Context, host HostChat, application string, mac
 // hostChatServe serves a Host-backed connection: each messages call, and
 // oa_chat_start, binds the connection's chat from host's ChatOf; oa_chat_end
 // releases the chat's receiver.
-func hostChatServe(host HostChat) func(context.Context, *mcp.Server, *messagesBackend, agentServe) error {
+//
+// chatTools, when set, replaces oa_chat_start and oa_chat_end with the
+// agent's own lifecycle tools over the same chat, and only its start binds
+// the chat.
+func hostChatServe(host HostChat, chatTools func(context.Context, *mcp.Server, *hostChatBinding) error) func(context.Context, *mcp.Server, *messagesBackend, agentServe) error {
 	return func(ctx context.Context, server *mcp.Server, b *messagesBackend, c agentServe) error {
 		chat := &hostChatBinding{host: host, b: b, lifetime: ctx}
 		defer chat.release()
 		b.chatMu.Lock()
 		b.requireChat = true
 		b.chatMu.Unlock()
+		if chatTools != nil {
+			// Only the agent's own start opens receiving. A messages call
+			// before it meets the connection's required chat and opens
+			// nothing.
+			if err := chatTools(ctx, server, chat); err != nil {
+				return err
+			}
+			guardAgentServer(server)
+			return server.Run(ctx, c.transport)
+		}
 		addHostChatTools(server, chat)
 		server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 			return func(call context.Context, method string, request mcp.Request) (mcp.Result, error) {
@@ -147,12 +185,22 @@ type hostChatBinding struct {
 	b        *messagesBackend
 	lifetime context.Context
 
-	mu   sync.Mutex
-	stop func()
+	mu         sync.Mutex
+	stop       func()
+	loopCancel context.CancelFunc
+	loopDone   chan struct{}
+	// wakeState is the chat receiver's wake ticket ledger.
+	wakeState atomic.Pointer[wakeTicketState]
+	// retired fences the chat for this connection's lifetime: no call
+	// opens its receiver again.
+	retired bool
 	// launch is the launch last accepted from ChatOf.
 	launch *wire.ChatLaunch
 	// dropped is the launch last dropped, logged once.
 	dropped wire.ChatLaunch
+	// hostLaunch is the launch the host piece reported for its session,
+	// which replaces the one ChatOf read for that session.
+	hostLaunch atomic.Pointer[wire.ChatLaunch]
 }
 
 // bind places the connection in the chat ChatOf reads from meta, opens the
@@ -166,10 +214,16 @@ func (h *hostChatBinding) bind(call context.Context, meta []byte) (*messagesBack
 	if !validChatBindingID(binding.ChatID) {
 		return nil, errors.New("agent plug: the Host named an invalid chat")
 	}
+	if reported := h.hostLaunch.Load(); reported != nil && reported.Session == binding.ChatID {
+		binding.Launch = reported
+	}
 	title := hostChatTitle(binding.ChatTitle)
 	launch, reason := hostChatLaunch(call, binding.ChatID, binding.Launch)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.retired {
+		return nil, errors.New("agent plug: the host retired this connection's chat")
+	}
 	if err := h.b.bindChatID(binding.ChatID); err != nil {
 		return nil, err
 	}
@@ -195,8 +249,16 @@ func (h *hostChatBinding) bind(call context.Context, meta []byte) (*messagesBack
 			receiver.status.setChatTitle(title)
 			// The plug wakes an idle chat with the pointer this ledger
 			// reserves. Receiving stays available without it.
-			if state, err := chatWakeReceiptWithRandom(route, h.b.application, receiver.contextName, binding.ChatID, rand.Reader); err == nil {
+			var state *wakeTicketState
+			var err error
+			if starter, ok := h.host.(HostChatTurnStarter); ok && starter.StartsOpenTurns() {
+				state, err = codexWakeReceipt(route, h.b.application, receiver.contextName, binding.ChatID)
+			} else {
+				state, err = chatWakeReceiptWithRandom(route, h.b.application, receiver.contextName, binding.ChatID, rand.Reader)
+			}
+			if err == nil {
 				receiver.useWakeState(state)
+				h.wakeState.Store(state)
 			}
 			return nil
 		})
@@ -204,6 +266,15 @@ func (h *hostChatBinding) bind(call context.Context, meta []byte) (*messagesBack
 			return nil, err
 		}
 		h.stop = release
+		if starter, ok := h.host.(HostChatTurnStarter); ok && starter.StartsOpenTurns() && h.wakeState.Load() != nil {
+			loopCtx, cancel := context.WithCancel(h.lifetime)
+			done := make(chan struct{})
+			h.loopCancel, h.loopDone = cancel, done
+			go func() {
+				defer close(done)
+				runHostChatWake(loopCtx, h.host, h.b, binding.ChatID, h.wakeState.Load)
+			}()
+		}
 	}
 	h.b.chatMu.Lock()
 	receiver := h.b.chatReceiver
@@ -245,14 +316,165 @@ func hostChatLaunch(ctx context.Context, chat string, launch *wire.ChatLaunch) (
 	return &copy, ""
 }
 
+// presentAdapter latches the host piece's first key and reports whether key
+// is the latched one: "accepted" or "refused". A reply-only turn keeps the
+// start tool for the host piece, and its model can call it too. The model's
+// key would let its turn signal end the reply-only turn, so a first key
+// latches only outside one.
+func (h *hostChatBinding) presentAdapter(key string) string {
+	h.b.chatMu.Lock()
+	adapter := h.b.adapter
+	if adapter == nil && !h.b.replyOnly.Active() {
+		adapter = new(messagesAdapter)
+		h.b.adapter = adapter
+	}
+	h.b.chatMu.Unlock()
+	if adapter == nil || !adapter.latched() && h.b.replyOnly.Active() {
+		return "refused"
+	}
+	return adapter.present(key)
+}
+
+// adapter is the host piece's latched key holder, or nil.
+func (h *hostChatBinding) adapter() *messagesAdapter {
+	h.b.chatMu.Lock()
+	defer h.b.chatMu.Unlock()
+	return h.b.adapter
+}
+
 // release closes the chat's receiver. A later bind opens it again.
 func (h *hostChatBinding) release() {
+	h.close(false)
+}
+
+// retire closes the chat's receiver and refuses every later bind.
+func (h *hostChatBinding) retire() {
+	h.close(true)
+}
+
+func (h *hostChatBinding) close(retire bool) {
 	h.mu.Lock()
+	h.retired = h.retired || retire
 	stop := h.stop
 	h.stop = nil
+	cancel := h.loopCancel
+	h.loopCancel = nil
+	done := h.loopDone
+	h.loopDone = nil
 	h.mu.Unlock()
 	if stop != nil {
 		stop()
+	}
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+}
+
+// hostChatWakeCLI is the binding check's stand-in for a Host chat's own
+// program, whose turn command the Host starts.
+type hostChatWakeCLI struct{}
+
+func (hostChatWakeCLI) Program() string             { return "host" }
+func (hostChatWakeCLI) Check(context.Context) error { return nil }
+
+// runHostChatWake watches the bound chat's inbox and starts a turn for each
+// offered wake through the Host's StartTurn. A refused start is logged and
+// the watch resumes for the next message; ctx ends the loop.
+func runHostChatWake(ctx context.Context, host HostChat, b *messagesBackend, chatID string, wakeState func() *wakeTicketState) {
+	pause := func(ctx context.Context, d time.Duration) error {
+		timer := time.NewTimer(d / codexReceiverPauseDivisor)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return nil
+		}
+	}
+	progress := new(codexReceiverProgress)
+	for ctx.Err() == nil {
+		state := wakeState()
+		if state == nil {
+			return
+		}
+		b.chatMu.Lock()
+		receiver := b.chatReceiver
+		b.chatMu.Unlock()
+		if receiver == nil {
+			return
+		}
+		binding := codexReceiverBinding{
+			context:  receiver.contextName,
+			thread:   chatID,
+			hostTurn: true,
+			cli:      hostChatWakeCLI{},
+			current:  func(ctx context.Context) error { return ctx.Err() },
+			observe:  func(string) {},
+		}
+		run := hostChatWakeRunner(ctx, host, receiver, state, chatID)
+		err := runCodexInboxReceiverProgress(ctx, binding, receiver, run, time.Now, pause, progress)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			log.Printf("agent plug: open chat wake: %v", err)
+			if pause(ctx, time.Second) != nil {
+				return
+			}
+		}
+	}
+}
+
+// hostChatWakeRunner reserves the offered wake's ticket, builds its pointer,
+// starts the Host's turn and records the wake only when a turn started.
+func hostChatWakeRunner(ctx context.Context, host HostChat, receiver *messagesBackend, state *wakeTicketState, chatID string) codexSetupRunner {
+	return func(request context.Context, _, _ string, _ []string) (codexCLIResult, error) {
+		page, err := receiver.MessagesWatch(request, gateway.MessagesWatchInput{WaitMs: 0})
+		if err != nil || page.Outcome.String() != "page" {
+			return codexCLIResult{}, &codexQueueNotStarted{cause: errors.Join(err, errors.New("host chat wake recheck unavailable"))}
+		}
+		wake := page.Wake
+		if wake == "" {
+			return codexCLIResult{}, &codexQueueNotStarted{cause: errors.New("host chat wake no longer offered")}
+		}
+		if state == nil || state.Pointer == nil || state.Reserve == nil {
+			return codexCLIResult{}, &codexQueueNotStarted{cause: errors.New("host chat wake state unavailable")}
+		}
+		if state.Held != nil {
+			if held, err := state.Held(request); err != nil {
+				return codexCLIResult{}, &codexQueueNotStarted{cause: err}
+			} else if held {
+				return codexCLIResult{}, nil
+			}
+		}
+		ticket, err := state.Reserve(request, wake)
+		if err != nil {
+			return codexCLIResult{}, &codexQueueNotStarted{cause: err}
+		}
+		text, promptErr := state.Pointer(request, ticket, page.WakeSender)
+		if promptErr != nil || text == "" {
+			return codexCLIResult{}, &codexQueueNotStarted{cause: errors.Join(promptErr, errors.New("host chat wake pointer unavailable"))}
+		}
+		started, err := startHostChatTurn(ctx, host, receiver.contextName, text, chatID)
+		if err != nil {
+			if state.Withdraw != nil {
+				_ = state.Withdraw(request, wake)
+			}
+			return codexCLIResult{}, &codexQueueNotStarted{cause: err}
+		}
+		if !started {
+			if state.Withdraw != nil {
+				_ = state.Withdraw(request, wake)
+			}
+			return codexCLIResult{}, nil
+		}
+		if c, nativeErr := receiver.native(request); nativeErr == nil {
+			receiver.turnWake(c, wake)
+		}
+		return codexCLIResult{}, nil
 	}
 }
 
@@ -304,21 +526,8 @@ func addHostChatTools(server *mcp.Server, chat *hostChatBinding) {
 					return answer("invalid", nil), nil
 				}
 			}
-			if arguments.AdapterKey != "" {
-				// A reply-only turn keeps this tool for the host piece, and
-				// its model can call it too. The model's key would let its
-				// turn signal end the reply-only turn, so a first key latches
-				// only outside one.
-				chat.b.chatMu.Lock()
-				adapter := chat.b.adapter
-				if adapter == nil && !chat.b.replyOnly.Active() {
-					adapter = new(messagesAdapter)
-					chat.b.adapter = adapter
-				}
-				chat.b.chatMu.Unlock()
-				if adapter == nil || !adapter.latched() && chat.b.replyOnly.Active() || adapter.present(arguments.AdapterKey) != "accepted" {
-					return answer("refused", map[string]string{"reason": "adapter_key"}), nil
-				}
+			if arguments.AdapterKey != "" && chat.presentAdapter(arguments.AdapterKey) != "accepted" {
+				return answer("refused", map[string]string{"reason": "adapter_key"}), nil
 			}
 			call, _ = agentAdmissionUntil(call)
 			receiver, err := chat.bind(call, callMeta(request))

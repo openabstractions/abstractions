@@ -11,6 +11,7 @@ import (
 	registrationwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-facade/go/manifest"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -117,7 +118,10 @@ func (g *applicationV3Gateway) parseManifest(raw []byte, program string, held *h
 			if g.asks != nil {
 				facts = g.asks.tierFacts
 			}
-			return grants.FirstUseTier(action, resource, facts) != asks.TierRoutine, nil
+			// A saved registration keeps its index entry: its purposes
+			// were checked when it registered, and the host standing this
+			// tier reads may not be published yet at start.
+			return !retained && grants.FirstUseTier(action, resource, facts) != asks.TierRoutine, nil
 		},
 		ValidateFile: func(request *downloadrequest.Request) error {
 			return downloadserve.ValidateRequest(downloadrequest.Encode(request))
@@ -255,9 +259,16 @@ func (g *applicationV3Gateway) register(ctx context.Context, c applicationV3Call
 	}
 	change := g.directory.registerApplicationV3(ctx, c.subject, c.peer, request.Program, request.ExpectedRevision)
 	if change.Outcome == legacy.ApplicationOutcomeApplied {
-		g.migrateConnectDefaults(ctx)
+		g.registered(ctx)
 	}
 	return applicationV3NativeChange(change)
+}
+
+// registered runs at start and after each applied registration. It carries
+// the Connects an earlier version recorded; a registration itself writes no
+// rule, and the person's Connect writes an app's manifest requests.
+func (g *applicationV3Gateway) registered(ctx context.Context) {
+	g.migrateConnectDefaults(ctx)
 }
 
 func (g *applicationV3Gateway) change(ctx context.Context, c applicationV3Caller, name, revision, state string) applications.Change {
@@ -313,17 +324,46 @@ func enableApplicationV3(ctx context.Context, h *applicationsHost, policy *runti
 		return fmt.Errorf("applications: saving the upgrade registration set: %w", err)
 	}
 	h.directory.v3Changed = g.invalidate
+	h.directory.registeredV3 = g.registered
 	h.directory.connectRules = policy
+	if err := h.directory.resumeRefusals(ctx, policy.policy); err != nil {
+		return err
+	}
+	policy.adminConnectAnswer = h.directory.adminConnectAnswer
+	h.directory.adminConnectApply = func(ctx context.Context, name, revision, program string) {
+		g.applyAdminConnect(ctx, policy, name, revision, program)
+	}
 	g.pending = startPendingConnects(h.directory.dir, h.report)
 	h.directory.forgetUpgradeConnect = func(ctx context.Context, name string) error {
 		g.pending.forget(name)
 		return g.forgetConnectUpgrade(ctx, name)
 	}
-	g.migrateConnectDefaults(ctx)
+	g.registered(ctx)
 	if recovery := policy.rightsRecovery; recovery != nil {
 		go g.watchPendingConnects(context.WithoutCancel(ctx), recovery)
 	}
 	h.v3 = g
 	ready = true
 	return nil
+}
+
+// applyAdminConnect writes the manifest's Connect rules for an app the
+// administrator connected, then its name permit, under the registration's
+// revision.
+func (g *applicationV3Gateway) applyAdminConnect(ctx context.Context, policy *runtimeRights, name, revision, program string) {
+	// The registration call may answer before the Connect finishes;
+	// the Connect keeps its values and runs to its end.
+	ctx = context.WithoutCancel(ctx)
+	result := g.applyManifestConnect(ctx, applications.ChangeRequest{Application: name, ExpectedRevision: revision}, ctx.Err, nil)
+	slog.Info("applications: the administrator's Connect applied the manifest", "app", name, "outcome", result.Outcome.String(), "reason", result.Reason)
+	switch result.Outcome {
+	case applications.ConnectOutcomeApplied, applications.ConnectOutcomeUnchanged:
+	default:
+		return
+	}
+	if err := g.directory.holdAdminRevision(ctx, name, revision, func() error {
+		return policy.grantAdminConnectName(rightswire.Subject{Account: g.directory.owner, Program: program}, name)
+	}); err != nil {
+		slog.Warn("applications: the administrator's Connect could not write the app's name", "app", name, "error", err)
+	}
 }

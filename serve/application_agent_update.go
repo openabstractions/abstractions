@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+
 	"maps"
 	"os"
 	"path/filepath"
@@ -854,6 +855,19 @@ func (d *applicationDirectory) agentUpdateView(ctx context.Context, u *applicati
 	return result
 }
 
+func (d *applicationDirectory) moveAgentUpdatePins(ctx context.Context, u *applicationAgentUpdate) bool {
+	if d.connectRules == nil || d.connectRules.policy == nil {
+		return true
+	}
+	for _, c := range u.Members {
+		ok, err := d.connectRules.policy.MoveProgramImage(ctx, rights.Subject{Account: d.owner, Program: c.Old.Program}, c.Old.Hash, c.Staged.Hash)
+		if err != nil || !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func (d *applicationDirectory) commitAgentUpdate(ctx context.Context, s rights.Subject, id string) applications.AgentUpdateResult {
 	defer d.settleAgentAdmissionChange(ctx)()
 	if out := d.agentOperator(ctx, s); out != wire.ApplicationOutcomeApplied {
@@ -949,6 +963,9 @@ func (d *applicationDirectory) commitAgentUpdate(ctx context.Context, s rights.S
 		if err := d.restoreAgentUndo(ctx, s, u); err != nil {
 			return agentUpdateResult(applications.OutcomeUnavailable, "state")
 		}
+		if !d.moveAgentUpdatePins(ctx, u) {
+			return agentUpdateResult(applications.OutcomeUnavailable, "update_pending")
+		}
 		return d.readyAgentUpdate(ctx, s, u, result)
 	}
 	var r asks.Record
@@ -962,6 +979,7 @@ func (d *applicationDirectory) commitAgentUpdate(ctx context.Context, s rights.S
 	if !d.lock(ctx) {
 		return agentUpdateResult(applications.OutcomeUnavailable, "state")
 	}
+	pinPending := false
 	err = d.withRegistrationStorageLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
 		marks, base, err := d.readSelfMarksAtDescriptorLocked(ctx)
 		if err != nil {
@@ -972,6 +990,7 @@ func (d *applicationDirectory) commitAgentUpdate(ctx context.Context, s rights.S
 			return errors.New("agent update: registration changed")
 		}
 		next := maps.Clone(marks)
+
 		for _, c := range u.Members {
 			v, binding, _ := d.agentEntryLocked(legacy, c.Application)
 			for name, other := range marks {
@@ -993,8 +1012,8 @@ func (d *applicationDirectory) commitAgentUpdate(ctx context.Context, s rights.S
 			m.Question = u.Question
 			m.Agent = &applicationAgentMark{Account: d.owner, Binding: binding, State: "enrolled", AnsweredBy: r.AnsweredBy, AnsweredMs: r.Answered.UnixMilli(), UpdateProof: id, EnrollmentIdentity: marks[c.Application].agentEnrollmentIdentity()}
 			m.Agent.UpdateHistory = append([]*applicationAgentUpdate(nil), marks[c.Application].Agent.UpdateHistory...)
-			// The helper still running the kept image may read this
-			// enrollment until the next commit (readMovedConnectorEnrollment).
+			// MovedKey records the image the application ran before this
+			// commit.
 			m.Agent.MovedKey = c.Old.Key
 			if applicationAgentBytesChecked {
 				m.Agent.ImageHash = c.Staged.Hash
@@ -1028,7 +1047,13 @@ func (d *applicationDirectory) commitAgentUpdate(ctx context.Context, s rights.S
 					}
 				}
 			}
+			_, err = d.storeEnrollmentPlaceLocked(ctx, c.Application, d.owner, v.Program, m.Agent.EnrollmentIdentity, marks[c.Application].agentEnrollmentKeptMs(), true)
+			if err != nil {
+				return err
+			}
+
 			next[c.Application] = m
+
 			result.Enrollments = append(result.Enrollments, agentEnrollmentView(c.Application, v.Program, binding, d.owner, m))
 		}
 		name := u.Members[0].Application
@@ -1048,9 +1073,16 @@ func (d *applicationDirectory) commitAgentUpdate(ctx context.Context, s rights.S
 		a.Agent = &copy
 		next[name] = a
 		d.selfBase = base
+		if !d.moveAgentUpdatePins(ctx, u) {
+			pinPending = true
+			return errors.New("agent update: image pin pending")
+		}
 		return d.persistAgentUpdate(ctx, next, legacy, map[string]bool{u.ID: true})
 	})
 	d.unlock()
+	if pinPending {
+		return agentUpdateResult(applications.OutcomeUnavailable, "update_pending")
+	}
 	if err != nil {
 		return agentUpdateResult(applications.OutcomeConflict, "registration")
 	}

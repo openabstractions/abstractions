@@ -22,7 +22,7 @@ func TestFirstUseAdmitsRightsValidLongTargetAndRejectsForeignAccount(t *testing.
 	a, book := firstUseBook(t)
 	target := rwire.Subject{Account: a.rights.owner, Program: filepath.Join(t.TempDir(), strings.Repeat("p", 240), "app.exe")}
 	resource := strings.Repeat("r", 1024)
-	a.admitFirstUse(target, nil, host.ModelLookupAction, resource)
+	a.admitFirstUse(context.Background(), target, nil, host.ModelLookupAction, resource)
 	records, _, err := book.ApplicationHistory()
 	if err != nil || len(records) != 1 || records[0].Permission == nil || records[0].Permission.Targets[0].Program != expectedSubjectProgram(target.Program) || records[0].Permission.Targets[0].Resource != resource {
 		t.Fatalf("long target missing: %+v %v", records, err)
@@ -31,7 +31,7 @@ func TestFirstUseAdmitsRightsValidLongTargetAndRejectsForeignAccount(t *testing.
 	rejected := false
 	a.report = func(error) { rejected = true }
 	target.Account = "foreign"
-	a.admitFirstUse(target, nil, host.ModelLookupAction, "hf")
+	a.admitFirstUse(context.Background(), target, nil, host.ModelLookupAction, "hf")
 	records, _, err = book.ApplicationHistory()
 	if err != nil || len(records) != 1 || !rejected {
 		t.Fatalf("foreign account: %+v rejected=%v %v", records, rejected, err)

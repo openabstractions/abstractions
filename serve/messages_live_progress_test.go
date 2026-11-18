@@ -330,7 +330,7 @@ func TestMessagesSubscriberHeldCodexStartRechecksOnHelperAnnouncement(t *testing
 func TestMessagesSubscriberLeaseDeadlineReachesHeldStart(t *testing.T) {
 	h, _, _, _, _ := messagesStartProgressFixture(t)
 	asked := make(chan struct{}, 1)
-	h.messageRights.firstUse = func(_ rights.Subject, _ func() asks.Publisher, action, _ string) string {
+	h.messageRights.firstUse = func(_ context.Context, _ rights.Subject, _ func() asks.Publisher, action, _ string) string {
 		if action == grants.ApplicationMessageStartAction {
 			select {
 			case asked <- struct{}{}:
@@ -399,7 +399,7 @@ func TestMessagesSubscriberRetriesOneTypedConfigChange(t *testing.T) {
 		return messageStartConfigSubscription{changes: single, cause: subscription.cause, stop: subscription.stop}, nil
 	}
 	asked := make(chan struct{}, 1)
-	h.messageRights.firstUse = func(_ rights.Subject, _ func() asks.Publisher, action, _ string) string {
+	h.messageRights.firstUse = func(_ context.Context, _ rights.Subject, _ func() asks.Publisher, action, _ string) string {
 		if action == grants.ApplicationMessageStartAction {
 			select {
 			case asked <- struct{}{}:
@@ -505,7 +505,7 @@ func TestMessagesSubscriberReconnectsTypedConfigAfterSourceClosed(t *testing.T) 
 	report := make(chan error, 4)
 	h.report = func(err error) { report <- err }
 	asked := make(chan struct{}, 1)
-	h.messageRights.firstUse = func(_ rights.Subject, _ func() asks.Publisher, action, _ string) string {
+	h.messageRights.firstUse = func(_ context.Context, _ rights.Subject, _ func() asks.Publisher, action, _ string) string {
 		if action == grants.ApplicationMessageStartAction {
 			select {
 			case asked <- struct{}{}:

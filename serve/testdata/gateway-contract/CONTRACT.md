@@ -316,9 +316,22 @@ starting the upstream call, the service verifies the complete bytes
 against the digest and checks the detected media type. A mismatch is
 `invalid` with `content:digest` or `content:media-type`. The hosted
 server's own limits bound each image and the total image payload,
-counting every occurrence even when a digest is resolved once. Exceeding
-either limit is `invalid` with `content:too-large`. Text and image order
-is preserved in the upstream request, including image-only messages.
+counting every occurrence even when a digest is resolved once. One image over
+its limit is `invalid` with `content:too-large`. Images over the total are
+`invalid` with `upstream:context_length_exceeded:0:0`, which a client answers by
+compacting (INF-Q7). Text and image order
+is preserved in the upstream request, including image-only messages. A caller
+at its operation limit is `exhausted` before any image is read.
+
+**[INF-V6] Request size and weight.** The inference endpoint takes frames of up
+to 64 MiB. It weighs each one before decoding it: the frame's bytes, 512 for
+each `{` and 128 for each `[` and `,` outside JSON strings (`RequestWeight`).
+The weight counts against the caller's share and is refused as ipc IPC-F2
+states. JSON that travels inside a string, a tool's parameters, a tool call's
+arguments or a JSON schema, weighs its bytes: the service requires one JSON
+object or `null` there and decodes none of it. Cache marks (`anthropic/cache_control`)
+are decoded up to a weight of 1 MiB and unsupported above it. Go:
+`TestRequestWeight`, `TestLargestChatMemory`, `TestNestedJSONIsCheckedInPlace`.
 
 **[INF-V3] Delegation.** OA calls carry digest references. The upstream
 adapter encodes bytes into its vendor format. A remote OA runtime receives
@@ -768,8 +781,10 @@ caller returns it to the same server and model. A client sends its history
 unchanged and needs no field of its own (`deepseek-reasoner` refuses a
 tool-call turn without the trace). A delta that carries both
 `reasoning_content` and `reasoning` counts `reasoning_content` once. The
-service keeps the latest 1024 traces and at most 32 MiB of them in memory;
-a trace it no longer holds, or one longer than that, is not sent.
+service keeps a trace in memory for as long as requests return it. Under
+memory pressure it releases the traces that no request has returned for
+the longest time, and logs how many. A trace it no longer holds is not
+sent.
 
 **[INF-Q10] Reasoning effort.** `chat@3`
 `ChatOptions.reasoning` names an effort (`none`, `low`, `medium`, `high`;
@@ -1113,13 +1128,21 @@ epoch; a closed history window is `unavailable` with reason
 `refused` 502, others 503. A chat@3 outcome that ends `failed` is 502, and
 503 with `Retry-After` when it carries `retry_after_ms`. The error body
 carries `type`, and `error` with `type`, `message` and `code` (the outcome
-word), readable by both wires. A failed outcome or `refused` reply whose
+word), readable by both wires. Any outcome but `completed` whose
 reason is a context overflow (INF-Q7) is the client's invalid request:
 status 400, `error.type` `invalid_request_error` and `code`
 `context_length_exceeded`. Its message names the window and the input when
-each is known and carries nothing else from the reason. A reply that ends
+each is known and carries nothing else from the reason. One image or one tool
+call over its own bound (`content:too-large`, `tool_call:too_large:<bytes>`) is
+400 with code `invalid` and a message that names it. A reply that ends
 other than `completed` in a stream is an error event, then the stream's
-end. The gateway passes every request field through or refuses it
+end. The window weighs every JSON body before it decodes it (INF-V6): a chat
+over the caller's whole share is a context overflow, and one that does not fit
+now is 503 `busy` with `Retry-After`. A body counted by its length (over 1 MiB)
+must keep arriving: each 1 MiB, or the rest, within 35 seconds. One that stops
+is 408 `timeout`, the connection closes and its count ends. Go:
+`TestABodyIsWeighedBeforeItIsDecoded`, `TestASilentBodyGivesItsShareBack`,
+`TestASlowSteadyBodyIsRead`. The gateway passes every request field through or refuses it
 (rulings 2026-11-22, 0.9.0 polish tickets). A field it cannot carry
 (`n` other than 1, `logprobs`, a remote image URL, an unknown response
 format or tool type, or any other top-level field) is `unsupported` before
@@ -1148,7 +1171,7 @@ and ignored; one log line per request names them and carries none of
 their values. Reasoning reaches an OpenAI client as `reasoning_content`
 and an Anthropic client as `thinking` blocks, never as answer text
 (INF-Q8). The gateway keeps the reasoning seals of a reply that called
-tools, bounded as INF-Q9 bounds traces, and returns them as the chat@3
+tools, the latest 1024 and at most 32 MiB, and returns them as the chat@3
 replay of the assistant turn carrying that call when the same program
 sends it back for the same model. A client that disconnects cancels its
 request. Provider reply diagnostics travel to the admitted caller through
@@ -1620,8 +1643,12 @@ handler or field is additive.
 Modelhost's `ChatEngineTurn` maps one chat@3 turn: text and tool results
 become each message's text, tool calls its calls, images its media views,
 and the options the output cap, temperature, stop sequences and JSON Schema
-grammar. A stop sequence past 256 bytes, more than 16 tool calls in a message
-or tool arguments past 32 KiB refuse before anything reaches the engine. The
+grammar. A stop sequence or call id past the engine type's bound, or more than
+128 tools, refuses before anything reaches the engine, and so does a message
+with more than 16 tool calls. Tool arguments past 32 KiB end `unsupported` with
+`tool_call:too_large:32768`; compacting keeps the call, so this is never a
+context overflow. A runtime that relays the chat passes that reason on, as it
+does a serving host's `content:too-large` and context overflow. The
 engine's text and reasoning flushes become chat@3 parts of one block each,
 never split inside a character; the parsed tool calls become tool-call
 blocks; `Generated` becomes the usage and end events, and the SDK's `Done`

@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"context"
@@ -100,7 +100,7 @@ func (p *runtimeProviders) recheckProgramsContext(ctx context.Context) {
 		review = review || needsReview
 	}
 	if changed {
-		p.notify()
+		p.notify("provider program missing changed")
 	}
 	if worker := p.returnedImageReview.Load(); worker != nil && (review || len(p.returnedMissingProviders()) != 0) {
 		worker.Request()

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/openabstractions/abstraction-rights/go/service/enforce"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -44,8 +45,9 @@ const (
 	// localKeyPrefix begins every local key; the name tag follows it.
 	localKeyPrefix = "oalk_"
 	// hostAddWhy is the provenance of the rules AddHost writes.
-	hostAddWhy         = "inference server add"
-	credentialStoreWhy = "credential stored for declared inference server"
+	hostAddWhy          = "inference server add"
+	credentialStoreWhy  = "credential stored for declared inference server"
+	hostedApplyStartWhy = "hosted inference apply rule at runtime start"
 	// declaredByOperator is the declared_by of a host added through operator@1.
 	declaredByOperator = "operator"
 )
@@ -247,11 +249,10 @@ func (o *inferenceOperator) gate(ctx context.Context, caller inference.Subject, 
 	if caller.Account == "" || caller.Program == "" || caller.Account != o.credentials.owner {
 		return "forbidden"
 	}
-	// A box is never an actor (rights RIGHTS-B1, box admission ruling §3
-	// condition 2): it holds selection.manage on its own policies alone
-	// (INF-R1), and every operator action here (hosts, keys, audit, the
-	// gateway, budgets, other programs' and the account's selections,
-	// provider declarations) refuses it whatever its rules name.
+	// A box is never an actor: it holds selection.manage on its own policies
+	// alone, and every operator action here (hosts, keys, audit, the gateway,
+	// budgets, other programs' and the account's selections, provider
+	// declarations) refuses it whatever its rules name.
 	if identity.ValidOneBoxSubject(caller.Program) && action != inference.ActionSelectionManage {
 		return "forbidden"
 	}
@@ -353,8 +354,8 @@ func validEntry(e iwire.HostEntry) string {
 }
 
 // refreshHosts gives the router the declarations again, after one changed.
-func (o *inferenceOperator) refreshHosts() error {
-	return o.refreshHostsContext(context.Background(), true)
+func (o *inferenceOperator) refreshHosts(ctx context.Context) error {
+	return o.refreshHostsContext(ctx, true, "provider change")
 }
 
 type startupHostSurveyKey struct{}
@@ -412,7 +413,11 @@ func hostSurveyRegistryContext(ctx context.Context) context.Context {
 	return context.Background()
 }
 
-func (o *inferenceOperator) refreshHostsContext(ctx context.Context, survey bool) error {
+func (o *inferenceOperator) refreshHostsContext(ctx context.Context, survey bool, reason ...string) error {
+	why := "provider change"
+	if len(reason) > 0 && reason[0] != "" {
+		why = reason[0]
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -433,7 +438,7 @@ func (o *inferenceOperator) refreshHostsContext(ctx context.Context, survey bool
 		o.mu.Unlock()
 		return err
 	}
-	finish := o.providers.beginHostBindingEdit(ctx)
+	finish := o.providers.beginHostBindingEdit(ctx, why)
 	if finish == nil {
 		o.mu.Unlock()
 		return errHostAdoptionActive
@@ -443,24 +448,33 @@ func (o *inferenceOperator) refreshHostsContext(ctx context.Context, survey bool
 		bindings = o.providers.hostBindings
 	}
 	if bindings != nil {
-		// A canceled or incomplete read must leave the fence in force,
-		// even when finishing the edit re-enters binding reconciliation.
+		// An incomplete route read cannot publish a new binding view.
 		bindings.routerFailed.Store(true)
 	}
 	release := func() {
 		o.mu.Unlock()
 		finish()
 	}
-	var budgetEvidence providerReadEvidence
+	var budgetStamp, routeStamp hostSourceStamp
+	var budgetEvidence, evidence providerReadEvidence
+	if bindings != nil {
+		budgetEvidence.stamp = &budgetStamp
+		evidence.stamp = &routeStamp
+	}
 	var files []providerFile
 	if o.providers != nil {
 		files = o.providers.hostFilesObserved(ctx, &budgetEvidence)
+		if bindings != nil && !budgetEvidence.incomplete && ctx.Err() == nil {
+			bindings.withdrawChangedHostBindings(files)
+		}
 	}
 	if err := ctx.Err(); err != nil {
+		o.providers.failedHostRead(err)
 		release()
 		return err
 	}
 	if budgetEvidence.incomplete {
+		o.providers.failedHostRead(nil)
 		release()
 		return errors.New("host permissions: incomplete Registry budget input")
 	}
@@ -470,9 +484,9 @@ func (o *inferenceOperator) refreshHostsContext(ctx context.Context, survey bool
 		o.report(err)
 		return err
 	}
-	var evidence providerReadEvidence
 	hosts, err := routerHostsObservedContext(ctx, o.providers, &evidence)
 	if cause := ctx.Err(); cause != nil {
+		o.providers.failedHostRead(cause)
 		release()
 		return cause
 	}
@@ -480,9 +494,21 @@ func (o *inferenceOperator) refreshHostsContext(ctx context.Context, survey bool
 	// the new publication with its own registry read after releasing o.mu.
 	// Paired hosts are a separate listing. Their failed read withdraws only
 	// the peers, and the local hosts publish their bindings.
-	complete := (err == nil || errors.Is(err, errPairedDiscovery)) && !evidence.incomplete
-	// An incomplete read can still withdraw a route or change facts on a
-	// retained binding, including its engine description and context.
+	complete := (err == nil || errors.Is(err, errPairedDiscovery) || errors.Is(err, errAmbiguousHost)) && !evidence.incomplete
+	// Paired discovery follows the local reads and has its own authority.
+	// The final binding publication independently proves the current registry.
+	if complete && bindings != nil && !maps.Equal(budgetStamp, routeStamp) {
+		err = errHostSourceChanged
+		complete = false
+	}
+	if !complete {
+		o.providers.failedHostRead(err)
+		release()
+		if err != nil {
+			return err
+		}
+		return errors.New("host permissions: incomplete Registry route input")
+	}
 	o.router.SetHosts(hosts...)
 	if bindings != nil && complete {
 		bindings.routerFailed.Store(false)
@@ -637,7 +663,7 @@ func (o *inferenceOperator) AddHost(ctx context.Context, caller inference.Subjec
 		// grant the runtime's credential access. Publish a final post-rule
 		// observation so a newly added hosted server can expose its current
 		// models immediately.
-		if err := o.refreshHosts(); err != nil {
+		if err := o.refreshHosts(ctx); err != nil {
 			change.Reason = "hosts:unavailable"
 		}
 		return change
@@ -836,7 +862,7 @@ func (o *inferenceOperator) RemoveHost(ctx context.Context, caller inference.Sub
 	if withdrawn.Outcome != wire.DeclarationEditOutcomeApplied {
 		return iwire.HostChange{Outcome: hostEditOf(withdrawn.Outcome), Revision: withdrawn.Revision, Reason: withdrawn.Reason}
 	}
-	if err := o.refreshHosts(); err != nil {
+	if err := o.refreshHosts(ctx); err != nil {
 		o.report(err)
 	}
 	return iwire.HostChange{Outcome: iwire.EditOutcomeApplied, Revision: withdrawn.Revision, Reason: withdrawn.Reason}

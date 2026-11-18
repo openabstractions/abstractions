@@ -87,7 +87,7 @@ func TestDiscoveryNeedsThePermitFirst(t *testing.T) {
 		t.Fatal("a listing discovered an agent the sender may not message", fetches)
 	}
 	// Held: the person is asked for the message permit; nothing is discovered.
-	f.reader.host.messageRights.firstUse = func(rights.Subject, func() asks.Publisher, string, string) string {
+	f.reader.host.messageRights.firstUse = func(context.Context, rights.Subject, func() asks.Publisher, string, string) string {
 		return "pending-person-question"
 	}
 	sent, err := sender.Send(instance, "source", msg.SendRequest{To: "app:other-agent", Context: "chat-" + strings.Repeat("d", 48), Kind: msg.KindQuestion, Body: "hello", IdempotencyKey: "held-unknown", ExpiresUnixMs: time.Now().Add(time.Hour).UnixMilli(), AnswerByUnixMs: time.Now().Add(time.Minute).UnixMilli()})

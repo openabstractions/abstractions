@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"context"
@@ -496,7 +496,7 @@ func (p *runtimeProviders) editCanonicalLegacy(ctx context.Context, operation, e
 	if err != nil {
 		domain.Outcome = wire.DeclarationEditOutcomeUnavailable
 	}
-	p.notify()
+	p.notify("legacy provider declaration edited")
 	if p.remotesChanged != nil && (domain.Reason != "disabled" || remotes) {
 		if err := p.remotesChanged(); err != nil {
 			p.report(err)

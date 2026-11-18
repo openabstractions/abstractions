@@ -233,7 +233,7 @@ func (a *runtimeAsks) admitTypedService(ctx context.Context, effect rwire.Permis
 }
 
 func (a *runtimeAsks) admitTypedPermission(ctx context.Context, effect rwire.PermissionEffect) string {
-	if a == nil || a.rights == nil || a.rights.policy == nil || effect.Subject.Account != a.rights.owner || movedConnectorCaller(effect.Subject.Program) || !a.rights.policy.Definitions.ValidPermissionEffect(effect) {
+	if a == nil || a.rights == nil || a.rights.policy == nil || effect.Subject.Account != a.rights.owner || !a.rights.policy.Definitions.ValidPermissionEffect(effect) {
 		return ""
 	}
 	p, err := a.permissionPresentation(effect, "service", "")
@@ -300,7 +300,7 @@ func (a *runtimeAsks) applicationPermissionConsent(ctx context.Context, peer *id
 		return "unavailable", "consent", nil
 	}
 	subject, err := enforce.SubjectFromPeer(peer)
-	if err != nil || subject.Account != a.rights.owner || movedConnectorCaller(subject.Program) {
+	if err != nil || subject.Account != a.rights.owner {
 		return "not_permitted", "caller", nil
 	}
 	// One wording per effect: the routine question shares its digest with

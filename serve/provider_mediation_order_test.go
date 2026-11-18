@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"context"
@@ -125,7 +125,7 @@ func TestProviderMediationKeepsNewestAppliedRead(t *testing.T) {
 				return nil, nil
 			})
 			olderDone := make(chan struct{})
-			go func() { p.notify(); close(olderDone) }()
+			go func() { p.notify("test event provider_mediation_order_test 2"); close(olderDone) }()
 			defer func() {
 				unblock()
 				<-olderDone
@@ -133,7 +133,7 @@ func TestProviderMediationKeepsNewestAppliedRead(t *testing.T) {
 			awaitPublicationTest(t, ctx, entered, "first mediation read")
 			if mode == "failed newer read" {
 				overflow.Store(true)
-				p.notify()
+				p.notify("test event provider_mediation_order_test 3")
 				overflow.Store(false)
 				if err := awaitPublicationTest(t, ctx, mediationErrors, "rejected newer mediation read"); !strings.Contains(err.Error(), "at most") {
 					t.Fatal(err)

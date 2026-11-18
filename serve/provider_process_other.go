@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"syscall"
 	"time"
 
 	identity "github.com/openabstractions/abstraction-identity"
@@ -30,6 +31,7 @@ func providerChildIdentity(providerChild) *providerChildServer { return nil }
 // thread, and no Linux path calls runtime.LockOSThread.
 func startProviderChild(program string, args, env []string, stdout, stderr *os.File, crash *crashLaunch, leaf *providerLeaf) (providerChild, error) {
 	cmd := exec.Command(program, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Env = append(slices.Clone(env), leaf.pass(crash)...)
 	if stdout != nil {
 		cmd.Stdout = stdout
@@ -54,7 +56,24 @@ func (p *commandChild) StartTime() time.Time { return p.instance.StartTime }
 
 // Process is the child's process instance as identity read it at start.
 func (p *commandChild) Process() identity.Process { return p.instance }
-func (p *commandChild) Stop() error               { return p.cmd.Process.Kill() }
+func (p *commandChild) Stop() error {
+	if p.cmd.Process == nil {
+		return nil
+	}
+	pid := p.cmd.Process.Pid
+	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	deadline := time.Now().Add(providerForceTimeout)
+	for time.Now().Before(deadline) {
+		if err := syscall.Kill(-pid, 0); errors.Is(err, syscall.ESRCH) {
+			return nil
+		}
+		time.Sleep(time.Until(deadline) / 200)
+	}
+	if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return err
+	}
+	return nil
+}
 func (p *commandChild) Wait() (int, error) {
 	err := p.cmd.Wait()
 	if err == nil {

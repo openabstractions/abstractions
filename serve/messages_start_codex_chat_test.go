@@ -25,7 +25,7 @@ func TestMessagesRetainedCodexChatStartsOnlyWhileCodexRuns(t *testing.T) {
 	running := false
 	h.directory.messageCodexRunning = func(context.Context) (bool, error) { return running, nil }
 	asked := 0
-	h.messageRights.firstUse = func(rights.Subject, func() asks.Publisher, string, string) string {
+	h.messageRights.firstUse = func(context.Context, rights.Subject, func() asks.Publisher, string, string) string {
 		asked++
 		return "pending"
 	}
@@ -66,7 +66,7 @@ func TestMessagesChatsOnlyNeverStartsANewSession(t *testing.T) {
 	h, key, r, calls, _ := messagesStartProgressFixture(t)
 	h.directory.messageStartChatsOnly = true
 	asked := 0
-	h.messageRights.firstUse = func(rights.Subject, func() asks.Publisher, string, string) string {
+	h.messageRights.firstUse = func(context.Context, rights.Subject, func() asks.Publisher, string, string) string {
 		asked++
 		return "pending"
 	}
@@ -203,7 +203,7 @@ func TestMessagesChatStartActivityRowAndRevocation(t *testing.T) {
 				t.Fatal(err)
 			}
 			asked := 0
-			h.messageRights.firstUse = func(rights.Subject, func() asks.Publisher, string, string) string {
+			h.messageRights.firstUse = func(context.Context, rights.Subject, func() asks.Publisher, string, string) string {
 				asked++
 				return "pending"
 			}

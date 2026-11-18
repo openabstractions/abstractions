@@ -16,9 +16,9 @@ import (
 	"strconv"
 	"sync"
 
-	facade "github.com/openabstractions/abstraction-facade/go"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
+	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
@@ -47,6 +47,8 @@ type codexConnectionView struct {
 	// Reconnect is set when the saved connection's integration is no longer
 	// enrolled, as after its file at the kept path was replaced.
 	Reconnect bool `json:"reconnect,omitempty"`
+	// ReconnectReason is the closed token of why (agentReconnectReason).
+	ReconnectReason string `json:"reconnect_reason,omitempty"`
 }
 type codexPanelConnections struct {
 	title       string // the agent's name in logs and Activity
@@ -109,17 +111,8 @@ func (p *servicePanel) codexConnectionsForPanel() *codexPanelConnections {
 		return prepareAgentConnectionImage(ctx, setup.AgentCodex, connected)
 	}
 	c.enroll = p.enrollCodexImage
-	c.enrolled = func(ctx context.Context, program string) (bool, error) {
-		native, err := p.agentEnrollmentForPanel(ctx)
-		if err != nil {
-			return false, err
-		}
-		result, err := native.ReadAgentEnrollment(ctx, agentProgramApplication(program, "oa-codex-integration"))
-		if err != nil {
-			return false, err
-		}
-		return agentEnrollmentHeld(result)
-	}
+	c.enrolled = p.agentEnrolled("oa-codex-integration")
+
 	c.declare = c.declareCompanion
 	c.helperState = func(ctx context.Context, program, key string) agentHelperReading {
 		return panelAgentHelperReading(ctx, setup.AgentCodex, program, key)
@@ -141,23 +134,7 @@ func (p *servicePanel) codexConnectionsForPanel() *codexPanelConnections {
 }
 
 func (p *servicePanel) enrollCodexImage(ctx context.Context, image claudePanelImage) (string, error) {
-	native, err := p.agentEnrollmentForPanel(ctx)
-	if err != nil {
-		return "unknown", err
-	}
-	client := claudeContextEnrollmentClient{
-		read: native.ReadAgentEnrollment,
-		set: func(request applications.AgentEnrollmentRequest) (applications.AgentEnrollmentResult, error) {
-			return native.SetAgentEnrollment(ctx, request)
-		},
-	}
-	return agentConnectionSetup(ctx, image, client, func(ctx context.Context, descriptor fwire.ApplicationDescriptor) (fwire.ApplicationChange, error) {
-		directory, err := panelMachine().ResolveApplicationsV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
-		if err != nil {
-			return fwire.ApplicationChange{}, err
-		}
-		return directory.WithContext(ctx).Register(descriptor)
-	}, "oa-codex-integration", "Codex integration", true, codexEnrollmentFailureFor)
+	return p.enrollAgentImage(ctx, setup.AgentCodex, image)
 }
 
 // Only the original live Add waits. Reads never create or renew a question.
@@ -175,7 +152,7 @@ func waitCodexEnrollment(ctx context.Context, pending applications.AgentEnrollme
 			return false, err
 		}
 		if result.Outcome != applications.OutcomePage || result.Enrollment == nil {
-			return false, codexEnrollmentFailureFor(result)
+			return false, enrollmentFailureFor(result)
 		}
 		current := result.Enrollment
 		if current.Application != pending.Application || current.Program != pending.Program || current.Revision != pending.Revision {
@@ -329,12 +306,9 @@ func (c *codexPanelConnections) read(ctx context.Context) (view codexConnectionV
 		return view, err
 	}
 	observed.HelperState, observed.RestartHosts, observed.Failure = "", nil, ""
-	if observed.Owned && observed.Registration == "saved" && c.enrolled != nil {
-		// A read that fails leaves the page as it was; only a confirmed
-		// lost enrollment asks the person to reconnect.
-		if enrolled, err := c.enrolled(ctx, observed.Program); err == nil && !enrolled {
-			observed.Reconnect = true
-		}
+	if observed.Owned && observed.Registration == "saved" {
+		observed.ReconnectReason = agentReconnectReason(ctx, setup.AgentCodex, observed.Program, c.enrolled)
+		observed.Reconnect = observed.ReconnectReason != ""
 	}
 	if observed.Owned && observed.Registration == "saved" {
 		observed.HelperState = "unknown"
@@ -370,7 +344,7 @@ func (c *codexPanelConnections) change(ctx context.Context, remove bool, revisio
 		}
 	}()
 	defer func() {
-		var refused *codexEnrollmentFailure
+		var refused *enrollmentFailure
 		if errors.As(err, &refused) {
 			view = codexConnectionView{Supported: c.supported(), Outcome: "permission_error", PermissionOutcome: refused.outcome, PermissionReason: refused.reason}
 		}
@@ -490,15 +464,24 @@ func (c *codexPanelConnections) change(ctx context.Context, remove bool, revisio
 	if remove {
 		args = append(args, "--registered-program", snapshot.Program)
 	}
-	raw, err := c.command(ctx, image.Program(), args...)
+	var raw []byte
+	if remove {
+		raw, err = c.command(ctx, image.Program(), args...)
+	} else {
+		raw, err = runAgentSetup(ctx, c.manager, image, c.command, args...)
+	}
 	if err != nil {
 		return view, fmt.Errorf("MCP entry and hooks: %w", err)
 	}
-	step("MCP entry and hooks updated")
 	view, err = decodeCodexView(raw)
 	if err != nil {
 		return view, err
 	}
+	// The gateway read this page back from Codex after the change.
+	if !remove && (!view.Owned || view.Registration != "saved" || !fileid.SamePathName(view.Program, image.Program())) {
+		return view, errAgentLinkNotSaved
+	}
+	step("MCP entry and hooks updated")
 	if err := errors.Join(image.Check(ctx), cli.Check(ctx)); err != nil {
 		return view, err
 	}
@@ -552,17 +535,17 @@ func (p *servicePanel) codexConnectionRoutes(mux *http.ServeMux, key string) {
 				ensureStartRecipeLater(p.startRecipeFailed(control.title), func(ctx context.Context) error { return control.ensureStartRecipe(ctx, program) })
 			}
 			if err != nil {
-				var refused *codexEnrollmentFailure
+				var refused *enrollmentFailure
 				if errors.As(err, &refused) {
 					panelJSON(w, view)
 					return
 				}
 				if action == "add" {
-					sentence := agentSetupBlocker(err, control.title)
-					if sentence == "" {
-						sentence = "OpenAbstractions couldn't connect Codex. Select Check again."
-					}
+					sentence := agentConnectFailure(err, control.title)
 					p.connectFailed("codex", codexConnectionTitle, sentence)
+					logConnectFailure(control.title, sentence, err)
+					http.Error(w, sentence+"\n"+err.Error(), http.StatusServiceUnavailable)
+					return
 				}
 				panelError(w, err)
 				return

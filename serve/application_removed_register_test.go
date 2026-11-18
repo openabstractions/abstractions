@@ -35,7 +35,7 @@ func newRemovalRun(t *testing.T) *removalRun {
 		t.Fatal(err)
 	}
 	t.Cleanup(policy.close)
-	host, _, err := composeApplications(options, policy, func(error) {})
+	host, _, err := composeApplications(ctx, options, policy, func(error) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,8 @@ func TestRemovedApplicationStaysRemovedOnSelfRegister(t *testing.T) {
 
 // TestUnreadableRemovalsKeepConnectOpen damages the removal records. An
 // automatic registration reads forbidden reason removed; the person's Connect
-// rewrites the records, and the next registration applies.
+// keeps the damaged bytes as removed.json.<time>.damaged, rewrites the records,
+// and the next registration applies. A second damaged file keeps its own copy.
 func TestUnreadableRemovalsKeepConnectOpen(t *testing.T) {
 	run := newRemovalRun(t)
 	if err := os.WriteFile(applicationRemovalsPath(run.d.v3.dir), []byte("{damaged"), 0o600); err != nil {
@@ -162,8 +163,23 @@ func TestUnreadableRemovalsKeepConnectOpen(t *testing.T) {
 	if out := run.connect("comfyui", revision); out.Outcome != applications.ConnectOutcomeApplied {
 		t.Fatalf("the person's Connect over damaged records: %+v", out)
 	}
+	damaged := applicationRemovalsPath(run.d.v3.dir) + ".*" + applicationRemovalsDamagedSuffix
+	if copies, _ := filepath.Glob(damaged); len(copies) != 1 {
+		t.Fatalf("damaged copies after the first Connect: %v", copies)
+	} else if kept, err := os.ReadFile(copies[0]); err != nil || string(kept) != "{damaged" {
+		t.Fatalf("damaged records kept: %q %v", kept, err)
+	}
 	if out := run.register("comfyui", "ComfyUI"); out.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatalf("register after Connect: %+v", out)
+	}
+	if err := os.WriteFile(applicationRemovalsPath(run.d.v3.dir), []byte("{damaged again"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out := run.connect("comfyui-2", revision); out.Outcome != applications.ConnectOutcomeApplied {
+		t.Fatalf("the person's Connect over damaged records again: %+v", out)
+	}
+	if copies, _ := filepath.Glob(damaged); len(copies) != 2 {
+		t.Fatalf("a second damaged file overwrote the first copy: %v", copies)
 	}
 }
 

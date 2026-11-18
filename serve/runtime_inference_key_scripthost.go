@@ -87,7 +87,7 @@ func (o *inferenceOperator) scriptHostKeyRefusal(ctx context.Context, caller inf
 	if publisher != (asks.Publisher{}) {
 		evidence = func() asks.Publisher { return publisher }
 	}
-	id := r.firstUse(subject, evidence, inference.ActionComplete, resource)
+	id := r.firstUse(ctx, subject, evidence, inference.ActionComplete, resource)
 	if id == "" {
 		return "unavailable"
 	}

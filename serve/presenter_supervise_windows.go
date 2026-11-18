@@ -32,6 +32,10 @@ type presenterSupervision struct {
 	launch func(image, dir string, args ...string) error
 	// guard refuses a launch while an installer replaces this installation.
 	guard func() error
+	// shellElevated is the one reading of whether this account's desktop
+	// shell runs elevated (desktopShellElevated); nil reads it from the
+	// launch's refusal.
+	shellElevated func() bool
 	// every is the check interval; a presenter that keeps exiting is
 	// checked at most every most.
 	every, most time.Duration
@@ -58,11 +62,12 @@ func installedPresenterSupervision(logf func(string, ...any)) presenterSupervisi
 			}
 			return image, nil
 		},
-		launch: launchThroughShell,
-		guard:  hostUpgradeGuard,
-		every:  10 * time.Second,
-		most:   10 * time.Minute,
-		logf:   logf,
+		launch:        launchThroughShell,
+		shellElevated: desktopShellElevated,
+		guard:         hostUpgradeGuard,
+		every:         10 * time.Second,
+		most:          10 * time.Minute,
+		logf:          logf,
 	}
 }
 
@@ -99,6 +104,9 @@ func (s presenterSupervision) run(ctx context.Context) {
 		logf = func(string, ...any) {}
 	}
 	wait, launched := s.every, false
+	// An elevated desktop shell is logged once when found and once when it
+	// is unelevated again, never on every check.
+	shellElevated := false
 	for sleep(ctx, wait) {
 		if s.alive() {
 			wait, launched = s.every, false
@@ -119,11 +127,23 @@ func (s presenterSupervision) run(ctx context.Context) {
 		if err == nil {
 			err = s.launch(image, filepath.Dir(image), presenterArguments)
 		}
-		if err != nil {
+		elevated := errors.Is(err, errShellElevated)
+		if err != nil && s.shellElevated != nil {
+			elevated = s.shellElevated()
+		}
+		switch {
+		case elevated && !shellElevated:
+			logf("presenter not started: %v; elevated callers are decided without a question until the shell is unelevated", err)
+		case elevated:
+		case err != nil:
 			logf("presenter not started: %v", err)
-		} else {
+		default:
 			logf("presenter started")
 		}
+		if shellElevated && !elevated {
+			logf("the desktop shell is unelevated again")
+		}
+		shellElevated = elevated
 		launched = true
 	}
 }

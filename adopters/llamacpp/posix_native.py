@@ -29,6 +29,7 @@ def add_build_arguments(parser):
     parser.add_argument("--cc", type=Path, help="absolute C compiler path on Linux or macOS")
     parser.add_argument("--cxx", type=Path, help="absolute C++ compiler path on Linux or macOS")
     parser.add_argument("--ninja", type=Path, help="absolute Ninja path on Linux or macOS")
+    parser.add_argument("--make", type=Path, help="absolute make path, in place of --ninja, for a baseline host without Ninja")
     parser.add_argument("--macos-sdk", type=Path, help="absolute macOS SDK path")
     parser.add_argument("--macos-minimum", help="deployment target declared by the macOS package")
 
@@ -72,6 +73,16 @@ def linux_arguments(args, sdk_version, environment):
             "-DVulkan_GLSLC_EXECUTABLE=" + str(glslc), "-DSPIRV-Headers_DIR=" + str(spirv_headers)]
 
 
+def linux_cpu_arguments(args):
+    """The Linux x64 server on ggml's CPU backend alone: no GPU SDK, and the
+    same x86-64 baseline instruction set as the Vulkan recipe."""
+    if args.vulkan_sdk is not None or args.macos_sdk is not None or args.macos_minimum is not None:
+        raise Refused("the Linux CPU build takes no SDK")
+    return ["-DGGML_VULKAN=OFF", "-DGGML_METAL=OFF", "-DCMAKE_SKIP_RPATH=ON",
+            "-DGGML_SSE42=OFF", "-DGGML_AVX=OFF", "-DGGML_AVX2=OFF", "-DGGML_BMI2=OFF",
+            "-DGGML_FMA=OFF", "-DGGML_F16C=OFF"]
+
+
 def macos_arguments(args):
     if args.vulkan_sdk is not None:
         raise Refused("--vulkan-sdk is for the Vulkan builds")
@@ -113,7 +124,11 @@ def build(args, pin, cmake_flags, target, *, checkout, verify_source):
         raise Refused("the build must run natively on " + args.platform)
     if args.vcvars is not None:
         raise Refused("--vcvars is for the Windows build")
-    for path, name in ((args.cmake, "--cmake"), (args.cc, "--cc"), (args.cxx, "--cxx"), (args.ninja, "--ninja")):
+    make = getattr(args, "make", None)
+    if (args.ninja is None) == (make is None):
+        raise Refused("name exactly one of --ninja and --make")
+    tool, generator = (args.ninja, "Ninja") if make is None else (make, "Unix Makefiles")
+    for path, name in ((args.cmake, "--cmake"), (args.cc, "--cc"), (args.cxx, "--cxx"), (tool, "--ninja or --make")):
         require_file(path, name)
 
     work = args.work.resolve()
@@ -135,25 +150,28 @@ def build(args, pin, cmake_flags, target, *, checkout, verify_source):
         "MACOSX_DEPLOYMENT_TARGET", "VULKAN_SDK")}
     # ggml's Vulkan ExternalProject configures a separate native shader generator.
     environment.update(CC=str(args.cc), CXX=str(args.cxx), ASM=str(args.cc))
-    environment["PATH"] = os.pathsep.join(filter(None, (str(args.ninja.parent), environment.get("PATH"))))
+    environment["PATH"] = os.pathsep.join(filter(None, (str(tool.parent), environment.get("PATH"))))
     flags = ["-DBUILD_SHARED_LIBS=OFF", "-DGGML_BACKEND_DL=OFF", "-DGGML_NATIVE=OFF", "-DGGML_OPENMP=OFF",
              "-DGGML_CCACHE=OFF", "-DFETCHCONTENT_FULLY_DISCONNECTED=ON"]
     # __FILE__ in asserts and logs would carry the build host's work path,
     # and with it the builder's account name, into the shipped executable.
-    # Ninja runs each compile through the shell, hence the quoting.
+    # Ninja and make run each compile through the shell, hence the quoting.
     prefix_map = shlex.quote("-ffile-prefix-map=%s=." % work)
     flags += ["-DCMAKE_C_FLAGS=" + prefix_map, "-DCMAKE_CXX_FLAGS=" + prefix_map]
-    if system == "Linux":
+    if system == "Linux" and getattr(args, "backend", "vulkan") == "cpu":
+        flags += linux_cpu_arguments(args)
+    elif system == "Linux":
         flags += linux_arguments(args, pin["build"]["vulkan_sdk"], environment)
     else:
         flags += macos_arguments(args)
-    command = [str(args.cmake), "-S", str(source), "-B", str(build_dir), "-G", "Ninja",
-               "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_MAKE_PROGRAM=" + str(args.ninja),
+    command = [str(args.cmake), "-S", str(source), "-B", str(build_dir), "-G", generator,
+               "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_MAKE_PROGRAM=" + str(tool),
                "-DCMAKE_C_COMPILER=" + str(args.cc), "-DCMAKE_CXX_COMPILER=" + str(args.cxx)]
     verify_source(source, pin, receipt)
     verify_oa_headers(work, checkout, pin["oa_inputs"])
     subprocess.run(command + flags + cmake_flags, cwd=work, env=environment, check=True)
-    subprocess.run([str(args.cmake), "--build", str(build_dir), "--target", target], cwd=work, env=environment, check=True)
+    subprocess.run([str(args.cmake), "--build", str(build_dir), "--parallel", str(os.cpu_count() or 1), "--target", target],
+                   cwd=work, env=environment, check=True)
     output = build_dir / "bin" / target
     if not output.is_file() or output.is_symlink():
         raise Refused("CMake did not produce the native " + target + " executable")

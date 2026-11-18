@@ -66,7 +66,7 @@ func TestColdClaudeStartResumesInPlaceOrCopies(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := t.TempDir()
-	p := startprofile.Profile{Name: "claude-v1", Context: "recipe-inbox", Folder: state, StateDir: state, CLIFileID: "fixture", Model: "fixture", TimeoutMS: 10000, OutputBytes: 4096, MemoryBytes: 256 << 20, BudgetCents: 100}
+	p := startprofile.Profile{Name: "claude-v1", Context: "recipe-inbox", Folder: state, StateDir: state, CLIFileID: "fixture", Model: "fixture", TimeoutMS: 10000, OutputBytes: 4096, MemoryBytes: fixtureAgentMemory, BudgetCents: 100}
 	helper := filepath.Join(t.TempDir(), "oa-claude-integration.exe")
 	marker := filepath.Join(t.TempDir(), "argv.json")
 	environment := append(os.Environ(), "OA_COLD_CLAUDE_FIXTURE=1", "OA_COLD_CLAUDE_MARKER="+marker)

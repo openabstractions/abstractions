@@ -139,8 +139,32 @@ func TestPlugIsDetached(t *testing.T) {
 }
 
 func TestMainRefusesDocumentsOutsideTheContract(t *testing.T) {
+	saved := os.Args
+	t.Cleanup(func() { os.Args = saved })
+	os.Args = saved[:1]
 	if code := plug.Main(nil, []byte(`{}`), []byte(`{}`)); code != 2 {
 		t.Fatalf("Main with empty documents = %d; want 2", code)
+	}
+}
+
+// A setup command sent to a plug fails before the plug reads its documents
+// or reaches a runtime.
+func TestMainRefusesACommandItDoesNotKnow(t *testing.T) {
+	saved, stderr := os.Args, os.Stderr
+	t.Cleanup(func() { os.Args, os.Stderr = saved, stderr })
+	said, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer said.Close()
+	os.Stderr = said
+	os.Args = []string{"oa-example-integration.exe", "connect", "claude"}
+	if code := plug.Main(nil, nil, nil); code != 2 {
+		t.Fatalf("Main with a setup command = %d; want 2", code)
+	}
+	line, err := os.ReadFile(said.Name())
+	if err != nil || !strings.Contains(string(line), `oa-example-integration.exe does not know the command "connect".`) {
+		t.Fatalf("the refusal line: %q %v", line, err)
 	}
 }
 

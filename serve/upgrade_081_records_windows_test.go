@@ -92,7 +92,7 @@ func copyUpgradeState(t *testing.T, from, to string) {
 func TestRetainedCodeMembersCompleteAnEarlierLayout(t *testing.T) {
 	older := []byte(`{"image":{"code":{"Subject":"S","Issuer":"I","Trusted":true,"Status":"valid","Catalog":false,"TeamID":"","SharedInterpreter":false,"RunsForeignCode":false,"ForeignCode":""},"proof":6}}`)
 	got, ok := retainedCodeMembers(older)
-	want := `{"image":{"code":{"Subject":"S","Issuer":"I","Trusted":true,"Status":"valid","Catalog":false,"Description":"","OriginalName":"","Organization":"","CommonName":"","Country":"","SerialNumber":"","Jurisdiction":"","Product":"","TeamAnchored":false,"TeamID":"","SharedInterpreter":false,"RunsForeignCode":false,"ForeignCode":""},"proof":6}}`
+	want := `{"image":{"code":{"Subject":"S","Issuer":"I","Trusted":true,"Status":"valid","Catalog":false,"Description":"","OriginalName":"","Organization":"","CommonName":"","Country":"","SerialNumber":"","Jurisdiction":"","Product":"","TeamAnchored":false,"DevKeyID":"","DevPublisher":"","DevMachine":false,"TeamID":"","SharedInterpreter":false,"RunsForeignCode":false,"ForeignCode":""},"proof":6}}`
 	if !ok || string(got) != want {
 		t.Fatalf("completed:\n%s\nwant:\n%s", got, want)
 	}

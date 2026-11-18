@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -35,7 +36,7 @@ func TestALateRefusalKeepsAnAllowThatJustLanded(t *testing.T) {
 	action, resource := host.ModelLookupAction, "hf"
 
 	// The first refusal asks.
-	a.admitFirstUse(subject, nil, action, resource)
+	a.admitFirstUse(context.Background(), subject, nil, action, resource)
 	records := firstUseRecords(t, book)
 	if len(records) != 1 || !records[0].Pending() {
 		t.Fatalf("first question %+v", records)
@@ -54,7 +55,7 @@ func TestALateRefusalKeepsAnAllowThatJustLanded(t *testing.T) {
 	if err := a.applied.add(id); err != nil {
 		t.Fatal(err)
 	}
-	a.admitFirstUse(subject, nil, action, resource)
+	a.admitFirstUse(context.Background(), subject, nil, action, resource)
 	records = firstUseRecords(t, book)
 	if len(records) != 1 || records[0].ID != id || records[0].Option != "allow" {
 		t.Fatalf("a late refusal re-asked an allow that just landed: %+v", records)
@@ -64,7 +65,7 @@ func TestALateRefusalKeepsAnAllowThatJustLanded(t *testing.T) {
 	if err := r.policy.Revoke(subject, action, resource); err != nil {
 		t.Fatal(err)
 	}
-	a.admitFirstUse(subject, nil, action, resource)
+	a.admitFirstUse(context.Background(), subject, nil, action, resource)
 	records = firstUseRecords(t, book)
 	if len(records) != 1 || records[0].ID == id || !records[0].Pending() {
 		t.Fatalf("a refusal after the revoke did not ask again: %+v", records)

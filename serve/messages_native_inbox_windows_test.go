@@ -15,6 +15,7 @@ import (
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
+	policyrights "github.com/openabstractions/abstraction-rights/go"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
@@ -623,5 +624,76 @@ func TestMessagesNativeInboxHeldRowOutlivesEvidenceAge(t *testing.T) {
 	run.d.mu.Unlock()
 	if remaining != 0 {
 		t.Fatal("the row outlived its Hold")
+	}
+}
+
+func TestMessagesPinnedSenderProgress(t *testing.T) {
+	sameAppOn(t)
+	run, _ := messages1608Fixture(t)
+	call, _ := messages1608Call(t)
+	peer, err := call.Peer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := run.f.a.rights
+	subject := rights.Subject{Account: policy.owner, Program: identity.NormalizeSubjectProgram(exe)}
+	const target = "app:native-agent"
+	if err := policy.policy.RegisterAction(ActionApplicationMessage); err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.policy.Set(subject, ActionApplicationMessage, target, true); err != nil {
+		t.Fatal(err)
+	}
+	ctx := policyrights.WithBoundPeer(run.ctx, peer)
+	if got := policy.decide(ctx, subject, ActionApplicationMessage, target); got.Outcome != rights.DecisionOutcomePermitted {
+		t.Fatal(got)
+	}
+	// A peerless check compares the unchanged file. Live admission above
+	// still uses the sender process, and progress below uses enrollment.
+	if got := policy.decide(run.ctx, subject, ActionApplicationMessage, target); got.Outcome != rights.DecisionOutcomePermitted {
+		t.Fatal("unchanged pinned file lost its permit", got)
+	}
+	digest, size, ok := peer.ImageDigest()
+	if !ok {
+		t.Fatal("missing process image")
+	}
+	for _, image := range []struct {
+		hash  string
+		bytes int64
+	}{{"", size}, {digest, size + 1}} {
+		if got := policy.policy.DecideRetainedMessageContext(run.ctx, subject, target, image.hash, image.bytes); got.Outcome == rights.DecisionOutcomePermitted {
+			t.Fatal("different enrollment matched the pin")
+		}
+	}
+	store, err := openMessageStore(run.state, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := &applicationsHost{directory: run.d, messages: store, messageRights: policy}
+	actor := messageActor{Account: subject.Account, Program: subject.Program, ObservedProgram: subject.Program, Application: "native-agent", Context: "source"}
+	request := msg.SendRequest{To: target, Context: "destination", Kind: msg.KindNote, Body: "hello", IdempotencyKey: "pinned", ExpiresUnixMs: time.Now().UnixMilli() + messagePrepareDefaultTTLMs}
+	sent := store.accept(ctx, actor, subject.Program, request, false, "")
+	if sent.Outcome != msg.OutcomeSent {
+		t.Fatal(sent)
+	}
+	record, key, err := store.readByID(run.ctx, sent.MessageID)
+	if err != nil || record == nil {
+		t.Fatal(err)
+	}
+	// The progress worker has no sender process, even for a same-app note.
+	state, ok, err := host.reconcileMessageState(run.ctx, key, record)
+	if err != nil || !ok || state.Refused {
+		t.Fatalf("progress permitted=%v refused=%v err=%v", ok, state.Refused, err)
+	}
+	if err := policy.policy.Set(subject, ActionApplicationMessage, target, false); err != nil {
+		t.Fatal(err)
+	}
+	state, ok, err = host.reconcileMessageState(run.ctx, key, record)
+	if err != nil || ok || !state.Refused {
+		t.Fatalf("revoked permitted=%v refused=%v err=%v", ok, state.Refused, err)
 	}
 }

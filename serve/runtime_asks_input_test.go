@@ -77,6 +77,10 @@ func (p policyRules) ListPolicyContext(context.Context, string, int64) (rwire.Po
 	return rwire.PolicyPage{Outcome: rwire.PolicyPageOutcomePage, Revision: snapshot.Revision}, nil
 }
 
+func (p policyRules) ReadRuleContext(_ context.Context, subject rwire.Subject, action, resource string) (rwire.RuleRead, error) {
+	return p.policy.ReadRule(subject, action, resource), nil
+}
+
 func (p policyRules) SetRuleForContext(_ context.Context, expected string, rule rwire.PolicyRule, ttl time.Duration, why string) (rwire.PolicyEdit, error) {
 	permit := rule.Permit
 	return p.policy.ChangeRule(expected, rule.Subject, rule.Action, rule.Resource, rights.RuleEdit{Permit: &permit, By: p.by, TTL: ttl, Why: why, Exact: true}, func() error { return nil })
@@ -124,7 +128,7 @@ func (q pendingQuestion) AnswerQuestionIfPendingContext(_ context.Context, id, o
 func TestBareInputProfileQuestionIsRefused(t *testing.T) {
 	r, a, book := inputAsks(t)
 	subject := rwire.Subject{Account: r.owner, Program: appProgram("opencode")}
-	a.admitFirstUse(subject, nil, contentWriteAction, "input:audio")
+	a.admitFirstUse(context.Background(), subject, nil, contentWriteAction, "input:audio")
 	if d := r.decideAsking(context.Background(), subject, contentWriteAction, "input:audio"); d.Outcome != rwire.DecisionOutcomeNotGranted {
 		t.Fatalf("decision %+v", d)
 	}
@@ -132,7 +136,7 @@ func TestBareInputProfileQuestionIsRefused(t *testing.T) {
 	// paired question either, and the generic path never admits a bare
 	// output-profile question.
 	a.admitPairedInput(subject, nil, "output:live")
-	a.admitFirstUse(subject, nil, contentWriteAction, "output:video")
+	a.admitFirstUse(context.Background(), subject, nil, contentWriteAction, "output:video")
 	if records, _, err := book.ApplicationHistory(); err != nil || len(records) != 0 {
 		t.Fatalf("a bare input-profile question was admitted: %+v %v", records, err)
 	}

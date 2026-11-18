@@ -459,7 +459,7 @@ func codexReceivingQueue(ctx context.Context, b *messagesBackend, cli codexRecei
 		if result.NotStarted {
 			return result, &codexQueueNotStarted{cause: errors.Join(err, errors.New("Codex queue process did not start"))}
 		}
-		if err != nil || result.Code != 0 || len(result.Diagnostic) != 0 {
+		if err != nil || result.Code != 0 || len(result.Diagnostic) != 0 && !codexQueueWarningOnly(result) {
 			diagnostic.ObserveReceiving(ctx, "queue_unknown", thread, b.contextName)
 			// Only closed facts: vendor output and error text stay out of the log.
 			fmt.Fprintf(os.Stderr, "OA_CODEX_RECEIVING queue_unknown thread=%s code=%d diagnostic_bytes=%d driver_error=%t\n", thread, result.Code, len(result.Diagnostic), err != nil)

@@ -90,7 +90,7 @@ func TestToolDisclosureOnTheRealHelper(t *testing.T) {
 			want := []string{"oa_applications_describe", claudeSessionEndTool, claudeSessionStartTool, modBackgroundWatchTool, "oa_image_generate",
 				"oa_inference_complete", "oa_messages_inbox_open", "oa_messages_inboxes_list", "oa_messages_prepare", gateway.ToolMessagesRead,
 				"oa_messages_reply", "oa_messages_request_access", gateway.ToolMessagesRequestFullTools, "oa_messages_send", "oa_messages_wait", gateway.ToolMessagesWatch, "oa_models_list",
-				gateway.ToolToolsMore, "oa_video_generate"}
+				gateway.ToolToolsCall, gateway.ToolToolsMore, "oa_video_generate"}
 			slices.Sort(want)
 			if !slices.Equal(names, want) {
 				t.Fatalf("core = %v\nwant %v", names, want)

@@ -23,6 +23,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	cwire "github.com/openabstractions/abstraction-credentials/go/abstraction/credentials/api"
 	"github.com/openabstractions/abstraction-facade/go-core/redact"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
@@ -31,6 +32,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
+	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	hostdeclaration "github.com/openabstractions/abstraction-provider-modelhost/go/declaration"
 	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
@@ -270,8 +272,6 @@ func nativeProviderLimitOn(goos string) string {
 	return ""
 }
 
-const linuxModelHostRegistrationLimit = "setting up native model hosting is unavailable on Linux"
-
 func modelsHostCommand(command string, args []string, output, diagnostics io.Writer) error {
 	return modelsHostCommandOn(runtime.GOOS, command, args, output, diagnostics)
 }
@@ -386,9 +386,6 @@ func modelsHostCommandOn(goos, command string, args []string, output, diagnostic
 		if path.value != "" && !filepath.IsAbs(path.value) {
 			return flagMistake(diagnostics, command, modelsUsage, path.flag+" must be an absolute path")
 		}
-	}
-	if command == "models host" && goos == "linux" {
-		return &exitError{exitRefusedCall, fmt.Errorf("%s: %s", command, linuxModelHostRegistrationLimit)}
 	}
 	// An engine named on the command line is proven against the model
 	// host's pin, with its state folder and engine arguments, before any
@@ -2322,4 +2319,70 @@ func writeMemoryHoldRules(operator *inferenceOperator, providers *runtimeProvide
 // inventory is empty on every installed machine.
 func writeStoreRules(operator *inferenceOperator, providers *runtimeProviders) func() {
 	return writeDeclaredRules(operator, providers, "store", operator.permitStoreRules)
+}
+
+// writeHostedApplyRules writes abstraction.credentials/apply on each enabled
+// hosted host's saved credential for the runtime's own operator program,
+// through ensureHostedApplyRule: the runtime's survey of a hosted host applies
+// its saved credential as the runtime's own program, so a start after an
+// unsigned update restores that permit. An existing rule, a deny included,
+// stays as it is; a permit the person removed stays absent through its
+// automatic receipt.
+func writeHostedApplyRules(ctx context.Context, operator *inferenceOperator, providers *runtimeProviders) func() {
+	var mu sync.Mutex
+	var last []string
+	report := func(err error) {
+		if operator.report != nil {
+			operator.report(err)
+		} else {
+			complain("runtime rights:", err)
+		}
+	}
+	return func() {
+		if operator.credentials == nil || operator.credentials.holder == nil {
+			return
+		}
+		records, err := operator.holderRecords()
+		if err != nil {
+			report(err)
+			return
+		}
+		var hosts []iwire.HostEntry
+		for _, file := range providers.hostFiles() {
+			if file.Disabled {
+				continue
+			}
+			entry := file.hostEntry()
+			if !entry.Hosted || entry.Credential == "" || entry.Kind == router.WireRemote {
+				continue
+			}
+			if record, stored := records[entry.Credential]; !stored || record.State != cwire.StateActive {
+				continue
+			}
+			hosts = append(hosts, entry)
+		}
+		signature := make([]string, 0, len(hosts))
+		for _, entry := range hosts {
+			signature = append(signature, entry.Name+"\x00"+entry.Credential+"\x00"+entry.Kind)
+		}
+		sort.Strings(signature)
+		mu.Lock()
+		unchanged := slices.Equal(signature, last)
+		last = signature
+		mu.Unlock()
+		rights := operator.credentials.runtimeRights
+		if unchanged {
+			rights.flushAutomaticReceipts(ctx)
+			rights.reportAutomaticReceiptFailure()
+			return
+		}
+		by := rights.self()
+		var errs []error
+		for _, entry := range hosts {
+			errs = append(errs, operator.ensureHostedApplyRule(ctx, by, entry, hostedApplyStartWhy))
+		}
+		if err := errors.Join(errs...); err != nil {
+			report(err)
+		}
+	}
 }

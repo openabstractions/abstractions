@@ -58,7 +58,7 @@ func openGateway(address string, r *runtimeInference, record func(inference.Reco
 		return nil, err
 	}
 	o := r.operator
-	cfg := gateway.Config{Chat: r.provider, Account: o.credentials.owner, Keys: o.verifyKey, StoreContent: r.content.write, ReadContent: r.content.read,
+	cfg := gateway.Config{Chat: r.provider, Requests: r.provider.Requests(), Account: o.credentials.owner, Keys: o.verifyKey, StoreContent: r.content.write, ReadContent: r.content.read,
 		Models: o.windowModels, OpenAIModels: o.openAIWindowModels,
 		Record: record, OnError: report, QuestionWait: gatewayQuestionWait,
 		APIOnly: apiOnly, ExtensionOrigins: r.standardPort.extensionOrigins,

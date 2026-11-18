@@ -3,11 +3,14 @@ package agentconn
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	facade "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
@@ -36,7 +39,8 @@ func TestChatStartBindsTheHostChat(t *testing.T) {
 	shortenAgentTiming(t)
 	runtime := newChaosRuntime()
 	const application, source = "example-integration", "source-1"
-	ctx, cancel := context.WithCancel(t.Context())
+	_, diagnosticContext, _ := mainDiagnosticFixture(t)
+	ctx, cancel := context.WithCancel(diagnosticContext)
 	defer cancel()
 	presence, err := runtime.Announce(ctx, facade.ApplicationPresence{Application: application, LeaseMs: 60000, Contexts: []facade.ApplicationContext{{Name: source}}})
 	if err != nil {
@@ -53,7 +57,9 @@ func TestChatStartBindsTheHostChat(t *testing.T) {
 	configureInertChatPresence(b, runtime)
 	st, ct := mcp.NewInMemoryTransports()
 	done := make(chan error, 1)
-	go func() { done <- hostChatServe(metaHost{})(ctx, gateway.NewServer(b), b, agentServe{transport: st}) }()
+	go func() {
+		done <- hostChatServe(metaHost{}, nil)(ctx, gateway.NewServer(b), b, agentServe{transport: st})
+	}()
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "host", Version: "1"}, nil).Connect(ctx, ct, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -102,7 +108,8 @@ func TestChatStartLatchesNoKeyInAReplyOnlyTurn(t *testing.T) {
 	shortenAgentTiming(t)
 	runtime := newChaosRuntime()
 	const application, source = "example-integration", "source-1"
-	ctx, cancel := context.WithCancel(t.Context())
+	_, diagnosticContext, _ := mainDiagnosticFixture(t)
+	ctx, cancel := context.WithCancel(diagnosticContext)
 	defer cancel()
 	presence, err := runtime.Announce(ctx, facade.ApplicationPresence{Application: application, LeaseMs: 60000, Contexts: []facade.ApplicationContext{{Name: source}}})
 	if err != nil {
@@ -120,7 +127,7 @@ func TestChatStartLatchesNoKeyInAReplyOnlyTurn(t *testing.T) {
 	server := gateway.NewServer(b)
 	st, ct := mcp.NewInMemoryTransports()
 	done := make(chan error, 1)
-	go func() { done <- hostChatServe(metaHost{})(ctx, server, b, agentServe{transport: st}) }()
+	go func() { done <- hostChatServe(metaHost{}, nil)(ctx, server, b, agentServe{transport: st}) }()
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "host", Version: "1"}, nil).Connect(ctx, ct, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -202,7 +209,7 @@ func TestHostChatOpensWithTheHostsLaunch(t *testing.T) {
 			st, ct := mcp.NewInMemoryTransports()
 			done := make(chan error, 1)
 			go func() {
-				done <- hostChatServe(launchHost{cwd: reported})(ctx, gateway.NewServer(b), b, agentServe{transport: st})
+				done <- hostChatServe(launchHost{cwd: reported}, nil)(ctx, gateway.NewServer(b), b, agentServe{transport: st})
 			}()
 			session, err := mcp.NewClient(&mcp.Implementation{Name: "host", Version: "1"}, nil).Connect(ctx, ct, nil)
 			if err != nil {
@@ -265,5 +272,142 @@ func TestHostChatOpensWithTheHostsLaunch(t *testing.T) {
 				t.Fatalf("the chat keeps a launch over a removed folder: %+v %+v", kept, renewed)
 			}
 		})
+	}
+}
+
+type wakingHost struct {
+	mu      sync.Mutex
+	turns   []string
+	decline bool
+	refuse  bool
+}
+
+func (h *wakingHost) ChatOf(context.Context, []byte) (wire.ChatBinding, error) {
+	return wire.ChatBinding{ChatID: "11111111-1111-1111-1111-111111111111"}, nil
+}
+
+func (h *wakingHost) StartsOpenTurns() bool { return true }
+
+func (h *wakingHost) StartTurn(_ context.Context, inbox, pointer, hostChat string) (bool, error) {
+	h.mu.Lock()
+	if h.decline {
+		h.mu.Unlock()
+		return false, nil
+	}
+	if h.refuse {
+		h.mu.Unlock()
+		return false, errors.New("refused")
+	}
+	h.turns = append(h.turns, inbox+"|"+pointer+"|"+hostChat)
+	h.mu.Unlock()
+	return true, nil
+}
+
+func (h *wakingHost) count() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.turns)
+}
+
+func TestHostChatWakeRunsOpenChatTurn(t *testing.T) {
+	shortenAgentTiming(t)
+	runtime := newChaosRuntime()
+	const application, source = "example-integration", "source-1"
+	_, diagnosticContext, stateDir := mainDiagnosticFixture(t)
+	ctx, cancel := context.WithCancel(diagnosticContext)
+	defer cancel()
+	presence, err := runtime.Announce(ctx, facade.ApplicationPresence{Application: application, LeaseMs: 60000, Contexts: []facade.ApplicationContext{{Name: source}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtime.InboxOpenChat(presence.Instance, source, "", wire.ChatBinding{}); err != nil {
+		t.Fatal(err)
+	}
+	bound, err := bindMessagesBackend(new(chaosBackend), application, presence.Instance, source, func(context.Context) (nativeMessages, error) { return openCodeTitleView{runtime}, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := bound.(*messagesBackend)
+	configureInertChatPresence(b, runtime)
+	host := &wakingHost{}
+	st, ct := mcp.NewInMemoryTransports()
+	done := make(chan error, 1)
+	go func() {
+		done <- hostChatServe(host, nil)(ctx, gateway.NewServer(b), b, agentServe{transport: st})
+	}()
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "host", Version: "1"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { session.Close(); cancel(); <-done }()
+	params := &mcp.CallToolParams{Name: ToolChatStart, Arguments: map[string]any{}}
+	params.SetMeta(map[string]any{"example/chat": "chat-1"})
+	for {
+		out, err := session.CallTool(ctx, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !out.IsError {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("start timed out")
+		}
+	}
+	runtime.deliver()
+	// The next long poll carries the revision the receiver finished.
+	// Wait for it before checking suppression or editing the ticket.
+	waitObserved := func() {
+		t.Helper()
+		const limit = 10 * time.Second
+		deadline := time.Now().Add(min(limit, testBound(t)))
+		for {
+			runtime.mu.Lock()
+			observed := runtime.lastHeaderWait == runtime.headerRevision()
+			runtime.mu.Unlock()
+			if observed {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("receiver did not finish the offered wake")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	waitObserved()
+	if host.count() != 1 {
+		t.Fatalf("turns started = %d, want 1", host.count())
+	}
+	runtime.deliver()
+	waitObserved()
+	if host.count() != 1 {
+		t.Fatalf("a second message while the first is unread started %d turns", host.count())
+	}
+	tickets := filepath.Join(stateDir, "wake-tickets.json")
+	raw, err := os.ReadFile(tickets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var book map[string]any
+	if err := json.Unmarshal(raw, &book); err != nil {
+		t.Fatal(err)
+	}
+	threads, _ := book["Threads"].(map[string]any)
+	for _, rows := range threads {
+		for _, row := range rows.([]any) {
+			row.(map[string]any)["Read"] = true
+		}
+	}
+	raw, err = json.Marshal(book)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tickets, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runtime.deliver()
+	waitObserved()
+	if host.count() != 2 {
+		t.Fatalf("turns started = %d, want 2", host.count())
 	}
 }

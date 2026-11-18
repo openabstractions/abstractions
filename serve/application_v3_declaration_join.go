@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 	"path/filepath"
 	"unicode/utf8"
 
@@ -16,7 +17,6 @@ import (
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 // The adjacent stage records the authorized next revision and exact
@@ -31,7 +31,7 @@ func (j declarationLegacyJoin) valid(name string, entry applicationV3Registratio
 	if j == (declarationLegacyJoin{}) {
 		return true
 	}
-	if !rosterDeclarationName(name) || entry.Source != "self" || !agentHex(j.Predecessor, 32) {
+	if entry.Source != "self" || !agentHex(j.Predecessor, 32) {
 		return false
 	}
 	if j.Commit == "" {
@@ -41,21 +41,21 @@ func (j declarationLegacyJoin) valid(name string, entry applicationV3Registratio
 }
 
 func (e applicationV3Registration) servesApplication(name string) bool {
-	return !connectorEntryName(name) && e.LegacyJoin == (declarationLegacyJoin{})
+	return e.LegacyJoin == (declarationLegacyJoin{})
 }
 
 // The synthetic management rows are not published registry members. Both
 // the normal replacement and the preparation writer must omit them.
 func entriesWithoutDeclarationStages(entries map[string]applicationV3Registration) map[string]applicationV3Registration {
 	indexEntries := entries
-	for _, r := range rosterDeclarations() {
-		if entries[r.name].LegacyJoin.Predecessor == "" {
+	for name, entry := range entries {
+		if entry.LegacyJoin.Predecessor == "" {
 			continue
 		}
 		if len(indexEntries) == len(entries) {
 			indexEntries = maps.Clone(entries)
 		}
-		delete(indexEntries, r.name)
+		delete(indexEntries, name)
 	}
 	return indexEntries
 }
@@ -80,7 +80,7 @@ const declarationJoinStageLimit int64 = applicationV3ManifestFileLimit + 4096
 
 type declarationJoinStage struct {
 	Entry applicationV3Registration `json:"entry"`
-	Join  declarationLegacyJoin        `json:"join"`
+	Join  declarationLegacyJoin     `json:"join"`
 	File  applicationV3ManifestFile `json:"file"`
 }
 
@@ -230,8 +230,8 @@ func (p *declarationJoinProof) Close() error {
 // vendor Desktop outside the descriptor CAS. A rollover also compares the
 // held Desktop against the actual legacy image and captures its descriptor.
 func (d *applicationDirectory) holdDeclarationJoin(ctx context.Context, file applicationV3ManifestFile, legacy wire.ApplicationDescriptor) (_ *declarationJoinProof, err error) {
-	name := integrations.NameOf(nativecli.AgentApplicationName(filepath.Base(file.Source.Program)))
-	if !rosterSignedSelf(name) || legacy.Name != "" && legacy.Name != name || d.agentExcluded == nil {
+	name := legacy.Name
+	if name == "" || d.v3 == nil || d.v3.entries[name].LegacyJoin.Predecessor == "" || d.agentExcluded == nil {
 		return nil, errors.New("applications: no dedicated declaration join")
 	}
 	excluded, err := d.agentExcluded(ctx, file.Source.Program, file.Source.FileKey)
@@ -329,18 +329,18 @@ func retireDeclarationLegacy(legacy map[string]wire.ApplicationDescriptor, name 
 // Resume only the exact authorized Keep. A replaced predecessor remains
 // authoritative. An index that the descriptor CAS has not landed cannot
 // enable the new declaration.
-// advanceDeclarationJoinsLocked advances every roster declaration's stage
-// and answers the names whose join committed.
+// advanceDeclarationJoinsLocked advances the stage of every declaration
+// that joins a legacy entry and answers the names whose join committed.
 func (d *applicationDirectory) advanceDeclarationJoinsLocked(ctx context.Context, legacy map[string]wire.ApplicationDescriptor, raw, repaired []byte, admit func() error) ([]byte, []string, error) {
 	var advanced []string
-	for _, r := range rosterDeclarations() {
-		next, joined, err := d.advanceDeclarationJoinLocked(ctx, r.name, legacy, raw, repaired, admit)
+	for _, name := range d.declarationStageNames() {
+		next, joined, err := d.advanceDeclarationJoinLocked(ctx, name, legacy, raw, repaired, admit)
 		if err != nil {
 			return nil, nil, err
 		}
 		repaired = next
 		if joined {
-			advanced = append(advanced, r.name)
+			advanced = append(advanced, name)
 		}
 	}
 	return repaired, advanced, nil
@@ -418,7 +418,7 @@ func (d *applicationDirectory) advanceDeclarationJoinLocked(ctx context.Context,
 // A committed rollover owns changes to its predecessor. The caller has
 // refreshed the stage under the descriptor CAS before checking this name.
 func (d *applicationDirectory) checkDeclarationJoinEditLocked(name string) error {
-	if rosterDeclarationName(name) && d.v3 != nil && d.v3.entries[name].LegacyJoin.Commit != "" {
+	if d.v3 != nil && d.v3.entries[name].LegacyJoin.Commit != "" {
 		return errors.New("applications: declaration Keep retirement pending")
 	}
 	return nil
@@ -438,7 +438,7 @@ func (d *applicationDirectory) declarationRetirementUnreservedLocked(ctx context
 
 func (d *applicationDirectory) keepDeclarationLegacyLocked(ctx context.Context, name, program, question string, proof *declarationJoinProof) bool {
 	programKey := identity.ProgramKey(program)
-	if !rosterDeclarationName(name) || question == "" {
+	if question == "" {
 		return false
 	}
 	err := d.withRegistrationLegacyEditLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
@@ -494,4 +494,20 @@ func (d *applicationDirectory) keepDeclarationLegacyLocked(ctx context.Context, 
 		return false
 	}
 	return true
+}
+
+// declarationStageNames lists, sorted, the names whose declaration still
+// joins a legacy entry: stages a 0.9.0 runtime began. No new join starts.
+func (d *applicationDirectory) declarationStageNames() []string {
+	if d.v3 == nil {
+		return nil
+	}
+	var names []string
+	for name, e := range d.v3.entries {
+		if e.LegacyJoin.Predecessor != "" {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }

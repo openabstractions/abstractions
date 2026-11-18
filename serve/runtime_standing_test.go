@@ -305,7 +305,7 @@ func TestInferenceStandingDecidesCompleteAndCredentialAgain(t *testing.T) {
 	}
 	r.policy.Definitions = catalog
 	asked := 0
-	r.firstUse = func(rwire.Subject, func() asks.Publisher, string, string) string { asked++; return "" }
+	r.firstUse = func(context.Context, rwire.Subject, func() asks.Publisher, string, string) string { asked++; return "" }
 	c := &runtimeCredentials{runtimeRights: r}
 	program := standingProgram(t, dir)
 	subject := rwire.Subject{Account: r.owner, Program: program}

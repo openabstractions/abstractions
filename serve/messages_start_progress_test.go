@@ -164,7 +164,7 @@ func TestMessagesStartProgressRechecksCanonicalAttempt(t *testing.T) {
 func allowMessageStartFixture(t *testing.T, h *applicationsHost, key string, r *messageRecord) string {
 	t.Helper()
 	resource := ""
-	h.messageRights.firstUse = func(subject rights.Subject, _ func() asks.Publisher, action, target string) string {
+	h.messageRights.firstUse = func(_ context.Context, subject rights.Subject, _ func() asks.Publisher, action, target string) string {
 		if action != grants.ApplicationMessageStartAction {
 			t.Fatal(action)
 		}
@@ -248,7 +248,7 @@ func TestMessagesStartProgressNativePersonFirstUseContinuesAfterRPC(t *testing.T
 	h, key, r, calls, _ := messagesStartProgressFixture(t)
 	a := h.directory.agentQuestions.a
 	id := ""
-	h.messageRights.firstUse = func(subject rights.Subject, publisher func() asks.Publisher, action, resource string) string {
+	h.messageRights.firstUse = func(_ context.Context, subject rights.Subject, publisher func() asks.Publisher, action, resource string) string {
 		id = a.admit(subject, publisher, action, resource)
 		return id
 	}

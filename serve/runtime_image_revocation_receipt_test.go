@@ -17,7 +17,7 @@ import (
 // An image revocation drops the receipts of the automatic rules it removed,
 // so the next sweep writes them again. A rule the person removed keeps its
 // receipt and stays removed. The rights package proves a re-pin's removal
-// carries the image cause (TestNewImageKeepsRulesOnDeveloperMachine).
+// carries the image cause (TestNewUnsignedImageDropsPermitsAndKeepsBlocks).
 func TestImageRevocationClearsOnlyItsReceipts(t *testing.T) {
 	ctx := t.Context()
 	r := testRights(t, t.TempDir())

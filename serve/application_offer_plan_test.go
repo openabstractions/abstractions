@@ -92,6 +92,21 @@ func TestOfferReservationPreparesOnlyOneExactKeptSet(t *testing.T) {
 		return result
 	}
 	initial := read()
+	complete := p.hostBindings.current.Load()
+	p.hostBindings.current.Store(&hostBindingPublication{adopted: true, held: true, view: hostBindingView{}})
+	if page := d.listModelOffers(ctx, caller, ""); page.Outcome != applications.OutcomeUnavailable {
+		t.Fatalf("held list: %+v", page)
+	}
+	if plan := d.readModelOfferPlan(ctx, caller, "kept-model-provider", "offered-model", "fixture-engine", ctx.Err); plan.Outcome != applications.OutcomeUnavailable {
+		t.Fatalf("held plan: %+v", plan)
+	}
+	if got := d.reserveModelOffer(ctx, caller, initial.Token, "click", ctx.Err, func([]job.Submission) job.SetAcceptance {
+		t.Fatal("held reservation reached Job")
+		return job.SetAcceptance{}
+	}); got.Outcome != job.AcceptanceOutcomeUnavailable {
+		t.Fatalf("held reservation: %+v", got)
+	}
+	p.hostBindings.current.Store(complete)
 	receipt := job.SetAcceptance{Outcome: job.AcceptanceOutcomeAccepted, Receipts: []job.Receipt{{OperationID: "existing-native-owner-work"}}}
 	entered, finish := make(chan []job.Submission, 1), make(chan struct{})
 	reserved := make(chan job.SetAcceptance, 1)

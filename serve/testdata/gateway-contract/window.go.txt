@@ -9,6 +9,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,7 @@ import (
 	"time"
 
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	wire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	router "github.com/openabstractions/abstraction-router/go"
@@ -143,6 +145,10 @@ type Config struct {
 	Hosts        func(ctx context.Context) []router.HostState
 	StoreContent ContentWriter
 	ReadContent  ContentReader
+	// Requests counts large bodies. The runtime passes its provider's table,
+	// which its native endpoints share; nil counts in a table of the
+	// window's own.
+	Requests *listen.RequestTable
 	// Bind replaces the socket-owner binding, for tests.
 	Bind Binder
 	// Record receives one record per window refusal before admission. Admitted
@@ -204,6 +210,8 @@ type Window struct {
 	work      sync.WaitGroup
 	// echo keeps reasoning seals for clients that cannot carry them.
 	echo sealEcho
+	// bodyPace is how long a counted body may take for each listen.DefaultMaxFrame.
+	bodyPace time.Duration
 }
 
 // Listen opens the window on address, which must name 127.0.0.1 and a port.
@@ -220,6 +228,9 @@ func Listen(address string, cfg Config) (*Window, error) {
 	if err != nil || perr != nil || host != "127.0.0.1" || n < 0 || n > 65535 {
 		return nil, fmt.Errorf("gateway: %q is not 127.0.0.1:<port>; the window listens on loopback at 127.0.0.1:<port> and [::1]:<port>", address)
 	}
+	if cfg.Requests == nil {
+		cfg.Requests = listen.NewRequestTable()
+	}
 	if cfg.Bind == nil {
 		account := cfg.Account
 		cfg.Bind = func(c net.Conn, at time.Time) (Bound, error) { return BindLoopback(c, at, account) }
@@ -232,7 +243,7 @@ func Listen(address string, cfg Config) (*Window, error) {
 		cfg.Log(fmt.Sprintf("gateway: %s serves 127.0.0.1 alone: this machine cannot bind IPv6 loopback [::1] (%v)", listeners[0].Addr(), missing))
 	}
 	requests, cancel := context.WithCancel(context.Background())
-	w := &Window{cfg: cfg, cancel: cancel}
+	w := &Window{cfg: cfg, cancel: cancel, bodyPace: bodyPace}
 	for _, l := range listeners {
 		w.listeners = append(w.listeners, &boundListener{Listener: l, window: w})
 	}
@@ -770,6 +781,9 @@ func (w *Window) serveHTTP(rw http.ResponseWriter, r *http.Request) {
 		answer(http.StatusNotFound, "not_found", "the window serves POST /v1/chat/completions, POST /v1/messages, POST /v1/embeddings, POST /v1/audio/transcriptions, POST /v1/audio/speech, POST /v1/images/generations, POST /v1/images/edits, GET /v1/realtime, GET /v1/models, and Ollama's GET /api/tags, POST /api/show, GET /api/ps, POST /api/chat, POST /api/generate, POST /api/embed and GET /api/version")
 		return
 	}
+	held := &requestHold{}
+	defer func() { held.keep()() }()
+	r = r.WithContext(context.WithValue(r.Context(), requestHoldContext{}, held))
 	key := presentedKey(r)
 	if key == "" && apiRoute {
 		// /api clients send no key. The bound program reaches local model
@@ -871,8 +885,14 @@ func (w *Window) readBodyWithin(rw http.ResponseWriter, r *http.Request, b Bound
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		answer = func(rw http.ResponseWriter, status int, _, message string) { writeOllamaError(rw, status, message) }
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(rw, r.Body, limit))
-	if err := dec.Decode(into); err != nil {
+	body, err := w.readWeighed(rw, r, b, limit)
+	if err == nil {
+		err = json.NewDecoder(bytes.NewReader(body)).Decode(into)
+	}
+	if err != nil {
+		if w.refuseSize(rw, r, limit, err, answer) {
+			return false
+		}
 		answer(rw, http.StatusBadRequest, "invalid", fmt.Sprintf("the request body is not a JSON object within %d MiB: %s", limit>>20, err))
 		return false
 	}
@@ -1002,15 +1022,32 @@ type refusal struct {
 // larger than its context window (INF-Q7).
 const overflowReason = "upstream:context_length_exceeded:"
 
-// refusalOf answers outcome and its reason. A context overflow is the
-// client's own invalid request: 400 with the code context_length_exceeded
+// pictureTooLarge answers a chat with one picture over the provider's bound.
+var pictureTooLarge = refusal{status: http.StatusBadRequest, code: "invalid", message: "One picture in this chat is larger than 20 MiB. Send a smaller picture."}
+
+// partTooLarge answers a chat the provider refused for the size of one tool
+// call or one picture, in words that name it. A shorter conversation keeps
+// that part, so it is no context overflow.
+func partTooLarge(reason string) (refusal, bool) {
+	if reason == "content:too-large" {
+		return pictureTooLarge, true
+	}
+	most, found := strings.CutPrefix(reason, "tool_call:too_large:")
+	n, err := strconv.ParseUint(most, 10, 31)
+	if !found || err != nil {
+		return refusal{}, false
+	}
+	return refusal{status: http.StatusBadRequest, code: "invalid",
+		message: fmt.Sprintf("This local model's engine takes tool calls of up to %d KiB. Ask for the file in smaller parts, or choose another model.", n>>10)}, true
+}
+
+// refusalOf answers outcome and its reason. A context overflow, under any
+// outcome, is the client's own invalid request: 400 with the code context_length_exceeded
 // that OpenAI-compatible and Anthropic clients read, and a message naming the
 // window and the input when they are known.
 func refusalOf(outcome, reason string) refusal {
-	if outcome == "refused" {
-		if window, input, ok := contextOverflow(reason); ok {
-			return refusal{status: http.StatusBadRequest, code: "context_length_exceeded", message: overflowMessage(window, input)}
-		}
+	if window, input, ok := contextOverflow(reason); ok {
+		return refusal{status: http.StatusBadRequest, code: "context_length_exceeded", message: overflowMessage(window, input)}
 	}
 	message := outcome
 	if reason != "" {

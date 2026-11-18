@@ -497,7 +497,7 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 			return nil
 		}
 		if h.messageRights.firstUse != nil {
-			h.messageRights.firstUse(subject, func() asks.Publisher { return asks.Publisher{} }, grants.ApplicationMessageStartAction, resource)
+			h.messageRights.firstUse(ctx, subject, func() asks.Publisher { return asks.Publisher{} }, grants.ApplicationMessageStartAction, resource)
 		}
 		return nil
 	}

@@ -441,7 +441,11 @@ func applyClaude(ctx context.Context, o ClaudeOptions, self string, run claudeSe
 		if o.RegisteredProgram != "" {
 			ownedProgram = o.RegisteredProgram
 		}
-		if marker.Scope != o.Scope || marker.Project != pid || marker.State != stid || marker.Marketplace != market || e1 != nil || oldSelf.Path() != ownedProgram {
+		// Setup saves the plugin for the helper it holds. A record that names
+		// an earlier helper moves with it; the payload below must still match
+		// the bytes OA saved.
+		sameHelper := e1 == nil && (oldSelf.Path() == ownedProgram || !ownedOnly && (o.Action == "install" || o.Action == "update"))
+		if marker.Scope != o.Scope || marker.Project != pid || marker.State != stid || marker.Marketplace != market || !sameHelper {
 			return errors.New("plugin ownership identity changed")
 		}
 		// An explicitly selected current CLI may move during a vendor update.
@@ -486,17 +490,18 @@ func applyClaude(ctx context.Context, o ClaudeOptions, self string, run claudeSe
 		if b != nil && (marker == nil || PluginHash(b) != marker.Files[name]) {
 			return errors.New("plugin payload changed; preserved")
 		}
-		if marker != nil && b == nil {
+		if b == nil && (expected.MarketplaceOwned || expected.PluginOwned) {
 			return errors.New("owned plugin payload missing")
 		}
 		admitted[name] = b
 	}
+	pluginManifest := "plugin/.claude-plugin/plugin.json"
 	ownedVersion := ""
-	if marker != nil {
+	if marker != nil && admitted[pluginManifest] != nil {
 		var manifest struct {
 			Version string `json:"version"`
 		}
-		if json.Unmarshal(admitted["plugin/.claude-plugin/plugin.json"], &manifest) != nil {
+		if json.Unmarshal(admitted[pluginManifest], &manifest) != nil {
 			return errors.New("owned manifest unavailable")
 		}
 		ownedVersion = manifest.Version

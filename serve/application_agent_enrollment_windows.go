@@ -5,7 +5,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"unsafe"
@@ -75,7 +78,12 @@ func readApplicationAgentImage(ctx context.Context, program, binding string) (ap
 	if named.FileID().Key() != key {
 		return applicationAgentImage{}, errors.New("agent enrollment: image replaced")
 	}
-	image := applicationAgentImage{Program: identity.NormalizeSubjectProgram(program), Key: key, Binding: binding, Proof: proof, Publisher: asks.Publisher{Subject: code.Subject, Trusted: code.Trusted, Description: code.Description, OriginalName: code.OriginalName}}
+	// The verification handle still excludes writers and replacement.
+	h := sha256.New()
+	if n, err := io.Copy(h, io.NewSectionReader(f, 0, stat.Size())); err != nil || n != stat.Size() {
+		return applicationAgentImage{}, errors.New("agent enrollment: incomplete image")
+	}
+	image := applicationAgentImage{Hash: hex.EncodeToString(h.Sum(nil)), imageSize: stat.Size(), Program: identity.NormalizeSubjectProgram(program), Key: key, Binding: binding, Proof: proof, Publisher: asks.Publisher{Subject: code.Subject, Trusted: code.Trusted, Description: code.Description, OriginalName: code.OriginalName}}
 	if beforeErr == nil && code.Trusted && proof == identity.ProofBound && !code.Catalog && publisherKey != "" {
 		after, readErr := readApplicationNamedResource(f, stat.Size(), agentReleaseResourceName)
 		if readErr == nil && bytes.Equal(before, after) {

@@ -262,6 +262,9 @@ type Window struct {
 	// desktopHooks are the WatchDesktopSwitch hooks, ended on destroy.
 	desktopHooks []uintptr
 
+	// copyData answers a WM_COPYDATA on the UI thread; nil ignores it.
+	copyData func(kind uintptr, data []byte) bool
+
 	mu     sync.Mutex
 	queued []func()
 }
@@ -623,6 +626,14 @@ func dispatch(hwnd, msg, wparam, lparam uintptr) uintptr {
 				w.sessionChange(true)
 			case wtsSessionUnlock:
 				w.sessionChange(false)
+			}
+		}
+		return 0
+	case wmCopyData:
+		if w.copyData != nil {
+			kind, data := receiveCopyData(lparam)
+			if data != nil && w.copyData(kind, data) {
+				return 1
 			}
 		}
 		return 0

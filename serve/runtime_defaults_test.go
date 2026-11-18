@@ -173,7 +173,7 @@ func TestSelfRegistrationPermitsOperatorsWithoutOverwriting(t *testing.T) {
 		t.Fatal(err)
 	}
 	rules := []installationRule{{ActionApplicationRead, "app:editor"}, {ActionApplicationActivate, "app:editor"}}
-	if err := r.permitOperators(rules, registeredSelfWhy); err != nil {
+	if err := r.permitOperators(t.Context(), rules, registeredSelfWhy); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {

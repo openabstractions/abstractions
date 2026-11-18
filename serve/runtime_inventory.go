@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"context"
@@ -647,7 +647,7 @@ func (p *inventoryProvenance) refresh(ctx context.Context, observation inventory
 	if pictureStoreReadIn(current) && p.providers.pictureStoreRead.CompareAndSwap(false, true) {
 		// The router's hosts are built again with the PyTorch set table,
 		// now that the store's holdings are what the router was told.
-		p.providers.notify()
+		p.providers.notify("picture store read")
 	}
 	wrote, err := p.providers.reconcileModelHost(ctx, current, p.busy)
 	if err != nil && ctx.Err() == nil && p.report != nil {

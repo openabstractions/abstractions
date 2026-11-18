@@ -71,3 +71,15 @@ func TestManagedBindingsKeepADeclarationThePassSkips(t *testing.T) {
 		t.Fatal("managedHost waited for the providers lock")
 	}
 }
+
+// A native host the published bindings do not name answers without the
+// providers lock: a manifest check reads it while the providers, reading
+// registrations at start, hold that lock.
+func TestManagedNativeHostTakesNoLock(t *testing.T) {
+	f := newDeclarerFixture(t)
+	f.p.mu.Lock()
+	defer f.p.mu.Unlock()
+	if f.p.managedHost(&router.Host{BindingID: "binding-unpublished", Wire: router.WireNative}) {
+		t.Fatal("an unpublished native binding answered as managed")
+	}
+}

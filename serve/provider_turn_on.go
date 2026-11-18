@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"context"
@@ -195,7 +195,7 @@ func (p *runtimeProviders) turnOnOffList(ctx context.Context, name, expected str
 	if changed {
 		p.refreshProgramRegistrations(ctx)
 		p.requestProgramReview()
-		p.notify()
+		p.notify("provider turned on")
 		p.requestInstallationDiscovery()
 	}
 	return result

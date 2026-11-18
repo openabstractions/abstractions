@@ -75,7 +75,7 @@ func TestGenericSelectionUsesOnlyPermittedLocalOffers(t *testing.T) {
 	rt.Survey()
 
 	rights, _, _ := inputAsks(t)
-	rights.firstUse = func(rwire.Subject, func() asks.Publisher, string, string) string {
+	rights.firstUse = func(context.Context, rwire.Subject, func() asks.Publisher, string, string) string {
 		t.Error("local offer selection asked for permission")
 		return ""
 	}
@@ -228,7 +228,7 @@ func TestGenericAudioPoliciesForAnUnregisteredProgram(t *testing.T) {
 	rt := router.New(whisper, piper, router.NewHosted("cloud", hosted.URL, router.WireOpenAICompatible, "fixture-credential"))
 	rt.Survey()
 	rights, _, _ := inputAsks(t)
-	rights.firstUse = func(rwire.Subject, func() asks.Publisher, string, string) string {
+	rights.firstUse = func(context.Context, rwire.Subject, func() asks.Publisher, string, string) string {
 		t.Error("generic audio selection asked for permission")
 		return ""
 	}

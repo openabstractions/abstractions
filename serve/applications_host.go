@@ -10,6 +10,7 @@ import (
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
+	rightspolicy "github.com/openabstractions/abstraction-rights/go"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"io"
 	"io/fs"
@@ -27,7 +28,7 @@ import (
 type applicationsHost struct {
 	// integrations reaches integrations' runtime-owned instances; nil uses
 	// the applications@3 gateway.
-	integrations integrationInstances
+	integrations       integrationInstances
 	listener           listen.Listener
 	directory          *applicationDirectory
 	v3                 *applicationV3Gateway
@@ -458,7 +459,13 @@ func (r *applicationsReceiver) Register(v wire.ApplicationDescriptor) (wire.Appl
 		publisher = peerPublisher(peer)
 		caller = r.verifiedCaller(peer)
 	}
-	change, created := r.host.directory.registerWithCreationChecked(r.ctx, caller, publisher, v, r.call.Recheck)
+	ctx := r.ctx
+	if peer, err := r.call.Peer(); err == nil {
+		// The name check reads whether this peer is an elevated caller.
+		ctx = rightspolicy.WithBoundPeer(ctx, peer)
+		ctx = withHeldPanelCaller(ctx, func() bool { return r.panelRegistrar(caller, peer) })
+	}
+	change, created := r.host.directory.registerWithCreationChecked(ctx, caller, publisher, v, r.call.Recheck)
 	if created && change.Outcome == wire.ApplicationOutcomeApplied && r.host.registrationRights != nil {
 		r.addPanelRegistrationPermissions(caller, v.Name)
 	}

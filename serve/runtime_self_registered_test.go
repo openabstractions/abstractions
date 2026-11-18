@@ -302,6 +302,13 @@ func (run *selfRegisteredRun) start(t *testing.T) {
 		}
 	}
 	run.k = f.a.keepSelfRegistered(run.ctx, d)
+	// An answer still being carried out writes in the state folder, which the
+	// test removes next.
+	k, cancel := run.k, run.cancel
+	t.Cleanup(func() {
+		cancel()
+		k.work.Wait()
+	})
 }
 
 // restart stops the runtime's question followers and starts it again from

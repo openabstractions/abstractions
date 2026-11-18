@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/handover"
@@ -594,59 +593,6 @@ func TestWindowsAgentSuccessorUsesExactExitReceiptWhenStopRaces(t *testing.T) {
 	}
 }
 
-// A published file the runtime does not keep for this connector is never
-// started: an enrollment read no runtime answers, or the connector kept at
-// another path. The runtime keeping it elsewhere is a refusal, and the moved
-// helper names the restart. An unanswered read can still succeed once the
-// updated runtime starts: the call waits by its own deadline and starts
-// nothing.
-func TestAgentHandoverRealProcessRefusesUnkeptConnector(t *testing.T) {
-	t.Run("unanswered read", func(t *testing.T) {
-		image := integrationsImage(t, "oa-claude-integration")
-		p := startProcessHelper(t, image, "OA_AGENT_HELPER_PROCESS_FIXTURE=1", "CLAUDE_CODE_SESSION_ID=local_unkept", absentRuntime(2))
-		p.wait()
-		publishHelperImage(t, image)
-		call, cancel := context.WithTimeout(p.ctx, handoverWaitObservation)
-		defer cancel()
-		if out, err := p.session.CallTool(call, &mcp.CallToolParams{Name: gateway.ToolMessagesWait, Arguments: map[string]any{"wait_ms": 0}}); err == nil {
-			t.Fatal("an unanswered enrollment read answered the waiting call", out.Content[0].(*mcp.TextContent).Text)
-		}
-		p.rows(1)
-	})
-	for _, tc := range []struct {
-		name string
-		kept string
-	}{
-		{"kept elsewhere", `OA_HANDOVER_TEST_ENROLLED=C:\elsewhere\agent-integrations\oa-claude-integration.exe`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			image := integrationsImage(t, "oa-claude-integration")
-			env := []string{"OA_AGENT_HELPER_PROCESS_FIXTURE=1", "CLAUDE_CODE_SESSION_ID=local_unkept", absentRuntime(2)}
-			if tc.kept != "" {
-				env = append(env, tc.kept)
-			}
-			p := startProcessHelper(t, image, env...)
-			p.wait()
-			publishHelperImage(t, image)
-			restart := nativecli.MovedAgentImageSentence("Claude")
-			deadline := time.Now().Add(testBound(t))
-			for text := p.wait(); text != restart; text = p.wait() {
-				if text != handover.MovingSentence || time.Now().After(deadline) {
-					t.Fatal("the refused handover did not name the restart", text)
-				}
-				time.Sleep(handoverRetryPoll)
-			}
-			for range 5 {
-				if text := p.wait(); text != restart {
-					t.Fatal("an unverified connector took the connection", text)
-				}
-				time.Sleep(500 * time.Millisecond)
-			}
-			p.rows(1)
-		})
-	}
-}
-
 func TestRuntimeOwnedOpenCodeNeverHandsOffAfterImageUpdate(t *testing.T) {
 	const observation = 2 * handoverWaitObservation
 	image := integrationsImage(t, "oa-opencode-integration")
@@ -786,29 +732,29 @@ func TestAgentHandoverCodexSuccessorKeepsThreadAfterImageMovedAside(t *testing.T
 }
 
 // echoCandidate places a copy of this binary at agent-integrations, the
-// published path, and returns a launcher that reads the runtime's answer
-// from read and runs the candidate as an echo.
-func echoCandidate(t *testing.T, read func(string) agentEnrollmentRead) (string, func(context.Context) (*handover.Successor, error)) {
+// published path, and returns a launcher that runs the candidate as an echo.
+func echoCandidate(t *testing.T) (string, func(context.Context) (*handover.Successor, error)) {
 	t.Helper()
 	image := integrationsImage(t, "oa-claude-integration")
-	return image, agentSuccessorLauncher(image, t.TempDir(), nil, append(os.Environ(), "OA_HANDOVER_ECHO_FIXTURE=1"), read(image))
+	return image, agentSuccessorLauncher(image, t.TempDir(), nil, append(os.Environ(), "OA_HANDOVER_ECHO_FIXTURE=1"))
 }
 
 func restoreSuccessorSeams(t *testing.T) {
-	signed, authentic, before, key := agentImageSigned, agentSuccessorAuthentic, agentSuccessorBeforeStart, agentChildImageKey
+	before, key := agentSuccessorBeforeStart, agentChildImageKey
 	t.Cleanup(func() {
-		agentImageSigned, agentSuccessorAuthentic, agentSuccessorBeforeStart, agentChildImageKey = signed, authentic, before, key
+		agentSuccessorBeforeStart, agentChildImageKey = before, key
 	})
 }
 
-// An unsigned successor the runtime keeps at the held path starts, and the
-// held candidate cannot be swapped between the check and the start.
-func TestAgentSuccessorLauncherStartsTheKeptUnsignedFile(t *testing.T) {
+// agentImageSigned reports a test binary Windows verifies with an embedded
+// signer.
+func agentImageSigned(program string) bool { return installed.Signed(program) }
+
+// The published successor starts, and the held candidate cannot be swapped
+// between its open and the start.
+func TestAgentSuccessorLauncherStartsTheHeldFile(t *testing.T) {
 	restoreSuccessorSeams(t)
-	if agentImageSigned(ownImagePath()) {
-		t.Skip("this test binary is signed")
-	}
-	image, launch := echoCandidate(t, enrolledAt)
+	image, launch := echoCandidate(t)
 	var swaps []error
 	agentSuccessorBeforeStart = func(candidate string) {
 		swaps = append(swaps, os.Rename(candidate, candidate+".swapped"), os.WriteFile(candidate, []byte("swapped"), 0o600))
@@ -834,46 +780,14 @@ func TestAgentSuccessorLauncherStartsTheKeptUnsignedFile(t *testing.T) {
 	}
 }
 
-// CONNECTOR-HANDOVER-AUTH refusals: the runtime keeping the connector at
-// another path, a state other than enrolled, a refused or failed read, and on
-// a signed build another signer even when enrolled, start nothing. A started
-// process whose image is not the held file is stopped before anything
-// reaches it.
-func TestAgentSuccessorLauncherRefusesUnkeptCandidates(t *testing.T) {
+// A started process whose image is not the held file is stopped before
+// anything reaches it.
+func TestAgentSuccessorLauncherStopsAnotherImage(t *testing.T) {
 	restoreSuccessorSeams(t)
 	started := 0
 	agentSuccessorBeforeStart = func(string) { started++ }
-	state := func(state applications.AgentEnrollmentState) func(string) agentEnrollmentRead {
-		return func(image string) agentEnrollmentRead {
-			return enrollmentAnswer(applications.AgentEnrollmentResult{Outcome: applications.OutcomePage, Enrollment: &applications.AgentEnrollment{Application: "oa-claude-integration", Program: image, State: state}}, nil)
-		}
-	}
-	for name, read := range map[string]func(string) agentEnrollmentRead{
-		"kept elsewhere": func(image string) agentEnrollmentRead { return enrolledAt(image + ".other.exe") },
-		"none":           state(applications.AgentEnrollmentStateNone),
-		"pending":        state(applications.AgentEnrollmentStatePending),
-		"refused read": func(string) agentEnrollmentRead {
-			return enrollmentAnswer(applications.AgentEnrollmentResult{Outcome: applications.OutcomeForbidden}, nil)
-		},
-		"failed read": func(string) agentEnrollmentRead {
-			return enrollmentAnswer(applications.AgentEnrollmentResult{}, errors.New("runtime unavailable"))
-		},
-	} {
-		_, launch := echoCandidate(t, read)
-		if successor, err := launch(testCaller(t)); err == nil || successor != nil || started != 0 {
-			t.Fatal(name, "started an unkept connector", err, started)
-		}
-	}
-	// A signed build also requires the moved image's signer.
-	agentImageSigned = func(string) bool { return true }
-	agentSuccessorAuthentic = func(string, string) bool { return false }
-	_, launch := echoCandidate(t, enrolledAt)
-	if successor, err := launch(testCaller(t)); err == nil || successor != nil || started != 0 {
-		t.Fatal("a differently signed connector started", err, started)
-	}
-	agentSuccessorAuthentic = func(string, string) bool { return true }
 	agentChildImageKey = func(context.Context, int) (string, error) { return "another-file", nil }
-	_, launch = echoCandidate(t, enrolledAt)
+	_, launch := echoCandidate(t)
 	if successor, err := launch(testCaller(t)); err == nil || successor != nil || started != 1 {
 		t.Fatal("a successor running another image was kept", err, started)
 	}

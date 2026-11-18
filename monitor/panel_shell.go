@@ -642,8 +642,8 @@ func panelPage(r *http.Request, key, active, title, fragment string) string {
 		fragment = strings.Replace(fragment, desktopQuestionDetailsSlot,
 			oaExpander("Details", `<p>On Linux, OpenAbstractions verifies the account for an answer. Other programs on this account can act in its browser.</p>`), 1)
 	}
-	if active == "rights" && developerMachine() {
-		fragment = strings.Replace(fragment, developerMachineSlot, developerMachineRow(), 1)
+	if active == "settings" {
+		fragment = strings.Replace(fragment, devKeysSlot, devKeysRow(), 1)
 	}
 	fragment = injectSectionHelp(active, fragment)
 	if item, ok := navItemByID(active); ok {

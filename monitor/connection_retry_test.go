@@ -31,6 +31,7 @@ func TestClaudeConnectionRetryAfterDeclineAndRestartRequiresFreshKeep(t *testing
 			}
 			return &claudePanelFixtureImage{program: image.Program(), key: image.FileKey()}, nil
 		}
+		throughGateway(t, c)
 		return c
 	}
 	c := makeController()
@@ -68,7 +69,7 @@ func TestCodexConnectionRetryDoesNotDispatchPendingCandidate(t *testing.T) {
 	c.enroll = func(context.Context, claudePanelImage) (string, error) { return state, nil }
 	c.command = func(context.Context, string, ...string) ([]byte, error) {
 		calls++
-		return json.Marshal(codexConnectionView{Outcome: "page", Scope: "user", Registration: "saved"})
+		return json.Marshal(codexConnectionView{Outcome: "page", Scope: "user", Owned: true, Registration: "saved", Program: "codex-agent"})
 	}
 	result, err := c.change(context.Background(), false, "1")
 	if err != nil || result.Outcome != "permission_pending" || calls != 0 {
@@ -79,7 +80,7 @@ func TestCodexConnectionRetryDoesNotDispatchPendingCandidate(t *testing.T) {
 	c.enroll = func(context.Context, claudePanelImage) (string, error) { return state, nil }
 	c.command = func(context.Context, string, ...string) ([]byte, error) {
 		calls++
-		return json.Marshal(codexConnectionView{Outcome: "page", Scope: "user", Registration: "saved"})
+		return json.Marshal(codexConnectionView{Outcome: "page", Scope: "user", Owned: true, Registration: "saved", Program: "codex-agent"})
 	}
 	state = "enrolled"
 	if _, err = c.change(context.Background(), false, "1"); err != nil || calls != 1 {

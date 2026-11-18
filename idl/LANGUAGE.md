@@ -653,7 +653,9 @@ new field without a bound fails the inventory.
 **A struct or document may declare `max_encoded = "<n>"`.** The 2026-11-02
 architectural ruling uses this aggregate ceiling for legitimately composed
 records whose independent field maxima exceed a frame. `<n>` is a canonical
-positive decimal at most 1048576 (IPC-F1's default frame). The definition
+positive decimal at most 67108864, `ipc_request_max_frame`, the largest request
+an endpoint may state. A ceiling above 1048576 belongs to a record that travels
+in a request; a reply keeps IPC-F1's default frame. The definition
 declares `encoded_size(stage="structure")`, the typed refusal for exceeding it.
 
 The ceiling counts the record **compact value span**, from its opening `{`
@@ -665,7 +667,8 @@ without normalizing or re-encoding. Escaped strings retain their actual byte
 spelling in the reader's count.
 
 Annotated writers and readers independently enforce a **raw value-span guard**
-of 1048576 bytes, including interior whitespace. It bounds reader whitespace
+of 1048576 bytes or the declared ceiling, whichever is larger, including
+interior whitespace. It bounds reader whitespace
 scanning work and keeps successful emitted spans readable. The scan allocates
 no decoded content and retains the definition's depth limit. Leading/trailing
 document whitespace and the declared LF terminator are outside both spans.

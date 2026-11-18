@@ -36,7 +36,7 @@ func TestDarwinVersionedHelperEnrollmentCollisionPreservesPriorProgram(t *testin
 	registered := false
 	sets := 0
 	entry := applications.AgentEnrollment{Application: name, Program: program, Revision: "fresh", State: applications.AgentEnrollmentStateNone}
-	native := claudeContextEnrollmentClient{read: func(_ context.Context, application string) (applications.AgentEnrollmentResult, error) {
+	native := contextEnrollmentClient{read: func(_ context.Context, application string) (applications.AgentEnrollmentResult, error) {
 		if application != name {
 			t.Fatal(application)
 		}

@@ -13,44 +13,6 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 )
 
-// installerKeepReservation binds a release expectation to one predecessor and
-// one held candidate. Its caller must own the native operator registration.
-// The reservation conveys no authority until checked in the publication CAS.
-type installerKeepReservation struct {
-	application string
-	expected    connectExpectation
-	predecessor applicationV3Registration
-	candidate   applicationV3ManifestFile
-}
-
-func reserveInstallerKeep(application string, expected connectExpectation, predecessor applicationV3Registration, revision string, candidate applicationV3ManifestFile, now time.Time) (installerKeepReservation, bool) {
-	if !providerName.MatchString(application) || predecessor.State != "enabled" ||
-		predecessor.Source != "self" || predecessor.Revision != revision ||
-		predecessor.FileRevision == "" || revision == "" ||
-		!applicationV3Repin("operator", candidate) || !candidate.valid() ||
-		!now.Before(expected.expires) || expected.sha256 == "" ||
-		!strings.EqualFold(expected.sha256, candidate.Image) ||
-		!identity.SameSubjectProgram(expected.program, candidate.Source.Program) {
-		return installerKeepReservation{}, false
-	}
-	return installerKeepReservation{application: application, expected: expected, predecessor: predecessor, candidate: candidate}, true
-}
-
-// carry verifies the predecessor and exact candidate at publication, together
-// with the still-current expectation. The caller supplies the previously
-// carried identity, if any, from the same predecessor registry entry.
-func (r installerKeepReservation) carry(application string, expected connectExpectation, predecessor applicationV3Registration, predecessorIdentity string, candidate applicationV3ManifestFile, now time.Time) (string, bool) {
-	if r.application == "" || application != r.application || expected != r.expected ||
-		!now.Before(r.expected.expires) || predecessor != r.predecessor ||
-		!sameApplicationV3Candidate(candidate, r.candidate) {
-		return "", false
-	}
-	if predecessorIdentity == "" {
-		predecessorIdentity = predecessor.FileRevision
-	}
-	return predecessorIdentity, true
-}
-
 // sameApplicationV3Candidate compares the held image and declaration. A
 // retry opens the image again and gives the same candidate new timestamps.
 func sameApplicationV3Candidate(left, right applicationV3ManifestFile) bool {
@@ -136,7 +98,7 @@ func (d *applicationDirectory) reconcileInstallerKeepReceipts(ctx context.Contex
 			if file.Image == "" || file.Source.FileKey == "" {
 				return errors.New("applications: installer receipt has no pinned image")
 			}
-			keep := connectKept{Decision: installerUpdateSource, At: time.Unix(0, receipt.At).UTC(), Program: file.Source.Program, SHA256: file.Image, FileKey: file.Source.FileKey, Receipt: receipt.ID}
+			keep := connectKept{Decision: installerUpdateSource, At: time.Unix(0, receipt.At).UTC(), Program: file.Source.Program, SHA256: file.Image, FileKey: file.Source.FileKey, Publisher: keptPublisher(file.Source), Receipt: receipt.ID}
 			if err := d.recordConnectKeepLocked(ctx, name, keep); err != nil {
 				return err
 			}

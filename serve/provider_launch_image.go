@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"context"
@@ -51,7 +51,7 @@ func (s *providerSupervisor) blockImageActivation(why string) {
 	changed = s.finishActivationLocked(why) || changed
 	s.mu.Unlock()
 	if changed {
-		s.p.notify()
+		s.p.notify("provider launch image changed")
 	}
 }
 
@@ -131,7 +131,7 @@ func (s *providerSupervisor) openAttachedImage(ctx context.Context) (heldProvide
 
 func (p *runtimeProviders) reviewReturnedProviderImages(ctx context.Context) {
 	if p.imageReadingsChanged.Swap(false) {
-		p.notify()
+		p.notify("provider image reading changed")
 	}
 	for _, s := range p.sorted() {
 		if ctx.Err() != nil {
@@ -221,7 +221,7 @@ func captureReturnedProviderImage(ctx context.Context, program string) (_ *heldA
 			_ = held.Close()
 		}
 	}()
-	key, code, proof, err := observeRegistryLegacyImage(program)
+	key, code, proof, err := observeRegistryLegacyImage(ctx, program)
 	if err != nil {
 		return nil, "", err
 	}

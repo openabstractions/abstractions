@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
 	"sort"
 	"sync"
 	"time"
@@ -568,9 +569,13 @@ func (h *applicationsHost) reconcileMessageChanges(ctx context.Context, refs []m
 		attempt := retrying[id] + 1
 		delete(retrying, id)
 		delete(due.retry, id)
-		work, cancel := context.WithTimeout(scoped, decisionBudget)
-		row, err := h.progressMessageRecord(work, ref, pass)
-		cancel()
+		// A record lasts as long as the subscriber. One slower than the
+		// decision budget writes a log line, so a stuck record shows.
+		started := time.Now()
+		row, err := h.progressMessageRecord(scoped, ref, pass)
+		if took := time.Since(started); took > decisionBudget {
+			log.Printf("messages: one record's progress took %s", took.Round(time.Millisecond))
+		}
 		now := s.now().UnixMilli()
 		if err == nil || row.record != nil {
 			due.update(id, row, now)

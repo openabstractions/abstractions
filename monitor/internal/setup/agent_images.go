@@ -97,6 +97,13 @@ func PrepareAgentImage(ctx context.Context, party AgentParty) (*AgentImage, erro
 	if home.Isolated {
 		return nil, errors.New("agent integration requires the installed runtime")
 	}
+	// The helper an administrator installed is the image; Setup copies
+	// nothing into its private folder.
+	if installed, err := HoldInstalledAgentImage(ctx, party); err == nil {
+		return installed, nil
+	} else if !errors.Is(err, ErrNoInstalledAgentImage) {
+		return nil, err
+	}
 	source, err := AgentGatewayProgram(ctx)
 	if err != nil {
 		return nil, err

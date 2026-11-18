@@ -9,7 +9,6 @@ import (
 	"errors"
 	"flag"
 	"io"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -40,6 +39,8 @@ func agentTransitionCommand(args []string, out, diagnostic io.Writer) int {
 	f.StringVar(&o.previous.Application, "previous-application", "", "captured prior native application")
 	f.StringVar(&o.previous.FileKey, "previous-file-key", "", "captured prior native file identity")
 	f.StringVar(&o.previous.Revision, "previous-revision", "", "captured prior native enrollment revision")
+	var helper setupHelper
+	helper.flags(f)
 	if err := f.Parse(args[2:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -50,12 +51,12 @@ func agentTransitionCommand(args []string, out, diagnostic io.Writer) int {
 		checkLine(diagnostic, "immutable helper transitions are available on Darwin")
 		return 1
 	}
-	if f.NArg() != 0 || !filepath.IsAbs(o.state) || !filepath.IsAbs(o.cli) || !filepath.IsAbs(o.previous.Program) || o.previous.Application == "" || o.previous.FileKey == "" || o.previous.Revision == "" {
+	if f.NArg() != 0 || !helper.valid() || !filepath.IsAbs(o.state) || !filepath.IsAbs(o.cli) || !filepath.IsAbs(o.previous.Program) || o.previous.Application == "" || o.previous.FileKey == "" || o.previous.Revision == "" {
 		return 2
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	self, err := os.Executable()
+	self, err := helper.resolve(ctx)
 	if err != nil {
 		return 1
 	}

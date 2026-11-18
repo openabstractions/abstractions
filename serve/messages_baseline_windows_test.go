@@ -93,7 +93,10 @@ func (w *mailboxBaselineWait) snapshot(t *testing.T) {
 
 func mailboxBaselineAdmitted(t *testing.T, f *messagesObserveRun, n int) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+	// The limit is the test's own deadline, so a loaded run waits as long
+	// as go test allows.
+	deadline, limited := t.Deadline()
+	for !limited || time.Now().Before(deadline) {
 		f.reader.host.messageWatchMu.Lock()
 		active := len(f.reader.host.messageWatches)
 		f.reader.host.messageWatchMu.Unlock()
@@ -105,12 +108,21 @@ func mailboxBaselineAdmitted(t *testing.T, f *messagesObserveRun, n int) {
 	t.Fatalf("expected %d live admitted watchers, gate has %d", n, f.store.gate.Waiting())
 }
 
+// mailboxTestDeadline closes at the test's deadline, or never without one.
+func mailboxTestDeadline(t *testing.T) <-chan time.Time {
+	deadline, ok := t.Deadline()
+	if !ok {
+		return nil
+	}
+	return time.After(time.Until(deadline))
+}
+
 func mailboxBaselineReceive(t *testing.T, done <-chan mailboxBaselineResult) mailboxBaselineResult {
 	t.Helper()
 	select {
 	case result := <-done:
 		return result
-	case <-time.After(5 * time.Second):
+	case <-mailboxTestDeadline(t):
 		t.Fatal("wait did not return")
 		return mailboxBaselineResult{}
 	}

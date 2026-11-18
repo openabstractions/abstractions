@@ -198,7 +198,7 @@ func TestAgentStartOwnedSessionsCallerDeadline(t *testing.T) {
 
 func TestAgentStartOwnedConfirmationPrecedesCarrierAndVendor(t *testing.T) {
 	folder := t.TempDir()
-	p := startprofile.Profile{Name: "claude-v1", Context: "fixed", Folder: folder, StateDir: filepath.Join(folder, "state"), CLIFileID: "registered-file-id", Model: "registered-model", TimeoutMS: 1000, OutputBytes: 4096, MemoryBytes: 256 << 20, BudgetCents: 100}
+	p := startprofile.Profile{Name: "claude-v1", Context: "fixed", Folder: folder, StateDir: filepath.Join(folder, "state"), CLIFileID: "registered-file-id", Model: "registered-model", TimeoutMS: 1000, OutputBytes: 4096, MemoryBytes: fixtureAgentMemory, BudgetCents: 100}
 	confirmed := 0
 	if code := ownedReceiverStartCommand(p.Arguments(), nil, nil, func(context.Context, startprofile.Profile) error { confirmed++; return errors.New("unknown_method") }); code != 3 || confirmed != 1 {
 		t.Fatal(code, confirmed)

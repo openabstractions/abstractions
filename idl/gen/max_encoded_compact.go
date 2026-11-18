@@ -1,9 +1,6 @@
 package main
 
-import (
-	"strconv"
-	"strings"
-)
+import "strings"
 
 // A fixed-size counter consumes only newly emitted bytes after each field and
 // the closing token. The record's compact and raw limits are independent.
@@ -16,7 +13,7 @@ func emitMaxEncodedWriter(b *strings.Builder, s *Definition, lang string) {
 		"cpp": compactEncodedCpp, "javascript": compactEncodedJS,
 		"rust": compactEncodedRust,
 	}[lang]
-	b.WriteString(strings.ReplaceAll(body, "@RAW_LIMIT@", strconv.FormatInt(recordCeiling, 10)))
+	b.WriteString(strings.ReplaceAll(body, "@RAW_LIMIT@", s.rawLimit(lang)))
 }
 
 const compactEncodedGo = `

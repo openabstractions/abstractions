@@ -400,6 +400,10 @@ func TestRegistryOffersRouterUsesKeptOccurrence(t *testing.T) {
 		}
 	}
 	assert(true, true)
+	p.hostBindings.current.Store(&hostBindingPublication{adopted: true, held: true, view: viewWithOtherHost.view})
+	if _, _, err := p.routerModelOffers(ctx, nil, nil); err != errOffersUnreadable {
+		t.Fatalf("held router offers: %v", err)
+	}
 	p.invalidateHostBindings()
 	assert(false, false)
 	assert(true, false)

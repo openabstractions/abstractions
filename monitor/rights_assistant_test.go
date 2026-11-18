@@ -336,16 +336,19 @@ func TestAnsweredForYouUndoesOnlyTheAssistantsOwnPermit(t *testing.T) {
 }
 
 func TestAnsweredForYouIncludesTypedRoutineAndUsesRetainedUndo(t *testing.T) {
-	book, policy, program, assistant := assistantRuntime(t, "abstraction.facade/command.read")
 	var definitions []rightsclient.PermissionDefinition
 	for _, d := range grants.PermissionDefinitions() {
 		if d.ResourceProfile == rights.LegacyExactResourceProfile {
 			definitions = append(definitions, d)
 		}
 	}
-	var err error
-	policy.Definitions, err = rights.NewDefinitionCatalog(definitions, map[string]func(string) bool{rights.LegacyExactResourceProfile: func(s string) bool { return rights.ValidDecisionQuery("example/use", s) }})
+	catalog, err := rights.NewDefinitionCatalog(definitions, map[string]func(string) bool{rights.LegacyExactResourceProfile: func(s string) bool { return rights.ValidDecisionQuery("example/use", s) }})
 	if err != nil {
+		t.Fatal(err)
+	}
+	book, policy, program := panelFirstUseRuntimeDefined(t, t.TempDir(), catalog, "abstraction.facade/command.read")
+	assistant := filepath.Join(t.TempDir(), "opencode.exe")
+	if err := os.WriteFile(assistant, []byte("assistant"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	for _, class := range []string{"read", "reveal", "propose"} {

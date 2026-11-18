@@ -80,7 +80,7 @@ func TestAgentSessionsListCodexThreads(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("OA_CODEX_ATTACH_CWD", work)
-	p := startprofile.Profile{Name: "codex-v1", Context: "recipe-inbox", Folder: t.TempDir(), StateDir: t.TempDir(), CLIFileID: "fixture-locator", Model: "fixture-model", TimeoutMS: 10000, OutputBytes: 4096, MemoryBytes: 256 << 20, BudgetCents: 100}
+	p := startprofile.Profile{Name: "codex-v1", Context: "recipe-inbox", Folder: t.TempDir(), StateDir: t.TempDir(), CLIFileID: "fixture-locator", Model: "fixture-model", TimeoutMS: 10000, OutputBytes: 4096, MemoryBytes: fixtureAgentMemory, BudgetCents: 100}
 	sessions, err := listFixture(t, p)
 	if err != nil || len(sessions) == 0 {
 		t.Fatal(sessions, err)
@@ -141,7 +141,7 @@ func TestAgentSessionsListClaudeSessions(t *testing.T) {
 	desktop, unknown := "2b7c1d3e-4f50-4a61-8b72-9c83d4e5f601", "3c8d2e4f-5061-4b72-9c83-ad94e5f6a712"
 	write(desktop, "claude-desktop", `{"type":"custom-title","customTitle":"Design team","sessionId":"x"}`+"\n")
 	write(unknown, "sdk-ts", "")
-	p := startprofile.Profile{Name: "claude-v1", Context: "recipe-inbox", Folder: t.TempDir(), StateDir: state, CLIFileID: "fixture-locator", Model: "fixture-model", TimeoutMS: 10000, OutputBytes: 4096, MemoryBytes: 256 << 20, BudgetCents: 100}
+	p := startprofile.Profile{Name: "claude-v1", Context: "recipe-inbox", Folder: t.TempDir(), StateDir: state, CLIFileID: "fixture-locator", Model: "fixture-model", TimeoutMS: 10000, OutputBytes: 4096, MemoryBytes: fixtureAgentMemory, BudgetCents: 100}
 	program, _ := os.Executable()
 	lease, err := beginAgentFork(t.Context(), state, fixtureAgentCustody(t, p, program).binding, "chat-"+strings.Repeat("c", 48), "copy:"+desktop+"@1")
 	if err != nil {

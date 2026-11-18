@@ -74,9 +74,6 @@ func (a *runtimeAsks) applicationV3OneCall(ctx context.Context, r applicationV3C
 	if r.recheck == nil || r.recheck(ctx) != nil || !r.caller.valid(a.rights.owner) {
 		return refuse("unavailable", "rights")
 	}
-	if movedConnectorCaller(r.caller.subject.Program) {
-		return refuse("not_permitted", "rights")
-	}
 	if _, err := applicationV3ReceiptIssued(r.key); err != nil {
 		return refuse("invalid", "key")
 	}

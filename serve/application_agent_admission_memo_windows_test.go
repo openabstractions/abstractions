@@ -193,8 +193,8 @@ func TestAgentAdmissionOutsideChangeUsesNativeStoreEvent(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	path := filepath.Join(d.dir, selfRegisteredFile)
-	err := cas.ChangeLimitContext(r.run.ctx, path, 600<<10, func(current []byte) ([]byte, error) {
+	path := filepath.Join(d.dir, registrationEnrollmentFile)
+	err := cas.ChangeLimitContext(r.run.ctx, path, registrationEnrollmentLimit, func(current []byte) ([]byte, error) {
 		marks := map[string]json.RawMessage{}
 		if err := json.Unmarshal(current, &marks); err != nil {
 			return nil, err

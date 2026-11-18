@@ -109,7 +109,7 @@ func TestAgentStartOwnedProcessCapture(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var out bytes.Buffer
-	err = runOwnedAgentStart(ctx, exe, t.TempDir(), []string{"-test.run=^TestAgentStartOwnedProcessCapture$"}, append(os.Environ(), "OA_AGENT_START_FIXTURE=capture"), &out, 256<<20)
+	err = runOwnedAgentStart(ctx, exe, t.TempDir(), []string{"-test.run=^TestAgentStartOwnedProcessCapture$"}, append(os.Environ(), "OA_AGENT_START_FIXTURE=capture"), &out, fixtureAgentMemory)
 	if err != nil || out.String() != "fixture result" {
 		t.Fatal(err, out.String())
 	}
@@ -130,7 +130,7 @@ func TestAgentStartOwnedProcessDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	var out bytes.Buffer
-	if err := runOwnedAgentStart(ctx, exe, t.TempDir(), []string{"-test.run=^TestAgentStartOwnedProcessDeadline$"}, append(os.Environ(), "OA_AGENT_START_FIXTURE=wait"), &out, 256<<20); err == nil {
+	if err := runOwnedAgentStart(ctx, exe, t.TempDir(), []string{"-test.run=^TestAgentStartOwnedProcessDeadline$"}, append(os.Environ(), "OA_AGENT_START_FIXTURE=wait"), &out, fixtureAgentMemory); err == nil {
 		t.Fatal("deadline did not end owned process")
 	}
 }

@@ -81,7 +81,7 @@ func (c *codexPanelConnections) refreshKeptCompanion(ctx context.Context, image 
 	if err = errors.Join(verify(), image.Check(ctx), cli.Check(ctx)); err != nil {
 		return err
 	}
-	raw, e := c.command(ctx, image.Program(), "connect", "codex", "--state-dir", state, "--codex", cli.Program())
+	raw, e := runAgentSetup(ctx, c.manager, image, c.command, "connect", "codex", "--state-dir", state, "--codex", cli.Program())
 	if e != nil {
 		return e
 	}

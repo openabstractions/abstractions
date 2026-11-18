@@ -11,13 +11,12 @@ import (
 	"testing"
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	torch "github.com/openabstractions/abstraction-provider-pytorch/go/torch"
 )
 
 var (
-	kleinFull    = torch.Flux2Klein4BTorch.Name
-	kleinCompact = torch.Flux2Klein4BCompactTorch.Name
-	zImage       = torch.ZImageTurboTorch.Name
+	kleinFull    = "flux2-klein-4b"
+	kleinCompact = "flux2-klein-4b-compact"
+	zImage       = "z-image-turbo"
 )
 
 // The served pair comes from the installed sets alone: the person's default
@@ -120,9 +119,8 @@ func newPairFixture(t *testing.T) *pairFixture {
 		if len(args) < 4 || args[0] != "models" || args[1] != "install" || args[2] != "--set" {
 			t.Fatalf("unexpected effect %v", args)
 		}
-		set, _ := torch.TorchModelSetNamed(args[3])
 		f.installs = append(f.installs, args[3])
-		return os.WriteFile(torch.TorchModelPlaces(providerState, set), []byte("places"), 0o600)
+		return nil
 	}
 	pictureSetsInstalled = func(Home) ([]string, error) { return slices.Clone(f.installed), f.installedErr }
 	pictureSetsOnDisk = func(Home) []string {

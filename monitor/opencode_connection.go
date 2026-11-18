@@ -48,7 +48,11 @@ type installedAgentConnectionView struct {
 	// IntegrationUpdate is whether an installed integration needs the
 	// catalog update to work with this core.
 	IntegrationUpdate bool `json:"integration_update,omitempty"`
-	hostDigest        string
+	// Reconnect is set when the enrolled helper is an earlier one than the
+	// installed; ReconnectReason is the closed token of why.
+	Reconnect       bool   `json:"reconnect,omitempty"`
+	ReconnectReason string `json:"reconnect_reason,omitempty"`
+	hostDigest      string
 }
 
 // This private composition grants no stock-host enrollment, answering or peer
@@ -119,9 +123,10 @@ func (o *installedAgentConnectionOwner) read(ctx context.Context) (installedAgen
 				return v, fmt.Errorf("%s helper image is unavailable", o.connection.title)
 			}
 			if !agentEnrollmentMatchesImage(ctx, entry.Program, o.helper) {
-				return v, fmt.Errorf("%s helper enrollment names a different image", o.connection.title)
-			}
-			if o.currency != nil {
+				// The enrollment of an earlier helper is not this one's.
+				v.HelperEnrollment = "none"
+				v.Reconnect, v.ReconnectReason = true, reconnectOlderConnector
+			} else if o.currency != nil {
 				reading := o.currency(ctx)
 				v.HelperState, v.RestartHosts, v.Failure = reading.State, reading.Restart, reading.Failure
 			}
@@ -231,13 +236,14 @@ func installedAgentConnectionOwnerFor(ctx context.Context, prepare bool, p *serv
 		return nil, err
 	}
 	o := &installedAgentConnectionOwner{connection: connection, descriptor: descriptor, host: host}
-	var image *setup.AgentImage
+	var image installerIntegrationImage
 	if prepare {
 		image, err = prepareInstalledAgentInstallerImage(ctx, connection.party)
 	} else {
-		image, err = setup.HoldAgentImageForReview(ctx, connection.party)
+		image, err = reviewInstalledAgentImage(ctx, connection.party)
 	}
-	if err != nil && !(errors.Is(err, os.ErrNotExist) && !prepare) {
+	missing := errors.Is(err, os.ErrNotExist) || errors.Is(err, setup.ErrNoInstalledAgentImage)
+	if err != nil && !(missing && !prepare) {
 		return nil, errors.Join(err, o.close())
 	}
 	if image != nil {
@@ -247,7 +253,7 @@ func installedAgentConnectionOwnerFor(ctx context.Context, prepare bool, p *serv
 	if err != nil {
 		return nil, errors.Join(err, o.close())
 	}
-	o.native = claudeContextEnrollmentClient{
+	o.native = contextEnrollmentClient{
 		read: func(ctx context.Context, name string) (applications.AgentEnrollmentResult, error) {
 			return applications.NewApplicationsClient(binding.Transport().WithContext(ctx)).ReadAgentEnrollment(name)
 		}, set: applications.NewApplicationsClient(binding.Transport().WithContext(ctx)).SetAgentEnrollment}

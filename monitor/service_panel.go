@@ -469,6 +469,8 @@ type panelStartPage struct {
 	// application is the registered name an agent:<app> page names; the
 	// Panel resolves it through the directory before it binds (PANEL-P1).
 	application string
+	// name is the page name this run was asked for.
+	name string
 }
 
 // panelAccount is the runtime's observation of this Panel's native IPC
@@ -556,6 +558,7 @@ func newPanelRun(ctx context.Context, pageName string) (*panelRun, error) {
 	if err != nil {
 		return nil, err
 	}
+	startPage.name = pageName
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

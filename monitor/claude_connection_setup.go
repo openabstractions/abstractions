@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 
-	facade "github.com/openabstractions/abstraction-facade/go"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-identity/fileid"
@@ -26,15 +25,15 @@ type claudeEnrollmentClient interface {
 	SetAgentEnrollment(applications.AgentEnrollmentRequest) (applications.AgentEnrollmentResult, error)
 }
 
-type claudeContextEnrollmentClient struct {
+type contextEnrollmentClient struct {
 	read func(context.Context, string) (applications.AgentEnrollmentResult, error)
 	set  func(applications.AgentEnrollmentRequest) (applications.AgentEnrollmentResult, error)
 }
 
-func (c claudeContextEnrollmentClient) ReadAgentEnrollment(ctx context.Context, name string) (applications.AgentEnrollmentResult, error) {
+func (c contextEnrollmentClient) ReadAgentEnrollment(ctx context.Context, name string) (applications.AgentEnrollmentResult, error) {
 	return c.read(ctx, name)
 }
-func (c claudeContextEnrollmentClient) SetAgentEnrollment(r applications.AgentEnrollmentRequest) (applications.AgentEnrollmentResult, error) {
+func (c contextEnrollmentClient) SetAgentEnrollment(r applications.AgentEnrollmentRequest) (applications.AgentEnrollmentResult, error) {
 	return c.set(r)
 }
 
@@ -42,23 +41,7 @@ func (c claudeContextEnrollmentClient) SetAgentEnrollment(r applications.AgentEn
 // These native message agents declare no applications@3 command provider.
 // The runtime captures the current image and owns the person's Keep question.
 func (p *servicePanel) registerClaudeImage(ctx context.Context, image claudePanelImage) (string, error) {
-	binding, err := panelMachine().ResolveService(ctx, "abstraction.facade/applications@3", facade.Requirements{Scope: facade.ScopeLocal})
-	if err != nil {
-		return "unknown", err
-	}
-	client := claudeContextEnrollmentClient{
-		read: func(readCtx context.Context, name string) (applications.AgentEnrollmentResult, error) {
-			return applications.NewApplicationsClient(binding.Transport().WithContext(readCtx)).ReadAgentEnrollment(name)
-		},
-		set: applications.NewApplicationsClient(binding.Transport().WithContext(ctx)).SetAgentEnrollment,
-	}
-	return requestClaudeEnrollmentWithWait(ctx, image, client, func(ctx context.Context, descriptor fwire.ApplicationDescriptor) (fwire.ApplicationChange, error) {
-		directory, err := panelMachine().ResolveApplicationsV2(ctx, facade.Requirements{Scope: facade.ScopeLocal})
-		if err != nil {
-			return fwire.ApplicationChange{}, err
-		}
-		return directory.WithContext(ctx).Register(descriptor)
-	}, true)
+	return p.enrollAgentImage(ctx, setup.AgentClaude, image)
 }
 
 func requestClaudeEnrollment(ctx context.Context, image claudePanelImage, client claudeEnrollmentClient, register func(context.Context, fwire.ApplicationDescriptor) (fwire.ApplicationChange, error)) (string, error) {
@@ -157,10 +140,13 @@ func (c *claudePanelConnections) saveProject(ctx context.Context, project fileid
 	if c.projectRequired {
 		args = []string{"plugin", "claude", "install", "--project", project.Path(), "--state-dir", state, "--claude", cli.Program()}
 	}
-	if _, err = c.command(ctx, image.Program(), args...); err != nil {
+	if _, err = runAgentSetup(ctx, c.image, image, c.command, args...); err != nil {
 		return result, err
 	}
 	if err = errors.Join(image.Check(ctx), cli.Check(ctx)); err != nil {
+		return result, err
+	}
+	if err = c.confirmSavedLink(ctx, image, state); err != nil {
 		return result, err
 	}
 	result.Outcome = "saved"
@@ -176,16 +162,45 @@ func (c *claudePanelConnections) saveProject(ctx context.Context, project fileid
 	return result, nil
 }
 
+// confirmSavedLink reads the connection back from Claude's own settings and
+// finds the link that starts image.
+func (c *claudePanelConnections) confirmSavedLink(ctx context.Context, image claudePanelImage, state string) (err error) {
+	manager, err := holdAgentGateway(ctx, c.image)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, manager.Close()) }()
+	rows, err := c.savedConnections(ctx, manager, state)
+	if err != nil {
+		return err
+	}
+	kind := "user"
+	if c.projectRequired {
+		kind = "plugin"
+	}
+	for _, row := range rows {
+		if row.Kind == kind && row.Registration == "saved" && fileid.SamePathName(row.Program, image.Program()) {
+			return nil
+		}
+	}
+	return errAgentLinkNotSaved
+}
+
 func (c *claudePanelConnections) installUserMod(ctx context.Context, image claudePanelImage, cli claudePanelCLI, state string) (bool, error) {
 	if err := errors.Join(image.Check(ctx), cli.Check(ctx)); err != nil {
 		return false, err
 	}
-	permission, err := c.watchPermission(ctx, "status", image, cli, state)
+	manager, err := holdAgentGateway(ctx, c.image)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = manager.Close() }()
+	permission, err := c.watchPermission(ctx, "status", manager, cli, state)
 	if err != nil {
 		return false, err
 	}
 	if permission.State == "disabled" {
-		asks, err := c.watchPermissionScope(ctx, "status", image, cli, state, "asks")
+		asks, err := c.watchPermissionScope(ctx, "status", manager, cli, state, "asks")
 		if err != nil {
 			return false, err
 		}
@@ -193,7 +208,7 @@ func (c *claudePanelConnections) installUserMod(ctx context.Context, image claud
 			return false, nil
 		}
 	}
-	_, err = c.command(ctx, image.Program(), "plugin", "claude", "install", "--scope", "user", "--state-dir", state, "--claude", cli.Program())
+	_, err = runAgentSetup(ctx, c.image, image, c.command, "plugin", "claude", "install", "--scope", "user", "--state-dir", state, "--claude", cli.Program())
 	err = errors.Join(err, image.Check(ctx), cli.Check(ctx), ctx.Err())
 	return err == nil, err
 }
@@ -247,22 +262,7 @@ func (c *claudePanelConnections) updateUserMod(ctx context.Context, image claude
 }
 
 func prepareClaudePanelImage(ctx context.Context) (claudePanelImage, error) {
-	kept, holdErr := setup.HoldEnrolledAgentImage(ctx, panelMachine(), setup.AgentClaude)
-	if holdErr == nil {
-		return kept, nil
-	}
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	created, err := setup.PrepareAgentImage(ctx, setup.AgentClaude)
-	if err != nil {
-		review, reviewErr := setup.HoldCurrentAgentImageForReview(ctx, setup.AgentClaude)
-		if reviewErr == nil {
-			return review, nil
-		}
-		return nil, errors.Join(holdErr, err, reviewErr)
-	}
-	return created, nil
+	return prepareAgentConnectionImage(ctx, setup.AgentClaude, true)
 }
 
 func admitAgentImageForConnection(ctx context.Context, image claudePanelImage, party setup.AgentParty) (claudePanelImage, error) {
@@ -308,7 +308,7 @@ func (c *claudePanelConnections) updatePlugin(ctx context.Context, row claudeSav
 	if err := errors.Join(image.Check(ctx), cli.Check(ctx)); err != nil {
 		return err
 	}
-	if _, err := c.command(ctx, image.Program(), "plugin", "claude", "update", "--project", project.Path(), "--state-dir", state, "--claude", cli.Program()); err != nil {
+	if _, err := runAgentSetup(ctx, c.image, image, c.command, "plugin", "claude", "update", "--project", project.Path(), "--state-dir", state, "--claude", cli.Program()); err != nil {
 		return fmt.Errorf("helper checked; personal plugin update could not be confirmed: %w", err)
 	}
 	return errors.Join(image.Check(ctx), cli.Check(ctx), ctx.Err())

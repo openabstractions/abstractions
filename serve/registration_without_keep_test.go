@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,7 +14,6 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // keepQuestion admits a Keep question about name the way a 0.9.0 runtime
@@ -165,158 +163,6 @@ func TestSelfRegistrationRegistersWithoutQuestion(t *testing.T) {
 	}
 }
 
-// A catalogue app's name registers only from a program proving the
-// publisher Setup's catalogue names for it: the vendor's pin for OpenCode,
-// OA's own signer for the Claude and Codex entries OA publishes. A title that
-// reads as a catalogue app's is refused from any other program, whatever its
-// case, spacing or look-alike letters. Threat: an unsigned program registers
-// as "notes" titled "OpenCode" and its questions read "OpenCode wants...".
-func TestCatalogueNameNeedsItsPublisher(t *testing.T) {
-	run := newSelfRegisteredRunWith(t, true)
-	ctx, d, f := run.ctx, run.d, run.f
-	official, ok := product.OfficialAgentProgram("opencode")
-	if !ok {
-		t.Fatal("the catalogue names no OpenCode publisher")
-	}
-	const oaSigner = "OpenAbstractions test signer"
-	ownSigner := ""
-	saved := catalogueOwnSigner
-	catalogueOwnSigner = func() (string, bool) { return ownSigner, ownSigner != "" }
-	t.Cleanup(func() { catalogueOwnSigner = saved })
-	unsigned := func(name, title string) (wire.ApplicationDescriptor, applicationV3ManifestFile) {
-		v, file := registration1459File(t, name, registration1459Program(name+".exe"), title)
-		file.Source.Code, file.Source.Proof = identity.Code{}, identity.ProofUnsigned
-		file.Image, file.ImageSize = strings.Repeat("c", 64), 1
-		return v, file
-	}
-	signedBy := func(name, title, signer string) (wire.ApplicationDescriptor, applicationV3ManifestFile) {
-		v, file := registration1459File(t, name, registration1459Program(name+".exe"), title)
-		file.Source.Code = identity.Code{Trusted: true, Subject: signer}
-		return v, file
-	}
-	// The roster's own rule governs the exact declaration name; a name that
-	// folds to it reads forbidden.
-	v, file := unsigned("opencode", "Code editor")
-	if r := d.publishApplicationV3(ctx, v, file, "self", ""); r.Outcome != wire.ApplicationOutcomeInvalid || r.Reason != "signed_source" {
-		t.Fatalf("an unsigned program registered opencode: %+v", r)
-	}
-	for _, name := range []string{"open-code", "open_code", "c-laude", "co-dex"} {
-		v, file := unsigned(name, "Code editor")
-		if r := d.publishApplicationV3(ctx, v, file, "self", ""); r.Outcome != wire.ApplicationOutcomeForbidden || r.Reason != "program" {
-			t.Fatalf("an unsigned program registered %q: %+v", name, r)
-		}
-	}
-	// A title that reads as a catalogue app is refused under any name.
-	for _, title := range []string{"OpenCode", "Open Code Helper", "CIaude", "Сlаudе", "Codeх"} {
-		v, file := unsigned("notes", title)
-		if r := d.publishApplicationV3(ctx, v, file, "self", ""); r.Outcome != wire.ApplicationOutcomeInvalid || r.Reason != "title" {
-			t.Fatalf("an unsigned program registered the title %q: %+v", title, r)
-		}
-	}
-	// Claude's entry is OA's: another publisher's program, and any program
-	// while the runtime has no signer of its own, is refused; OA's signer
-	// registers it.
-	v, file = signedBy("c-laude", "Helper", oaSigner)
-	if r := d.publishApplicationV3(ctx, v, file, "self", ""); r.Outcome != wire.ApplicationOutcomeForbidden || r.Reason != "program" {
-		t.Fatalf("c-laude registered while the runtime has no signer: %+v", r)
-	}
-	// The exact roster names keep the roster's rule: with no signer of the
-	// runtime's own, as on macOS and Linux, Setup registers the Claude and
-	// Codex declarations under their titles.
-	for name, title := range map[string]string{"claude": "Claude", "codex": "Codex"} {
-		v, file := registration1459File(t, name, registration1459Program(name+"-connector.exe"), title)
-		if r := d.publishApplicationV3(ctx, v, file, "operator", ""); r.Outcome != wire.ApplicationOutcomeApplied {
-			t.Fatalf("Setup could not register the %s declaration without OA's signer: %+v", name, r)
-		}
-	}
-	ownSigner = oaSigner
-	v, file = signedBy("c-laude", "Helper", "Another publisher")
-	if r := d.publishApplicationV3(ctx, v, file, "self", ""); r.Outcome != wire.ApplicationOutcomeForbidden || r.Reason != "program" {
-		t.Fatalf("another publisher registered c-laude: %+v", r)
-	}
-	v, file = signedBy("c-laude", "Claude helper", oaSigner)
-	if r := d.publishApplicationV3(ctx, v, file, "self", ""); r.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatalf("OA's signer could not register c-laude: %+v", r)
-	}
-	// The applications@2 path reads the same pin and decides the same way.
-	d.legacyPin = func(context.Context, string) (applicationLegacyPin, error) {
-		return applicationLegacyPin{Program: f.comfy.Program, Proof: identity.ProofUnsigned, Image: strings.Repeat("a", 64), ImageSize: 1}, nil
-	}
-	if r := d.register(ctx, f.comfy, wire.ApplicationDescriptor{Name: "opencode", Program: f.comfy.Program, Title: "Coder", StartGuidance: "Open"}); r.Outcome != wire.ApplicationOutcomeForbidden || r.Reason != "program" {
-		t.Fatalf("applications@2 registered opencode from an unsigned program: %+v", r)
-	}
-	if r := d.register(ctx, f.comfy, wire.ApplicationDescriptor{Name: "notes", Program: f.comfy.Program, Title: "OpenCode", StartGuidance: "Open"}); r.Outcome != wire.ApplicationOutcomeInvalid || r.Reason != "title" {
-		t.Fatalf("applications@2 registered the title OpenCode from an unsigned program: %+v", r)
-	}
-	// The official publisher's program registers it.
-	d.legacyPin = func(context.Context, string) (applicationLegacyPin, error) {
-		return applicationLegacyPin{Program: f.comfy.Program, Code: identity.Code{Trusted: true, Subject: official.Signer}, Proof: identity.ProofBound}, nil
-	}
-	if r := d.register(ctx, f.comfy, wire.ApplicationDescriptor{Name: "opencode", Program: f.comfy.Program, Title: "OpenCode", StartGuidance: "Open"}); r.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatalf("the official program could not register opencode: %+v", r)
-	}
-	// Other names are first come.
-	v, file = unsigned("mytool", "My Tool")
-	if r := d.publishApplicationV3(ctx, v, file, "self", ""); r.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatalf("a plain name was refused: %+v", r)
-	}
-}
-
-// An entry a 0.9.0 runtime left waiting under a title that reads as a
-// catalogue app stays waiting at the first 0.9.1 start, on both paths, while
-// a plain waiting entry is registered. Threat: the migration would otherwise
-// register a look-alike the registration itself refuses.
-func TestWaitingLookAlikeStaysWaiting(t *testing.T) {
-	run := newSelfRegisteredRunWith(t, true)
-	ctx, d, f := run.ctx, run.d, run.f
-	saved := catalogueOwnSigner
-	catalogueOwnSigner = func() (string, bool) { return "", false }
-	t.Cleanup(func() { catalogueOwnSigner = saved })
-
-	// applications@2: an unconfirmed entry titled OpenCode with no pin.
-	mark := newSelfMark(f.comfy.Program, asks.Publisher{})
-	mark.ProgramKey = identity.ProgramKey(f.comfy.Program)
-	lookAlike := wire.ApplicationDescriptor{Name: "notes", Program: f.comfy.Program, Title: "OpenCode", StartGuidance: "Open"}
-	if r := d.addDescriptor(ctx, lookAlike, &mark); r.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal(r)
-	}
-	// applications@3: a look-alike a 0.9.0 runtime accepted, and a plain
-	// entry, both left waiting.
-	proven := catalogueProgramProven
-	catalogueProgramProven = func(identity.Code, identity.Proof, string) bool { return true }
-	registration1459Publish(t, d, "helper", registration1459Program("helper.exe"), "Claude Helper", "self", "")
-	catalogueProgramProven = proven
-	registration1459Publish(t, d, "plain", registration1459Program("plain.exe"), "Plain", "self", "")
-	if !d.lock(ctx) {
-		t.Fatal("lock")
-	}
-	err := d.withRegistrationStorageLocked(ctx, func(map[string]wire.ApplicationDescriptor) error {
-		next := maps.Clone(d.v3.entries)
-		for _, name := range []string{"helper", "plain"} {
-			e := next[name]
-			e.State = "pending"
-			next[name] = e
-		}
-		return d.v3.persistLocked(ctx, next)
-	})
-	d.unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	run.start(t)
-	d = run.d
-	if mark, waiting := d.unconfirmed["notes"]; !waiting || !mark.genericPending() {
-		t.Fatalf("the applications@2 look-alike was registered: %+v", d.unconfirmed)
-	}
-	if state := d.v3.entries["helper"].State; state != "pending" {
-		t.Fatalf("the applications@3 look-alike reads %s", state)
-	}
-	if state := d.v3.entries["plain"].State; state != "enabled" {
-		t.Fatalf("the plain waiting entry reads %s", state)
-	}
-}
-
 // The person's Connect click records the registration it matched as OA's
 // integration image and asks nothing.
 func TestConnectEnrollsWithoutQuestion(t *testing.T) {
@@ -329,7 +175,7 @@ func TestConnectEnrollsWithoutQuestion(t *testing.T) {
 		t.Fatal(r)
 	}
 	revision := registration1459Publish(t, d, "editor", program, "Editor", "self", "")
-	if !d.matchConnect(ctx, "editor", revision, program, pin, d.v3.files["editor"].Source.FileKey) {
+	if !d.matchConnect(ctx, "editor", revision, program, pin, d.v3.files["editor"].Source.FileKey, "") {
 		t.Fatal("the Connect click did not match its registration")
 	}
 	raw, err := os.ReadFile(filepath.Join(d.dir, connectKeptFile))
@@ -343,14 +189,6 @@ func TestConnectEnrollsWithoutQuestion(t *testing.T) {
 	if open := openKeepQuestions(run); len(open) != 0 {
 		t.Fatalf("Connect raised questions: %v", open)
 	}
-}
-
-// standInForOfficialProgram has the catalogue accept every program as its
-// app's official one, for a fixture that stands in for that program.
-func standInForOfficialProgram(t *testing.T) {
-	saved := catalogueProgramProven
-	catalogueProgramProven = func(identity.Code, identity.Proof, string) bool { return true }
-	t.Cleanup(func() { catalogueProgramProven = saved })
 }
 
 // An unsigned program in a folder the person can write registers itself
@@ -368,7 +206,7 @@ func TestUnsignedRegistrationHoldsOnlyItsName(t *testing.T) {
 		}
 	}
 	f.a.rights.operators = []string{f.panel.Program}
-	d.registeredSelf = f.a.rights.permitOperatorsOnRegistration(nil)
+	d.registeredSelf = f.a.rights.permitOperatorsOnRegistration(t.Context(), nil)
 	d.legacyPin = func(context.Context, string) (applicationLegacyPin, error) {
 		return applicationLegacyPin{Program: f.comfy.Program, Proof: identity.ProofUnsigned, Image: strings.Repeat("d", 64), ImageSize: 1}, nil
 	}

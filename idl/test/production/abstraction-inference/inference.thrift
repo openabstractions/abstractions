@@ -103,7 +103,7 @@ struct Part {
 struct Message {
  1: required Role role
  2: required list<Part> parts
-}(unknown_fields="refuse",doc="parts is 1..64 parts in a request. A reply message has role assistant.")
+}(unknown_fields="refuse",doc="parts is 1..4096 parts in a request. A reply message has role assistant.")
 struct Tool {
  1: required string name
  2: required string description
@@ -127,7 +127,7 @@ struct Request {
  6: optional list<string> required_extensions(omit="zero")
  7: required list<RequestGuarantee> guarantees
  8: optional string credential(omit="zero")
-}(document="true",unknown_fields="refuse",doc="model is a model family or any alias a host lists it under, as abstraction.router/router@1 folds names. messages is 1..512. tools is 0..128. extensions holds vendor-prefixed keys <owner>/<name> with string values; a host ignores a key it does not know unless required_extensions names it, and then refuses unsupported_feature with reason extension:<key>. guarantees holds RequestGuarantee members. credential names an abstraction.credentials entry of the caller's account that a hosted server may spend under. The request carries no base URL, key, header or host name, and the encoded request fits one 1 MiB control frame.")
+}(document="true",unknown_fields="refuse",doc="model is a model family or any alias a host lists it under, as abstraction.router/router@1 folds names. messages is 1..65536. tools is 0..4096. extensions holds vendor-prefixed keys <owner>/<name> with string values; a host ignores a key it does not know unless required_extensions names it, and then refuses unsupported_feature with reason extension:<key>. guarantees holds RequestGuarantee members. credential names an abstraction.credentials entry of the caller's account that a hosted server may spend under. The request carries no base URL, key, header or host name, and the encoded request fits one 1 MiB control frame.")
 // chat@2 carries the same message and execution controls as chat@1 Request.
 // Target supplies exactly one explicit model or named service-owned policy.
 struct Target {
@@ -344,10 +344,10 @@ struct ChatToolChoice {
 }(unknown_fields="refuse",doc="name is present only for named and must identify one declared tool. The service checks required tool-choice support before any upstream byte; an unsupported requirement is never approximated.")
 struct ChatTool {
  1: required string name(length="1..64",pattern="ascii_name")
- 2: required string description(length="0..1048576")
- 3: required string parameters(length="1..1048576")
+ 2: required string description(length="0..67108864")
+ 3: required string parameters(length="1..67108864")
  4: optional bool strict(omit="absent")
-}(unknown_fields="refuse",max_encoded="1048576",doc="A function the model may request. name uses A-Z a-z 0-9 _ - under the existing tool grammar. parameters is a JSON Schema object as JSON text. Description/schema byte ceilings derive from the one-frame request limit; the encoded record also fits IPC-F1. A true strict requirement is admitted only when the chosen server declares the supported schema subset. OA executes no tool.")
+}(unknown_fields="refuse",max_encoded="67108864",doc="A function the model may request. name uses A-Z a-z 0-9 _ - under the existing tool grammar. parameters is a JSON Schema object as JSON text. Description/schema byte ceilings are the largest request an endpoint may state; the encoded record fits it too. A true strict requirement is admitted only when the chosen server declares the supported schema subset. OA executes no tool.")
 typedef string ChatStopSequence(length="0..1048576")
 enum ChatReasoningEffort {
  1: none
@@ -413,22 +413,22 @@ enum ChatEventKind {
 }(unknown="refuse",reader="act")
 struct ChatInputPart {
  1: required PartKind kind
- 2: optional string text(omit="zero",length="0..1048576")
+ 2: optional string text(omit="zero",length="0..67108864")
  3: optional string digest(omit="zero",length="71..135")
  4: optional string media_type(omit="zero",length="1..10")
- 5: optional string call_id(omit="zero",length="1..1048576")
+ 5: optional string call_id(omit="zero",length="1..67108864")
  6: optional string name(omit="zero",length="1..64",pattern="ascii_name")
- 7: optional string arguments(omit="zero",length="0..1048576")
-}(unknown_fields="refuse",max_encoded="1048576",doc="Input content under the existing text/image/tool_call/tool_result grammar, distinct from output reasoning blocks. Images carry a CONV-T3 sha256:lowercase-hex or sha512:lowercase-hex reference, never image bytes, and one of image/png, image/jpeg, image/gif or image/webp. Tool name retains its 64-byte grammar; text, call id and argument ceilings derive from IPC-F1. The service checks kind-specific fields before any lookup or spend. Old Part is unchanged.")
+ 7: optional string arguments(omit="zero",length="0..67108864")
+}(unknown_fields="refuse",max_encoded="67108864",doc="Input content under the existing text/image/tool_call/tool_result grammar, distinct from output reasoning blocks. Images carry a CONV-T3 sha256:lowercase-hex or sha512:lowercase-hex reference, never image bytes, and one of image/png, image/jpeg, image/gif or image/webp. Tool name retains its 64-byte grammar; text, call id and argument ceilings are the largest request an endpoint may state. The service checks kind-specific fields before any lookup or spend. Old Part is unchanged.")
 struct ChatReplay {
  1: required i64 block(range="0..4294967295")
  2: required ReasoningSeal seal
 }(unknown_fields="refuse",max_encoded="1048576",doc="Opaque reasoning-block replay for a previous assistant turn. Origin is checked against the selected wire; incompatible material is omitted whole and audited, never rendered or reconstructed. Public displayed reasoning is not a request-history part.")
 struct ChatMessage {
  1: required Role role
- 2: required list<ChatInputPart> parts(length="1..64")
- 3: optional list<ChatReplay> reasoning(omit="zero",length="0..64")
-}(unknown_fields="refuse",max_encoded="1048576",doc="One conversation message. The existing 64-part limit includes any replay blocks; reasoning replay is allowed only on an assistant turn and is separate from visible content. Provider-public display reasoning never becomes answer or ordinary request history.")
+ 2: required list<ChatInputPart> parts(length="1..4096")
+ 3: optional list<ChatReplay> reasoning(omit="zero",length="0..4096")
+}(unknown_fields="refuse",max_encoded="67108864",doc="One conversation message. The 4096-part limit includes any replay blocks; reasoning replay is allowed only on an assistant turn and is separate from visible content. Provider-public display reasoning never becomes answer or ordinary request history.")
 enum ChatGuarantee {
  1: local_only(wire="abstraction.inference/local-only@1")
  2: hosted_allowed(wire="abstraction.inference/hosted-allowed@1")
@@ -436,20 +436,20 @@ enum ChatGuarantee {
  4: free_capacity(wire="abstraction.inference/free-capacity@1")
 }(unknown="grant",reader="validate",doc="Required request guarantees, validated before upstream bytes. Free-capacity admits only a provider that acquires from currently free resource capacity without asking holders to yield. No-retention admits only a server declaring that guarantee; unknown or unsupported required meaning refuses. Local-only and hosted-allowed remain contradictory. These new members never change published RequestGuarantee.")
 typedef string ChatExtensionName(length="1..128")
-typedef string ChatExtensionValue(length="0..1048576")
+typedef string ChatExtensionValue(length="0..67108864")
 struct ChatTarget {
  1: optional string model(omit="zero",length="1..256")
  2: optional string selection_policy(omit="zero",length="1..64",pattern="no_control")
 }(unknown_fields="refuse",doc="Exactly one explicit model or caller-scoped service-owned policy. Reuses the current no-fallback-after-admission rule and carries no binding, host choice, credential authority or permission.")
 struct ChatContent {
- 1: required list<ChatMessage> messages(length="1..512")
- 2: optional list<ChatTool> tools(omit="zero",length="0..128")
+ 1: required list<ChatMessage> messages(length="1..65536")
+ 2: optional list<ChatTool> tools(omit="zero",length="0..4096")
  3: optional ChatOptions options(omit="absent")
  4: optional map<ChatExtensionName,ChatExtensionValue> extensions(omit="zero",length="0..1048576")
  5: optional list<ChatExtensionName> required_extensions(omit="zero",length="0..1048576")
  6: required list<ChatGuarantee> guarantees(length="0..4")
  7: optional string credential(omit="zero",length="1..64",pattern="ascii_name")
-}(unknown_fields="refuse",max_encoded="1048576",doc="Chat content with existing message/tool/name limits and new supported controls. Extensions retain <owner>/<name> keys up to 128 bytes; their value and entry-count ceilings derive from the one-frame input limit, independently enforced over the whole request. Guarantees are distinct and required extensions must name present keys. For selection_policy, credential stays empty and guarantees contains only distinct local_only and free_capacity caller restrictions; duplicate, hosted_allowed or any other inline policy guarantee is invalid. Free_capacity is retained through native and remote relays and a model server without enforcement refuses before effects. This restriction intersects the stored candidate and the endpoint placement through the existing caller-guarantee owner. A hosted candidate refuses before survey, credential or admission and never falls back to another candidate. Facade service scope alone never protects model placement. Stored candidates retain authority, subject to live rights and budget checks.")
+}(unknown_fields="refuse",max_encoded="67108864",doc="Chat content with existing message/tool/name limits and new supported controls. Extensions retain <owner>/<name> keys up to 128 bytes; their value and entry-count ceilings derive from the one-frame input limit, independently enforced over the whole request. Guarantees are distinct and required extensions must name present keys. For selection_policy, credential stays empty and guarantees contains only distinct local_only and free_capacity caller restrictions; duplicate, hosted_allowed or any other inline policy guarantee is invalid. Free_capacity is retained through native and remote relays and a model server without enforcement refuses before effects. This restriction intersects the stored candidate and the endpoint placement through the existing caller-guarantee owner. A hosted candidate refuses before survey, credential or admission and never falls back to another candidate. Facade service scope alone never protects model placement. Stored candidates retain authority, subject to live rights and budget checks.")
 enum ChatUse {
  1: title
 }(unknown="refuse",reader="act",doc="One request's purpose. Providers apply their own family/use settings data. Absence is an ordinary turn. Use grants no authority and changes no selection, rights, budget, credentials or cache scope.")
@@ -460,7 +460,7 @@ struct RequestV3 {
  4: optional string model_ref(omit="absent",length="71..135")
  5: optional string conversation(omit="zero",length="1..128",pattern="no_control")
  6: optional ChatUse use(omit="absent",rust.name="chat_use")
-}(unknown_fields="refuse",max_encoded="1048576",doc="One chat@3 request. Persist the Job-owned identity and canonical body before first send; key is scoped to the attested caller and this contract. Identity carries the owner-issued history epoch and explicit attempt under JOB-A2..A5. Body equality is this record's canonical compact encoding excluding identity. model_ref is an optional CONV-T3 digest; until descriptor resolution exists, setting it refuses unsupported before upstream bytes. conversation is a caller-local label granting no authority. The service derives cache scope as a CONV-T3 digest of the attested account, attested program and label; an absent label retains the account/program partition without chat affinity. Selection is service-owned and never retried after acceptance or a possible send. Every request fits IPC-F1.")
+}(unknown_fields="refuse",max_encoded="67108864",doc="One chat@3 request. Persist the Job-owned identity and canonical body before first send; key is scoped to the attested caller and this contract. Identity carries the owner-issued history epoch and explicit attempt under JOB-A2..A5. Body equality is this record's canonical compact encoding excluding identity. model_ref is an optional CONV-T3 digest; until descriptor resolution exists, setting it refuses unsupported before upstream bytes. conversation is a caller-local label granting no authority. The service derives cache scope as a CONV-T3 digest of the attested account, attested program and label; an absent label retains the account/program partition without chat affinity. Selection is service-owned and never retried after acceptance or a possible send. Every request fits the size its endpoint states (IPC-S6).")
 enum ChatResultOutcome {
  1: completed
  2: failed

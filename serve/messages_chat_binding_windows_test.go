@@ -133,16 +133,20 @@ func messagesTypedChatAt(t *testing.T, f *messagesObserveRun, receiver *messages
 	return presence.Instance, canonical
 }
 
-func TestMessagesNativeChatEndsAfterRevocationAndNewKeep(t *testing.T) {
+// Disconnect closes the inboxes at once, and the same app's next Keep continues its chats.
+func TestMessagesNativeChatContinuesAfterDisconnectAndNewKeep(t *testing.T) {
 	f := messagesObserveFixture(t)
 	const application = "native-agent"
-	_, canonical := messagesTypedChatAt(t, f, f.reader, application, "prior-chat", "Previous", "source-old")
+	oldInstance, canonical := messagesTypedChatAt(t, f, f.reader, application, "prior-chat", "Previous", "source-old")
 	run := f.run
 	before := run.d.readAgentEnrollment(run.ctx, run.f.panel, application)
 	if before.Enrollment == nil {
 		t.Fatal(before)
 	}
 	disabled := agent1478Set(t, run, application, before.Enrollment.Revision, false)
+	if old, err := f.reader.Wait(oldInstance, canonical, msg.ViewBody, "", "", 0); err != nil || old.Outcome != msg.OutcomeForbidden {
+		t.Fatal("Disconnect left the old inbox open", old, err)
+	}
 	agent1478Set(t, run, application, disabled.Revision, true)
 	question := agent1478Question(t, run, application)
 	answer(t, run.f, question.ID, "keep")
@@ -156,13 +160,9 @@ func TestMessagesNativeChatEndsAfterRevocationAndNewKeep(t *testing.T) {
 		t.Fatal("new Keep did not admit its source", opened, err)
 	}
 	claim := msg.ChatBinding{ChatID: "prior-chat", SourceInstance: instance}
-	if old, err := receiver.InboxOpenChat(instance, source, "", claim); err != nil || old.Outcome != msg.OutcomeEnded {
-		t.Fatal("new Keep re-admitted the old chat", old, err)
-	}
-	freshCall, _ := messages1608Call(t)
-	fresh := &messagesReceiver{host: f.reader.host, call: freshCall, ctx: f.reader.ctx}
-	if _, got := messagesTypedChatAt(t, f, fresh, application, "fresh-chat", "Fresh", "source-fresh"); got == canonical {
-		t.Fatal("new chat reused previous canonical address", got)
+	reopened, err := receiver.InboxOpenChat(instance, source, "", claim)
+	if err != nil || (reopened.Outcome != msg.OutcomePage && reopened.Outcome != msg.OutcomeOpened) || reopened.Context != canonical {
+		t.Fatal("new Keep did not continue the app's chat", reopened, err)
 	}
 }
 

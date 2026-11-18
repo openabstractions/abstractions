@@ -598,6 +598,20 @@ func (t *programTitler) promptName(program string) string {
 	return programDisplayName(trayPublisher{Names: t, Prompt: true}, program)
 }
 
+// registeredName is the held name of the local registration of program.
+// OpenAbstractions' own programs keep their product names.
+func (t *programTitler) registeredName(program string) (string, bool) {
+	if t == nil || program == "" || t.isOwn(program) {
+		return "", false
+	}
+	for _, entry := range t.registered {
+		if entry.Scope == fwire.ScopeLocal && entry.Descriptor.Name != "" && identity.SameSubjectProgram(entry.Descriptor.Program, program) {
+			return entry.Descriptor.Name, true
+		}
+	}
+	return "", false
+}
+
 // deviceName is how the Device page names a program that holds a resource
 // or keeps the device awake (architect ruling 2026-11-09, second block): its
 // title, else its signed file description, else "" and the page reads its

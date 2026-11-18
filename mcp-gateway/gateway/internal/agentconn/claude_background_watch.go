@@ -133,7 +133,7 @@ func decodeClaudeBackgroundWatch(raw json.RawMessage) (claudeBackgroundWatchInpu
 	}
 	err = json.Unmarshal(raw, &input)
 	return input, err == nil && messagesAdapterKeyPattern.MatchString(input.AdapterKey) &&
-		input.ChildInstance != "" && len(input.ChildInstance) <= 64 && validClaudeSessionID(input.SessionID) &&
+		input.ChildInstance != "" && len(input.ChildInstance) <= 64 && validHostSessionID(input.SessionID) &&
 		len(input.Revision) <= 128 && utf8.ValidString(input.Revision) &&
 		validMessageWake(input.AsksWake) && validMessageWake(input.WaitingAsksWake)
 }

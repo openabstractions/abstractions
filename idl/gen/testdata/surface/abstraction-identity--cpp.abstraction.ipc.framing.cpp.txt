@@ -17,10 +17,13 @@ inline constexpr std::int64_t kHelloSingle
 inline constexpr std::int64_t kHelloCapabilities
 inline constexpr std::int64_t kCapabilityTimeout
 inline constexpr std::int64_t kCapabilityParkedWait
+inline constexpr std::int64_t kCapabilityRequestShift
+inline constexpr std::int64_t kCapabilityRequestMask
 inline constexpr std::int64_t kChannelOpen
 inline constexpr std::int64_t kControlFloor
 inline constexpr std::int64_t kControlClosing
 inline constexpr std::int64_t kControlProofRefusal
 inline constexpr std::int64_t kControlCallCancel
 inline constexpr std::int64_t kControlCallEnded
+inline constexpr std::int64_t kControlCallRefused
 inline constexpr std::int64_t kChannelCallsInFlight

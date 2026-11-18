@@ -322,3 +322,33 @@ func TestPictureEngineHostIsTheLemonadeProviderID(t *testing.T) {
 		t.Fatalf("the Lemonade provider's ProviderID is %q, the Panel names %q", lemonade.ProviderID, pictureEngineHost)
 	}
 }
+
+func TestCodingCancelRecordsCancelAndStopsTheDownload(t *testing.T) {
+	root := t.TempDir()
+	journal := setup.Journal{Path: filepath.Join(root, "apps", "plan.json")}
+	model := setup.CodingModelPlan()
+	transfer := &codingPanelTransfer{panelTransfer: &panelTransfer{}}
+	c := setup.ModelController{Plan: &model, JournalPath: filepath.Join(root, "coding.json"), StageDir: root, ProviderRoot: root, Transfer: transfer, LocalResults: true, FreeBytes: func(string) (uint64, error) { return 1 << 50, nil }}
+	panel := &servicePanel{setupJournal: &journal, codingController: &c}
+	call := installHandlerFor(panel.handler("setup-test-key"))
+	review, err := codingOnlyReview(model.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(setupChoiceRequest{PlanID: review.ID, CodingModelPlanID: model.ID, Confirm: true})
+	if got := call("POST", "/setup/install", string(raw)); got.Code != 200 {
+		t.Fatalf("install: %d %s", got.Code, got.Body.String())
+	}
+	body, _ := json.Marshal(map[string]string{"setup_plan_id": review.ID})
+	if got := call("POST", "/setup/install/cancel", string(body)); got.Code != 200 {
+		t.Fatalf("cancel: %d %s", got.Code, got.Body.String())
+	}
+	if transfer.cancels != 1 {
+		t.Fatalf("cancels = %d", transfer.cancels)
+	}
+	got := call("GET", "/setup/install", "")
+	var reply setupInstallReply
+	if got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &reply) != nil || !reply.Install.Cancelled {
+		t.Fatalf("cancelled install: %d %s", got.Code, got.Body.String())
+	}
+}

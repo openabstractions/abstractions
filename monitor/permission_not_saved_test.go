@@ -118,3 +118,25 @@ func (e classedErr) ErrorClass() string { return string(e) }
 type errorString string
 
 func (e errorString) Error() string { return string(e) }
+
+// An answer that kept a newer setting says so, and names what replaces it
+// only where the Questions page offers it.
+func TestUnsavedAnswerNoticeNamesWhatTheQuestionsPageOffers(t *testing.T) {
+	for _, c := range []struct{ action, option, outcome, want string }{
+		{"abstraction.model/lookup", "allow", "changed", "A newer setting was kept. Retry on the Questions page replaces it."},
+		{"abstraction.model/lookup", "never", "changed", "A newer setting was kept. Retry on the Questions page replaces it."},
+		{"abstraction.credentials/apply", "allow", "changed", "A newer setting was kept. Finish setup on the Questions page replaces it."},
+		{"abstraction.credentials/apply", "never", "changed", "A newer setting was kept."},
+		{"abstraction.credentials/apply", "allow", "forbidden", "Finish setup on the Questions page."},
+		{"abstraction.credentials/apply", "never", "forbidden", "Review it on the Questions page."},
+	} {
+		record := pendingFixture()
+		record.Option = c.option
+		report := presenterResultReport(presentResult{Outcome: presentAnswered, Answered: grants.Answered{
+			Decision: askclient.OperatorDecision{Outcome: askclient.OperatorDecisionOutcomeAnswered, Record: &record},
+			Rule:     &rightsclient.PolicyRule{Action: c.action, Permit: c.option == "allow"}, RuleOutcome: c.outcome}})
+		if report.Notice == nil || report.Notice.Body != c.want {
+			t.Errorf("%s %s %s: %+v, want %q", c.action, c.option, c.outcome, report.Notice, c.want)
+		}
+	}
+}

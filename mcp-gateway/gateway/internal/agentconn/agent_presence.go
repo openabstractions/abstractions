@@ -7,6 +7,7 @@ import (
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/diagnostic"
 	chatpresence "github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/presence"
 	"io"
+	"log"
 	"time"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
@@ -201,6 +202,72 @@ func waitAgentRuntimeReplacement(ctx context.Context, recovery agentRuntimeRecov
 	return err == nil && next > previous && ctx.Err() == nil
 }
 
+// parkWake names what ended a parked wait.
+type parkWake int
+
+const (
+	parkWakeEnded parkWake = iota
+	parkWakeReplaced
+	parkWakeRequest
+	parkWakeRegistered
+)
+
+// parkRequestObserved, when set, sees each request a parked wait reads and
+// whether it retries. Tests set it to follow the wait without sleeping.
+var parkRequestObserved func(retry bool)
+
+// waitAgentRuntimeParked waits on a parked admission. A verified runtime
+// replacement after previous, or a completed registration on registered,
+// ends it. A request on wanted ends it when now is not before notBefore;
+// an earlier request is read and dropped. A nil registered never fires.
+func waitAgentRuntimeParked(ctx context.Context, recovery agentRuntimeRecovery, previous uint64, wanted, registered <-chan struct{}, notBefore time.Time, now func() time.Time) parkWake {
+	waiting, cancel := context.WithCancel(ctx)
+	defer cancel()
+	result := make(chan bool, 1)
+	go func() { result <- waitAgentRuntimeReplacement(waiting, recovery, previous) }()
+	stop := func(wake parkWake) parkWake {
+		cancel()
+		<-result
+		return wake
+	}
+	request := func() bool {
+		retry := !now().Before(notBefore)
+		if parkRequestObserved != nil {
+			parkRequestObserved(retry)
+		}
+		return retry
+	}
+	for {
+		select {
+		case replaced := <-result:
+			if replaced {
+				return parkWakeReplaced
+			}
+			// A closed recovery source leaves requests and registration.
+			for {
+				select {
+				case <-wanted:
+					if request() {
+						return parkWakeRequest
+					}
+				case <-registered:
+					return parkWakeRegistered
+				case <-ctx.Done():
+					return parkWakeEnded
+				}
+			}
+		case <-wanted:
+			if request() {
+				return stop(parkWakeRequest)
+			}
+		case <-registered:
+			return stop(parkWakeRegistered)
+		case <-ctx.Done():
+			return stop(parkWakeEnded)
+		}
+	}
+}
+
 // waitAgentRuntimeOrRetry returns when a verified runtime generation follows
 // previous, the retry timer fires, nudge fires, or ctx ends. A nil nudge
 // never fires. The generation only wakes the retry; the retry runs the full
@@ -256,6 +323,7 @@ func superviseAgentPresence(ctx context.Context, attempt func(context.Context, f
 	if recovery != nil {
 		defer endAgentParkedRecovery(admission)
 	}
+	log.Printf("agent presence: started; admitting this chat")
 	admission.Supervise()
 	delay := agentReadmitFirstDelay
 	admitted := false
@@ -264,9 +332,21 @@ func superviseAgentPresence(ctx context.Context, attempt func(context.Context, f
 	// know, as after a restart between Announce and InboxOpen. An inbox
 	// refusal is therefore final only when a fresh attempt confirms it.
 	suspect := false
-	replacing := false
+	replacing, parkRetry := false, false
+	// parkDelay spaces the retries that requests make while parked.
+	parkDelay, parkNotBefore := agentReadmitFirstDelay, time.Time{}
+	// registrationReadmit is set once a confirmed inbox refusal waited for
+	// this process's held registration; it re-admits at most once.
+	registrationReadmit := false
 	var nudge <-chan struct{}
+	// registering is the last registration seen under way before an
+	// attempt; one that completes before the refusal is confirmed still
+	// re-admits.
+	var registering *heldRegistration
 	for ctx.Err() == nil {
+		if held := ownRegistrationSnapshot(); held != nil {
+			registering = held
+		}
 		var generation uint64
 		if recovery != nil {
 			if _, err := source.WaitAfterPark(ctx); err != nil {
@@ -278,14 +358,16 @@ func superviseAgentPresence(ctx context.Context, attempt func(context.Context, f
 			return attempt(ctx, func(instance string) {
 				status.setInstance(instance)
 				heldSince, delay, suspect = time.Time{}, agentReadmitFirstDelay, false
-				if replacing && admission.Current() {
+				parkDelay, parkNotBefore = agentReadmitFirstDelay, time.Time{}
+				if (replacing || parkRetry) && admission.Current() {
 					endAgentParkedRecovery(admission)
-					replacing = false
+					replacing, parkRetry = false, false
 				}
 				if admitted {
 					diagnostic.Readmitted(ctx)
 				}
 				admitted = true
+				log.Printf("agent presence: admitted instance=%s", instance)
 			}, true, nil)
 		})
 		if ctx.Err() != nil {
@@ -334,6 +416,20 @@ func superviseAgentPresence(ctx context.Context, attempt func(context.Context, f
 		announceRefusal := errors.As(err, &announce) && announce.Outcome == wire.ApplicationOutcomeForbidden && !errors.As(err, &terminal)
 		ambiguous := inboxRefusal || announceRefusal
 		final := chatpresence.Final(ctx, err)
+		if ambiguous && suspect && !registrationReadmit && registering != nil {
+			// The runtime refuses the presence of a program its name question
+			// still holds unregistered. The held registration completing is
+			// the event that re-admits, once.
+			registrationReadmit = true
+			if registering.await(ctx) {
+				log.Printf("agent presence: admitting again after this program registered")
+				heldSince, delay, suspect = time.Time{}, agentReadmitFirstDelay, false
+				continue
+			}
+			if ctx.Err() != nil {
+				return
+			}
+		}
 		switch {
 		case recovery != nil && (!final || ambiguous) && (replacing || ambiguous && suspect || agentRuntimeEOF(err)):
 			if !admission.RecordRefusal(err, false, true) {
@@ -347,6 +443,39 @@ func superviseAgentPresence(ctx context.Context, attempt func(context.Context, f
 				// admission; a verified generation still wakes it at once.
 				waitAgentRuntimeOrRetry(ctx, recovery, generation, after(admission.RetryDelay(delay)), admission.Wanted())
 				delay = nextReadmitDelay(delay, true)
+				continue
+			}
+			if ambiguous {
+				// The refusal may come from runtime state that does not
+				// change again, such as a decision the runtime could not
+				// make. A verified replacement or the caller's next request
+				// retries the full admission; a repeated refusal parks again.
+				log.Printf("agent presence: parked after a confirmed refusal at %s: %s reason=%q; the next request or a runtime change admits again", chatpresence.Step(err), chatpresence.Verdict(err), chatpresence.RefusalReason(err))
+				if parkRetry {
+					// A request's retry was refused again: later requests
+					// retry no sooner than parkDelay after this refusal.
+					parkNotBefore = now().Add(parkDelay)
+					parkDelay = min(parkDelay*2, agentReadmitMaxDelay)
+				}
+				var registered <-chan struct{}
+				if held := ownRegistrationSnapshot(); held != nil {
+					registered = held.done
+				}
+				switch waitAgentRuntimeParked(ctx, recovery, generation, admission.Wanted(), registered, parkNotBefore, now) {
+				case parkWakeReplaced:
+					replacing, suspect = true, false
+					parkDelay, parkNotBefore = agentReadmitFirstDelay, time.Time{}
+				case parkWakeRegistered:
+					log.Printf("agent presence: admitting again after a registration changed")
+					parkRetry = true
+					parkDelay, parkNotBefore = agentReadmitFirstDelay, time.Time{}
+				case parkWakeRequest:
+					log.Printf("agent presence: admitting again for a waiting request")
+					parkRetry = true
+				}
+				if ctx.Err() != nil {
+					return
+				}
 				continue
 			}
 			if !waitAgentRuntimeReplacement(ctx, recovery, generation) {

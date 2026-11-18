@@ -110,7 +110,7 @@ const cppQueuedTemplate = `#pragma once
 // built. Records go to no other sink. A record that can never be delivered,
 // because it does not encode (Refusal) or the transport refused it before
 // sending for exceeding a frame (ipc::detail::PreSendFrameError with
-// InvalidArgument), is
+// InvalidArgument or TooLarge), is
 // counted failed and leaves the queue, and the next record goes at once: no
 // rebind, no transition, failing unchanged. write() cuts a message longer than
 // $(max_message_bytes) ($(max_message_bytes=) bytes) on a character boundary and
@@ -232,8 +232,9 @@ inline bool undeliverable(const std::exception_ptr& error) {
         return true;
     } catch (const ipc::detail::PreSendFrameError& e) {
         // Only the transport asserts that nothing was sent; its size check
-        // carries InvalidArgument.
-        return e.status == ipc::Status::InvalidArgument;
+        // carries InvalidArgument over the caller's own maximum, and TooLarge
+        // over the endpoint's.
+        return e.status == ipc::Status::InvalidArgument || e.status == ipc::Status::TooLarge;
     } catch (...) {
     }
     return false;

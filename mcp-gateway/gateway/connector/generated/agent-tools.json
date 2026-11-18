@@ -2832,7 +2832,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Ask the person to allow messaging an agent: receiver is Claude, Codex, OpenCode or an app:\u003cname\u003e from needs_permission. Repeat with the same idempotency_key to check.",
+      "description": "Ask the person to allow messaging an agent: receiver is Claude, Codex, OpenCode or an app:\u003cname\u003e from needs_permission. Answers pending at once; the person's answer arrives in this chat. Repeat with the same idempotency_key to check.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3264,6 +3264,11 @@
             ],
             "type": "string"
           },
+          "prompt_id": {
+            "description": "Host prompt id whose step is asking the reply-only limit.",
+            "maxLength": 128,
+            "type": "string"
+          },
           "reserve_wake": {
             "description": "Wake key to reserve; needs adapter_key.",
             "maxLength": 128,
@@ -3359,6 +3364,9 @@
                 "type": "integer"
               },
               "reason": {
+                "type": "string"
+              },
+              "reply_only_reason": {
                 "type": "string"
               },
               "reply_only_sender": {
@@ -3840,6 +3848,7 @@
         }
       },
       "annotations": {
+        "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": true,
         "readOnlyHint": false

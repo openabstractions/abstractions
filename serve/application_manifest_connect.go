@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -66,7 +67,8 @@ func (r *runtimeRights) retireAppConnectRules(ctx context.Context, name, program
 // connectLegacyRequest uses the registered action's owning definition and the
 // runtime's knowledge of local model servers. Two named Asks actions are
 // eligible because they create the app's own questions and notifications.
-func connectLegacyRequest(catalog *rights.DefinitionCatalog, request registration.RequestedPermission, facts grants.TierFacts) (string, bool) {
+// A receiver name is eligible only as the Connecting app's own name, name.
+func connectLegacyRequest(catalog *rights.DefinitionCatalog, name string, request registration.RequestedPermission, facts grants.TierFacts) (string, bool) {
 	action := request.Action
 	var resource string
 	if json.Unmarshal([]byte(request.Resource), &resource) != nil || !catalog.ValidResource(action, resource) {
@@ -79,6 +81,8 @@ func connectLegacyRequest(catalog *rights.DefinitionCatalog, request registratio
 	switch action {
 	case rights.ActionQuestionAsk, grants.NotificationPostAction:
 		return resource, resource == rights.ResourceAccount
+	case grants.ApplicationReceiveAction:
+		return resource, name != "" && resource == "app:"+name
 	case ActionApplicationManage, grants.ApplicationMessageFullToolsAction,
 		"abstraction.facade/provider.manage", "abstraction.facade/remote.serve",
 		"abstraction.credentials/holder.manage", "abstraction.config/user.replace":
@@ -93,6 +97,13 @@ func connectLegacyRequest(catalog *rights.DefinitionCatalog, request registratio
 		return resource, valid && providerName.MatchString(name) && class != "destroy" && class != "send"
 	}
 	return resource, grants.FirstUseTier(action, resource, facts) != asks.TierAdministrative
+}
+
+// connectRuleFor reports whether Connect writes a request's rule for p. A
+// receiver name is exclusive and belongs to the registered program, so the
+// declared agent host gets every rule except that one.
+func connectRuleFor(action string, p appConnectProgram) bool {
+	return !p.host || action != grants.ApplicationReceiveAction
 }
 
 type appConnectProgram struct {
@@ -205,6 +216,7 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 	if declaredHost != nil && (previous == nil || pathAgentHost(declaredHost)) {
 		host, source, err := holdManifestConnectHost(ctx, declaredHost)
 		if err != nil {
+			slog.Warn("applications: Connect could not hold the declared host", "app", name, "host", declaredHost.Program, "error", err.Error())
 			return out(applications.ConnectOutcomeUnavailable, "declared_host")
 		}
 		defer host.Close()
@@ -224,11 +236,14 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 	var rules []rwire.PolicyRule
 	var pins []rights.ConnectProgram
 	for _, request := range requests {
-		resource, ok := connectLegacyRequest(policy.Definitions, request, facts)
+		resource, ok := connectLegacyRequest(policy.Definitions, name, request, facts)
 		if !ok {
 			continue
 		}
 		for _, p := range programs {
+			if !connectRuleFor(request.Action, p) {
+				continue
+			}
 			subject := policy.ConnectSubject(d.owner, p.src.Program, p.src.Code, p.src.Proof)
 			rules = append(rules, rwire.PolicyRule{Subject: subject, Action: request.Action, Resource: resource, Permit: true})
 			pins = append(pins, p.pin)

@@ -58,6 +58,28 @@ func privateWorkspace(t *testing.T) bool {
 	return found
 }
 
+// shippedFixtureDeclarations are provider declarations matching the shipped
+// installer declarations, for a checkout that does not publish those files.
+var shippedFixtureDeclarations = map[string]providerDeclaration{
+	"lemonade-image": {
+		Name: "lemonade-image", Program: "lemonaded.exe", Arguments: []string{"serve", "--endpoint", "{endpoint}"},
+		Endpoint: "lemonade-image", Transport: transportNative,
+		Contracts: []string{"abstraction.inference/image@1", "abstraction.inference/transcription@1", "abstraction.inference/speech@1",
+			"abstraction.storage/content-reader@1", "abstraction.storage/content-writer@1"},
+		Resources:           []string{"card:0", "store:lemonade", "profile:image", "profile:transcription", "profile:speech"},
+		Models:              []string{"image:user.LocalApprovedKlein", "image:user.Z-Image-Turbo", "image:user.Qwen-Image-2512", "transcription:Whisper-Large-v3-Turbo", "speech:kokoro-v1"},
+		SupportedExtensions: []providerExtension{{Profile: "image", Key: "lemonade/seed"}},
+		Activation:          wire.ActivationOnDemand.String(),
+	},
+	"local-stores": {
+		Name: "local-stores", Program: "inventoryd.exe", Arguments: []string{"serve", "--endpoint", "{endpoint}"},
+		Endpoint: "local-stores", Transport: transportNative,
+		Contracts:  []string{storageInventorySource},
+		Resources:  []string{"store:ollama"},
+		Activation: wire.ActivationOnDemand.String(),
+	},
+}
+
 // placeInstallationDeclarations copies the shipped declaration files into a
 // directory of this test's own and makes the runtime read it.
 func placeInstallationDeclarations(t *testing.T, names ...string) string {
@@ -74,15 +96,18 @@ func placeInstallationDeclarations(t *testing.T, names ...string) string {
 			raw, err = os.ReadFile(filepath.Join(shipped, name+".json"))
 		}
 		if os.IsNotExist(err) {
-			// These tests explicitly install fixture host declarations to exercise
+			// These tests explicitly install fixture declarations to exercise
 			// precedence and withdrawal. The OA package supplies none of them.
 			bases := map[string]string{"lemonade": "http://127.0.0.1:13305", "lmstudio": "http://127.0.0.1:1234",
 				"ollama": "http://127.0.0.1:11434", "comfyui": "http://127.0.0.1:8188"}
-			base, ok := bases[name]
-			if !ok {
+			var file providerFile
+			if base, ok := bases[name]; ok {
+				file = newHostFile(iwire.HostEntry{Name: name, Kind: name, Base: base}, declaredByInstallation)
+			} else if d, ok := shippedFixtureDeclarations[name]; ok {
+				file = providerFile{Version: providerFileVersion, Declaration: d, DeclaredBy: declaredByInstallation}
+			} else {
 				t.Fatalf("no fixture declaration named %q", name)
 			}
-			file := newHostFile(iwire.HostEntry{Name: name, Kind: name, Base: base}, declaredByInstallation)
 			file.DeclaredAt = 0
 			raw, err = json.Marshal(file)
 		}

@@ -145,6 +145,10 @@ func (r *applicationV3Receiver) ReconcileActivation(expected legacy.ApplicationD
 func (r *applicationV3Receiver) Register(request applications.RegisterRequest) (applications.Change, error) {
 	return r.host.v3.register(r.ctx, r.caller(), request), nil
 }
+
+// ReadAgentEnrollment is deprecated: an app's enrollment is its
+// registration plus Connect, and a helper reads its app through ObserveOwn.
+// It stays for older clients.
 func (r *applicationV3Receiver) ReadAgentEnrollment(application string) (applications.AgentEnrollmentResult, error) {
 	return (&applicationsReceiver{host: r.host, call: r.call, ctx: r.ctx}).ReadAgentEnrollment(application)
 }
@@ -166,6 +170,9 @@ func (r *applicationV3Receiver) ReportSetupStep(receipt applications.SetupPresen
 func (r *applicationV3Receiver) ReadSignInStart() (applications.SignInStartResult, error) {
 	return r.host.directory.readSignInStart(r.ctx, r.caller().subject, &r.host.signIn), nil
 }
+
+// SetAgentEnrollment is deprecated: an app's enrollment is its registration
+// plus Connect. It stays for older clients.
 func (r *applicationV3Receiver) SetAgentEnrollment(request applications.AgentEnrollmentRequest) (applications.AgentEnrollmentResult, error) {
 	return (&applicationsReceiver{host: r.host, call: r.call, ctx: r.ctx}).SetAgentEnrollment(request)
 }
@@ -177,7 +184,12 @@ func (r *applicationV3Receiver) Remove(request applications.ChangeRequest) (appl
 }
 func (r *applicationV3Receiver) Announce(key string, presence legacy.ApplicationPresence) (legacy.ApplicationChange, error) {
 	defer r.host.reportSlowPresence("announce", time.Now())
-	return r.host.v3.announce(r.ctx, r.caller(), key, presence), nil
+	c := r.caller()
+	change := r.host.v3.announce(r.ctx, c, key, presence)
+	if change.Outcome != legacy.ApplicationOutcomeApplied {
+		logPresenceRefusal("announce", presence.Application, c.peer, change.Outcome.String(), change.Reason, nil)
+	}
+	return change, nil
 }
 func (r *applicationV3Receiver) Withdraw(application, instance string) (legacy.ApplicationChange, error) {
 	c := r.caller()
@@ -238,6 +250,8 @@ type applicationsOperatorReceiver struct {
 	ctx  context.Context
 }
 
+// ExpectConnect is deprecated: it records the person's Connect click for an
+// app's registration and binds no image. It stays for older clients.
 func (r *applicationsOperatorReceiver) ExpectConnect(expectation applications.ConnectExpectation) (legacy.ApplicationChange, error) {
 	refused := legacy.ApplicationChange{Outcome: legacy.ApplicationOutcomeForbidden, Reason: "caller"}
 	if r.call == nil {

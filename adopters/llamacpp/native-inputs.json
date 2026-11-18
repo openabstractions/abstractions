@@ -274,5 +274,17 @@
         }
       }
     }
+  },
+  "linux_cpu": {
+    "platform": "linux-x64",
+    "backend": "cpu",
+    "baseline": "Ubuntu 22.04, gcc 11.4.0, CMake 3.22.1, Unix Makefiles",
+    "minimum_glibc": "2.34",
+    "minimum_glibcxx": "3.4.30",
+    "bundle": {
+      "name": "llama-b13171-oa.1-linux-cpu-x64.zip",
+      "size": 19176438,
+      "sha256": "8bbfab075497402093d7660fd724cd838c7bcac03a45bbabd5e89217a72ffe4c"
+    }
   }
 }

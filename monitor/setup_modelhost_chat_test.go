@@ -26,6 +26,12 @@ type codingPanelTransfer struct {
 	failure  error
 	submits  int
 	reserves int
+	cancels  int
+}
+
+func (f *codingPanelTransfer) Cancel(context.Context, setup.WorkIdentity) error {
+	f.cancels++
+	return nil
 }
 
 func (f *codingPanelTransfer) Reserve(ctx context.Context, pin setup.PinnedDownload, key string) (setup.WorkIdentity, error) {

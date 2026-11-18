@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	torch "github.com/openabstractions/abstraction-provider-pytorch/go/torch"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/personfolders"
 )
 
@@ -35,8 +34,10 @@ func (testEngines) EngineInstallerTitle(engine string) (string, bool) {
 func (testEngines) PictureEngineMissing(string) bool { return false }
 
 func (testEngines) PictureSetupModel() (name, title, engine string, ok bool) {
-	return torch.ZImageTurboTorch.Name, "Z-Image-Turbo", testPictureEngine, true
+	return "z-image-turbo", "Z-Image-Turbo", testPictureEngine, true
 }
+
+func (testEngines) PictureSetupNeeds() (int64, int64) { return 32 << 30, 33 << 30 }
 
 // testAgents are a host's agent names as the core host ships them.
 type testAgents struct{}

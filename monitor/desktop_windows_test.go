@@ -3,8 +3,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -281,5 +283,41 @@ func TestNativeScreenshotReadinessUsesTheRealLandingRedirect(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// Every exit of the native Panel window writes one line naming its page and
+// why it ended.
+func TestThePanelWindowLogsEachExit(t *testing.T) {
+	previousStdout, available, open, logger := os.Stdout, resourceWindowAvailable, resourceWindowOpen, slog.Default()
+	t.Cleanup(func() {
+		os.Stdout, resourceWindowAvailable, resourceWindowOpen = previousStdout, available, open
+		slog.SetDefault(logger)
+	})
+	devnull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devnull.Close()
+	os.Stdout = devnull
+	var lines bytes.Buffer
+	slog.SetDefault(slog.New(slog.NewTextHandler(&lines, nil)))
+	resourceWindowAvailable = func() bool { return true }
+	for _, how := range []string{"", "WebView2: CoInitializeEx: 0x80010106", "forwarded"} {
+		resourceWindowOpen = func(_ string, _, _, _, _ int, _ string, resources *win.Resources, _ func(string), _ func() string) bool {
+			if how != "" {
+				resources.Ended(how)
+			}
+			return how != "WebView2: CoInitializeEx: 0x80010106"
+		}
+		_ = runServicePanel("127.0.0.1:0", false, true, "questions", true, applicationStart{})
+	}
+	resourceWindowAvailable = func() bool { return false }
+	_ = runServicePanel("127.0.0.1:0", false, true, "questions", true, applicationStart{})
+	text := lines.String()
+	for _, want := range []string{`msg="panel window: closed" page=/rights`, `msg="panel window: could not open" page=/rights`, `cause="WebView2: CoInitializeEx: 0x80010106"`, `msg="panel window: handed to the open Panel window" page=/rights`, `msg="panel window: not opened: WebView2 is unavailable" page=/rights`} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in\n%s", want, text)
+		}
 	}
 }

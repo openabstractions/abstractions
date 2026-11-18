@@ -8,6 +8,29 @@ import (
 
 const encodedSizeWord = "encoded_size"
 
+// requestCeiling is the largest max_encoded a record may declare, the largest
+// request frame an endpoint may state (identity.thrift ipc_request_max_frame).
+const requestCeiling = 64 << 20
+
+// rawLimit is lang's expression for the raw value-span guard of a check whose
+// compact ceiling is in scope as limit: the larger of recordCeiling and that
+// ceiling. A definition whose ceilings all fit recordCeiling keeps the literal.
+func (s *Definition) rawLimit(lang string) string {
+	base := strconv.FormatInt(recordCeiling, 10)
+	for _, st := range s.Structs {
+		if st.maxEncoded() > recordCeiling {
+			return map[string]string{
+				"go":         "max(limit, " + base + ")",
+				"python":     "max(limit, " + base + ")",
+				"cpp":        "(limit > " + base + " ? limit : " + base + ")",
+				"javascript": "Math.max(limit, " + base + ")",
+				"rust":       "limit.max(" + base + ")",
+			}[lang]
+		}
+	}
+	return base
+}
+
 // maxEncoded reads the validated compact-byte ceiling. It never substitutes
 // for a physical worst-case size in a parent's static proof.
 func (st Struct) maxEncoded() int64 {
@@ -30,8 +53,8 @@ func (s *Definition) validateMaxEncoded(st Struct) error {
 		return nil
 	}
 	n, err := strconv.ParseInt(text, 10, 64)
-	if err != nil || n < 1 || n > recordCeiling || strconv.FormatInt(n, 10) != text {
-		return fmt.Errorf("struct %s: max_encoded = %q must be a canonical positive decimal at most %d (IPC-F1)", st.Name, text, recordCeiling)
+	if err != nil || n < 1 || n > requestCeiling || strconv.FormatInt(n, 10) != text {
+		return fmt.Errorf("struct %s: max_encoded = %q must be a canonical positive decimal at most %d (IPC-F1)", st.Name, text, requestCeiling)
 	}
 	if !structureRefusal(s.Refusals, encodedSizeWord) {
 		return fmt.Errorf("struct %s: max_encoded requires %s(stage=\"structure\")", st.Name, encodedSizeWord)
@@ -59,7 +82,12 @@ func emitMaxEncodedReader(b *strings.Builder, s *Definition, lang string) {
 		"javascript": maxEncodedJS,
 		"rust":       maxEncodedRust,
 	}[lang]
-	b.WriteString(strings.NewReplacer("@DEPTH@", strconv.Itoa(s.Encoding.DepthLimit), "@RAW_LIMIT@", strconv.FormatInt(recordCeiling, 10), "@RAW_WORK@", strconv.FormatInt(recordCeiling+1, 10)).Replace(body))
+	raw := s.rawLimit(lang)
+	work := raw + "+1"
+	if raw == strconv.FormatInt(recordCeiling, 10) {
+		work = strconv.FormatInt(recordCeiling+1, 10)
+	}
+	b.WriteString(strings.NewReplacer("@DEPTH@", strconv.Itoa(s.Encoding.DepthLimit), "@RAW_LIMIT@", raw, "@RAW_WORK@", work).Replace(body))
 }
 
 func emitMaxEncodedDecode(b *strings.Builder, st Struct, lang string) {

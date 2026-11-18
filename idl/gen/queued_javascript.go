@@ -36,11 +36,13 @@ var jsQueuedImports = []string{
 }
 
 // jsIPCConstants is identity.thrift's constants module in the facade package,
-// and jsIPCInvalidArgument the status a connector's FrameError carries for a
-// frame it refused before sending (abstraction-ipc IPC-E1).
+// and jsIPCInvalidArgument and jsIPCTooLarge the statuses a connector's
+// FrameError carries for a frame it refused before sending, over the caller's
+// own maximum and over the endpoint's (abstraction-ipc IPC-E1).
 const (
 	jsIPCConstants       = "js/abstraction/ipc/constants/index.mjs"
 	jsIPCInvalidArgument = "ipc_invalid_argument"
+	jsIPCTooLarge        = "ipc_too_large"
 	// jsNativeConnector is the native connector's package, which one-line
 	// adoption imports for its connector and which exports FrameError.
 	jsNativeConnector = "@openabstractions/ipc"
@@ -78,6 +80,7 @@ func jsQueued(def *Definition, q queuedClient) (string, error) {
 	values["truncated"] = strconv.Quote(queuedTruncated)
 	values["ipc"] = strconv.Quote("./" + jsIPCConstants)
 	values["invalidArgument"] = camelCase(jsIPCInvalidArgument)
+	values["tooLarge"] = camelCase(jsIPCTooLarge)
 	values["connector"] = strconv.Quote(jsNativeConnector)
 	return scriptFill(jsQueuedTemplate, values)
 }
@@ -106,8 +109,8 @@ const jsQueuedTemplate = `// A resolved logging sink with a bounded queue [LOG-S
 // delivery is bounded by writeTimeout (defaultWriteTimeoutMs,
 // {{v.default_write_timeout_ms}} ms). A record that can never be delivered, because it
 // does not encode (Refusal) or the native connector refused it before sending
-// for exceeding a frame (its FrameError, status ipcInvalidArgument, nothing
-// transferred), is
+// for exceeding a frame (its FrameError, status ipcInvalidArgument or
+// ipcTooLarge, nothing transferred), is
 // counted failed and leaves the queue, and the next record goes at once: no
 // rebind, no transition, failing unchanged. write() cuts a message longer than
 // maxMessageBytes ({{v.max_message_bytes}}) bytes of UTF-8 on a character boundary and
@@ -122,7 +125,7 @@ const jsQueuedTemplate = `// A resolved logging sink with a bounded queue [LOG-S
 import {EventEmitter} from 'node:events';
 import {ResolutionError} from {{root}};
 import {{{imports}}} from {{client}};
-import {{{invalidArgument}}} from {{ipc}};
+import {{{invalidArgument}}, {{tooLarge}}} from {{ipc}};
 export {start} from {{adopt}};
 
 export const gapMessage = {{c.writer_gap_message}};
@@ -167,7 +170,7 @@ async function undeliverable(error) {
   if (error instanceof Refusal) return true;
   const FrameError = await frameErrorClass();
   return FrameError !== null && error instanceof FrameError &&
-    error.status === {{invalidArgument}} && error.transferred === 0;
+    (error.status === {{invalidArgument}} || error.status === {{tooLarge}}) && error.transferred === 0;
 }
 
 const utf8 = new TextEncoder();

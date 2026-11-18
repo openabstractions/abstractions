@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"context"
@@ -246,7 +246,7 @@ func (s *providerSupervisor) takeFirstReading() {
 		return
 	}
 	s.p.liveReadings.keepUnless(s.readingKey(), reading, s.stop)
-	s.p.notify()
+	s.p.notify("provider live models read")
 }
 
 // firstReadingDue reports whether a first-reading start may begin now.

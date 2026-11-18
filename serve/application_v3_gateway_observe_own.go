@@ -65,7 +65,8 @@ func (g *applicationV3Gateway) observeOwn(ctx context.Context, c applicationV3Ca
 		raw, err := json.Marshal(struct {
 			Epoch, Account, Program, Key string
 			Rows                         []applications.OwnRegistration
-		}{g.epoch, c.subject.Account, program, key, rows})
+			Dropped                      uint64 `json:",omitzero"`
+		}{g.epoch, c.subject.Account, program, key, rows, g.directory.pending.drops(program)})
 		if err != nil {
 			return refuse(applications.OutcomeUnavailable, "directory"), err
 		}
@@ -142,7 +143,7 @@ func (d *applicationDirectory) ownRegistrationRows(ctx context.Context, held *he
 			approval := s.programApprovals[programKey]
 			source := s.programSources[programKey]
 			for _, app := range record.Spec.Applications {
-				if connectorEntryName(app.Name) || s.entries[app.Name].LegacyJoin.Predecessor != "" {
+				if s.entries[app.Name].LegacyJoin.Predecessor != "" {
 					continue
 				}
 				covered[app.Name] = true
@@ -169,7 +170,7 @@ func (d *applicationDirectory) ownRegistrationRows(ctx context.Context, held *he
 			}
 		}
 		for name, entry := range s.entries {
-			if connectorEntryName(name) || covered[name] || !ownsRegistrationImage(held, s.files[name]) {
+			if covered[name] || !ownsRegistrationImage(held, s.files[name]) {
 				continue
 			}
 			state := applications.OwnRegistrationStateDisabled

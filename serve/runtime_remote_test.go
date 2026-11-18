@@ -102,6 +102,69 @@ func TestRemoteRuntimeTransportBudgets(t *testing.T) {
 	}
 }
 
+// TestRemoteRuntimeRequestSizeFollowsChatAndEmbedOnly checks the receiving
+// runtime states the local 64 MiB request size and accepts chat@1 Start and
+// embed@1 Embed over 1 MiB, while every other remote contract keeps 1 MiB.
+func TestRemoteRuntimeRequestSizeFollowsChatAndEmbedOnly(t *testing.T) {
+	rights, services, config, peer := incomingFixture(t)
+	prepared, err := fixturePrepareRemote(context.Background(), fixtureRemoteOptions(config), rights, services)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepared.server.MaxRequestFrame != listen.MaxRequestFrame {
+		t.Fatalf("remote request bound %d, want %d", prepared.server.MaxRequestFrame, listen.MaxRequestFrame)
+	}
+	transport := remoteFixtureTransport(func(frame []byte) ([]byte, error) {
+		return prepared.server.Handler(context.Background(), peer, frame)
+	})
+	big := strings.Repeat("x", int(remoteRequestBytes)+1024)
+
+	chat1 := iwire.Request{Model: "fixture-model", Credential: "owned",
+		Messages:   []iwire.Message{{Role: iwire.RoleUser, Parts: []iwire.Part{{Kind: iwire.PartKindText, Text: big}}}},
+		Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeHostedAllowed}}
+	if _, err := iwire.NewChatClient(transport).Start(chat1); err != nil {
+		var refused *iwire.ServiceError
+		if errors.As(err, &refused) && refused.Message == "remote:too_large" {
+			t.Fatalf("chat@1 Start over 1 MiB refused for its size: %v", err)
+		}
+	}
+
+	embed := iwire.EmbedRequest{Model: "fixture-model", Credential: "owned", Inputs: []string{big},
+		Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeHostedAllowed}}
+	if _, err := iwire.NewEmbedderClient(transport).Embed(embed); err != nil {
+		var refused *iwire.ServiceError
+		if errors.As(err, &refused) && refused.Message == "remote:too_large" {
+			t.Fatalf("embed@1 Embed over 1 MiB refused for its size: %v", err)
+		}
+	}
+
+	// A chat@1 Observe frame padded over 1 MiB keeps its envelope and is
+	// refused for its size before the contract is served.
+	captured := &remoteFrameCapture{}
+	_, _ = iwire.NewChatClient(captured).Observe("op", 0, 16, 65536, 1000)
+	trimmed := bytes.TrimSpace(captured.frame)
+	if len(trimmed) == 0 || trimmed[len(trimmed)-1] != '}' {
+		t.Fatalf("observe frame not captured: %d bytes", len(captured.frame))
+	}
+	padded := append([]byte(nil), trimmed[:len(trimmed)-1]...)
+	padded = append(padded, bytes.Repeat([]byte{' '}, int(remoteRequestBytes))...)
+	padded = append(padded, '}')
+	reply, err := transport.ExchangeFrame(padded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(reply, []byte("remote:too_large")) || bytes.Contains(reply, []byte("local_only")) {
+		t.Fatalf("padded Observe reply: %s", reply)
+	}
+}
+
+type remoteFrameCapture struct{ frame []byte }
+
+func (c *remoteFrameCapture) ExchangeFrame(frame []byte) ([]byte, error) {
+	c.frame = append([]byte(nil), frame...)
+	return nil, errors.New("captured")
+}
+
 func TestRemoteRuntimeOffAndInvalidConfigurationNeverListen(t *testing.T) {
 	rights, services, config, _ := incomingFixture(t)
 	for _, options := range []runtimeFlags{{}, fixtureRemoteOptions(nil), fixtureRemoteOptions(&runtimeRemoteConfig{})} {
@@ -679,6 +742,11 @@ func TestRemoteAcceptedOperationsKeepTheirOwnStandingAuthority(t *testing.T) {
 			if err := os.WriteFile(rights.path, oldState, 0600); err != nil {
 				t.Fatal(err)
 			}
+			// A write from outside the policy counts once its folder notification
+			// is read; CheckState reads the file now.
+			if err := rights.policy.CheckState(context.Background()); err != nil {
+				t.Fatal(err)
+			}
 			seenMu.Lock()
 			clear(seen)
 			seenMu.Unlock()
@@ -720,6 +788,11 @@ func TestRemoteAcceptedOperationsKeepTheirOwnStandingAuthority(t *testing.T) {
 				t.Fatalf("fresh minimum admission: %+v %v", accepted, err)
 			}
 			if err := os.WriteFile(rights.path, newState, 0600); err != nil {
+				t.Fatal(err)
+			}
+			// A write from outside the policy counts once its folder notification
+			// is read; CheckState reads the file now.
+			if err := rights.policy.CheckState(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			if revoke == "policy" {
@@ -815,7 +888,7 @@ func TestRemoteCredentialApplyPreservesTypedUseAndMinimum(t *testing.T) {
 		t.Fatalf("local apply changed: %s", applied.Outcome)
 	}
 	var askCount atomic.Int32
-	c.firstUse = func(rwire.Subject, func() asksapi.Publisher, string, string) string {
+	c.firstUse = func(context.Context, rwire.Subject, func() asksapi.Publisher, string, string) string {
 		askCount.Add(1)
 		return "unexpected"
 	}

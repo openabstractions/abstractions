@@ -400,7 +400,7 @@ func TestAskWindowTaskDialogResultAndBound(t *testing.T) {
 		default:
 		}
 		results <- "Claude can send messages to OpenCode."
-		for deadline := time.Now().Add(15 * time.Second); questionResult.Load() == nil || questionResult.Load().shown.IsZero(); time.Sleep(50 * time.Millisecond) {
+		for deadline := time.Now().Add(15 * time.Second); questionResult.Load() == nil || !questionResult.Load().showing.Load(); time.Sleep(50 * time.Millisecond) {
 			if time.Now().After(deadline) {
 				t.Fatal("the result did not show")
 			}

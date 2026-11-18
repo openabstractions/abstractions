@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,8 +23,10 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-provider-kit/go/enginehttp"
+	rightspolicy "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
+	"golang.org/x/sys/windows"
 )
 
 type registeredLocalHostFixture struct {
@@ -49,8 +53,17 @@ func TestWindowsRegisteredLocalHostUsesKeptSessionAndVerifiesListener(t *testing
 	stampApplicationManifestFixture(t, run.program, manifest)
 	run.register(t)
 	run.keep(t)
-	// An unsigned program in a user folder gets no announce default; the
-	// person's grant admits its declaration.
+	// Only the pinned grant may admit this declaration. The account
+	// announce default could independently permit the peerless control.
+	rights := run.f.a.rights
+	revision, _, err := rights.policy.DefaultsSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	off, err := rights.policy.SetDefault(revision, rightspolicy.DefaultAnnounce, false, rights.self(), func() error { return nil })
+	if err != nil || off.Outcome != rwire.PolicyEditOutcomeApplied {
+		t.Fatal(off, err)
+	}
 	if err := run.f.a.rights.policy.RegisterAction(ActionApplicationAnnounce); err != nil {
 		t.Fatal(err)
 	}
@@ -65,6 +78,26 @@ func TestWindowsRegisteredLocalHostUsesKeptSessionAndVerifiesListener(t *testing
 	}
 	host.v3 = &applicationV3Gateway{directory: run.d}
 	run.d.connectRules = run.f.a.rights
+	// Observe the watch decision after the edit, before any reader can
+	// independently recheck the declaration.
+	type announceCheck struct {
+		peer    *identity.Peer
+		allowed bool
+	}
+	var watching atomic.Bool
+	checked := make(chan announceCheck, 1)
+	decide := run.d.decide
+	run.d.decide = func(ctx context.Context, s rwire.Subject, action, resource string) (bool, error) {
+		record := watching.Load() && s == run.subject && action == ActionApplicationAnnounce && resource == "app:comfyui"
+		ok, err := decide(ctx, s, action, resource)
+		if record {
+			select {
+			case checked <- announceCheck{rightspolicy.BoundPeer(ctx), ok && err == nil}:
+			default:
+			}
+		}
+		return ok, err
+	}
 	serving := make(chan error, 1)
 	go func() { serving <- host.Serve(ctx) }()
 	t.Cleanup(func() {
@@ -215,6 +248,51 @@ func TestWindowsRegisteredLocalHostUsesKeptSessionAndVerifiesListener(t *testing
 	response.Body.Close()
 	if err != nil || response.StatusCode != http.StatusOK || !strings.Contains(string(body), "fixture-chat:1b") {
 		t.Fatalf("the authenticated descendant listener did not answer: %d %q %v", response.StatusCode, body, err)
+	}
+	declared := run.d.localEngineHosts.current("comfyui")
+	if declared == nil || declared.peer == nil {
+		t.Fatal("missing declaring peer")
+	}
+	digest, _, ok := declared.peer.ImageDigest()
+	if !ok || digest == "" || run.f.a.rights.policy.PinOf(ctx, run.subject).Digest != digest {
+		t.Fatal("the declaring process must match a stored unsigned image pin")
+	}
+	// Deny a fresh digest read for the duration of the watch decision.
+	// The declaring process already supplied its own image evidence.
+	image, err := os.Open(run.program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer image.Close()
+	var offset windows.Overlapped
+	if err := windows.LockFileEx(windows.Handle(image.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &offset); err != nil {
+		t.Fatal(err)
+	}
+	if allowed, err := decide(ctx, run.subject, ActionApplicationAnnounce, "app:comfyui"); err != nil || allowed {
+		t.Fatalf("peerless control with unreadable image: allowed=%v err=%v", allowed, err)
+	}
+	watching.Store(true)
+	if err := run.f.a.rights.policy.Set(readerSubject, ActionApplicationRead, "app:unrelated", true); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case check := <-checked:
+		if check.peer != declared.peer || !check.allowed {
+			t.Fatalf("announce recheck matched declaring peer=%v allowed=%v", check.peer == declared.peer, check.allowed)
+		}
+	case <-testWait(t):
+		t.Fatal("no announce recheck after unrelated edit")
+	}
+	watching.Store(false)
+	if err := windows.UnlockFileEx(windows.Handle(image.Fd()), 0, 1, 0, &offset); err != nil {
+		t.Fatal(err)
+	}
+	if run.d.localEngineHosts.current("comfyui") == nil {
+		t.Fatal("an unrelated permission change withdrew the declared server")
+	}
+	still, err := reader.ObserveLocalHost("comfyui", observed.Cursor, 0)
+	if err != nil || still.Outcome != applications.OutcomePage || still.Host == nil || still.Host.Base != base {
+		t.Fatalf("the declared server disappeared after an unrelated permission change: %+v %v", still, err)
 	}
 	// Blocking announce withdraws the declaration and wakes the reader.
 	if err := run.f.a.rights.policy.Set(run.subject, ActionApplicationAnnounce, "app:comfyui", false); err != nil {

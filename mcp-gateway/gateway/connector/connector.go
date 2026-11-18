@@ -15,9 +15,6 @@ type Product interface {
 	gateway.EngineFacts
 	// Signed reports a program file Windows verifies with an embedded signer.
 	Signed(program string) bool
-	// SameSignerAs reports a program file Windows verifies with the same
-	// embedded signer as reference.
-	SameSignerAs(program, reference string) bool
 }
 
 // Use makes p the Product this program reads.

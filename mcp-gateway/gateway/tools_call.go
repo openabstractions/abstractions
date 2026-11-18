@@ -28,7 +28,7 @@ type ToolsCallInput struct {
 // before it reaches this handler.
 func addToolsCall(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: ToolToolsCall, Description: toolsCallDescription,
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: false, OpenWorldHint: boolp(true)}},
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: boolp(true), IdempotentHint: false, OpenWorldHint: boolp(true)}},
 		func(context.Context, *mcp.CallToolRequest, ToolsCallInput) (*mcp.CallToolResult, any, error) {
 			return nil, nil, errors.New("gateway: oa_tools_call reached no unwrapping")
 		})

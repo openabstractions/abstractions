@@ -216,7 +216,7 @@ func (s *applicationV3Registrations) programSelfEntryLocked(key string) (registr
 	record, ok := s.programRecord(key)
 	source, hasImage := s.programSources[key]
 	for _, app := range record.Spec.Applications {
-		if connectorEntryName(app.Name) || s.entries[app.Name].LegacyJoin.Predecessor != "" {
+		if s.entries[app.Name].LegacyJoin.Predecessor != "" {
 			return registration.Registration{}, applicationV3Source{}, selfMark{}, false
 		}
 	}

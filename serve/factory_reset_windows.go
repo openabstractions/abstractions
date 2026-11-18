@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -37,64 +38,124 @@ func factoryResetAccountRoots() (resetRoots, error) {
 	return resetRoots{local, roaming}, nil
 }
 
+// factoryResetUninstallPath is where Windows lists installed products; tests
+// replace it.
+var factoryResetUninstallPath = `Software\Microsoft\Windows\CurrentVersion\Uninstall`
+
 // Conservative admission for old installed versions, which have no reset
 // guard. The user follows the existing uninstall flow; reset never kills or
-// unregisters a foreign process. Ambiguous inspection fails closed.
+// unregisters a foreign process. Ambiguous inspection fails closed. The
+// refusal names every product, service and program that is left and how to
+// remove or close it.
 func factoryResetOffline() error {
+	products, err := factoryResetProducts()
+	if err != nil {
+		return err
+	}
+	service, err := factoryResetService()
+	if err != nil {
+		return err
+	}
+	programs, err := factoryResetPrograms()
+	if err != nil {
+		return err
+	}
+	left := slices.Concat(products, service, programs)
+	if len(left) == 0 {
+		return nil
+	}
+	return errors.New("factory-reset: OpenAbstractions is still installed or running. Nothing was reset. Finish these first:\n  " + strings.Join(left, "\n  "))
+}
+
+// factoryResetProducts is one line for each installed OpenAbstractions
+// product, the Setup entries Windows hides from Settings included.
+func factoryResetProducts() ([]string, error) {
+	var lines []string
 	for _, root := range []registry.Key{registry.CURRENT_USER, registry.LOCAL_MACHINE} {
 		for _, view := range []uint32{registry.WOW64_64KEY, registry.WOW64_32KEY} {
-			k, err := registry.OpenKey(root, `Software\Microsoft\Windows\CurrentVersion\Uninstall`, registry.READ|view)
+			k, err := registry.OpenKey(root, factoryResetUninstallPath, registry.READ|view)
 			if errors.Is(err, registry.ErrNotExist) {
 				continue
 			}
 			if err != nil {
-				return err
+				return nil, err
 			}
 			names, err := k.ReadSubKeyNames(-1)
 			if err != nil {
 				k.Close()
-				return err
+				return nil, err
 			}
 			for _, name := range names {
-				sub, err := registry.OpenKey(k, name, registry.READ|view)
+				line, err := factoryResetProduct(k, name, view)
 				if err != nil {
 					k.Close()
-					return err
+					return nil, err
 				}
-				display, _, readErr := sub.GetStringValue("DisplayName")
-				publisher, _, _ := sub.GetStringValue("Publisher")
-				sub.Close()
-				if readErr != nil && !errors.Is(readErr, registry.ErrNotExist) {
-					k.Close()
-					return readErr
-				}
-				if strings.Contains(strings.ToLower(display), "openabstractions") || (display == "Abstraction" && publisher == "Open Abstractions") {
-					k.Close()
-					return errors.New("factory-reset: uninstall OA before resetting saved settings")
+				// Both views list one per-account entry.
+				if line != "" && !slices.Contains(lines, line) {
+					lines = append(lines, line)
 				}
 			}
 			k.Close()
 		}
 	}
+	return lines, nil
+}
+
+// factoryResetProduct is the line of the uninstall entry name, empty for a
+// product that is not OpenAbstractions.
+func factoryResetProduct(list registry.Key, name string, view uint32) (string, error) {
+	entry, err := registry.OpenKey(list, name, registry.READ|view)
+	if err != nil {
+		return "", err
+	}
+	defer entry.Close()
+	display, _, err := entry.GetStringValue("DisplayName")
+	if err != nil && !errors.Is(err, registry.ErrNotExist) {
+		return "", err
+	}
+	publisher, _, _ := entry.GetStringValue("Publisher")
+	if !strings.Contains(strings.ToLower(display), "openabstractions") && !(display == "Abstraction" && publisher == "Open Abstractions") {
+		return "", nil
+	}
+	if version, _, err := entry.GetStringValue("DisplayVersion"); err == nil && !strings.Contains(display, version) {
+		display += " " + version
+	}
+	if hidden, _, err := entry.GetIntegerValue("SystemComponent"); err != nil || hidden != 1 {
+		return display + ": uninstall it in Settings > Apps > Installed apps.", nil
+	}
+	command, _, err := entry.GetStringValue("QuietUninstallString")
+	if err != nil || command == "" {
+		return display + ": Windows hides it in Settings. Its uninstall entry is " + name + ".", nil
+	}
+	return display + ": Windows hides it in Settings. Run in PowerShell: & " + command, nil
+}
+
+func factoryResetService() ([]string, error) {
 	scm, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer windows.CloseServiceHandle(scm)
 	name, _ := windows.UTF16PtrFromString(hostServiceName)
 	service, err := windows.OpenService(scm, name, windows.SERVICE_QUERY_STATUS)
 	if err == nil {
 		windows.CloseServiceHandle(service)
-		return errors.New("factory-reset: OA supervisor is registered; uninstall OA first")
+		return []string{"Windows service " + hostServiceName + ": uninstall OpenAbstractions to remove it."}, nil
 	}
 	if !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
-		return err
+		return nil, err
 	}
+	return nil, nil
+}
+
+func factoryResetPrograms() ([]string, error) {
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer windows.CloseHandle(snap)
+	var lines []string
 	entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
 	for err = windows.Process32First(snap, &entry); err == nil; err = windows.Process32Next(snap, &entry) {
 		if entry.ProcessID == uint32(os.Getpid()) {
@@ -102,13 +163,13 @@ func factoryResetOffline() error {
 		}
 		image := windows.UTF16ToString(entry.ExeFile[:])
 		if resetProcessName(image) {
-			return fmt.Errorf("factory-reset: close OA process %d before resetting", entry.ProcessID)
+			lines = append(lines, fmt.Sprintf("%s (process %d) is running: close it.", image, entry.ProcessID))
 		}
 	}
 	if !errors.Is(err, windows.ERROR_NO_MORE_FILES) {
-		return err
+		return nil, err
 	}
-	return nil
+	return lines, nil
 }
 
 func resetProcessName(image string) bool {

@@ -432,7 +432,7 @@ func TestProviderRoutingBusyPairingRetainsDirectAndWithdrawsPeer(t *testing.T) {
 	}
 	var reported error
 	op := &inferenceOperator{providers: p, router: routes, ceilings: ceilings, report: func(err error) { reported = err }}
-	if err := op.refreshHosts(); err != nil {
+	if err := op.refreshHosts(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	peerOnly := []string{"peer"}
@@ -441,7 +441,7 @@ func TestProviderRoutingBusyPairingRetainsDirectAndWithdrawsPeer(t *testing.T) {
 		t.Fatal("fixture peer route unavailable", decision)
 	}
 	busy = true
-	if err := op.refreshHosts(); !errors.Is(err, errPairingBusy) || !errors.Is(reported, errPairingBusy) {
+	if err := op.refreshHosts(t.Context()); !errors.Is(err, errPairingBusy) || !errors.Is(reported, errPairingBusy) {
 		t.Fatal("paired error lost", err, reported)
 	}
 	if hosts := routes.Hosts(); len(hosts) != 1 || hosts[0].Name != "direct" {
@@ -456,13 +456,13 @@ func TestProviderRoutingBusyPairingRetainsDirectAndWithdrawsPeer(t *testing.T) {
 		t.Fatal("independent route unavailable", decision)
 	}
 	busy, duplicate = false, true
-	if err := op.refreshHosts(); err == nil || len(routes.Hosts()) != 0 {
+	if err := op.refreshHosts(t.Context()); err == nil || len(routes.Hosts()) != 0 {
 		t.Fatal("ambiguous known names published", err, routes.Hosts())
 	}
 	// Source1903: a paired name conflict is a known ambiguous name, distinct
 	// from an unavailable paired read, and publishes no host.
 	duplicate, conflict = false, true
-	if err := op.refreshHosts(); !errors.Is(err, errPairingConflict) || !errors.Is(reported, errPairingConflict) || len(routes.Hosts()) != 0 {
+	if err := op.refreshHosts(t.Context()); !errors.Is(err, errPairingConflict) || !errors.Is(reported, errPairingConflict) || len(routes.Hosts()) != 0 {
 		t.Fatal("paired name conflict published hosts", err, reported, routes.Hosts())
 	}
 }

@@ -66,10 +66,40 @@ func messagePeerSnapshot(ctx context.Context, s *runtimePairingState, key string
 		return "", "", "", errPairingBusy
 	}
 	defer s.mu.Unlock()
+	return messagePeerRead(ctx, s, key)
+}
+
+// messagePeerWaitedGeneration checks generation like messageGeneration, and
+// waits within ctx for a concurrent pairing reader to release the state.
+func messagePeerWaitedGeneration(ctx context.Context, s *runtimePairingState, key, generation string) error {
+	if s == nil || !validPairingHex(key, 32) {
+		return errPairingState
+	}
+	d, err := s.snapshotWaiting(ctx)
+	if err != nil {
+		return err
+	}
+	_, current, _, err := messagePeerFrom(d, key)
+	if err != nil {
+		return err
+	}
+	if current != generation {
+		return errPairingRevision
+	}
+	return nil
+}
+
+// messagePeerRead reads key's active peer; the caller holds s.mu.
+func messagePeerRead(ctx context.Context, s *runtimePairingState, key string) (local, generation, label string, err error) {
 	d, _, err := s.read(ctx)
 	if err != nil {
 		return "", "", "", err
 	}
+	return messagePeerFrom(d, key)
+}
+
+// messagePeerFrom finds key's active peer in a read pairing document.
+func messagePeerFrom(d pairingDocument, key string) (local, generation, label string, err error) {
 	p, ok := d.Peers[key]
 	if !ok || p.State != "active" {
 		return "", "", "", errPairingState

@@ -36,9 +36,9 @@ func hostedUseFixture(t *testing.T) (*runtimeCredentials, rwire.Subject, *[][2]s
 	}
 	r.policy.Definitions = catalog
 	asked := &[][2]string{}
-	r.firstUse = func(s rwire.Subject, publisher func() asks.Publisher, action, resource string) string {
+	r.firstUse = func(_ context.Context, s rwire.Subject, publisher func() asks.Publisher, action, resource string) string {
 		*asked = append(*asked, [2]string{action, resource})
-		return a.admitFirstUse(s, publisher, action, resource)
+		return a.admitFirstUse(context.Background(), s, publisher, action, resource)
 	}
 	exe, err := os.Executable()
 	if err != nil {

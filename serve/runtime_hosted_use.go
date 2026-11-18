@@ -55,8 +55,11 @@ func (c *runtimeCredentials) decideHostedUse(ctx context.Context, bound rwire.Su
 	host, _ := strings.CutPrefix(resource, "host:")
 	_, selected := enforce.ExpectedHostBinding(ctx, host)
 	var publication *hostBindingPublication
-	if !selected && c.hostBindings != nil {
+	if c.hostBindings != nil {
 		publication = c.hostBindings.current.Load()
+		if publication != nil && publication.held && !publication.view[host].serving {
+			return rwire.DecisionOutcomeUnavailable
+		}
 	}
 	own := c.runtimeRights.decide(ctx, bound, inference.ActionComplete, resource).Outcome
 	if own != rwire.DecisionOutcomeNotGranted || selected {
@@ -77,7 +80,7 @@ func (c *runtimeCredentials) decideHostedUse(ctx context.Context, bound rwire.Su
 		return rwire.DecisionOutcomeUnavailable
 	}
 	if use == rwire.DecisionOutcomeNotGranted && ask && c.firstUse != nil {
-		inference.AskedFrom(ctx).Add(c.firstUse(bound, requesterPublisher(boundPeer(ctx, bound)), credentials.ActionApply, account))
+		inference.AskedFrom(ctx).Add(c.firstUse(ctx, bound, requesterPublisher(boundPeer(ctx, bound)), credentials.ActionApply, account))
 	}
 	return use
 }

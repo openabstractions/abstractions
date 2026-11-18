@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"context"
@@ -238,7 +238,7 @@ func TestSetupCopyRuntimeUsesOneSerializedStartupAndRefreshPass(t *testing.T) {
 	}
 	await(1)
 	for range 10 {
-		providers.notify()
+		providers.notify("test event setup_copy_runtime_test 15")
 	}
 	close(releaseFirst)
 	await(2)

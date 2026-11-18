@@ -30,6 +30,7 @@ func TestPlugAnswersInitializeWhileRegistrationWaits(t *testing.T) {
 			<-ctx.Done()
 			return ctx.Err()
 		}
+		os.Args = os.Args[:1]
 		os.Exit(Main(&metaHost{}, application, panel))
 	}
 	ctx := t.Context()
@@ -77,3 +78,4 @@ func TestPlugAnswersInitializeWhileRegistrationWaits(t *testing.T) {
 		t.Fatal("the plug did not answer initialize while its registration waited")
 	}
 }
+

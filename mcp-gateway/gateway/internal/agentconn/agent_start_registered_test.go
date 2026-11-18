@@ -136,7 +136,7 @@ func TestAgentStartRegisteredCustodyExactResumeAndFreshAdmission(t *testing.T) {
 	t.Setenv("OA_AGENT_START_CONFIG_DIR", config)
 	marker := filepath.Join(t.TempDir(), "native-session.json")
 	t.Setenv("OA_AGENT_START_SESSION_MARKER", marker)
-	p := startprofile.Profile{Name: "claude-v1", Context: "recipe-inbox", Folder: t.TempDir(), StateDir: state, CLIFileID: "fixture-locator", Model: "fixture-model", TimeoutMS: 10000, OutputBytes: 4096, MemoryBytes: 256 << 20, BudgetCents: 100}
+	p := startprofile.Profile{Name: "claude-v1", Context: "recipe-inbox", Folder: t.TempDir(), StateDir: state, CLIFileID: "fixture-locator", Model: "fixture-model", TimeoutMS: 10000, OutputBytes: 4096, MemoryBytes: fixtureAgentMemory, BudgetCents: 100}
 	d := wire.ApplicationDescriptor{Name: "fixture", Program: program, Activation: &wire.ApplicationActivationRecipe{Arguments: p.Arguments()}}
 	read := func(context.Context) (wire.ApplicationDescriptor, error) { return d, nil }
 	custody := fixtureAgentCustody(t, p, program)
@@ -260,7 +260,7 @@ func TestAgentStartRegisteredRejectsForgedCustodyBeforeVendor(t *testing.T) {
 		t.Fatal(err)
 	}
 	folder := t.TempDir()
-	p := startprofile.Profile{Name: "claude-v1", Context: "recipe-inbox", Folder: folder, StateDir: folder, CLIFileID: "fixture", Model: "fixture", TimeoutMS: 1000, OutputBytes: 4096, MemoryBytes: 256 << 20, BudgetCents: 1}
+	p := startprofile.Profile{Name: "claude-v1", Context: "recipe-inbox", Folder: folder, StateDir: folder, CLIFileID: "fixture", Model: "fixture", TimeoutMS: 1000, OutputBytes: 4096, MemoryBytes: fixtureAgentMemory, BudgetCents: 1}
 	d := wire.ApplicationDescriptor{Name: "fixture", Program: program, Activation: &wire.ApplicationActivationRecipe{Arguments: p.Arguments()}}
 	for _, field := range []string{"missing", "account", "program", "recipe", "cold_missing", "cold_mismatch", "cold_malformed"} {
 		t.Run(field, func(t *testing.T) {
@@ -455,7 +455,7 @@ func TestAgentStartRegisteredRecipeRevalidation(t *testing.T) {
 	}
 	folder := t.TempDir()
 	t.Setenv("OA_AGENT_START_CONFIG_DIR", folder)
-	p := startprofile.Profile{Name: "claude-v1", Context: "recipe-inbox", Folder: folder, StateDir: folder, CLIFileID: "fixture-locator", Model: "fixture-model", TimeoutMS: 10000, OutputBytes: 4096, MemoryBytes: 256 << 20, BudgetCents: 100}
+	p := startprofile.Profile{Name: "claude-v1", Context: "recipe-inbox", Folder: folder, StateDir: folder, CLIFileID: "fixture-locator", Model: "fixture-model", TimeoutMS: 10000, OutputBytes: 4096, MemoryBytes: fixtureAgentMemory, BudgetCents: 100}
 	d := wire.ApplicationDescriptor{Name: "fixture", Program: program, Activation: &wire.ApplicationActivationRecipe{Arguments: p.Arguments()}}
 	read := func(context.Context) (wire.ApplicationDescriptor, error) { return d, nil }
 	selected := &fixtureAgentStartCLI{program: program}
@@ -533,7 +533,7 @@ func TestAgentStartRegisteredVersionProbeKeepsTheCallerDeadline(t *testing.T) {
 	}
 	folder := t.TempDir()
 	t.Setenv("OA_AGENT_START_CONFIG_DIR", folder)
-	p := startprofile.Profile{Name: "claude-v1", Context: "recipe-inbox", Folder: folder, StateDir: folder, CLIFileID: "fixture-locator", Model: "fixture-model", TimeoutMS: 10000, OutputBytes: 4096, MemoryBytes: 256 << 20, BudgetCents: 100}
+	p := startprofile.Profile{Name: "claude-v1", Context: "recipe-inbox", Folder: folder, StateDir: folder, CLIFileID: "fixture-locator", Model: "fixture-model", TimeoutMS: 10000, OutputBytes: 4096, MemoryBytes: fixtureAgentMemory, BudgetCents: 100}
 	d := wire.ApplicationDescriptor{Name: "fixture", Program: program, Activation: &wire.ApplicationActivationRecipe{Arguments: p.Arguments()}}
 	read := func(context.Context) (wire.ApplicationDescriptor, error) { return d, nil }
 	var version string

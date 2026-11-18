@@ -183,14 +183,11 @@ var sharedGatewayNames = []string{"openabstractions-mcp.exe", "openabstractions-
 // a program signed by the runtime's own trusted signer that is neither the
 // runtime nor an operator program.
 func (a *runtimeAsks) connector(program string, publisher asks.Publisher) bool {
-	if program == "" || strings.HasPrefix(program, identity.PackagedProgramPrefix) || strings.HasPrefix(program, identity.PublisherSubjectPrefix) {
+	if program == "" || strings.HasPrefix(program, identity.PackagedProgramPrefix) || identity.IsPublisherSubject(program) {
 		return false
 	}
 	base := filepath.Base(program)
 	if nativecli.AgentApplicationName(base) != "" || nativecli.DarwinAgentApplicationName(base) != "" {
-		return true
-	}
-	if _, moved := nativecli.MovedAgentImage(program); moved {
 		return true
 	}
 	if slices.ContainsFunc(sharedGatewayNames, func(name string) bool { return identity.SamePathName(base, name) }) {

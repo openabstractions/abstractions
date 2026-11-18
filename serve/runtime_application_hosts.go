@@ -18,6 +18,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/fileid"
 	wire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	"github.com/openabstractions/abstraction-provider-kit/go/enginehttp"
+	rightspolicy "github.com/openabstractions/abstraction-rights/go"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
 	watch "github.com/openabstractions/abstraction-watch/go"
@@ -59,6 +60,9 @@ type applicationLocalHost struct {
 	// declarer is the rights subject announce was decided for; its later
 	// rechecks decide for the same subject.
 	declarer rights.Subject
+	// peer is the peer bound to the declaring call; later rechecks decide
+	// with it while the connection stays open.
+	peer *identity.Peer
 
 	mu     sync.Mutex
 	job    applicationEngineJob
@@ -313,7 +317,7 @@ func (d *applicationDirectory) declareApplicationLocalHost(ctx, lifetime context
 		return applications.OutcomeUnavailable, "host"
 	}
 	host := &applicationLocalHost{
-		owner: owner, account: d.owner, directory: d, connection: connection, retired: make(chan struct{}), jobValue: value, declarer: caller.subject,
+		owner: owner, account: d.owner, directory: d, connection: connection, retired: make(chan struct{}), jobValue: value, declarer: caller.subject, peer: rightspolicy.BoundPeer(ctx),
 		file: providerFile{Version: providerFileVersion, Generation: generation, Declaration: hostDeclaration(entry),
 			DeclaredBy: owner.name, DeclaredAt: d.clock().UnixMilli(), Source: declarationSourceProduct,
 			ProductPresence: "verified", ProductProgram: owner.source.Program},
@@ -514,7 +518,9 @@ func (h *applicationLocalHost) watch(ctx context.Context, changed <-chan struct{
 		case <-h.retired:
 			return
 		case <-rules:
-			if h.directory.authorized(ctx, h.declarer, ActionApplicationAnnounce, "app:"+h.owner.name) != legacy.ApplicationOutcomeApplied {
+			outcome := h.directory.authorized(rightspolicy.WithBoundPeer(ctx, h.peer), h.declarer, ActionApplicationAnnounce, "app:"+h.owner.name)
+			if outcome != legacy.ApplicationOutcomeApplied {
+				slog.Info("applications: declared local host withdrawn", "app", h.owner.name, "outcome", outcome.String())
 				return
 			}
 		case <-changed:

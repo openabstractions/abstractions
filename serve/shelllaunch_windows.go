@@ -16,6 +16,10 @@ import (
 // session: none runs, it runs as another account, or it refuses the request.
 var errNoShell = errors.New("no desktop shell of this account")
 
+// errShellElevated is a shell launch refused because this account's desktop
+// shell runs elevated.
+var errShellElevated = errors.New("the desktop shell is elevated")
+
 var (
 	shellOle32               = windows.NewLazySystemDLL("ole32.dll")
 	shellOleaut32            = windows.NewLazySystemDLL("oleaut32.dll")
@@ -110,9 +114,6 @@ func openSameAccountDesktopShell(frame *shellFrame, access uint32) (windows.Hand
 		return 0, fmt.Errorf("%w: %v", errNoShell, err)
 	}
 	defer token.Close()
-	if err := requireUnelevatedShell(token, windows.GetTokenInformation); err != nil {
-		return 0, err
-	}
 	shellUser, err := token.GetTokenUser()
 	if err != nil {
 		return 0, fmt.Errorf("%w: %v", errNoShell, err)
@@ -124,8 +125,24 @@ func openSameAccountDesktopShell(frame *shellFrame, access uint32) (windows.Hand
 	if !windows.EqualSid(shellUser.User.Sid, self.User.Sid) {
 		return 0, fmt.Errorf("%w: the desktop shell runs as %s", errNoShell, shellUser.User.Sid)
 	}
+	// The account is proven first, so an elevated refusal is about this
+	// account's own shell.
+	if err := requireUnelevatedShell(token, windows.GetTokenInformation); err != nil {
+		return 0, err
+	}
 	keep = true
 	return process, nil
+}
+
+// desktopShellElevated reports whether this account's desktop shell in this
+// session runs elevated, by the same proof the Presenter supervisor's launch
+// meets. It is the one reading of that state: the supervisor logs by it and
+// the runtime decides elevated callers' names by it.
+func desktopShellElevated() bool {
+	frame := new(shellFrame)
+	shellFrameAnchor.Store(frame)
+	defer shellFrameAnchor.CompareAndSwap(frame, nil)
+	return errors.Is(shellIsThisAccount(frame), errShellElevated)
 }
 
 func requireUnelevatedShell(token windows.Token, inspect func(windows.Token, uint32, *byte, uint32, *uint32) error) error {
@@ -137,7 +154,7 @@ func requireUnelevatedShell(token windows.Token, inspect func(windows.Token, uin
 		return fmt.Errorf("%w: desktop shell elevation returned %d bytes", errNoShell, size)
 	}
 	if elevated != 0 {
-		return fmt.Errorf("%w: the desktop shell is elevated", errNoShell)
+		return fmt.Errorf("%w: %w", errNoShell, errShellElevated)
 	}
 	return nil
 }

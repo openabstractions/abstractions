@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -59,12 +60,13 @@ func TestConnectionSetupReleasesImageForAnotherWindow(t *testing.T) {
 					if mode == "command-failed" {
 						return nil, errors.New("inert vendor failure")
 					}
-					return []byte(`{"outcome":"page","scope":"user","registration":"saved"}`), nil
+					return json.Marshal(codexConnectionView{Outcome: "page", Scope: "user", Owned: true, Registration: "saved", Program: program})
 				}
 				var err error
 				var closeWindow func()
 				if party == "claude" {
 					c := &claudePanelConnections{prepare: hold, enroll: enroll, admit: func(ctx context.Context, _ claudePanelImage) (claudePanelImage, error) { return hold(ctx) }, cli: func(context.Context) (claudePanelCLI, error) { return &claudePanelFixtureCLI{}, nil }, state: func() (string, error) { return root, nil }, command: command}
+					throughGateway(t, c)
 					closeWindow = c.close
 					defer c.close()
 					_, err = c.saveProject(context.Background(), fileid.FileID{})

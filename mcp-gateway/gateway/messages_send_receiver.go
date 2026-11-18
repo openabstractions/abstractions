@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/wakeblocked"
 	"strconv"
 	"strings"
 	"sync"
@@ -296,7 +297,7 @@ func sendResultContent(names AgentNames, out wire.SendResult, args MessagesSendI
 		case out.AwaitingPermission:
 			r.Content = append(r.Content, assistantText(heldText(names, args.To)))
 		case out.WakeBlocked != nil:
-			r.Content = append(r.Content, assistantText(nextTurnText(title)+" "+WakeBlockedSentence(*out.WakeBlocked, integrationTitle(names, ReceiverName(names, args.To)))))
+			r.Content = append(r.Content, assistantText(nextTurnText(title)+" "+wakeblocked.Sentence(*out.WakeBlocked, integrationTitle(names, ReceiverName(names, args.To)))))
 		default:
 			r.Content = append(r.Content, assistantText(sentText(title)))
 		}

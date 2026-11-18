@@ -9,6 +9,7 @@ import (
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
+	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	watch "github.com/openabstractions/abstraction-watch/go"
@@ -83,6 +84,13 @@ func (r *messagesReceiver) inboxChange(v nativeInboxView) (msg.InboxChange, erro
 		// Keep the wire refusal unchanged. The existing diagnostic path records
 		// only the error type and cancellation class, never context/status text.
 		r.reportMessageError("inbox open", fmt.Errorf("%T (canceled=%t deadline=%t)", v.cause, errors.Is(v.cause, context.Canceled), errors.Is(v.cause, context.DeadlineExceeded)))
+	}
+	if v.outcome == "forbidden" || v.outcome == "ended" {
+		var peer *identity.Peer
+		if r.call != nil {
+			peer, _ = r.call.Peer()
+		}
+		logPresenceRefusal("inbox_open", v.context, peer, v.outcome, v.rule, v.cause)
 	}
 	outcomes := map[string]msg.Outcome{"opened": msg.OutcomeOpened, "held": msg.OutcomeHeld, "forbidden": msg.OutcomeForbidden, "invalid": msg.OutcomeInvalid, "unavailable": msg.OutcomeUnavailable, "ended": msg.OutcomeEnded}
 	outcome, ok := outcomes[v.outcome]
@@ -295,7 +303,7 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 			result.Refusal = messageRightsRefusal(decision)
 			return result, nil
 		}
-		questionID := r.host.messageRights.firstUse(subject, requesterPublisher(peer), ActionApplicationMessage, request.To)
+		questionID := r.host.messageRights.firstUse(r.ctx, subject, requesterPublisher(peer), ActionApplicationMessage, request.To)
 		if questionID == "" {
 			decision = r.host.messageRights.decide(r.ctx, subject, ActionApplicationMessage, request.To)
 		} else {

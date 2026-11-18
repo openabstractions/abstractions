@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	torch "github.com/openabstractions/abstraction-provider-pytorch/go/torch"
 	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
 )
 
@@ -30,21 +29,21 @@ func TestPictureStorePinsEveryFileOfEveryOfferedImageSet(t *testing.T) {
 	}
 	offered := 0
 	for _, offer := range PictureModelOffers(PyTorch) {
-		set, ok := torch.TorchModelSetNamed(offer.Plan.Model)
-		if !ok || set.Profile != "image" {
+		set, ok := catalogOffer(pyTorchPackage, offer.Plan.Model)
+		if !ok || !slices.Contains(set.Modalities, "image") {
 			t.Fatalf("offer %s names no PyTorch image set", offer.Plan.Model)
 		}
 		offered++
 		var want []string
 		for _, f := range set.Files {
-			p := torch.Flux2Klein4BTorch.Name + "/" + f.Locators[len(f.Locators)-1]
-			if pin, ok := pins[p]; !ok || pin.SHA256 != f.SHA256 || pin.Size != f.Size || pin.Role != f.Role {
-				t.Fatalf("%s's %s is pinned as %+v", set.Name, f.Role, pins[p])
+			p := pyTorchStageFolder + "/" + f.Path
+			if pin, ok := pins[p]; !ok || "sha256:"+pin.SHA256 != f.Artifact.Digest || pin.Size != f.Artifact.Size || pin.Role != f.Role {
+				t.Fatalf("%s's %s is pinned as %+v", set.Model, f.Role, pins[p])
 			}
 			want = append(want, p)
 		}
-		if !slices.Equal(sets[set.Name], want) {
-			t.Fatalf("model %s is made of %v", set.Name, sets[set.Name])
+		if !slices.Equal(sets[set.Model], want) {
+			t.Fatalf("model %s is made of %v", set.Model, sets[set.Model])
 		}
 	}
 	if offered != 3 {

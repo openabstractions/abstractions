@@ -20,6 +20,18 @@ func preparePhysicalIntegrationImage(ctx context.Context, party setup.AgentParty
 	return kept, nil
 }
 
-func prepareInstalledAgentInstallerImage(ctx context.Context, party setup.AgentParty) (*setup.AgentImage, error) {
-	return setup.PrepareInstallerAgentImage(ctx, party)
+func prepareInstalledAgentInstallerImage(ctx context.Context, party setup.AgentParty) (installerIntegrationImage, error) {
+	image, err := setup.PrepareInstallerAgentImage(ctx, party)
+	if err != nil {
+		return nil, err
+	}
+	return image, nil
+}
+
+func reviewInstalledAgentImage(ctx context.Context, party setup.AgentParty) (installerIntegrationImage, error) {
+	image, err := setup.HoldAgentImageForReview(ctx, party)
+	if err != nil {
+		return nil, err
+	}
+	return image, nil
 }

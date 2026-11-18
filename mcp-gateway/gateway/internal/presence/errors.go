@@ -96,6 +96,8 @@ func Transient(err error) bool {
 type AnnounceOutcomeError struct {
 	Outcome wire.ApplicationOutcome
 	Renewal bool
+	// Reason is the runtime's word for the outcome, for the log.
+	Reason string
 }
 
 func (e *AnnounceOutcomeError) Error() string {
@@ -192,4 +194,14 @@ func LegacyReplacement(old string) string {
 	}
 	sum := sha256.Sum256([]byte("oa-messages-legacy-replacement@1\x00" + old))
 	return "chat-" + hex.EncodeToString(sum[:24])
+}
+
+// RefusalReason is the runtime's reason word for an announce outcome in
+// err, or empty.
+func RefusalReason(err error) string {
+	var announce *AnnounceOutcomeError
+	if errors.As(err, &announce) {
+		return announce.Reason
+	}
+	return ""
 }

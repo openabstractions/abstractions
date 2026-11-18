@@ -37,6 +37,7 @@ var panelSettingLabels = map[string]string{
 	"storage_app_budget":          "Limit for each app",
 	"prompt_cache_persist":        "Faster replies",
 	"prompt_cache_max_use":        "Faster replies storage",
+	"storage.local_store_roots":   "Model folders",
 }
 
 // Location words come from the published codec; the Panel owns their captions.
@@ -58,7 +59,9 @@ function typedDurationText(ms){if(ms===0)return '0 seconds';for(const[unit,size]
 function typedValueText(v){if(!v)return 'Default';switch(v.kind){case 'boolean':return v.boolean?'On':'Off';case 'bytes':return Number.isSafeInteger(v.bytes||0)?typedBytesText(v.bytes||0):'Custom amount';case 'duration':return Number.isSafeInteger(v.duration_ms||0)?typedDurationText(v.duration_ms||0):'Custom duration';case 'choice':return v.choice;case 'unlimited':return 'No limit';case 'text':return v.text||'Not set';default:return 'Managed automatically'}}
 // typedValueWords reads a setting whose bare value needs its unit: an agent
 // start limit of "1" reads "1 start an hour".
-const typedValueWords={messages_start_per_hour:v=>v&&v.kind==='choice'&&/^[0-9]+$/.test(v.choice)?v.choice+(v.choice==='1'?' start':' starts')+' an hour':''};
+const typedValueWords={messages_start_per_hour:v=>v&&v.kind==='choice'&&/^[0-9]+$/.test(v.choice)?v.choice+(v.choice==='1'?' start':' starts')+' an hour':'',
+ // The folders inventoryd reads, so a person sees a folder that changed.
+ 'storage.local_store_roots':v=>v&&v.kind==='text_map'?Object.keys(v.text_map||{}).sort().map(s=>(s==='oa-picture'?'Pictures':'Chat models')+': '+v.text_map[s]).join('; ')||'Not set':''};
 function typedKeyValueText(key,v){return (typedValueWords[key]&&typedValueWords[key](v))||typedValueText(v)}
 // The default choice names the catalogue default when it has one.
 function typedDefaultText(d){return d.default?'Default ('+typedValueText(d.default)+')':'Default'}
@@ -98,7 +101,7 @@ function typedRender(){
    values.forEach((value,index)=>{const option=document.createElement('option');option.value=String(index);option.textContent=value?typedValueText(value):typedDefaultText(d);option.disabled=!!value&&(!Number.isSafeInteger(value.bytes||0)||!Number.isSafeInteger(value.duration_ms||0));control.append(option)});
    const chosen=typedChosen(e);control.value=String(Math.max(0,values.findIndex(x=>JSON.stringify(x)===JSON.stringify(chosen))));
    control.onchange=()=>typedSave(d.key,values[Number(control.value)],status,control);controls.append(control);
-  }else{const value=document.createElement('span');value.textContent=typedValueText(v);controls.append(value)}
+  }else{const value=document.createElement('span');value.textContent=typedKeyValueText(d.key,v);controls.append(value)}
   if(available&&!locked&&['boolean','choice','bytes','duration'].includes(d.kind)&&typedUserEntries.some(entry=>entry.key===d.key&&entry.value)){
    const reset=document.createElement('button');reset.textContent='Use default';reset.onclick=()=>typedSave(d.key,null,status,reset);controls.append(reset);
   }

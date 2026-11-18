@@ -125,7 +125,7 @@ func (p *runtimeProtected) Read(ctx context.Context, peer *identity.Peer, reques
 		return nil, logservice.ErrProtectedRefused
 	}
 	subject, err := enforce.SubjectFromPeer(peer)
-	if err != nil || subject.Account != p.asks.rights.owner || subject.Program == "" || movedConnectorCaller(subject.Program) {
+	if err != nil || subject.Account != p.asks.rights.owner || subject.Program == "" {
 		return nil, logservice.ErrProtectedRefused
 	}
 	return p.readFor(ctx, subject.Program, requesterPublisher(peer), request)

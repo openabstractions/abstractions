@@ -40,6 +40,7 @@ func (a *runtimeAsks) logQuestions(sink logstore.Sink) {
 		},
 		Settled: func(r asks.Record, outcome string, at time.Time) {
 			a.settledBoxFolder(r)
+			a.settledMessageAccess(r, outcome)
 			attrs := map[string]string{"event": "settled", "outcome": outcome, "settled_at": at.UTC().Format(time.RFC3339Nano)}
 			if !r.Asked.IsZero() && !at.Before(r.Asked) {
 				attrs["took_ms"] = strconv.FormatInt(at.Sub(r.Asked).Milliseconds(), 10)

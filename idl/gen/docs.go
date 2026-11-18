@@ -331,7 +331,7 @@ func structNotes(s *Definition, st Struct, citeSize bool) []string {
 		notes = append(notes, "one chunk of a stream"+sizeRule)
 	}
 	if n := st.maxEncoded(); n > 0 {
-		notes = append(notes, fmt.Sprintf("compact value span at most %d bytes; raw value span at most %d bytes%s", n, recordCeiling, sizeRule))
+		notes = append(notes, fmt.Sprintf("compact value span at most %d bytes; raw value span at most %d bytes%s", n, max(n, recordCeiling), sizeRule))
 	}
 	return notes
 }

@@ -22,6 +22,7 @@ import (
 var identitySection = `<section id="identity" class="oa-group"><h2>About</h2>` +
 	oaRow("Version", "", `<span id="about-version">`+html.EscapeString(panelVersionText())+`</span>`, "") +
 	runtimeEcho(oaRow("Connection", "", "", "about-runtime")) +
+	devKeysSlot +
 	// This Panel: one caption (when it was checked), a short verdict as the
 	// row's status line, and the full explanation in its Technical details.
 	strings.TrimSuffix(strings.Replace(oaRow("This Panel", "Checking…", `<button id="identity-check" type="button">Check again</button>`, "identity-status"),

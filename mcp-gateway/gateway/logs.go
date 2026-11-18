@@ -290,7 +290,7 @@ func logsFollowProjection(page wire.ApplicationLogPage, filter logview.RecordFil
 	case wire.HistoryPageOutcomeGap:
 		out.Message = "History gap: retained records may be missing. Explicitly start a new follow without a cursor to continue from a fresh end."
 	case wire.HistoryPageOutcomeNotPermitted:
-		out.Message = "Permission refused: the native logging service did not permit this read. Review the log-read permission in the OpenAbstractions Panel."
+		out.Message = logview.NeedsPersonsAnswer
 	case wire.HistoryPageOutcomePage:
 		for _, r := range page.Records {
 			if filter.Keep(r, logging.GapMessage) && strings.HasPrefix(r.Msg, event) {

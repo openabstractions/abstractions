@@ -818,18 +818,3 @@ func TestClaudeSetupChangedMarkerDuringVersionPreventsMutation(t *testing.T) {
 		})
 	}
 }
-
-func TestClaudeSetupDifferentGatewayPathDoesNotAdoptOwnedConfiguration(t *testing.T) {
-	options, self, vendor := claudeSetupFixture(t)
-	if err := applyClaudeSetup(context.Background(), options, self, vendor.run, &bytes.Buffer{}); err != nil {
-		t.Fatal(err)
-	}
-	other := filepath.Join(filepath.Dir(self), "different gateway.exe")
-	if err := os.WriteFile(other, []byte("different selected gateway"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	before := len(vendor.calls)
-	if err := applyClaudeSetup(context.Background(), options, other, vendor.run, &bytes.Buffer{}); err == nil || len(vendor.calls) != before {
-		t.Fatal("configuration transferred to new gateway path", err)
-	}
-}

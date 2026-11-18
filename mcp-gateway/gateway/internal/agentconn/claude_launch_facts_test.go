@@ -17,16 +17,16 @@ func TestClaudeHostLaunchFactsUseFixedSessionAndNativeDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	valid := &claudeHostLaunchInput{Cwd: cwd, Origin: "desktop", Mode: "plan"}
-	if out := claudeHostLaunch(t.Context(), codexAttachThread, startup, valid); out == nil || out.Session != codexAttachThread || out.Cwd != cwd || out.Mode != wire.ChatModePlan {
+	valid := &hostLaunchInput{Cwd: cwd, Origin: "desktop", Mode: "plan"}
+	if out := hostLaunch(t.Context(), codexAttachThread, startup, valid); out == nil || out.Session != codexAttachThread || out.Cwd != cwd || out.Mode != wire.ChatModePlan {
 		t.Fatal(out)
 	}
-	for _, in := range []*claudeHostLaunchInput{nil, {Cwd: t.TempDir(), Origin: "desktop", Mode: "plan"}, {Cwd: cwd, Origin: "unknown", Mode: "plan"}, {Cwd: cwd, Origin: "desktop", Mode: "bypassPermissions"}} {
-		if out := claudeHostLaunch(t.Context(), codexAttachThread, startup, in); out != nil {
+	for _, in := range []*hostLaunchInput{nil, {Cwd: t.TempDir(), Origin: "desktop", Mode: "plan"}, {Cwd: cwd, Origin: "unknown", Mode: "plan"}, {Cwd: cwd, Origin: "desktop", Mode: "bypassPermissions"}} {
+		if out := hostLaunch(t.Context(), codexAttachThread, startup, in); out != nil {
 			t.Fatal("unsupported host facts became launchable", out)
 		}
 	}
-	if out := claudeHostLaunch(t.Context(), "opaque-non-resumable", startup, valid); out != nil {
+	if out := hostLaunch(t.Context(), "opaque-non-resumable", startup, valid); out != nil {
 		t.Fatal("opaque session became a CLI resume target", out)
 	}
 	if err := os.Rename(cwd, cwd+"-original"); err != nil {
@@ -35,7 +35,7 @@ func TestClaudeHostLaunchFactsUseFixedSessionAndNativeDirectory(t *testing.T) {
 	if err := os.Mkdir(cwd, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if out := claudeHostLaunch(t.Context(), codexAttachThread, startup, valid); out != nil {
+	if out := hostLaunch(t.Context(), codexAttachThread, startup, valid); out != nil {
 		t.Fatal("replacement startup directory accepted", out)
 	}
 }

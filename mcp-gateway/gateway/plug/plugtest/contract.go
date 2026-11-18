@@ -6,11 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,6 +40,11 @@ type ContractCase struct {
 	// starts the plug for each. The first sends; the second receives and
 	// is closed before its message arrives.
 	Chats [2]ContractChat
+	// NamePending starts the plug with its name unanswered: RunContract
+	// leaves the name question open until a listing has shown it, which
+	// refuses the plug's first registration as name_pending, and then
+	// allows it. The register stage fails when no name question was asked.
+	NamePending bool
 }
 
 // ContractChat is one chat of the agent program: the environment the
@@ -105,6 +112,8 @@ type contractRun struct {
 	app      string
 	revision string
 	chats    [2]*contractChat
+	// nameAsked is set once the plug's name question was seen open.
+	nameAsked atomic.Bool
 }
 
 type contractChat struct {
@@ -181,6 +190,11 @@ func (r *contractRun) answerQuestions() {
 			}
 			for _, q := range page.Records {
 				if q.Option != "" || answered[q.ID] {
+					continue
+				}
+				if r.c.NamePending && strings.Contains(q.Text, grants.ApplicationReceiveAction) && !r.nameAsked.Load() {
+					r.nameAsked.Store(true)
+					r.t.Logf("question %s %q: held open for one listing", q.Key, q.About)
 					continue
 				}
 				if rules == nil {
@@ -366,6 +380,9 @@ func (r *contractRun) register(t *testing.T) {
 		}
 		return false, fmt.Sprintf("%s is not among %d registrations (%s)", plug, len(page.Registrations), page.Outcome)
 	})
+	if r.c.NamePending && !r.nameAsked.Load() {
+		t.Fatal("the plug's name was admitted with no question")
+	}
 }
 
 func mustAbs(t *testing.T, path string) string {
@@ -602,6 +619,12 @@ func (r *contractRun) remove(t *testing.T) {
 // showLogs logs the end of each log file the run wrote, and the message
 // and wake lines of each record file.
 func (r *contractRun) showLogs() {
+	// The runtime's log folder outlives the failed test.
+	if kept, err := r.keptLogFolder(); err == nil {
+		r.keepLogs(kept)
+	} else {
+		r.t.Logf("runtime log folder not kept: %v", err)
+	}
 	var logs []string
 	_ = filepath.WalkDir(r.work, func(name string, d os.DirEntry, err error) error {
 		if err == nil && !d.IsDir() && (strings.HasSuffix(name, ".log") || strings.HasSuffix(name, ".jsonl")) {
@@ -617,7 +640,7 @@ func (r *contractRun) showLogs() {
 		if strings.HasSuffix(name, ".jsonl") {
 			var kept []string
 			for _, line := range strings.Split(string(raw), "\n") {
-				if strings.Contains(line, "messages: ") || strings.Contains(line, "wake") {
+				if strings.Contains(line, "messages: ") || strings.Contains(line, "wake") || strings.Contains(line, "applications: ") {
 					kept = append(kept, line)
 				}
 			}
@@ -631,4 +654,61 @@ func (r *contractRun) showLogs() {
 		}
 		r.t.Logf("%s:\n%s", filepath.Base(name), raw)
 	}
+}
+
+// keepLogs copies the runtime's log files to dir, skipping files it cannot
+// read, such as a writer's lock.
+func (r *contractRun) keepLogs(dir string) {
+	from := filepath.Join(r.work, "state", "logging")
+	kept := 0
+	_ = fs.WalkDir(os.DirFS(from), ".", func(rel string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		name := filepath.Join(from, filepath.FromSlash(rel))
+		raw, err := readShared(name)
+		if err != nil {
+			r.t.Logf("runtime log %s not kept: %v", name, err)
+			return nil
+		}
+		to := filepath.Join(dir, filepath.FromSlash(rel))
+		if os.MkdirAll(filepath.Dir(to), 0o700) == nil && os.WriteFile(to, raw, 0o600) == nil {
+			kept++
+		}
+		return nil
+	})
+	r.t.Logf("runtime log folder kept at %s: %d files", dir, kept)
+}
+
+// keptLogFolder is a new folder for the runtime's logs: under
+// OA_CONTRACT_LOGS when it is set, otherwise under the checkout's
+// .forks/evidence/logs, which test runs keep.
+func (r *contractRun) keptLogFolder() (string, error) {
+	name := "contract-" + strings.NewReplacer("/", "-", "\\", "-").Replace(r.t.Name()) + "-" + time.Now().Format("20060102-150405") + "-"
+	if parent := os.Getenv("OA_CONTRACT_LOGS"); parent != "" {
+		return os.MkdirTemp(parent, name)
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for {
+		if filepath.Base(dir) == ".forks" {
+			break
+		}
+		if info, err := os.Stat(filepath.Join(dir, ".forks")); err == nil && info.IsDir() {
+			dir = filepath.Join(dir, ".forks")
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", fmt.Errorf("no .forks folder above the test")
+		}
+		dir = parent
+	}
+	logs := filepath.Join(dir, "evidence", "logs")
+	if err := os.MkdirAll(logs, 0o700); err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(logs, name)
 }

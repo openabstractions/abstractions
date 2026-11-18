@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 
 	applications "github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
@@ -140,5 +141,56 @@ func TestOfferDownloadClickReadsThenReserves(t *testing.T) {
 	door.plan = applications.ModelOfferDownloadPlan{Outcome: applications.OutcomeUnknown, Reason: "offer"}
 	if got := reserveOfferDownload(door, offer); got.Outcome != "changed" || len(door.calls) != 1 {
 		t.Fatalf("missing offer %+v calls %v", got, door.calls)
+	}
+}
+
+// On get, Setup installs the catalog engine package that lists the offer's
+// engine ID through the one install command.
+func TestOfferEngineInstallRunsEngineInstallForTheCatalogPackage(t *testing.T) {
+	var ran [][]string
+	p := &servicePanel{modelHostOA: func(_ context.Context, args ...string) ([]byte, error) {
+		ran = append(ran, args)
+		return nil, nil
+	}}
+	p.installOfferEngine(t.Context(), "sdcpp")
+	p.installOfferEngine(t.Context(), "no-such-engine")
+	name, _, err := product.CatalogEngineForID("sdcpp")
+	if err != nil {
+		t.Skipf("no catalog package lists sdcpp on this platform: %v", err)
+	}
+	if len(ran) != 1 || !slices.Equal(ran[0], []string{"engine", "install", name}) {
+		t.Fatalf("ran %q, want one engine install of %s", ran, name)
+	}
+}
+
+// A package already installing is not installed a second time at once.
+func TestOfferEngineInstallRunsOnePerPackage(t *testing.T) {
+	name, _, err := product.CatalogEngineForID("sdcpp")
+	if err != nil {
+		t.Skipf("no catalog package lists sdcpp on this platform: %v", err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	calls := 0
+	p := &servicePanel{modelHostOA: func(ctx context.Context, args ...string) ([]byte, error) {
+		calls++
+		close(started)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil, nil
+	}}
+	done := make(chan struct{})
+	go func() { p.installOfferEngine(t.Context(), "sdcpp"); close(done) }()
+	select {
+	case <-started:
+	case <-t.Context().Done():
+		t.Fatal("the first install did not start")
+	}
+	p.installOfferEngine(t.Context(), "sdcpp")
+	close(release)
+	<-done
+	if calls != 1 {
+		t.Fatalf("%s installed %d times at once", name, calls)
 	}
 }

@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"context"
@@ -282,7 +282,7 @@ func TestMediationReadinessRetriesUntilTheRealRouteDescribes(t *testing.T) {
 			}
 			awaitPublicationTest(t, ctx, firstAttempt, "first production Describe attempt")
 			for range 12 {
-				f.providers.notify()
+				f.providers.notify("test event provider_mediation_readiness_test 4")
 			}
 			if result := f.resolve(t, ctx, "", ""); result.Reference == nil || result.Reference.Provider != "openabstractions.user-runtime" {
 				t.Fatalf("ordinary inference lost its runtime fallback: %+v", result)
@@ -300,7 +300,7 @@ func TestMediationReadinessRetriesUntilTheRealRouteDescribes(t *testing.T) {
 				}
 				if i == 0 {
 					for range 12 {
-						f.providers.notify()
+						f.providers.notify("test event provider_mediation_readiness_test 5")
 					}
 				}
 				if result := f.resolve(t, ctx, readinessFixtureGuaranteeFor(machine), machine); result.Status != wire.ResolutionStatusNotReady || result.Reference != nil {
@@ -518,7 +518,7 @@ func TestMediationReadinessDiscardsLateRealDescribe(t *testing.T) {
 					defer f.mediation.mu.Unlock()
 					return old.stopped
 				})
-				f.providers.notify()
+				f.providers.notify("test event provider_mediation_readiness_test 6")
 			case "closed":
 				assertMediationCloseJoins(t, ctx, f.mediation, unblock)
 			}
@@ -733,14 +733,14 @@ func TestMediationReadinessCloseJoinsReconciliationReadAndReport(t *testing.T) {
 			})
 			notified := make(chan struct{})
 			go func() {
-				providers.notify()
+				providers.notify("test event provider_mediation_readiness_test 7")
 				close(notified)
 			}()
 			awaitPublicationTest(t, ctx, entered, "held mediation "+stage)
 			assertMediationCloseJoins(t, ctx, m, unblock)
 			awaitPublicationTest(t, ctx, notified, "pre-close provider notification finishing")
 			before, reported := reads.Load(), diagnostics.Load()
-			providers.notify()
+			providers.notify("test event provider_mediation_readiness_test 8")
 			if reads.Load() != before || diagnostics.Load() != reported {
 				t.Fatalf("closed mediation ran its notification again: %d reads after %d, %d reports after %d", reads.Load(), before, diagnostics.Load(), reported)
 			}

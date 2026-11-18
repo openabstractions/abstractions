@@ -13,7 +13,6 @@ import (
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-provider-kit/go/sandbox"
-	torch "github.com/openabstractions/abstraction-provider-pytorch/go/torch"
 )
 
 func pyTorchFixture(t *testing.T) (Journal, State, Artifact, string, string) {
@@ -69,13 +68,12 @@ func writePyTorchState(t *testing.T, j Journal, state State) {
 
 func writePyTorchReady(t *testing.T, root string) {
 	t.Helper()
-	c := torch.Component{Root: root}
-	profile, err := c.Profile()
+	path, profile, err := pyTorchSandbox(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(sandbox.Manifest{Format: 2, Profile: profile, Phase: sandbox.PhaseReady, SID: "fixture-only-sid"})
-	if err := os.WriteFile(c.Manifest(), raw, 0600); err != nil {
+	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -263,12 +261,13 @@ func TestPyTorchRemovingIntentRefusesCheckedActivation(t *testing.T) {
 
 func TestPyTorchPackageModelApprovalAndOwnerRoster(t *testing.T) {
 	plan := PyTorchModelPlan()
-	if plan.Engine != PyTorch || plan.ID == TheNoiseModelPlan().ID || len(plan.Assets) != len(torch.Flux2Klein4BCompactTorch.Files) {
+	offer, _ := catalogOffer(pyTorchPackage, kleinCompact)
+	if plan.Engine != PyTorch || plan.ID == TheNoiseModelPlan().ID || len(plan.Assets) != len(offer.Files) {
 		t.Fatal("model binding/tokenizer roster")
 	}
 	for i, asset := range plan.Assets {
-		pin := torch.Flux2Klein4BCompactTorch.Files[i]
-		if asset.Role != pin.Role || asset.Download.SHA256 != pin.SHA256 || asset.Download.Bytes != pin.Size || !strings.Contains(asset.Download.URL, "/resolve/"+pin.Revision+"/") {
+		pin := offer.Files[i]
+		if asset.Role != pin.Role || "sha256:"+asset.Download.SHA256 != pin.Artifact.Digest || asset.Download.Bytes != pin.Artifact.Size || asset.Download.URL != pin.Sources[0].Locator || !strings.Contains(asset.Download.URL, "/resolve/"+plan.Revision+"/") && i == 0 {
 			t.Fatal("model pin drift", asset)
 		}
 	}
@@ -312,7 +311,8 @@ func TestPyTorchReadinessRefusesChangedOrForeignState(t *testing.T) {
 			e.Phase = Installed
 			if kind == "staged" {
 				e.Phase = Staged
-				if err := os.Remove((torch.Component{Root: root}).Manifest()); err != nil {
+				path, _, _ := pyTorchSandbox(root)
+				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -321,7 +321,7 @@ func TestPyTorchReadinessRefusesChangedOrForeignState(t *testing.T) {
 			}
 			e.Removing = kind == "resume"
 			state.Effects["pytorch-engine"] = e
-			d, err := expectedPyTorchDeclaration(a, []string{torch.Flux2Klein4BCompactTorch.Name})
+			d, err := expectedPyTorchDeclaration(a, []string{kleinCompact})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -423,7 +423,7 @@ func TestPyTorchConfiguredModelRefusesWithdrawnRegistrationWithoutEffects(t *tes
 	e := state.Effects["pytorch-engine"]
 	e.Phase = Installed
 	state.Effects["pytorch-engine"] = e
-	d, err := expectedPyTorchDeclaration(a, []string{torch.Flux2Klein4BCompactTorch.Name})
+	d, err := expectedPyTorchDeclaration(a, []string{kleinCompact})
 	if err != nil {
 		t.Fatal(err)
 	}

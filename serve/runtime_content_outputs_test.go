@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -57,7 +58,7 @@ type outputFixture struct {
 	subject inference.Subject
 	advance func(time.Duration)
 	log     *outputLog
-	reads   int
+	reads   atomic.Int32
 	tmp     func() (time.Duration, error)
 }
 
@@ -72,7 +73,7 @@ func newOutputFixture(t *testing.T) *outputFixture {
 	f.tmp = func() (time.Duration, error) { return tmpTenDays, nil }
 	content.sink = f.log
 	content.readTmp = func(context.Context) (time.Duration, string, error) {
-		f.reads++
+		f.reads.Add(1)
 		d, err := f.tmp()
 		return d, "user", err
 	}
@@ -316,8 +317,8 @@ func TestGeneratedOutputPassRunsAtMostHourly(t *testing.T) {
 			t.Fatalf("at %s ran=%v", step.at, pass.ran)
 		}
 	}
-	if f.reads != 3 || len(f.log.find("abstraction.storage/retention.pass")) != 3 {
-		t.Fatalf("reads=%d lines=%d", f.reads, len(f.log.find("abstraction.storage/retention.pass")))
+	if f.reads.Load() != 3 || len(f.log.find("abstraction.storage/retention.pass")) != 3 {
+		t.Fatalf("reads=%d lines=%d", f.reads.Load(), len(f.log.find("abstraction.storage/retention.pass")))
 	}
 }
 
@@ -486,8 +487,8 @@ func TestRetentionLoopRunsBothPasses(t *testing.T) {
 	if f.present(output) || f.present(input) {
 		t.Fatalf("output present=%v input present=%v", f.present(output), f.present(input))
 	}
-	if lines := f.log.find("abstraction.storage/retention.pass"); len(lines) != 1 || lines[0].Attrs["removed"] != "1" || f.reads != 1 {
-		t.Fatalf("pass lines %+v reads %d", lines, f.reads)
+	if lines := f.log.find("abstraction.storage/retention.pass"); len(lines) != 1 || lines[0].Attrs["removed"] != "1" || f.reads.Load() != 1 {
+		t.Fatalf("pass lines %+v reads %d", lines, f.reads.Load())
 	}
 }
 
@@ -497,10 +498,12 @@ func TestContentRetentionParksAndWakesAtTheEarliestDeadline(t *testing.T) {
 		f.content.now = time.Now
 		grantInput(t, f.rights, f.subject, inference.InputImage, contentWriteAction, contentReadAction)
 		input := digestOf(editInputPNG)
-		held, holderReads := true, 0
+		var held atomic.Bool
+		held.Store(true)
+		var holderReads atomic.Int32
 		f.content.addInputHolder(func() (map[string]bool, error) {
-			holderReads++
-			return map[string]bool{input: held}, nil
+			holderReads.Add(1)
+			return map[string]bool{input: held.Load()}, nil
 		})
 		if timer, alarm := contentRetentionAlarm(time.Now(), time.Time{}, time.Time{}); timer != nil || alarm != nil {
 			t.Fatal("an empty retention plan armed an alarm")
@@ -512,8 +515,8 @@ func TestContentRetentionParksAndWakesAtTheEarliestDeadline(t *testing.T) {
 		const idleSpan = 2 * outputSweepInterval
 		time.Sleep(idleSpan)
 		synctest.Wait()
-		if f.reads != 0 || holderReads != 0 || len(f.log.find("abstraction.storage/retention.pass")) != 0 {
-			t.Fatalf("empty worker ran retention: settings reads=%d holder reads=%d", f.reads, holderReads)
+		if f.reads.Load() != 0 || holderReads.Load() != 0 || len(f.log.find("abstraction.storage/retention.pass")) != 0 {
+			t.Fatalf("empty worker ran retention: settings reads=%d holder reads=%d", f.reads.Load(), holderReads.Load())
 		}
 		start := time.Now()
 		output := f.publish(t, picture("future output"))
@@ -521,8 +524,8 @@ func TestContentRetentionParksAndWakesAtTheEarliestDeadline(t *testing.T) {
 			t.Fatalf("input write = %v", outcome)
 		}
 		synctest.Wait()
-		if f.reads != 1 || !f.present(output) || !f.present(input) {
-			t.Fatalf("writes did not arm both deadlines: settings reads=%d", f.reads)
+		if f.reads.Load() != 1 || !f.present(output) || !f.present(input) {
+			t.Fatalf("writes did not arm both deadlines: settings reads=%d", f.reads.Load())
 		}
 		time.Sleep(storageservice.RequestRetention - time.Nanosecond)
 		synctest.Wait()
@@ -536,10 +539,10 @@ func TestContentRetentionParksAndWakesAtTheEarliestDeadline(t *testing.T) {
 		}
 		time.Sleep(idleSpan)
 		synctest.Wait()
-		if f.reads != 1 || holderReads != 2 || !f.present(input) || !f.present(output) {
-			t.Fatalf("parked holder or future output triggered a pass: settings reads=%d holder reads=%d", f.reads, holderReads)
+		if f.reads.Load() != 1 || holderReads.Load() != 2 || !f.present(input) || !f.present(output) {
+			t.Fatalf("parked holder or future output triggered a pass: settings reads=%d holder reads=%d", f.reads.Load(), holderReads.Load())
 		}
-		held = false
+		held.Store(false)
 		f.content.retentionChanged(contentHolderChanged)
 		synctest.Wait()
 		if f.present(input) || !f.present(output) {
@@ -547,18 +550,18 @@ func TestContentRetentionParksAndWakesAtTheEarliestDeadline(t *testing.T) {
 		}
 		time.Sleep(time.Until(start.Add(outputWindow)) - time.Nanosecond)
 		synctest.Wait()
-		if !f.present(output) || f.reads != 1 {
-			t.Fatalf("output pass ran before publication retention: settings reads=%d", f.reads)
+		if !f.present(output) || f.reads.Load() != 1 {
+			t.Fatalf("output pass ran before publication retention: settings reads=%d", f.reads.Load())
 		}
 		time.Sleep(time.Nanosecond)
 		synctest.Wait()
-		if f.present(output) || f.reads != 2 {
-			t.Fatalf("output deadline did not trigger a pass: settings reads=%d", f.reads)
+		if f.present(output) || f.reads.Load() != 2 {
+			t.Fatalf("output deadline did not trigger a pass: settings reads=%d", f.reads.Load())
 		}
 		time.Sleep(idleSpan)
 		synctest.Wait()
-		if f.reads != 2 {
-			t.Fatalf("drained worker ran again: settings reads=%d", f.reads)
+		if f.reads.Load() != 2 {
+			t.Fatalf("drained worker ran again: settings reads=%d", f.reads.Load())
 		}
 	})
 }

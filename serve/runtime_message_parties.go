@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"sort"
+	"sync"
+	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	cas "github.com/openabstractions/abstraction-cas/go"
@@ -30,6 +34,10 @@ type messagePartyFacts struct {
 	owner  string
 	agents []messagePartyAgent
 	inputs []messagePartyInput
+	// names are the registrations whose enrollment was read; generation is
+	// the agent admission generation read before them.
+	names      []string
+	generation uint64
 }
 
 // Equality here preserves an identical immutable fact projection. Program
@@ -61,6 +69,7 @@ func (f *messagePartyFacts) current(ctx context.Context) error {
 			return err
 		}
 		if (raw == nil) != (input.raw == nil) || !bytes.Equal(raw, input.raw) {
+			slog.Info("asks: messaging facts input changed", "path", input.path, "prepared_bytes", len(input.raw), "current_bytes", len(raw))
 			return errOldMessageFacts
 		}
 	}
@@ -103,74 +112,257 @@ func (d *applicationDirectory) messagingFactsFor(ctx context.Context) *messagePa
 // refreshMessageParties runs only in outer eligibility preparation, before any
 // Book, directory or policy edit lock. Native and person-answer checks stay at
 // their existing owner. Publication reuses the exact descriptor CAS fence.
+// Published facts whose inputs still read the same are kept, so a decision
+// prepares again only after an input changed.
 func (d *applicationDirectory) refreshMessageParties(ctx context.Context) error {
+	if roles := d.roles.Load(); roles != nil && roles.messaging != nil && roles.messaging.owner == d.owner {
+		if d.messagePartyFactsStand(ctx, roles.messaging) {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 	_, err := d.refreshMessagePartyFacts(ctx)
 	return err
 }
 
+// messagePartyFactsStand reports whether published facts still hold: no
+// agent admission change since they were prepared (an image watch report, a
+// person's answer, a rights or registration write), the registration inputs
+// read the same, and every enrollment reads again as the facts recorded it.
+func (d *applicationDirectory) messagePartyFactsStand(ctx context.Context, facts *messagePartyFacts) bool {
+	if facts.generation != d.agentAdmissionGeneration() || facts.current(ctx) != nil {
+		return false
+	}
+	var agents []messagePartyAgent
+	for _, name := range facts.names {
+		current := d.currentAgentEnrollment(ctx, name)
+		if current.Outcome != applications.OutcomePage || current.Enrollment == nil {
+			return false
+		}
+		if current.Enrollment.State == applications.AgentEnrollmentStateEnrolled {
+			agents = append(agents, messagePartyAgent{name, current.Enrollment.Program})
+		}
+	}
+	return slices.Equal(agents, facts.agents) && facts.generation == d.agentAdmissionGeneration() && ctx.Err() == nil
+}
+
+// messagePartyRefresh is one preparation of the messaging facts; done closes
+// when facts and err are set.
+type messagePartyRefresh struct {
+	done  chan struct{}
+	facts *messagePartyFacts
+	err   error
+}
+
 // refreshMessagePartyFacts publishes and returns the prepared facts, so a
 // caller keeps them even when another writer clears the published roles.
-func (d *applicationDirectory) refreshMessagePartyFacts(ctx context.Context) (published *messagePartyFacts, err error) {
+// With a runtime lifetime the preparation runs once for all callers in that
+// lifetime and finishes after a caller's context ends, so the next caller
+// finds the facts published. A caller waits for it until its own context
+// ends.
+func (d *applicationDirectory) refreshMessagePartyFacts(ctx context.Context) (*messagePartyFacts, error) {
+	life := d.pendingLife
+	if life == nil {
+		return d.prepareMessagePartyFacts(ctx)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	for attempt := 0; ; attempt++ {
+		run, joined := d.messagePartyRun(ctx, life)
+		select {
+		case <-run.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		// A joined run may have started before this caller's registration
+		// change; one fresh run reads it while the caller has time left.
+		if run.err != nil && joined && attempt == 0 && ctx.Err() == nil {
+			continue
+		}
+		return run.facts, run.err
+	}
+}
+
+// partyRunBudget is how many times the first caller's remaining time a
+// shared preparation may take.
+const partyRunBudget = 4
+
+// partyRunSettles bounds how many times one shared run reads the facts.
+const partyRunSettles = 3
+
+// messagePartyRun returns the preparation in flight, joined, or starts one
+// bounded by life and by partyRunBudget times ctx's remaining time.
+func (d *applicationDirectory) messagePartyRun(ctx, life context.Context) (run *messagePartyRefresh, joined bool) {
+	d.partyRefreshMu.Lock()
+	defer d.partyRefreshMu.Unlock()
+	if d.partyRefresh != nil {
+		return d.partyRefresh, true
+	}
+	run = &messagePartyRefresh{done: make(chan struct{})}
+	d.partyRefresh = run
+	runCtx, stop := life, context.CancelFunc(func() {})
+	if deadline, ok := ctx.Deadline(); ok {
+		runCtx, stop = context.WithTimeout(life, partyRunBudget*time.Until(deadline))
+	}
+	go func() {
+		defer stop()
+		// A registration written during the read fails it as changed facts
+		// or as an unavailable enrollment. The run reads again, up to
+		// partyRunSettles times, and publishes the settled facts.
+		for attempt := 0; attempt < partyRunSettles; attempt++ {
+			run.facts, run.err = d.prepareMessagePartyFacts(runCtx)
+			if run.err == nil || runCtx.Err() != nil {
+				break
+			}
+		}
+		d.partyRefreshMu.Lock()
+		if d.partyRefresh == run {
+			d.partyRefresh = nil
+		}
+		d.partyRefreshMu.Unlock()
+		close(run.done)
+	}()
+	return run, false
+}
+
+// messagePartyTiming sums, for one facts preparation, the time spent in each
+// stage. Its fields are updated through add only.
+type messagePartyTiming struct {
+	mu                                                 sync.Mutex
+	lockWait, registration, enrollment, image, publish time.Duration
+}
+
+type messagePartyTimingKey struct{}
+
+// partyTimingFrom is the timing a facts preparation carries in ctx, or nil.
+func partyTimingFrom(ctx context.Context) *messagePartyTiming {
+	t, _ := ctx.Value(messagePartyTimingKey{}).(*messagePartyTiming)
+	return t
+}
+
+type partyStage int
+
+const (
+	partyStageLockWait partyStage = iota
+	partyStageRegistration
+	partyStageEnrollment
+	partyStageImage
+	partyStagePublish
+)
+
+// add adds the time since start to stage. A nil timing records nothing.
+func (t *messagePartyTiming) add(stage partyStage, start time.Time) {
+	if t == nil {
+		return
+	}
+	elapsed := time.Since(start)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch stage {
+	case partyStageLockWait:
+		t.lockWait += elapsed
+	case partyStageRegistration:
+		t.registration += elapsed
+	case partyStageEnrollment:
+		t.enrollment += elapsed
+	case partyStageImage:
+		t.image += elapsed
+	case partyStagePublish:
+		t.publish += elapsed
+	}
+}
+
+func (d *applicationDirectory) prepareMessagePartyFacts(ctx context.Context) (published *messagePartyFacts, err error) {
+	d.partyPrepared.Add(1)
+	generation := d.agentAdmissionGeneration()
+	timing := &messagePartyTiming{}
+	ctx = context.WithValue(ctx, messagePartyTimingKey{}, timing)
+	began := time.Now()
+	agentsRead := 0
 	defer func() {
 		if err != nil {
 			d.roles.Store(nil)
 		}
+		timing.mu.Lock()
+		slog.Info("asks: messaging facts preparation", "total_ms", time.Since(began).Milliseconds(),
+			"lock_wait_ms", timing.lockWait.Milliseconds(), "registration_read_ms", timing.registration.Milliseconds(),
+			"enrollment_read_ms", timing.enrollment.Milliseconds(), "image_verification_ms", timing.image.Milliseconds(),
+			"roles_build_ms", timing.publish.Milliseconds(), "applications", agentsRead, "failed", err != nil)
+		timing.mu.Unlock()
 	}()
-	if !d.lock(ctx) {
+	lockStart := time.Now()
+	locked := d.lock(ctx)
+	timing.add(partyStageLockWait, lockStart)
+	if !locked {
 		return nil, ctx.Err()
 	}
+	readStart := time.Now()
 	var names []string
 	var marks map[string]selfMark
 	facts := &messagePartyFacts{owner: d.owner}
-	err = d.withRegistrationReadLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
-		if d.v3 == nil {
-			return errors.New("asks: messaging registration owner unavailable")
-		}
-		currentMarks, base, e := d.readSelfMarksAtDescriptorLocked(ctx)
-		if e != nil {
-			return e
-		}
-		marks = currentMarks
-		for name := range legacy {
-			names = append(names, name)
-		}
-		for name, entry := range d.v3.entries {
-			if _, alreadyIncluded := legacy[name]; !alreadyIncluded && entry.servesApplication(name) {
-				names = append(names, name)
+	func() {
+		defer d.unlock()
+		err = d.withRegistrationReadLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
+			if d.v3 == nil {
+				return errors.New("asks: messaging registration owner unavailable")
 			}
-		}
-		sort.Strings(names)
-		paths := []messagePartyInput{
-			{path: filepath.Join(d.dir, "descriptors.json"), limit: d.store.MaxBytes},
-			{path: filepath.Join(d.dir, selfRegisteredFile), limit: d.store.MaxBytes, raw: bytes.Clone(base.Data)},
-			{path: filepath.Join(d.v3.dir, "index.json"), limit: applicationV3IndexLimit},
-		}
-		for _, name := range names {
-			if entry, ok := d.v3.entries[name]; ok && entry.servesApplication(name) {
-				paths = append(paths, messagePartyInput{path: d.v3.filePath(entry.FileRevision), limit: applicationV3ManifestFileLimit})
-			}
-		}
-		for i := range paths {
-			if i == 1 {
-				continue
-			}
-			raw, e := cas.ReadLimitContext(ctx, paths[i].path, paths[i].limit)
+			currentMarks, base, e := d.readSelfMarksAtDescriptorLocked(ctx)
 			if e != nil {
 				return e
 			}
-			paths[i].raw = raw
-		}
-		facts.inputs = paths
-		return nil
-	})
-	d.unlock()
+			marks = currentMarks
+			for name := range legacy {
+				names = append(names, name)
+			}
+			for name, entry := range d.v3.entries {
+				if _, alreadyIncluded := legacy[name]; !alreadyIncluded && entry.servesApplication(name) {
+					names = append(names, name)
+				}
+			}
+			sort.Strings(names)
+			paths := []messagePartyInput{
+				{path: filepath.Join(d.dir, "descriptors.json"), limit: d.store.MaxBytes},
+				{path: filepath.Join(d.dir, selfRegisteredFile), limit: d.store.MaxBytes, raw: bytes.Clone(base.Data)},
+				{path: filepath.Join(d.v3.dir, "index.json"), limit: applicationV3IndexLimit},
+			}
+			for _, name := range names {
+				if entry, ok := d.v3.entries[name]; ok && entry.servesApplication(name) {
+					paths = append(paths, messagePartyInput{path: d.v3.filePath(entry.FileRevision), limit: applicationV3ManifestFileLimit})
+				}
+			}
+			for i := range paths {
+				if i == 1 {
+					continue
+				}
+				raw, e := cas.ReadLimitContext(ctx, paths[i].path, paths[i].limit)
+				if e != nil {
+					return e
+				}
+				paths[i].raw = raw
+			}
+			facts.inputs = paths
+			return nil
+		})
+	}()
+	timing.add(partyStageRegistration, readStart)
 	if err != nil {
 		return nil, err
 	}
+	enrollmentStart := time.Now()
+	enrollmentDone := false
+	defer func() {
+		if !enrollmentDone {
+			timing.add(partyStageEnrollment, enrollmentStart)
+		}
+	}()
 	for _, name := range names {
+		agentsRead++
 		current := d.currentAgentEnrollment(ctx, name)
 		if current.Outcome != applications.OutcomePage || current.Enrollment == nil {
-			return nil, errors.New("asks: current messaging enrollment unavailable")
+			return nil, fmt.Errorf("asks: current messaging enrollment unavailable: %s: %s %s", name, current.Outcome, current.Reason)
 		}
 		mark := marks[name]
 		if mark.Kind == "agent" && mark.Agent != nil && mark.Agent.State == "enrolled" && current.Enrollment.State != applications.AgentEnrollmentStateEnrolled {
@@ -183,10 +375,18 @@ func (d *applicationDirectory) refreshMessagePartyFacts(ctx context.Context) (pu
 			facts.agents = append(facts.agents, messagePartyAgent{name, current.Enrollment.Program})
 		}
 	}
-	if !d.lock(ctx) {
+	timing.add(partyStageEnrollment, enrollmentStart)
+	enrollmentDone = true
+	facts.names, facts.generation = names, generation
+	publishLock := time.Now()
+	locked = d.lock(ctx)
+	timing.add(partyStageLockWait, publishLock)
+	if !locked {
 		return nil, ctx.Err()
 	}
 	defer d.unlock()
+	publishStart := time.Now()
+	defer timing.add(partyStagePublish, publishStart)
 	if err := d.withRegistrationMessageFactsLocked(ctx, func(map[string]wire.ApplicationDescriptor) error { return nil }, facts); err != nil {
 		return nil, err
 	}

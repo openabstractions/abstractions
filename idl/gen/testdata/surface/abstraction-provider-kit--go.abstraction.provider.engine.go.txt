@@ -128,6 +128,8 @@ type EngineResources struct
   Costs map[string]Raw
   Peak *int64
   MemoryLimit *int64
+type EngineLimits struct
+  InstallFolderMaxUtf16 int32
 type EngineManifest struct
   Name string
   Version string
@@ -139,6 +141,10 @@ type EngineManifest struct
   Parts []PartShape
   Resources *EngineResources
   Profile map[string]Raw
+  SupportedExtensions []string
+  Limits *EngineLimits
+  Folders map[string]string
+  EngineIDs []string
 func Encode(v *EngineManifest) []byte
 type Refusal struct
   Word string

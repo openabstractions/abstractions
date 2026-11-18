@@ -23,7 +23,17 @@ const CompanionDeclarationField = "companion_declaration"
 const CompanionDeclarationMaxBytes = 256 << 10
 const companionDeclarationLimit = CompanionDeclarationMaxBytes
 
-func ValidateCompanionDeclaration(raw []byte) error { _, err := parseCompanion(raw); return err }
+// ValidateCompanionDeclaration checks the declaration in a setup record. The
+// record may have been reindented by hand, so whitespace between tokens does
+// not count.
+func ValidateCompanionDeclaration(raw []byte) error {
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, raw); err != nil {
+		return errors.New("unknown companion declaration")
+	}
+	_, err := parseCompanion(compact.Bytes())
+	return err
+}
 
 // Selection is the installed setup producer's explicit companion choice. It
 // grants no native enrollment and performs no vendor operation.

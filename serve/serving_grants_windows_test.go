@@ -325,7 +325,7 @@ func TestRuntimeImageHoldsOnlyOperatorAdministration(t *testing.T) {
 	defer cancel()
 	held, administration, paid := installServingRules(t, r)
 	var asked []string
-	r.firstUse = func(subject rwire.Subject, _ func() asks.Publisher, action, resource string) string {
+	r.firstUse = func(_ context.Context, subject rwire.Subject, _ func() asks.Publisher, action, resource string) string {
 		asked = append(asked, action+" "+resource)
 		return "question"
 	}
@@ -482,7 +482,7 @@ func TestUnboundRuntimeImageDecisionFailsClosed(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	held, administration, _ := installServingRules(t, r)
-	r.firstUse = func(rwire.Subject, func() asks.Publisher, string, string) string { return "" }
+	r.firstUse = func(context.Context, rwire.Subject, func() asks.Publisher, string, string) string { return "" }
 	other := copyTestBinaryTo(t, t.TempDir(), "another-app")
 	t.Cleanup(func() { os.Remove(other) })
 	otherPeer := runtimeImagePeer(t, other)

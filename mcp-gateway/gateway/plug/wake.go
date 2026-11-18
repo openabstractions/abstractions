@@ -101,7 +101,7 @@ func (i *plugInstance) wakeTurn(ctx context.Context, arguments json.RawMessage) 
 			slog.WarnContext(ctx, "agent plug wake ticket kept", "error", err.Error())
 		}
 	}()
-	turn := Turn{Inbox: request.Context, Pointer: pointer, Resume: &Resume{Chat: chat, HostChat: chat.ChatID}}
+	turn := Turn{Inbox: request.Context, Pointer: pointer, Resume: &Resume{Chat: chat, HostChat: chat.ChatID}, HostChat: chat.ChatID}
 	command, err := hostCall(ctx, "TurnCommand", func(ctx context.Context) (Command, error) { return i.host.TurnCommand(ctx, turn) })
 	switch {
 	case errors.Is(err, ErrUnsupported):

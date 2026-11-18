@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"sync"
 
 	facade "github.com/openabstractions/abstraction-facade/go"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
@@ -155,7 +156,46 @@ func (p *servicePanel) inferenceOfferDownload(w http.ResponseWriter, r *http.Req
 		panelError(w, err)
 		return
 	}
-	panelJSON(w, reserveOfferDownload(door, offer))
+	reply := reserveOfferDownload(door, offer)
+	if reply.Outcome == "started" {
+		// The install outlives the click's reply and keeps the caller's
+		// deadline, when it has one.
+		install, stop := context.WithoutCancel(ctx), context.CancelFunc(func() {})
+		if deadline, ok := ctx.Deadline(); ok {
+			install, stop = context.WithDeadline(install, deadline)
+		}
+		go func() {
+			defer stop()
+			p.installOfferEngine(install, offer.Engine)
+		}()
+	}
+	panelJSON(w, reply)
+}
+
+// offerEngineInstalls are the engine packages installing now, by name: one
+// install per package at a time.
+var offerEngineInstalls sync.Map
+
+// installOfferEngine installs the catalog engine package that provides an
+// offer's engine, as every install runs: openabstractions engine install
+// <package>. An engine no catalog package lists installs nothing; the
+// install keeps a package already installed.
+func (p *servicePanel) installOfferEngine(ctx context.Context, engineID string) {
+	name, _, err := product.CatalogEngineForID(engineID)
+	if err != nil {
+		log.Printf("models: no engine package to install for %s: %v", engineID, err)
+		return
+	}
+	if _, running := offerEngineInstalls.LoadOrStore(name, true); running {
+		log.Printf("models: the engine package %s for %s is already installing", name, engineID)
+		return
+	}
+	defer offerEngineInstalls.Delete(name)
+	if _, err := p.modelHostOpenAbstractions(ctx, "engine", "install", name); err != nil {
+		log.Printf("models: the engine package %s for %s did not install: %v", name, engineID, err)
+		return
+	}
+	log.Printf("models: the engine package %s for %s is installed", name, engineID)
 }
 
 // reserveOfferDownload runs the person's one click: the exact read, then

@@ -7,10 +7,14 @@ import (
 	"path/filepath"
 	"strings"
 
+	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	imageprovider "github.com/openabstractions/abstraction-provider-lemonade/go/server"
-	torch "github.com/openabstractions/abstraction-provider-pytorch/go/torch"
 	"github.com/openabstractions/abstraction-storage/go/digest"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
+
+// pyTorchPackage is the PyTorch engine package's engines.tsv id.
+const pyTorchPackage = "pytorch"
 
 const (
 	BF16ModelID                = "user.LocalApprovedKlein"
@@ -63,7 +67,7 @@ func (p ModelPlan) stagePath(root string, asset ModelAsset) string {
 // at load and ComfyUI's own loaders read through Setup's model-paths file.
 func PyTorchModelPlan() ModelPlan {
 	// The name is identity (the plan ID hashes it), never shown; Title is.
-	plan := pyTorchModelPlanFor(torch.Flux2Klein4BCompactTorch, "FLUX.2 Klein 4B compact on PyTorch",
+	plan := pyTorchModelPlanFor("flux2-klein-4b-compact", "FLUX.2 Klein 4B compact on PyTorch",
 		"https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8",
 		"Black Forest Labs publishes the FP8 model and Comfy-Org the FP8/NVFP4 Qwen3 4B text encoder, VAE and tokenizer under Apache-2.0. The runtime package and these model files require separate approval.")
 	plan.Title = "FLUX.2 Klein 4B compact"
@@ -75,7 +79,7 @@ func PyTorchModelPlan() ModelPlan {
 // so a prepared copy stays prepared.
 func PyTorchFullModelPlan() ModelPlan {
 	// The name is identity (the plan ID hashes it), never shown; Title is.
-	plan := pyTorchModelPlanFor(torch.Flux2Klein4BTorch, "FLUX.2 Klein on PyTorch (Windows x64, Strix Halo)",
+	plan := pyTorchModelPlanFor("flux2-klein-4b", "FLUX.2 Klein on PyTorch (Windows x64, Strix Halo)",
 		"https://huggingface.co/black-forest-labs/FLUX.2-klein-4B",
 		"Black Forest Labs and Qwen publish these model and tokenizer files under Apache-2.0. The runtime package and these model files require separate approval.")
 	plan.Title = "FLUX.2 Klein 4B full precision"
@@ -86,42 +90,55 @@ func PyTorchFullModelPlan() ModelPlan {
 // provider declares in its models.json (batch-2 ruling 2026-12-05 item 5).
 func PyTorchZImageModelPlan() ModelPlan {
 	// The name is identity (the plan ID hashes it), never shown; Title is.
-	plan := pyTorchModelPlanFor(torch.ZImageTurboTorch, "Z-Image-Turbo on PyTorch",
+	plan := pyTorchModelPlanFor("z-image-turbo", "Z-Image-Turbo on PyTorch",
 		"https://huggingface.co/Tongyi-MAI/Z-Image-Turbo",
 		"Tongyi-MAI publishes Z-Image-Turbo and Comfy-Org its single files under Apache-2.0. The runtime package and these model files require separate approval.")
 	plan.Title = "Z-Image-Turbo"
 	return plan
 }
 
-// pyTorchModelPlanFor projects one provider-owned fixed set, including the
-// tokenizer files. Runtime inputs are approved in the separate package plan.
-// Each file is staged at its final locator, below split_files/<category>
-// for ComfyUI's loaders, and downloaded from its declared source path (its
-// SourcePath, else that locator). The plan's repository is the source of the
-// set's main weights, its first file. Title is set after the identity, so it
-// names the plan without changing a recorded approval.
-func pyTorchModelPlanFor(set torch.TorchModelSet, name, source, licenseText string) ModelPlan {
-	plan := ModelPlan{Engine: PyTorch, Model: set.Name, Name: name, Source: source, Licenses: []string{bf16License}, LicenseText: licenseText}
-	if len(set.Files) > 0 {
-		plan.Repository, plan.Revision = strings.TrimPrefix(set.Files[0].Source, "https://huggingface.co/"), set.Files[0].Revision
+// pyTorchModelPlanFor projects the PyTorch package's offer of model,
+// including the tokenizer files. Runtime inputs are approved in the separate
+// package plan. Each file is staged at the path the engine reads it at, below
+// split_files/<category> for ComfyUI's loaders, and downloaded from its
+// offered source. The plan's repository and revision are those of the
+// source of the offer's main weights, its first file. Title is set after the
+// identity, so it names the plan without changing a recorded approval.
+func pyTorchModelPlanFor(model, name, source, licenseText string) ModelPlan {
+	plan := ModelPlan{Engine: PyTorch, Model: model, Name: name, Source: source, Licenses: []string{bf16License}, LicenseText: licenseText}
+	offer, ok := catalogOffer(pyTorchPackage, model)
+	if !ok {
+		return ModelPlan{}
 	}
-	for _, file := range set.Files {
-		path := file.Locators[len(file.Locators)-1]
-		repoPath := file.SourcePath
-		if repoPath == "" {
-			repoPath = path
+	for i, file := range offer.Files {
+		locator := file.Sources[0].Locator
+		repo, published, _ := strings.Cut(locator, "/resolve/")
+		revision, _, _ := strings.Cut(published, "/")
+		if i == 0 {
+			plan.Repository, plan.Revision = strings.TrimPrefix(repo, "https://huggingface.co/"), revision
 		}
-		plan.Assets = append(plan.Assets, ModelAsset{ID: file.Role, Role: file.Role, Path: path,
-			License: file.License, LicenseURL: bf16LicenseURL,
-			Download: PinnedDownload{URL: strings.TrimSuffix(file.Source, "/") + "/resolve/" + file.Revision + "/" + repoPath,
-				SHA256: file.SHA256, Bytes: file.Size, Label: file.Name}})
-		plan.DownloadBytes += file.Size
+		plan.Assets = append(plan.Assets, ModelAsset{ID: file.Role, Role: file.Role, Path: file.Path,
+			License: offer.License, LicenseURL: bf16LicenseURL,
+			Download: PinnedDownload{URL: locator,
+				SHA256: strings.TrimPrefix(file.Artifact.Digest, "sha256:"), Bytes: file.Artifact.Size, Label: file.Name}})
+		plan.DownloadBytes += file.Artifact.Size
 	}
 	plan.PeakBytes = plan.DownloadBytes + bf16DiskHeadroom
 	encoded, _ := json.Marshal(plan)
 	id := sha256.Sum256(encoded)
 	plan.ID = hex.EncodeToString(id[:])
 	return plan
+}
+
+// catalogOffer is the catalog's offer of model by the engine package whose
+// engines.tsv id is engine.
+func catalogOffer(engine, model string) (registration.ModelOffer, bool) {
+	for _, offer := range product.CatalogEngineOffers(engine) {
+		if offer.Model == model {
+			return offer, true
+		}
+	}
+	return registration.ModelOffer{}, false
 }
 
 type ModelPlan struct {

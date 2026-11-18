@@ -59,6 +59,7 @@ type chaosRuntime struct {
 	headerForbidden      bool
 	headerForbiddenOnce  int
 	headerForbiddenReads int
+	lastHeaderWait       string
 	instances            map[string]time.Time
 	holder               map[string]string
 	chatBindings         map[string]msg.ChatBinding
@@ -292,6 +293,9 @@ func (r *chaosRuntime) Wait(_, contextName string, view msg.View, _, revision st
 		r.headerUnavailable--
 		r.mu.Unlock()
 		return msg.Page{Outcome: msg.OutcomeUnavailable}, nil
+	}
+	if view == msg.ViewHeaders && waitMs > 0 {
+		r.lastHeaderWait = revision
 	}
 	current, changed := r.headerRevision(), r.changed
 	r.mu.Unlock()
@@ -1298,6 +1302,14 @@ func TestChaosUnadmittedAndRefusedConnectionsDispatchNothing(t *testing.T) {
 		for _, tool := range all {
 			if tool.Name == gateway.ToolToolsMore {
 				continue // It reads only this session's list and dispatches nothing.
+			}
+			if tool.Name == gateway.ToolToolsCall {
+				// An unlisted tool reached through oa_tools_call dispatches
+				// nothing while the connection is unadmitted.
+				if out := h.call(tool.Name, map[string]any{"tool": "oa_inference_job_status", "arguments": map[string]any{"job": "fixture"}}); !out.IsError {
+					t.Fatalf("oa_tools_call answered %+v while unadmitted", out)
+				}
+				continue
 			}
 			out := h.call(tool.Name, map[string]any{})
 			outcome, state := typedAnswer(t, out)

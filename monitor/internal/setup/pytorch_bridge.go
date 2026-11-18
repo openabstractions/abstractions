@@ -21,10 +21,10 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	"github.com/openabstractions/abstraction-provider-kit/go/sandbox"
-	torch "github.com/openabstractions/abstraction-provider-pytorch/go/torch"
 	"github.com/openabstractions/abstraction-resource/go/wake"
 	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
+	"github.com/openabstractions/abstraction-storage/go/layout"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
@@ -49,7 +49,7 @@ func pyTorchFolders(a Artifact) (inputs, component, state, models string, err er
 // pyTorchModelStage is the folder Setup stages the PyTorch starter model in
 // and the provider records it where it lies: split_files/<category>/<file>.
 func pyTorchModelStage(home Home) string {
-	return filepath.Join(home.Data, "OA", "m", "pt", torch.Flux2Klein4BTorch.Name)
+	return filepath.Join(home.Data, "OA", "m", "pt", pyTorchStageFolder)
 }
 
 // Only the installed adapter receives fixed arguments from Setup. Ordinary
@@ -96,12 +96,17 @@ func plannedPyTorchSite(j Journal, state State) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return pyTorchSitePackages(component), nil
+	return pyTorchSitePackages(component)
 }
 
-// pyTorchSitePackages is the site-packages of the component at root.
-func pyTorchSitePackages(root string) string {
-	return torch.Component{Root: root}.SitePackages()
+// pyTorchSitePackages is the site-packages of the component at root, as the
+// PyTorch package's manifest names it.
+func pyTorchSitePackages(root string) (string, error) {
+	m, err := packageManifest(pyTorchProviderID, pyTorchPackage)
+	if err != nil {
+		return "", err
+	}
+	return manifestFolder(m, root, "site-packages")
 }
 
 // The runtime input package (installer/pytorch_engine.py's ZIP of CPython,
@@ -127,19 +132,42 @@ func pyTorchComponentReady(effect Effect, root string) (bool, error) {
 	if err := pyTorchRootMatches(effect, root); err != nil {
 		return false, err
 	}
-	component := torch.Component{Root: root}
-	profile, err := component.Profile()
+	path, profile, err := pyTorchSandbox(root)
 	if err != nil {
 		return false, err
 	}
-	manifest, err := sandbox.ReadManifest(component.Manifest())
+	manifest, err := sandbox.ReadManifest(path)
 	if errors.Is(err, sandbox.ErrNotInstalled) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return manifest.Profile == profile && manifest.Phase == sandbox.PhaseReady && manifest.SID != "", nil
+	if manifest.Profile != profile {
+		return false, fmt.Errorf("the sandbox at %s belongs to %s, not this component's profile %s", path, manifest.Profile, profile)
+	}
+	return manifest.Phase == sandbox.PhaseReady && manifest.SID != "", nil
+}
+
+// pyTorchSandbox is the sandbox manifest of the PyTorch component at root and
+// the profile it must name, from the package manifest's folders and kit.
+func pyTorchSandbox(root string) (path, profile string, err error) {
+	m, err := packageManifest(pyTorchProviderID, pyTorchPackage)
+	if err != nil {
+		return "", "", err
+	}
+	if path, err = manifestFolder(m, root, "sandbox-manifest"); err != nil {
+		return "", "", err
+	}
+	if m.Binding.Kit == nil {
+		return "", "", fmt.Errorf("the %s package names no kit binding", m.Name)
+	}
+	var defaultRoot string
+	if data, err := layout.AccountData(); err == nil {
+		defaultRoot = filepath.Join(layout.EngineCacheRoot(data), pyTorchPackage)
+	}
+	profile, err = sandbox.RootProfile(pyTorchPackage, m.Binding.Kit.String(), root, defaultRoot)
+	return path, profile, err
 }
 
 func (j Journal) allocatePyTorchRoot(ctx context.Context, expected State, root string) (State, bool, error) {
@@ -370,18 +398,33 @@ func pyTorchDeclaration(inputs, root, state, program, runtimeProgram string, set
 		arguments = append(arguments, "--image-model", set)
 		models = append(models, "image:"+set)
 	}
-	arguments = append(arguments, "--resource", torch.DefaultResource)
+	arguments = append(arguments, "--resource", pyTorchResource)
 	return fwire.DeclarationWithExtensions{Declaration: fwire.Declaration{Name: pyTorchProviderID, Program: program,
 		Arguments: arguments,
 		Endpoint:  pyTorchProviderID, Transport: fwire.DeclarationTransportNative,
 		Contracts: []string{"abstraction.inference/image@1", "abstraction.storage/content-reader@1", "abstraction.storage/content-writer@1"},
-		Resources: []string{torch.DefaultResource, "profile:image"}, Models: models,
+		Resources: []string{pyTorchResource, "profile:image"}, Models: models,
 		Activation: fwire.ActivationOnDemand, Role: fwire.DeclarationRoleProvider}, SupportedExtensions: []fwire.DeclarationExtension{}}
 }
 
-// pyTorchPictureSets are the Klein sets whose model journals the engine's
-// removal marks unprepared.
-var pyTorchPictureSets = []torch.TorchModelSet{torch.Flux2Klein4BTorch, torch.Flux2Klein4BCompactTorch}
+// pyTorchResource is the card a PyTorch launch leases.
+const pyTorchResource = "card:0"
+
+// pyTorchStageFolder is the folder below Setup's PyTorch model folder that
+// the sets are staged in: the name of the first picture model Setup offered.
+const pyTorchStageFolder = "flux2-klein-4b"
+
+// pyTorchImageSets are the names of the PyTorch package's picture offers, in
+// the package's order.
+func pyTorchImageSets() []string {
+	var names []string
+	for _, offer := range product.CatalogEngineOffers(pyTorchPackage) {
+		if slices.Contains(offer.Modalities, "image") {
+			names = append(names, offer.Model)
+		}
+	}
+	return names
+}
 
 // pyTorchPairSize is how many image sets one engine process serves
 // (pytorch CONTRACT.md PYTORCH-T10).
@@ -393,9 +436,9 @@ const pyTorchPairSize = 2
 // held and served by nothing (router ROUTE-H2).
 func pyTorchPair(installed []string, preferred string) []string {
 	var order []string
-	for _, set := range torch.TorchModelSets {
-		if set.Profile == "image" && slices.Contains(installed, set.Name) {
-			order = append(order, set.Name)
+	for _, name := range pyTorchImageSets() {
+		if slices.Contains(installed, name) {
+			order = append(order, name)
 		}
 	}
 	if i := slices.Index(order, preferred); i > 0 {
@@ -538,7 +581,7 @@ func pyTorchDeclarationSets(declaration fwire.DeclarationWithExtensions, a Artif
 		return nil, nil
 	}
 	for _, name := range sets {
-		if set, ok := torch.TorchModelSetNamed(name); !ok || set.Profile != "image" {
+		if !slices.Contains(pyTorchImageSets(), name) {
 			return nil, nil
 		}
 	}
@@ -854,13 +897,23 @@ func pyTorchProveSets(ctx context.Context, journal Journal, a Artifact, sets []s
 		return err
 	}
 	onDisk := pictureSetsOnDisk(home)
+	held, storeErr := pictureSetsInstalled(home)
+	if storeErr != nil {
+		// Fail open: a set proved before for this component stays proved.
+		log.Printf("setup: PyTorch sets: model store unreadable, keeping earlier proofs: %v", storeErr)
+		held = nil
+		for _, name := range sets {
+			if current.PyTorchProved[name] == a.SHA256 {
+				held = append(held, name)
+			}
+		}
+	}
 	var todo []string
 	for _, name := range sets {
-		set, ok := torch.TorchModelSetNamed(name)
-		if !ok {
+		if !slices.Contains(pyTorchImageSets(), name) {
 			return errors.New("no reviewed PyTorch set is named " + name)
 		}
-		proven := torch.TorchModelsProven(state, set)
+		proven := slices.Contains(held, name)
 		if current.PyTorchProved[name] == a.SHA256 && proven {
 			continue
 		}
@@ -871,6 +924,8 @@ func pyTorchProveSets(ctx context.Context, journal Journal, a Artifact, sets []s
 			// where the set lies stands.
 			continue
 		}
+		// models install is idempotent over held files: it records where
+		// they lie and copies nothing.
 		todo = append(todo, name)
 	}
 	if len(todo) == 0 {

@@ -102,7 +102,7 @@ func Maintain(ctx context.Context, directory Directory, open InboxOpen, applicat
 		return At(StepAnnounce, err)
 	}
 	if change.Outcome != wire.ApplicationOutcomeApplied || change.Instance == "" {
-		return At(StepAnnounce, &AnnounceOutcomeError{Outcome: change.Outcome})
+		return At(StepAnnounce, &AnnounceOutcomeError{Outcome: change.Outcome, Reason: change.Reason})
 	}
 	presence.Instance = change.Instance
 	defer func() {
@@ -240,7 +240,7 @@ func Maintain(ctx context.Context, directory Directory, open InboxOpen, applicat
 			if result.err != nil {
 				return At(StepAnnounce, result.err)
 			}
-			return At(StepAnnounce, &AnnounceOutcomeError{Outcome: result.change.Outcome, Renewal: true})
+			return At(StepAnnounce, &AnnounceOutcomeError{Outcome: result.change.Outcome, Renewal: true, Reason: result.change.Reason})
 		case <-policy.RoutingChanged:
 			routingChanged = true
 		case <-expiry:
@@ -299,7 +299,7 @@ func Maintain(ctx context.Context, directory Directory, open InboxOpen, applicat
 			}
 			if change.Outcome != wire.ApplicationOutcomeApplied || change.Instance != presence.Instance {
 				cancel()
-				return At(StepAnnounce, &AnnounceOutcomeError{Outcome: change.Outcome, Renewal: true})
+				return At(StepAnnounce, &AnnounceOutcomeError{Outcome: change.Outcome, Renewal: true, Reason: change.Reason})
 			}
 		}
 		err = open(call, presence.Instance, contextName)

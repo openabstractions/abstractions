@@ -1,0 +1,155 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"maps"
+	"path/filepath"
+
+	asks "github.com/openabstractions/abstraction-asks/go"
+	cas "github.com/openabstractions/abstraction-cas/go"
+)
+
+// An app's enrollment is its registration plus the person's consent. The
+// registration enrollment record holds, by app name, the enrolled agent
+// registrations: the registration revision, the program and its file key,
+// the binding, and the person's answer. The runtime writes it beside every
+// self-mark write; message admission reads it.
+
+// registrationEnrollmentFile holds the registration enrollments.
+const registrationEnrollmentFile = "registration-enrollments.json"
+
+const registrationEnrollmentLimit = 256 << 10
+
+// registrationEnrollment is one enrolled agent registration.
+type registrationEnrollment struct {
+	RegistrationRevision string `json:"registration_revision"`
+	Program              string `json:"program"`
+	ProgramKey           string `json:"program_key"`
+	Account              string `json:"account"`
+	Binding              string `json:"binding"`
+	Question             string `json:"question"`
+	AnsweredMs           int64  `json:"answered_ms"`
+	UpdateProof          string `json:"update_proof,omitempty"`
+	Identity             string `json:"identity"`
+	KeptMs               int64  `json:"kept_ms"`
+	ImageHash            string `json:"image_hash,omitempty"`
+}
+
+// registrationEnrollmentsOf projects the enrolled agent marks.
+func registrationEnrollmentsOf(marks map[string]selfMark) map[string]registrationEnrollment {
+	out := map[string]registrationEnrollment{}
+	for name, m := range marks {
+		a := m.Agent
+		if m.Kind != "agent" || a == nil || a.State != "enrolled" || a.Activation != nil || m.Removing {
+			continue
+		}
+		out[name] = registrationEnrollment{RegistrationRevision: m.RegistrationRevision, Program: m.Program, ProgramKey: m.ProgramKey,
+			Account: a.Account, Binding: a.Binding, Question: m.Question, AnsweredMs: a.AnsweredMs, UpdateProof: a.UpdateProof,
+			Identity: m.agentEnrollmentIdentity(), KeptMs: m.agentEnrollmentKeptMs(), ImageHash: a.ImageHash}
+	}
+	return out
+}
+
+// mark is the enrolled agent mark admission reads for e.
+func (e registrationEnrollment) mark() selfMark {
+	agent := &applicationAgentMark{Account: e.Account, Binding: e.Binding, State: "enrolled", AnsweredBy: asks.AnsweredByOperator,
+		AnsweredMs: e.AnsweredMs, UpdateProof: e.UpdateProof, EnrollmentIdentity: e.Identity, ImageHash: e.ImageHash}
+	if e.KeptMs > 0 && e.KeptMs != e.AnsweredMs {
+		agent.KeptRelease = &agentKeptRelease{AnsweredMs: e.KeptMs}
+	}
+	return selfMark{Kind: "agent", Agent: agent, RegistrationRevision: e.RegistrationRevision, Question: e.Question, Program: e.Program, ProgramKey: e.ProgramKey}
+}
+
+// registrationEnrollmentChange writes the registration enrollments after a
+// self-mark write; tests replace it.
+var registrationEnrollmentChange = cas.ChangeLimitContext
+
+// narrowRegistrationEnrollments runs before a self-mark write. It removes
+// each registration enrollment that marks no longer hold, so a revoked
+// enrollment admits nothing even when the write after the self marks fails.
+// An error leaves the self marks unwritten.
+func (d *applicationDirectory) narrowRegistrationEnrollments(ctx context.Context, marks map[string]selfMark) error {
+	held := registrationEnrollmentsOf(marks)
+	return cas.ChangeLimitContext(ctx, filepath.Join(d.dir, registrationEnrollmentFile), registrationEnrollmentLimit, func(current []byte) ([]byte, error) {
+		prior := map[string]registrationEnrollment{}
+		if current == nil || json.Unmarshal(current, &prior) != nil {
+			return current, nil
+		}
+		narrowed := maps.Clone(prior)
+		maps.DeleteFunc(narrowed, func(name string, e registrationEnrollment) bool {
+			next, ok := held[name]
+			return !ok || next != e
+		})
+		if len(narrowed) == len(prior) {
+			return current, nil
+		}
+		return json.Marshal(narrowed)
+	})
+}
+
+// repairRegistrationEnrollments writes the enrollments of the self marks
+// the directory opened with. A runtime that wrote the self marks without
+// them leaves them behind; they follow the marks at start.
+func (d *applicationDirectory) repairRegistrationEnrollments(ctx context.Context) {
+	if !d.lock(ctx) {
+		return
+	}
+	marks := maps.Clone(d.unconfirmed)
+	d.unlock()
+	d.writeRegistrationEnrollments(ctx, marks)
+}
+
+// writeRegistrationEnrollments writes the enrollments of marks beside the
+// self marks, only on a change. A failed write is logged and admits less
+// than the self marks hold until the next self-mark write or start.
+func (d *applicationDirectory) writeRegistrationEnrollments(ctx context.Context, marks map[string]selfMark) {
+	next := registrationEnrollmentsOf(marks)
+	raw, err := json.Marshal(next)
+	if err == nil {
+		err = registrationEnrollmentChange(ctx, filepath.Join(d.dir, registrationEnrollmentFile), registrationEnrollmentLimit, func(current []byte) ([]byte, error) {
+			prior := map[string]registrationEnrollment{}
+			if current != nil && json.Unmarshal(current, &prior) == nil && maps.Equal(prior, next) {
+				return current, nil
+			}
+			return raw, nil
+		})
+	}
+	if err != nil {
+		slog.Warn("applications: registration enrollments not written", "error", err)
+	}
+}
+
+// readRegistrationEnrollments reads the registration enrollments. A missing
+// or unreadable record is none, with a log line.
+func (d *applicationDirectory) readRegistrationEnrollments(ctx context.Context) map[string]registrationEnrollment {
+	out := map[string]registrationEnrollment{}
+	raw, err := cas.ReadLimitContext(ctx, filepath.Join(d.dir, registrationEnrollmentFile), registrationEnrollmentLimit)
+	if err != nil || raw == nil {
+		if err != nil {
+			slog.Warn("applications: registration enrollments unreadable", "error", err)
+		}
+		return out
+	}
+	if json.Unmarshal(raw, &out) != nil {
+		slog.Warn("applications: registration enrollments invalid")
+		return map[string]registrationEnrollment{}
+	}
+	return out
+}
+
+// admissionMarks are the agent marks message admission reads: the
+// registration enrollments. Every other self mark stays as written.
+func (d *applicationDirectory) admissionMarks(ctx context.Context, marks map[string]selfMark) map[string]selfMark {
+	out := maps.Clone(marks)
+	for name, m := range out {
+		if m.Kind == "agent" {
+			delete(out, name)
+		}
+	}
+	for name, e := range d.readRegistrationEnrollments(ctx) {
+		out[name] = e.mark()
+	}
+	return out
+}

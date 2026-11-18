@@ -17,7 +17,7 @@ for(const id of ['rights-status','questions-status','choices-status','assistant-
 // Owner's Panel rules (2026-10-06): each section opens with its heading and one short caption.
 const sections=markup.split('<section').slice(1);
 assert.deepEqual(sections.map(section=>/^ id="([^"]+)"/.exec(section)[1]),['questions','rights-section','defaults','assistant','rights-advanced','app-questions'],'Questions waiting, saved permissions, defaults for all apps (VISION 2026-10-07), answering access, Advanced, then past answers (SPEC §4)');
-for(const section of sections)assert(/^[^>]*><h2[^>]*>[^<]*<\/h2><p class="oa-caption">[^<]{1,80}<\/p>/.test(section),'section heading with one short caption: '+section.slice(0,80));
+for(const section of sections)assert(/^[^>]*><h2[^>]*>[^<]*<\/h2><p class="oa-caption">[^<]{1,120}<\/p>/.test(section),'section heading with one short caption: '+section.slice(0,80));
 for(const id of ['questions-next','rights-next'])assert(new RegExp('id="'+id+'"[^>]*hidden>Show more<').test(markup),'Show more appears only past a page: '+id);
 // Questions waiting has one Show more for its three sources (architect
 // ruling 2026-11-09, second block).

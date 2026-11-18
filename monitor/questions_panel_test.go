@@ -79,13 +79,20 @@ func panelFirstUseRuntime(t *testing.T, actions ...string) (*asks.Book, *rights.
 
 func panelFirstUseRuntimeIn(t *testing.T, dir string, actions ...string) (*asks.Book, *rights.DecisionPolicy, string) {
 	t.Helper()
+	return panelFirstUseRuntimeDefined(t, dir, nil, actions...)
+}
+
+// panelFirstUseRuntimeDefined serves a policy that carries definitions from
+// its load, before the host shares it.
+func panelFirstUseRuntimeDefined(t *testing.T, dir string, definitions *rights.DefinitionCatalog, actions ...string) (*asks.Book, *rights.DecisionPolicy, string) {
+	t.Helper()
 	own(t)
 	skipWithoutProgramProof(t, "Program proof on macOS needs XPC (ruling 11)")
 	book, err := asks.LoadApplicationBook(filepath.Join(dir, "questions.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy, err := rights.LoadDecisionPolicy(filepath.Join(dir, "policy.json"), append(actions, asks.AnswerAction))
+	policy, err := rights.LoadDecisionPolicyWithDefinitions(filepath.Join(dir, "policy.json"), append(actions, asks.AnswerAction), definitions)
 	if err != nil {
 		t.Fatal(err)
 	}

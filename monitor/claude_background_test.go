@@ -247,6 +247,7 @@ func TestClaudeBackgroundDisabledIntentSurvivesConnectAndHelperMaintenance(t *te
 		t.Fatal(removed, err)
 	}
 	*commands = nil
+	throughGateway(t, c)
 	saved, err := c.saveProject(context.Background(), fileid.FileID{})
 	if err != nil || saved.Outcome != "saved" || saved.Companion != "disabled" {
 		t.Fatal(saved, err)

@@ -10,8 +10,6 @@ require (
 	github.com/openabstractions/abstraction-provider-kit/go v0.9.0
 	github.com/openabstractions/abstraction-provider-lemonade/go v0.9.0
 	github.com/openabstractions/abstraction-provider-modelhost/go v0.9.0
-	github.com/openabstractions/abstraction-provider-pytorch/go v0.9.0
-	github.com/openabstractions/abstraction-provider-thenoise/go v0.9.0
 	github.com/openabstractions/abstractions/mcp-gateway v0.9.0
 	github.com/openabstractions/abstractions/mcp-gateway/gateway v0.9.0
 	github.com/openabstractions/abstractions/serve v0.9.0

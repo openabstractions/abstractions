@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -43,7 +44,7 @@ func TestPanelRemovalAsksOnceAndWithdrawsTheInstalledRule(t *testing.T) {
 	var asked []string
 	rights := &runtimeRights{owner: account.Uid, operators: []string{program}, panels: panelRoster{images: []fileid.Handle{panel}, imagePaths: []string{program}},
 		policy: policy, path: policyPath, marker: filepath.Join(folder, "defaults-applied"),
-		firstUse: func(_ rwire.Subject, _ func() asks.Publisher, action, resource string) string {
+		firstUse: func(_ context.Context, _ rwire.Subject, _ func() asks.Publisher, action, resource string) string {
 			asked = append(asked, action+" "+resource)
 			return "question"
 		}}

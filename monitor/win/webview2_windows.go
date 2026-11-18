@@ -558,11 +558,14 @@ func OpenWebView2(title string, width, height, minWidth, minHeight int, pageURL 
 	if resources != nil && resources.SettingsInstance != "" {
 		var forwarded bool
 		var err error
-		instance, forwarded, err = claimSettingsInstance(resources.SettingsInstance)
+		instance, forwarded, err = claimSettingsInstance(resources.SettingsInstance, resources.Page)
 		if err != nil {
 			return false
 		}
 		if forwarded {
+			if resources.Ended != nil {
+				resources.Ended("forwarded")
+			}
 			return true
 		}
 		defer instance.close()
@@ -577,6 +580,15 @@ func OpenWebView2(title string, width, height, minWidth, minHeight int, pageURL 
 			w.failed = fmt.Errorf("mark settings window")
 			win.Close()
 			return
+		}
+		if resources != nil && resources.OpenPage != nil {
+			win.copyData = func(kind uintptr, data []byte) bool {
+				target, ok := pageHandoffTarget(resources, kind, data)
+				if !ok || w.webview == nil {
+					return false
+				}
+				return w.navigate(target) == nil
+			}
 		}
 		if resources != nil && resources.BindDirectoryPicker != nil {
 			resources.BindDirectoryPicker(w.ctx, windowDirectoryPicker(w.ctx, win.Do, func(ctx context.Context) (string, error) {
@@ -615,6 +627,14 @@ func OpenWebView2(title string, width, height, minWidth, minHeight int, pageURL 
 			win.Close()
 		}
 	})
+	if resources != nil && resources.Ended != nil {
+		switch {
+		case w.failed != nil:
+			resources.Ended("WebView2: " + w.failed.Error())
+		case runErr != nil:
+			resources.Ended("window: " + runErr.Error())
+		}
+	}
 	return runErr == nil && w.ready
 }
 
@@ -985,15 +1005,33 @@ func (w *webView2Window) finish(pageURL string) error {
 		}
 	}
 
+	return w.navigate(pageURL)
+}
+
+// navigate loads pageURL in the window's WebView2.
+func (w *webView2Window) navigate(pageURL string) error {
 	target, err := syscall.UTF16PtrFromString(pageURL)
 	if err != nil {
 		return err
 	}
-	if hr := webview.vtbl.Navigate.call(
-		uintptr(unsafe.Pointer(webview)), uintptr(unsafe.Pointer(target))); int32(hr) < 0 {
+	if hr := w.webview.vtbl.Navigate.call(
+		uintptr(unsafe.Pointer(w.webview)), uintptr(unsafe.Pointer(target))); int32(hr) < 0 {
 		return fmt.Errorf("Navigate: %#x", uint32(hr))
 	}
 	return nil
+}
+
+// pageHandoffTarget resolves a handed page token through resources.OpenPage
+// and keeps the result inside the window's own origin.
+func pageHandoffTarget(resources *Resources, kind uintptr, data []byte) (string, bool) {
+	if kind != pageHandoffKind || resources.OpenPage == nil {
+		return "", false
+	}
+	target, ok := resources.OpenPage(string(data))
+	if !ok || isExternal(resources.Origin, target) {
+		return "", false
+	}
+	return target, true
 }
 
 // resize fills the window's exact current client area — the controller

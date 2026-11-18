@@ -156,9 +156,12 @@ func TestRuntimeFreesAPackedBF16ModelAndKeepsItListed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	slices.Sort(removed)
-	if !slices.Equal(removed, want) {
-		t.Fatalf("removed %v, want %v; log:\n%s", removed, want, b.logs)
+	// The runtime settles by itself once the fill is proven, so this pass may
+	// find some of the names already gone. It removes no other name.
+	for _, p := range removed {
+		if !slices.Contains(want, p) {
+			t.Fatalf("removed %v, want only %v; log:\n%s", removed, want, b.logs)
+		}
 	}
 	for _, p := range want {
 		if _, err := os.Lstat(p); !os.IsNotExist(err) {

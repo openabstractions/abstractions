@@ -87,6 +87,8 @@ struct EngineResources
   std::map<std::string, Raw> costs
   std::optional<std::int64_t> peak
   std::optional<std::int64_t> memory_limit
+struct EngineLimits
+  std::int32_t install_folder_max_utf16
 struct EngineManifest
   std::string name
   std::string version
@@ -98,6 +100,10 @@ struct EngineManifest
   std::vector<PartShape> parts
   std::optional<EngineResources> resources
   std::map<std::string, Raw> profile
+  std::vector<std::string> supported_extensions
+  std::optional<EngineLimits> limits
+  std::map<std::string, std::string> folders
+  std::vector<std::string> engine_ids
 inline std::string encode(const EngineManifest& v)
 inline EngineManifest decode(std::string_view data)
 T from_json(std::string_view data)
@@ -117,5 +123,7 @@ inline std::string to_json(const PartShape& v)
 inline PartShape from_json<PartShape>(std::string_view data)
 inline std::string to_json(const EngineResources& v)
 inline EngineResources from_json<EngineResources>(std::string_view data)
+inline std::string to_json(const EngineLimits& v)
+inline EngineLimits from_json<EngineLimits>(std::string_view data)
 inline std::string to_json(const EngineManifest& v)
 inline EngineManifest from_json<EngineManifest>(std::string_view data)

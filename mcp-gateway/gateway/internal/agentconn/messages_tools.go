@@ -3,6 +3,7 @@ package agentconn
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -484,7 +485,9 @@ type messagesBackend struct {
 	asksAnswering bool
 	// replyOnly marks a turn another agent's message started (S5 ruling,
 	// 2026-11-22); a chat receiver shares its launcher's (messages_reply_only.go).
-	replyOnly *gateway.ReplyOnlyTurn
+	replyOnly       *gateway.ReplyOnlyTurn
+	replyRefusalMu  sync.Mutex
+	replyRefusalRow int
 	// decideFullTools decides this program's own full-tools rule on a sender.
 	decideFullTools func(context.Context, string) (rightswire.Decision, error)
 }
@@ -661,6 +664,10 @@ func (b *messagesBackend) confirmMessageAccess(ctx context.Context, receiver str
 	}
 }
 
+func messageAccessRequestKey(contextName string, digest [32]byte) string {
+	return "message-access:" + base64.RawURLEncoding.EncodeToString([]byte(contextName)) + ":" + hex.EncodeToString(digest[:12])
+}
+
 // messageAccessAdmissionBudget bounds the native Request and its renewals.
 const messageAccessAdmissionBudget = 2 * time.Minute
 
@@ -713,7 +720,7 @@ func (b *messagesBackend) requestMessageAccess(ctx context.Context, in gateway.M
 	}
 	key := sha256.Sum256([]byte(b.contextName + "\x00" + in.IdempotencyKey))
 	selection := rightswire.PermissionSelection{Permission: rightswire.PermissionKey{Action: grants.ApplicationMessageAction, ResourceProfile: grants.AgentMessageResourceProfile}, Selector: rightswire.ResourceSelector{Kind: rightswire.ResourceSelectorKindOne, Target: raw}}
-	intent := askswire.PermissionIntent{Selection: &selection, RequestKey: "message-access:" + hex.EncodeToString(key[:20])}
+	intent := askswire.PermissionIntent{Selection: &selection, RequestKey: messageAccessRequestKey(b.contextName, key)}
 	if b.permission == nil {
 		return b.requestAccess(ctx, intent)
 	}
@@ -731,7 +738,7 @@ func (b *messagesBackend) requestMessageAccess(ctx context.Context, in gateway.M
 	// call reconciles with that same question.
 	for renewal := 1; err == nil && out.Outcome == askswire.PermissionOutcomeConflict && renewal <= messageAccessRenewals; renewal++ {
 		renewed := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00renewal-%d", b.contextName, in.IdempotencyKey, renewal)))
-		intent.RequestKey = "message-access:" + hex.EncodeToString(renewed[:20])
+		intent.RequestKey = messageAccessRequestKey(b.contextName, renewed)
 		out, err = permission.RequestContext(admission, intent)
 	}
 	if err != nil {
@@ -741,24 +748,27 @@ func (b *messagesBackend) requestMessageAccess(ctx context.Context, in gateway.M
 		return o.Outcome == askswire.PermissionOutcomeAnswered && o.Answer != nil && o.Answer.Option == "allow"
 	}
 	recorded := out
-	if allowed(out) && b.checkAccess != nil {
-		// A repeated Request replays the recorded Allow. Observe holds it
-		// until its rule stands and then reads permitted (ASK-A15).
-		out = askswire.PermissionObservation{Outcome: askswire.PermissionOutcomePending, Answer: &askswire.Answer{ID: out.Answer.ID, Pending: true}}
-	}
-	if out.Outcome == askswire.PermissionOutcomePending {
-		// Ending observation leaves the admitted question and request key available.
-		out, err = gateway.WaitForAnswer(ctx, out, func(ctx context.Context, waitMS int64) (askswire.PermissionObservation, error) {
-			return permission.ObserveContext(ctx, intent.RequestKey, waitMS)
-		})
-		if err != nil {
-			return askswire.PermissionObservation{}, err
-		}
-		if out.Outcome == askswire.PermissionOutcomePending && allowed(recorded) {
-			// The person allowed and the rule did not stand within this
-			// wait: the recorded Allow is the result.
+	if allowed(out) {
+		if b.checkAccess == nil {
 			return recorded, nil
 		}
+		current, checkErr := b.checkAccess(ctx, confirmationReceiver)
+		if checkErr != nil {
+			if errors.Is(checkErr, context.DeadlineExceeded) {
+				return recorded, nil
+			}
+			return askswire.PermissionObservation{}, checkErr
+		}
+		if current.Outcome == askswire.PermissionOutcomePermitted {
+			return current, nil
+		}
+		if current.Outcome == askswire.PermissionOutcomePending && current.PolicyRevision != "" {
+			*saved = current.PolicyRevision
+		}
+		return recorded, nil
+	}
+	if out.Outcome == askswire.PermissionOutcomePending {
+		return out, nil
 	}
 	// fallback is the result when the confirmation finds no live receiver.
 	// A policy witness alone proves no live receiver, so a permitted

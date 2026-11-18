@@ -13,6 +13,7 @@ import (
 
 	fwire "github.com/openabstractions/abstraction-facade/go-core/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go-core/redact"
+	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-identity/remote"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
@@ -138,7 +139,7 @@ func prepareRuntimeRemote(ctx context.Context, options runtimeFlags, rights *run
 		Timeout: 35 * time.Second, HandshakeTimeout: 5 * time.Second,
 		MaxConnections: 64, MaxSourceConnections: 4, MaxPeerCalls: 8,
 		PeerRequestsPerSecond: 32, PeerBurst: 64,
-		MaxRequestFrame: remoteRequestBytes, MaxFrame: remoteRouterReplyBytes}
+		MaxRequestFrame: listen.MaxRequestFrame, MaxFrame: remoteRouterReplyBytes}
 	server.Handler = func(ctx context.Context, peer remote.Peer, frame []byte) (reply []byte, resultErr error) {
 		admit := (incomingRemoteCall{admit: selected.Admit, admitContext: selected.AdmitContext}).admission(ctx)
 		attempt := &remoteAuditAttempt{audit: audit, ctx: ctx, observation: "peer-refused", attrs: map[string]string{"peer_key": hex.EncodeToString(peer.Key[:]), "contract": "unknown", "method": "unknown", "profile": "unknown", "claim": "unobserved", "outcome": "attempt"}}
@@ -231,6 +232,12 @@ func prepareRuntimeRemote(ctx context.Context, options runtimeFlags, rights *run
 			attempt.attrs["contract"] = contract
 			attempt.attrs["method"] = method
 			attempt.attrs["profile"] = profile
+			// Only a chat Start and an embed carry a request over 1 MiB; every
+			// other remote contract keeps the default request bound.
+			if len(frame) > remoteRequestBytes && !(contract == "abstraction.inference/chat@1" && method == "Start") && !(contract == "abstraction.inference/embed@1" && method == "Embed") {
+				attempt.observation = "too-large-refused"
+				return &fwire.ServiceError{Code: fwire.ServiceErrorCode("invalid"), Message: "remote:too_large"}
+			}
 			if !remoteOfferedMethod(contract, method) {
 				attempt.observation = "local-only-refused"
 				return &fwire.ServiceError{Code: fwire.ServiceErrorCode("unsupported"), Message: "remote:local_only"}

@@ -125,6 +125,8 @@ type Turn struct {
 	Pointer string
 	// Resume is the closed chat to continue, or nil for an open chat.
 	Resume *Resume
+	// HostChat is the plug's own ID of the chat, open or closed.
+	HostChat string
 }
 
 // Resume is a closed chat that OpenAbstractions chose to continue.

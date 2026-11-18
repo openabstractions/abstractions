@@ -79,6 +79,9 @@ func (p *servicePanel) appPageApplications(ctx context.Context, name string) (ap
 		if found != nil {
 			return native, found, true, nil
 		}
+		if nativeErr == nil {
+			log.Printf("app page: %s: the applications@3 read lists no such app; the page reads applications@2", name)
+		}
 	}
 	if nativeErr != nil {
 		log.Printf("app page: %s: the applications@3 read failed after %s: %v", name, time.Since(started).Round(time.Millisecond), nativeErr)
@@ -181,8 +184,13 @@ func (p *servicePanel) appPage(key, name string) http.HandlerFunc {
 			if line := p.appIntegrationLine(ctx, name, appEntryTitle(*entry)); line != "" {
 				sections = oaGroup("app-integration", "Integration", "", oaRow(line, "", "", "")) + sections
 			}
-			if native, ok := apps.(*nativeApplications); ok {
-				sections = appConnectGroup(native) + p.appCommandRightsGroup(ctx, native) + sections
+			if native, ok := apps.(*nativeApplications); ok && appConnectGroup(native) != "" {
+				sections = appConnectEnrollmentNotice(native.application) + appConnectGroup(native) + p.appCommandRightsGroup(ctx, native) + sections
+			} else {
+				if ok {
+					sections = p.appCommandRightsGroup(ctx, native) + sections
+				}
+				sections = appConnectEnrollmentNotice(name) + appAgentConnectGroup(name, appEntryTitle(*entry)) + sections
 			}
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -443,6 +451,8 @@ async function appFollowRights(run){let after='';while(!run.signal.aborted){try{
 // Start and Remove act on the registry entry this page showed.
 async function appAction(action,fields={}){return call(appPath+'/'+action,{confirm:true,shown:appSubject.shown,...fields})}
 const appConnectButton=el('app-connect');
+// A press that met a changed entry loads the page again with changed=1, and
+// the loaded page says why beside its current requests.
 if(appConnectButton)appConnectButton.onclick=async()=>{
  appConnectButton.disabled=true;
  oaSetStatus('app-connect-status','loading','Connecting '+appSubject.title+'…');
@@ -451,11 +461,13 @@ if(appConnectButton)appConnectButton.onclick=async()=>{
   const saved=r.outcome==='applied'||r.outcome==='unchanged';
   oaSetStatus('app-connect-status',saved?'ok':'error',r.message);
   if(r.outcome==='unsupported')appConnectButton.hidden=true;
-  else if(r.outcome==='conflict')location.reload();
+  else if(r.outcome==='conflict'){const q=new URLSearchParams(location.search);q.set('changed','1');location.search='?'+q;return}
   else if(saved)await appFacts();
  }catch(e){oaShowError('app-connect-status',e)}
  appConnectButton.disabled=false;
 };
+if(appConnectButton)appConnectButton.disabled=false;
+if(appConnectButton&&new URLSearchParams(location.search).get('changed')==='1'){oaSetStatus('app-connect-status','error','The app changed. Review its current requests.');try{const q=new URLSearchParams(location.search);q.delete('changed');if(typeof history!=='undefined'&&history.replaceState)history.replaceState(null,'',location.pathname+'?'+q)}catch(e){}}
 // Open starts the app through the runtime's owned launch; once it runs the
 // button reads Running.
 const appOpen=el('app-open');

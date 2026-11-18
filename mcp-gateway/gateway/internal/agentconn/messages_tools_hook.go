@@ -369,8 +369,13 @@ func (b *messagesBackend) messagesWatch(ctx context.Context, in gateway.Messages
 	if in.Turn != "" {
 		// The adapter's turn signal ends this inbox's woken turn chain.
 		ended := b.turnWake(c, "")
-		// It also ends the reply-only mark (S5 ruling, 2026-11-22).
-		b.replyOnly.End()
+		// A person's prompt replaces the prompt-bound mark; the end of a
+		// woken turn keeps it for a retried prompt.
+		if in.Turn == "person" {
+			b.replyOnly.End()
+		} else {
+			b.replyOnly.EndTurn()
+		}
 		if agent := agentFor(b.application); in.Turn == "person" && ended && agent != nil && agent.PersonTurn() {
 			b.personTurn(c)
 		}
@@ -421,13 +426,22 @@ func (b *messagesBackend) messagesWatch(ctx context.Context, in gateway.Messages
 		}
 		out.WakeTicket = ticket
 		if ticket != "" {
-			senders := b.eligibleWakeSenders(page.Headers)
-			if in.AdapterKey != "" {
-				b.replyOnly.Begin(senders)
-			} else {
-				// An older adapter can extend a mark, but without a key
-				// it cannot discard the current turn's senders.
-				b.replyOnly.Mark(senders, nil)
+			headers := b.eligibleWakeHeaders(page.Headers)
+			senders := b.wakeSendersOf(headers)
+			if len(senders) > 0 {
+				if in.AdapterKey != "" {
+					b.replyOnly.BeginWakePrompt(senders, headers, in.PromptID)
+				} else {
+					// An older adapter can extend a mark, but without a key
+					// it cannot discard the current turn's senders.
+					b.replyOnly.MarkWakePrompt(senders, headers, in.PromptID)
+				}
+			} else if in.AdapterKey != "" && in.PromptID != "" {
+				for _, header := range page.Headers {
+					if header.To == "app:"+b.application && header.Context == b.contextName && header.ExpiresUnixMs > time.Now().UnixMilli() {
+						b.replyOnly.ResumeAnswer(in.PromptID, header)
+					}
+				}
 			}
 		}
 		if ticket != "" && pointer != nil {

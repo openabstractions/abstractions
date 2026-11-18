@@ -25,7 +25,7 @@ func TestAgentConnectionCodexCompanionUsesKeptOwnerWithoutNewKeep(t *testing.T) 
 			c.command = func(_ context.Context, program string, args ...string) ([]byte, error) {
 				if args[0] == "connect" {
 					writes++
-					if program != "codex-agent" {
+					if program != "manager" {
 						t.Fatal(program)
 					}
 				}

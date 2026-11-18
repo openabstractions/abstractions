@@ -186,18 +186,6 @@ func testPyTorchOperatorProgram(t *testing.T, oldBytes []byte, prior registratio
 				tick := time.NewTicker(25 * time.Millisecond)
 				defer tick.Stop()
 				for {
-					page, err := v3.WithContext(readCtx).Registrations("", 64)
-					if err != nil || page.Outcome != registration.OutcomePage {
-						t.Fatalf("%s registry@3: %+v %v", stage, page, err)
-					}
-					at := slices.IndexFunc(page.Registrations, func(row registration.Registration) bool { return row.Key == key })
-					if at < 0 {
-						t.Fatalf("%s: registration disappeared: %+v", stage, page)
-					}
-					row := page.Registrations[at]
-					if row.Source != registration.SourceOperator || row.IdentityEvidence != registration.IdentityEvidenceProgram {
-						t.Fatalf("%s: lost operator image evidence: %+v", stage, row)
-					}
 					listed, err := declarations.WithContext(readCtx).Declarations()
 					if err != nil || listed.Outcome != legacy.DeclarationListOutcomePage {
 						t.Fatalf("%s registry list: %+v %v", stage, listed, err)
@@ -215,6 +203,21 @@ func testPyTorchOperatorProgram(t *testing.T, oldBytes []byte, prior registratio
 						t.Fatal(err)
 					}
 					routed := slices.ContainsFunc(hosts.Hosts, func(host routerwire.HostState) bool { return host.Host == pytorchName })
+					// The answer follower commits Keep before publishing the route.
+					// Read its approval after observing publication so an earlier
+					// changed row cannot be paired with the newly active route.
+					page, err := v3.WithContext(readCtx).Registrations("", 64)
+					if err != nil || page.Outcome != registration.OutcomePage {
+						t.Fatalf("%s registry@3: %+v %v", stage, page, err)
+					}
+					at := slices.IndexFunc(page.Registrations, func(row registration.Registration) bool { return row.Key == key })
+					if at < 0 {
+						t.Fatalf("%s: registration disappeared: %+v", stage, page)
+					}
+					row := page.Registrations[at]
+					if row.Source != registration.SourceOperator || row.IdentityEvidence != registration.IdentityEvidenceProgram {
+						t.Fatalf("%s: lost operator image evidence: %+v", stage, row)
+					}
 					if row.State == registration.StateEnabled && routed == active && state.Why == why &&
 						(!active || state.Readiness == legacy.DeclarationReadinessIdle) {
 						t.Logf("%s: registry readiness=%s why=%q router_host=%t", stage, state.Readiness, state.Why, routed)
@@ -271,7 +274,7 @@ func testPyTorchOperatorProgram(t *testing.T, oldBytes []byte, prior registratio
 			if err != nil || (newFile == oldFile) != (scenario.answer == "") {
 				t.Fatalf("retained/new file identity: %q -> %q: %v", oldFile, newFile, err)
 			}
-			startInferenceRuntime(t, options)
+			stop = startInferenceRuntime(t, options)
 			operator, err = client.NewVerified(options.endpoint, runtimeExpectation(t)).ResolveAsksOperator(t.Context(), local)
 			if err != nil {
 				t.Fatal(err)
@@ -326,6 +329,19 @@ func testPyTorchOperatorProgram(t *testing.T, oldBytes []byte, prior registratio
 				t.Fatal("current-image Keep did not create a new unsigned approval", accepted)
 			}
 			readFileKey(newFile)
+
+			// A new directory must recover the exact Keep from storage.
+			stop()
+			startInferenceRuntime(t, options)
+			restored := read("after Keep and restart", true, "")
+			readFileKey(newFile)
+			want := ownRegistrationKeep{Question: review.ID, RequestedRevision: changed.Revision, CommittedRevision: accepted.Revision}
+			record, approval, ok := keptRecord(directory, key)
+			if !ok || restored.Revision != accepted.Revision || restored.Epoch != accepted.Epoch ||
+				record.Revision != accepted.Revision || approval.KeptGeneration != accepted.Epoch ||
+				approval.Pending || approval.Removing || approval.OwnKeep != want {
+				t.Fatalf("reopened Keep for %s: revision=%s generation=%s receipt=%+v", review.ID, record.Revision, approval.KeptGeneration, approval.OwnKeep)
+			}
 		})
 	}
 }

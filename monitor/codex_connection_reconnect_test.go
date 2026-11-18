@@ -57,6 +57,7 @@ const agentReconnectSteps = `pending[0].resolve(JSON.parse(input.state));await t
 // connection as it was; only an unknown application or a page whose entry is
 // not enrolled reads as lost.
 func TestCodexPageKeepsConnectionWhenEnrollmentReadIsUnavailable(t *testing.T) {
+	startsInstalledHelper(t)
 	c := codexPanelFixture(t)
 	c.helperState = func(context.Context, string, string) agentHelperReading { return agentHelperReading{State: "current"} }
 	answer := applications.AgentEnrollmentResult{Outcome: applications.OutcomeUnavailable}

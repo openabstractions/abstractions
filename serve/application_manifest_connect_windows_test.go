@@ -12,6 +12,8 @@ import (
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-resource/go/instrument"
+	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
@@ -335,5 +337,79 @@ func TestConnectWritesCommandRequestOnAnotherApp(t *testing.T) {
 	f.startedBy(`C:\Agents\other-agent.exe`)
 	if outcome, reason := f.end(t, 190); outcome != appmodel.CommandOutcomeNotPermitted || reason != "start_receipt" || f.effects.Load() != 0 {
 		t.Fatalf("a class rule reached a starter-only command: %s %s, delivered %d", outcome, reason, f.effects.Load())
+	}
+}
+
+// An install-folder integration's registration writes no manifest request:
+// a never-connected one gets no hold, and a hold the person removed after
+// Connect stays removed when its helper registers again.
+func TestInstalledIntegrationRegistrationWritesNoHolds(t *testing.T) {
+	for _, connected := range []bool{false, true} {
+		t.Run(map[bool]string{false: "never connected", true: "removed after Connect"}[connected], func(t *testing.T) {
+			self := newSelfRegisteredRun(t)
+			program := identity.NormalizeSubjectProgram(filepath.Join(t.TempDir(), "comfy-holder.exe"))
+			run := &connectRun{unsignedRun: &unsignedRun{selfRegisteredRun: self, program: program,
+				subject: rwire.Subject{Account: self.f.answerer.Account, Program: program}, name: "comfy-holder"}}
+			run.d.connectPanel = func(program string) bool { return identity.SameSubjectProgram(program, self.f.panel.Program) }
+			r := run.f.a.rights
+			defaults := grants.RuntimeAccountDefaults()
+			for i := range defaults {
+				if defaults[i].Name == rights.DefaultRegister {
+					defaults[i].AllPrograms = true
+				}
+			}
+			if err := r.policy.ConfigureDefaults(r.owner, defaults, func(s rwire.Subject) bool { return s == run.subject }); err != nil {
+				t.Fatal(err)
+			}
+			manifest := starterManifest(
+				starterRequest(resourceservice.ActionHold, `"`+instrument.Card0+`"`),
+				starterRequest(resourceservice.ActionHold, `"`+instrument.Memory+`"`),
+			)
+			manifest.Name = run.application()
+			manifest.Title = "Comfy holder"
+			if err := os.WriteFile(run.program, manifestPE(registration.EncodeManifest(manifest), false), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			catalog, err := grants.SelectorPermissionDefinitions(grants.SelectorServices{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.policy.Definitions = catalog
+			if err := r.policy.RegisterAction(resourceservice.ActionHold); err != nil {
+				t.Fatal(err)
+			}
+			gateway := &applicationV3Gateway{directory: run.d, policy: r}
+			if err := run.d.attachApplicationV3(run.ctx, gateway.decoder); err != nil {
+				t.Fatal(err)
+			}
+			register := func() {
+				t.Helper()
+				run.registerSelf(t)
+				gateway.registered(run.ctx)
+			}
+			register()
+			if connected {
+				entry, _, _ := run.entry()
+				if result := gateway.connectManifest(run.ctx, run.f.panel, applications.ChangeRequest{Application: run.application(), ExpectedRevision: entry.Revision}, func() error { return nil }); result.Outcome != applications.ConnectOutcomeApplied {
+					t.Fatalf("Connect: %+v", result)
+				}
+				for _, resource := range []string{instrument.Card0, instrument.Memory} {
+					current := r.policy.ReadRule(run.subject, resourceservice.ActionHold, resource)
+					if current.Outcome != rwire.RuleReadOutcomeFound {
+						t.Fatalf("Connect wrote no hold on %s: %+v", resource, current)
+					}
+					remove, err := r.policy.ChangeRule(current.Revision, run.subject, resourceservice.ActionHold, resource, rights.RuleEdit{By: run.f.panel, Exact: true}, func() error { return nil })
+					if err != nil || remove.Outcome != rwire.PolicyEditOutcomeApplied {
+						t.Fatal(remove, err)
+					}
+				}
+				register()
+			}
+			for _, resource := range []string{instrument.Card0, instrument.Memory} {
+				if read := r.policy.ReadRule(run.subject, resourceservice.ActionHold, resource); read.Outcome != rwire.RuleReadOutcomeUnknown {
+					t.Fatalf("a registration wrote a hold on %s: %+v", resource, read)
+				}
+			}
+		})
 	}
 }

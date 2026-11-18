@@ -10,9 +10,9 @@ import (
 
 // resolveTargetDefinitions are the definitions the Go aggregate line of
 // scripts/generate.targets covers, the widest set of any language.
-func resolveTargetDefinitions(t *testing.T, root string) []string {
+func resolveTargetDefinitions(t *testing.T) []string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(root, "scripts", "generate.targets"))
+	raw, err := os.ReadFile(privateInput(t, "..", "..", "scripts", "generate.targets"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestResolveNamesMatchCommittedTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	var rows []string
-	for _, rel := range resolveTargetDefinitions(t, root) {
+	for _, rel := range resolveTargetDefinitions(t) {
 		path := filepath.Join(root, filepath.FromSlash(rel))
 		def, err := loadDefinition(path)
 		if err != nil {
@@ -80,7 +80,7 @@ func TestResolveNamesMatchCommittedTable(t *testing.T) {
 	}
 	for _, lang := range []string{"go", "python", "cpp", "rust", "javascript"} {
 		var all []resolved
-		for _, rel := range resolveTargetDefinitions(t, root) {
+		for _, rel := range resolveTargetDefinitions(t) {
 			path := filepath.Join(root, filepath.FromSlash(rel))
 			def, _ := loadDefinition(path)
 			rs, _ := resolveServices(def, path, names)
@@ -262,7 +262,7 @@ func TestResolveWaitBudgets(t *testing.T) {
 	}
 	var all []resolved
 	defs := map[string]*Definition{}
-	for _, rel := range resolveTargetDefinitions(t, root) {
+	for _, rel := range resolveTargetDefinitions(t) {
 		path := filepath.Join(root, filepath.FromSlash(rel))
 		def, err := loadDefinition(path)
 		if err != nil {
@@ -328,10 +328,16 @@ func TestResolveWaitBudgets(t *testing.T) {
 // other than one, in five languages, and the depth-bounded _at decoders that
 // read an envelope inside another record leave the count to their caller.
 func TestMembersOneInEveryStandaloneDecoder(t *testing.T) {
-	root := filepath.Join("..", "..", "openabstractions-flat", "abstraction-facade")
+	files := map[string]string{
+		"go/abstraction/facade/appmodel/rec.go":                  privateInput(t, "..", "..", "openabstractions-flat", "abstraction-facade", "go", "abstraction", "facade", "appmodel", "rec.go"),
+		"cpp/abstraction/facade/appmodel/rec.h":                  privateInput(t, "..", "..", "openabstractions-flat", "abstraction-facade", "cpp", "abstraction", "facade", "appmodel", "rec.h"),
+		"rs/abstraction/facade/appmodel/rec.rs":                  privateInput(t, "..", "..", "openabstractions-flat", "abstraction-facade", "rs", "abstraction", "facade", "appmodel", "rec.rs"),
+		"py/abstraction/facade/appmodel/_codec.py":               privateInput(t, "..", "..", "openabstractions-flat", "abstraction-facade", "py", "abstraction", "facade", "appmodel", "_codec.py"),
+		"javascript/js/abstraction/facade/appmodel/internal.mjs": privateInput(t, "..", "..", "openabstractions-flat", "abstraction-facade", "javascript", "js", "abstraction", "facade", "appmodel", "internal.mjs"),
+	}
 	body := func(rel, start string) string {
 		t.Helper()
-		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		raw, err := os.ReadFile(files[rel])
 		if err != nil {
 			t.Fatal(err)
 		}

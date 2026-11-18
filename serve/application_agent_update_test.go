@@ -207,8 +207,8 @@ func TestAgentUpdateBatchOnePersonOccurrenceAndConditionalCommit(t *testing.T) {
 	question := agent1478Question(t, run, m.Application)
 	answer(t, run.f, question.ID, "keep")
 	agent1478Wait(t, run, m.Application, "enrolled")
-	if got := run.d.unconfirmed[m.Application].agentEnrollmentIdentity(); got != reconnected.Revision || got == m.ExpectedRevision {
-		t.Fatal("reconnected enrollment reused the old identity", got)
+	if got := run.d.unconfirmed[m.Application].agentEnrollmentIdentity(); got != m.ExpectedRevision || got == reconnected.Revision {
+		t.Fatal("reconnected enrollment did not carry the app place's identity", got)
 	}
 	if r, found, err := run.f.a.book.ApplicationRecord(pending.Question); err != nil || !found || r.Pending() || r.Option != "update" {
 		t.Fatal("committed question changed", r, found, err)

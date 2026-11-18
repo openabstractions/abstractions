@@ -21,7 +21,6 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
 	identity "github.com/openabstractions/abstraction-identity"
-	thenoise "github.com/openabstractions/abstraction-provider-thenoise/go"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
@@ -29,14 +28,19 @@ const theNoiseProviderID = product.TheNoise
 
 // shortBatchFolder refuses an engine folder an engine started through a batch
 // file with ROCm kernel libraries cannot use: one off a local drive, longer
-// than the engine's declared limit, or holding batch characters. It is the
-// "short-batch-folder" install folder rule (engineInstall).
+// than its package manifest's install folder limit, or holding batch
+// characters. It is the "short-batch-folder" install folder rule
+// (engineInstall).
 func shortBatchFolder(path string) error {
 	if err := identity.LocalPath(path); err != nil {
 		return err
 	}
-	if supervision.UTF16Len(filepath.Clean(path)) > thenoise.MaxEngineDirLength {
-		return fmt.Errorf("TheNoise needs an engine folder of at most %d characters; this account's Setup path is too long", thenoise.MaxEngineDirLength)
+	manifest, err := enginePackageManifest(theNoiseProviderID)
+	if err != nil {
+		return err
+	}
+	if limit := manifestInstallFolderMax(manifest); limit > 0 && supervision.UTF16Len(filepath.Clean(path)) > limit {
+		return fmt.Errorf("TheNoise needs an engine folder of at most %d characters; this account's Setup path is too long", limit)
 	}
 	if strings.ContainsAny(path, `"%!&|<>^`) {
 		return errors.New("TheNoise's Setup path contains unsupported batch characters")
@@ -202,7 +206,7 @@ func (r registryV2Adapter) ReplacePinned(ctx context.Context, revision string, d
 	return r.c.WithContext(ctx).ReplacePinned(revision, d)
 }
 
-func theNoiseDeclaration(root, state, models, program, runtimeProgram string) fwire.DeclarationWithExtensions {
+func theNoiseDeclaration(root, state, models, program, runtimeProgram string, extensions []fwire.DeclarationExtension) fwire.DeclarationWithExtensions {
 	plan := TheNoiseModelPlan()
 	paths := map[string]string{}
 	for _, asset := range plan.Assets {
@@ -218,10 +222,6 @@ func theNoiseDeclaration(root, state, models, program, runtimeProgram string) fw
 		Contracts: []string{"abstraction.inference/image@1", "abstraction.storage/content-reader@1", "abstraction.storage/content-writer@1"},
 		Resources: []string{"memory", "profile:image"}, Models: []string{"image:" + plan.Model},
 		Activation: fwire.ActivationOnDemand, Role: fwire.DeclarationRoleProvider}
-	extensions := []fwire.DeclarationExtension{}
-	for _, key := range thenoise.SupportedExtensions() {
-		extensions = append(extensions, fwire.DeclarationExtension{Profile: "image", Key: key})
-	}
 	return fwire.DeclarationWithExtensions{Declaration: declaration, SupportedExtensions: extensions}
 }
 
@@ -348,7 +348,11 @@ func expectedTheNoiseDeclaration(root string) (fwire.DeclarationWithExtensions, 
 	if err != nil {
 		return fwire.DeclarationWithExtensions{}, err
 	}
-	return theNoiseDeclaration(root, state, models, filepath.Join(filepath.Dir(panel), "thenoise-provider.exe"), filepath.Join(filepath.Dir(panel), "openabstractions.exe")), nil
+	manifest, err := enginePackageManifest(theNoiseProviderID)
+	if err != nil {
+		return fwire.DeclarationWithExtensions{}, err
+	}
+	return theNoiseDeclaration(root, state, models, filepath.Join(filepath.Dir(panel), "thenoise-provider.exe"), filepath.Join(filepath.Dir(panel), "openabstractions.exe"), manifestExtensions(manifest)), nil
 }
 
 func configureTheNoise(ctx context.Context, journal Journal, assets []ModelAsset, files map[string]string) error {

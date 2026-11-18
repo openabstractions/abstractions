@@ -5,7 +5,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +28,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-provider-kit/go/box"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )
 
 func boxedOpenCodeFixtureRuntime(t *testing.T) (runtimeFlags, *applicationsHost) {
@@ -146,7 +146,7 @@ func seedBoxedOpenCodeFixtureDeclaration(t *testing.T, ctx context.Context, d *a
 	}
 }
 
-func TestOpenCodeNativeDeclarationRefusesGatewayForEitherSource(t *testing.T) {
+func TestUnsignedGatewayNamedImageIsAnOrdinaryApp(t *testing.T) {
 	run := newSelfRegisteredRun(t)
 	if err := run.d.attachApplicationV3(run.ctx, unsignedTestDecoder); err != nil {
 		t.Fatal(err)
@@ -158,24 +158,13 @@ func TestOpenCodeNativeDeclarationRefusesGatewayForEitherSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	program = identity.NormalizeSubjectProgram(program)
-	run.d.operator = func(program string) bool { return identity.SameSubjectProgram(program, run.f.panel.Program) }
-	var checked int
-	run.d.agentExcluded = func(_ context.Context, got, key string) (bool, error) {
-		checked++
-		if got != program || key == "" {
-			t.Fatalf("shared gateway received unheld identity %q (%t)", got, key != "")
-		}
-		return true, nil
+	run.d.agentExcluded = func(context.Context, string, string) (bool, error) {
+		t.Fatal("an image OA did not sign reached the installed gateway lookup")
+		return false, nil
 	}
 	self := rights.Subject{Account: run.f.answerer.Account, Program: program}
-	for _, subject := range []rights.Subject{self, run.f.panel} {
-		got := run.d.registerApplicationV3(run.ctx, subject, fileid.Self, program, "")
-		if got.Outcome != legacy.ApplicationOutcomeInvalid || got.Reason != "shared_gateway" {
-			t.Fatal("shared gateway was not refused", got)
-		}
-	}
-	if checked != 2 || run.d.v3.entries[openCodeBoxApplication].Revision != "" {
-		t.Fatal("a source bypassed the production gateway check")
+	if got := run.d.registerApplicationV3(run.ctx, self, fileid.Self, program, ""); got.Reason == "shared_gateway" || got.Reason == "signed_source" {
+		t.Fatal("an unsigned image was judged by its file name", got)
 	}
 }
 
@@ -188,49 +177,9 @@ func stampBoxedOpenCodeFixture(t *testing.T, program string) {
 
 func stampApplicationManifestFixture(t *testing.T, program string, raw []byte) {
 	t.Helper()
-	// Add the fixture's neutral RCDATA to its copied Go test executable.
-	// Keeping the original COFF tables intact makes this a runnable image.
-	data, err := os.ReadFile(program)
-	if err != nil {
+	if err := plugtest.StampNamedResources(program, map[string][]byte{plugtest.ApplicationManifestResource: raw}); err != nil {
 		t.Fatal(err)
 	}
-	native := binary.LittleEndian
-	coff := int(native.Uint32(data[60:])) + 4
-	opt := coff + 20
-	sections := int(native.Uint16(data[coff+2:]))
-	table := opt + int(native.Uint16(data[coff+16:]))
-	newSection := table + sections*40
-	resourceDir := opt + 112 + 16
-	if native.Uint16(data[opt:]) != 0x20b || native.Uint32(data[resourceDir:]) != 0 ||
-		newSection+40 > int(native.Uint32(data[opt+60:])) {
-		t.Fatal("test image cannot hold the fixture resource")
-	}
-	align := func(n, unit uint32) uint32 { return (n + unit - 1) &^ (unit - 1) }
-	sectionAlignment := native.Uint32(data[opt+32:])
-	fileAlignment := native.Uint32(data[opt+36:])
-	resource := manifestPE(raw, true)[512:]
-	rva := align(native.Uint32(data[opt+56:]), sectionAlignment)
-	offset := align(uint32(len(data)), fileAlignment)
-	length := align(uint32(len(resource)), fileAlignment)
-	native.PutUint32(resource[72:], rva+136)
-	native.PutUint16(data[coff+2:], uint16(sections+1))
-	native.PutUint32(data[opt+56:], align(rva+length, sectionAlignment))
-	native.PutUint32(data[resourceDir:], rva)
-	native.PutUint32(data[resourceDir+4:], uint32(len(resource)))
-	section := data[newSection : newSection+40]
-	clear(section)
-	copy(section, ".rsrc")
-	native.PutUint32(section[8:], uint32(len(resource)))
-	native.PutUint32(section[12:], rva)
-	native.PutUint32(section[16:], length)
-	native.PutUint32(section[20:], offset)
-	native.PutUint32(section[36:], 0x40000040)
-	data = append(data, make([]byte, int(offset+length)-len(data))...)
-	copy(data[offset:], resource)
-	if err := os.WriteFile(program, data, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
 }
 
 func TestOpenCodeCoreRequiresExactCurrentKeep(t *testing.T) {

@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"context"
@@ -144,7 +144,7 @@ func TestAttachedLendingWaitUsesTheCallerDeadlineWithoutLaunching(t *testing.T) 
 		default:
 		}
 		if s.setAttachedProbe(wire.DeclarationReadinessReady, "", "", providerEndpointReading{}) {
-			p.notify()
+			p.notify("test event runtime_lending_test 13")
 		}
 		if reason := <-result; reason != "" || activated(s) || s.activation != nil {
 			t.Fatalf("attached reading: reason=%q requested launch=%v", reason, activated(s))
@@ -163,7 +163,7 @@ func TestLendingProviderDeclarationRemovedDuringWait(t *testing.T) {
 		p.mu.Lock()
 		delete(p.supervisors, "withdrawn")
 		p.mu.Unlock()
-		p.notify()
+		p.notify("test event runtime_lending_test 14")
 	}()
 
 	start := time.Now()

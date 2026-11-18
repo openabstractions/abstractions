@@ -1,17 +1,15 @@
 package main
 
 import (
-	"archive/zip"
 	"context"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
+	cas "github.com/openabstractions/abstraction-cas/go"
+	"log"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -19,6 +17,8 @@ import (
 
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-provider-kit/go/abstraction/provider/engine"
+	"github.com/openabstractions/abstraction-provider-kit/go/enginebuild"
 	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 )
@@ -147,131 +147,202 @@ func admittedEngineEntry(dir string) (engineCatalogEntry, bool) {
 	return entry, hex.EncodeToString(sum[:]) == entry.ManifestSHA256
 }
 
-// installEnginePackage admits the Catalog's package entry from archive: the
-// archive must be the Catalog's by size and SHA-256, its oa-engine.json the
-// Catalog's by SHA-256, and this platform's build files the manifest's by
-// size and SHA-256. Only those entries are taken from the archive. The
-// package lands in <root>/<name>/<version>; an admitted copy already there
-// is kept. It returns the package folder.
+// engineFiles installs and proves engine package build folders. Tests give
+// it a folder ACL that leaves their temporary folders removable.
+var engineFiles = programfiles.NewVerifier(programfiles.Options{})
+
+// maxPackageFile bounds a package archive file read into memory: the
+// manifest, a tree manifest or an app-local runtime file.
+const maxPackageFile = 32 << 20
+
+// fetchBuildArchive fetches a build's publisher archive, pinned by the
+// package's manifest, and returns its local path.
+type fetchBuildArchive func(engine.PackageArchive) (string, error)
+
+// installEnginePackage is installEnginePackageFrom for a package whose
+// builds all come from its own archive.
 func installEnginePackage(ctx context.Context, entry engineCatalogEntry, archive, root string) (string, error) {
-	if err := checkArchivePin(archive, entry); err != nil {
-		return "", err
-	}
+	dir, _, err := installEnginePackageFrom(ctx, entry, archive, root, nil)
+	return dir, err
+}
+
+// installEnginePackageFrom admits the Catalog's package entry from archive,
+// whatever the package's binding. The trust chain runs from the signed
+// Catalog to each file: the archive must be the Catalog's by size and
+// SHA-256 and its oa-engine.json the Catalog's by SHA-256; that manifest's
+// pins then decide every other file. Each of this platform's builds lands in
+// <root>/<name>/<version>/<os-arch-backend> through programfiles'
+// archive install, which proves it and gives it the read-only ACL:
+//   - A build without a publisher's archive comes from the package archive's
+//     folder of that name; the manifest and the other builds' files are
+//     never read.
+//   - A build with one comes from that archive, fetched by fetch and pinned
+//     by the manifest, with its excluded entries left out. The package
+//     archive's files in the build's folder, such as its tree manifest or
+//     app-local runtime, join it and must be pinned files of the build.
+//
+// The manifest is written last, so a package folder whose manifest matches
+// the Catalog holds proven builds; an admitted copy already there is kept.
+// It returns the package folder.
+func installEnginePackageFrom(ctx context.Context, entry engineCatalogEntry, archive, root string, fetch fetchBuildArchive) (string, *engine.EngineManifest, error) {
 	final := filepath.Join(root, entry.Name, entry.Version)
-	if admittedAt(final, entry) {
-		return final, nil
+	if data, ok := admittedAt(final, entry); ok {
+		m, err := modelhost.DecodeEnginePackage(data, filepath.Join(final, enginePackageManifest))
+		if err != nil {
+			return "", nil, err
+		}
+		return final, m, nil
 	}
-	z, err := zip.OpenReader(archive)
+	if !filepath.IsAbs(archive) {
+		abs, err := filepath.Abs(archive)
+		if err != nil {
+			return "", nil, err
+		}
+		archive = abs
+	}
+	pkgArchive := programfiles.PinnedArchive{Path: archive, Size: entry.Archive.Size, SHA256: entry.Archive.SHA256, Name: entry.Archive.Name}
+	head, err := programfiles.ReadArchiveFiles(ctx, pkgArchive, []string{enginePackageManifest}, maxPackageFile)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	defer z.Close()
-	members := map[string]*zip.File{}
-	for _, f := range z.File {
-		members[f.Name] = f
-	}
-	manifestFile, ok := members[enginePackageManifest]
+	data, ok := head[enginePackageManifest]
 	if !ok {
-		return "", fmt.Errorf("the archive %s holds no %s", entry.Archive.Name, enginePackageManifest)
-	}
-	if err := os.MkdirAll(filepath.Dir(final), 0o700); err != nil {
-		return "", err
-	}
-	stage, err := os.MkdirTemp(filepath.Dir(final), "."+entry.Version+"-")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(stage)
-	if err := extractMember(manifestFile, filepath.Join(stage, enginePackageManifest), int64(1<<20)); err != nil {
-		return "", err
-	}
-	data, err := os.ReadFile(filepath.Join(stage, enginePackageManifest))
-	if err != nil {
-		return "", err
+		return "", nil, fmt.Errorf("the archive %s holds no %s", entry.Archive.Name, enginePackageManifest)
 	}
 	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != entry.ManifestSHA256 {
-		return "", fmt.Errorf("the archive's %s is not the one the Catalog names", enginePackageManifest)
+		return "", nil, fmt.Errorf("the archive's %s is not the one the Catalog names", enginePackageManifest)
 	}
-	pkg, err := modelhost.OpenIPCPackage(stage, runtime.GOOS, runtime.GOARCH)
+	m, err := modelhost.DecodeEnginePackage(data, entry.Archive.Name+"/"+enginePackageManifest)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	if pkg.Manifest.Name != entry.Name || pkg.Manifest.Version != entry.Version || pkg.Manifest.Publisher != entry.Publisher {
-		return "", fmt.Errorf("the archive's package is %s %s by %s, not the Catalog's", pkg.Manifest.Name, pkg.Manifest.Version, pkg.Manifest.Publisher)
+	if m.Name != entry.Name || m.Version != entry.Version || m.Publisher != entry.Publisher {
+		return "", nil, fmt.Errorf("the archive's package is %s %s by %s, not the Catalog's", m.Name, m.Version, m.Publisher)
 	}
-	files := append(slices.Clone(pkg.Pin.Files), pkg.Pin.Runtime.Files...)
-	build := filepath.Join(stage, pkg.BuildFolder)
-	if err := os.Mkdir(build, 0o700); err != nil {
-		return "", err
+	system, arch := runtime.GOOS, runtime.GOARCH
+	if system == "darwin" {
+		system = "macos"
 	}
-	for _, f := range files {
-		member, ok := members[path.Join(pkg.BuildFolder, f.Path)]
-		if !ok {
-			return "", fmt.Errorf("the archive lacks %s/%s", pkg.BuildFolder, f.Path)
+	if arch == "amd64" {
+		arch = "x64"
+	}
+	var builds, others []engine.EngineBuild
+	for _, b := range m.Builds {
+		if b.OS == system && b.Arch == arch {
+			builds = append(builds, b)
+		} else {
+			others = append(others, b)
 		}
-		if err := extractMember(member, filepath.Join(build, f.Path), f.Size); err != nil {
-			return "", err
+	}
+	if len(builds) == 0 {
+		return "", nil, fmt.Errorf("the engine package %s has no build for %s/%s", m.Name, runtime.GOOS, runtime.GOARCH)
+	}
+	records := filepath.Join(root, ".records")
+	if err := os.MkdirAll(records, 0o700); err != nil {
+		return "", nil, err
+	}
+	for _, b := range builds {
+		if err := installPackageBuild(ctx, m, b, append(slices.Clone(builds), others...), pkgArchive, final, records, fetch); err != nil {
+			return "", nil, fmt.Errorf("%s %s: %w", m.Name, enginebuildFolder(b), err)
 		}
 	}
-	if err := programfiles.Verify(ctx, pkg.Name(), build, programfiles.Manifest{Files: files}); err != nil {
-		return "", fmt.Errorf("the archive's build does not match its pins: %w", err)
-	}
-	if err := os.RemoveAll(final); err != nil {
-		return "", err
-	}
-	if err := os.Rename(stage, final); err != nil {
-		return "", err
-	}
-	return final, nil
+	return final, m, writePackageManifest(final, data)
 }
 
-// admittedAt reports an admitted copy of entry already at dir.
-func admittedAt(dir string, entry engineCatalogEntry) bool {
-	data, err := os.ReadFile(filepath.Join(dir, enginePackageManifest))
-	if err != nil {
-		return false
-	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:]) == entry.ManifestSHA256
+// enginebuildFolder is a build's folder in its package, os-arch-backend.
+func enginebuildFolder(b engine.EngineBuild) string {
+	return b.OS + "-" + b.Arch + "-" + b.Backend.String()
 }
 
-// checkArchivePin compares archive with the Catalog's pin by size and
-// SHA-256.
-func checkArchivePin(archive string, entry engineCatalogEntry) error {
-	f, err := os.Open(archive)
+// buildFiles are the archive paths b pins in its folder: its files and
+// its app-local runtime's.
+func buildFiles(b engine.EngineBuild) []string {
+	var out []string
+	for _, f := range b.Files {
+		out = append(out, enginebuildFolder(b)+"/"+f.Path)
+	}
+	if b.Runtime != nil {
+		for _, f := range b.Runtime.Files {
+			out = append(out, enginebuildFolder(b)+"/"+f.Path)
+		}
+	}
+	return out
+}
+
+// installPackageBuild installs one build of m into final/<folder>.
+func installPackageBuild(ctx context.Context, m *engine.EngineManifest, b engine.EngineBuild, all []engine.EngineBuild, pkgArchive programfiles.PinnedArchive, final, records string, fetch fetchBuildArchive) error {
+	folder := enginebuildFolder(b)
+	own, err := programfiles.ReadArchiveFiles(ctx, pkgArchive, buildFiles(b), maxPackageFile)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	h := sha256.New()
-	n, err := io.Copy(h, f)
+	var tree []byte
+	if data, ok := own[folder+"/"+enginebuild.TreeManifestName]; ok {
+		tree = data
+	}
+	manifest, err := enginebuild.ManifestWithTree(b, tree)
 	if err != nil {
 		return err
 	}
-	if n != entry.Archive.Size || hex.EncodeToString(h.Sum(nil)) != entry.Archive.SHA256 {
-		return fmt.Errorf("the archive %s is not the Catalog's %s (%d bytes, SHA-256 %s)", archive, entry.Archive.Name, entry.Archive.Size, entry.Archive.SHA256)
+	t := programfiles.Tree{Name: m.Name + " " + folder, Root: filepath.Join(final, folder), Manifest: manifest,
+		Record: filepath.Join(records, m.Name+"-"+m.Version+"-"+folder+".files")}
+	in := programfiles.ArchiveInstall{Tree: t, Replace: true}
+	if b.Archive == nil {
+		in.Archive = pkgArchive
+		in.Prefix = folder + "/"
+		in.Excluded = append(in.Excluded, enginePackageManifest)
+		for _, other := range all {
+			if enginebuildFolder(other) != folder {
+				in.ExcludedFolders = append(in.ExcludedFolders, enginebuildFolder(other))
+			}
+		}
+	} else {
+		if fetch == nil {
+			return fmt.Errorf("the build installs from its publisher's archive %s, and nothing fetches it", b.Archive.Name)
+		}
+		path, err := fetch(*b.Archive)
+		if err != nil {
+			return err
+		}
+		in.Archive = programfiles.PinnedArchive{Path: path, Size: b.Archive.Size, SHA256: b.Archive.SHA256, Name: b.Archive.Name}
+		in.Excluded = slices.Clone(b.Excluded)
+		in.Extra = map[string][]byte{}
+		for name, data := range own {
+			in.Extra[strings.TrimPrefix(name, folder+"/")] = data
+		}
+	}
+	if _, err := engineFiles.InstallFromArchive(ctx, in); err != nil {
+		return err
+	}
+	if b.Archive != nil {
+		dropFetchedArchive(in.Archive.Path)
 	}
 	return nil
 }
 
-// extractMember writes one regular archive member of at most limit bytes to
-// to, a new file.
-func extractMember(member *zip.File, to string, limit int64) error {
-	if !member.Mode().IsRegular() || int64(member.UncompressedSize64) > limit {
-		return fmt.Errorf("the archive member %s is not a regular file of at most %d bytes", member.Name, limit)
+// dropFetchedArchive deletes a build's fetched archive after the build
+// installed. The installed build holds every file and the archive is needed
+// only to resume a failed install, so a failed delete writes a log line and
+// the install stands.
+func dropFetchedArchive(path string) {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		log.Printf("engine catalog: installed build kept its fetched archive %s: %v", path, err)
 	}
-	in, err := member.Open()
+}
+
+// writePackageManifest writes the package's oa-engine.json into final,
+// after its builds.
+func writePackageManifest(final string, data []byte) error {
+	return cas.ReplaceLimit(filepath.Join(final, enginePackageManifest), maxPackageFile, data)
+}
+
+// admittedAt reports an admitted copy of entry already at dir, with its
+// manifest bytes.
+func admittedAt(dir string, entry engineCatalogEntry) ([]byte, bool) {
+	data, err := os.ReadFile(filepath.Join(dir, enginePackageManifest))
 	if err != nil {
-		return err
+		return nil, false
 	}
-	defer in.Close()
-	out, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, io.LimitReader(in, limit+1)); err != nil {
-		out.Close()
-		return err
-	}
-	return errors.Join(out.Sync(), out.Close())
+	sum := sha256.Sum256(data)
+	return data, hex.EncodeToString(sum[:]) == entry.ManifestSHA256
 }

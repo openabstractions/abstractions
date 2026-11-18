@@ -821,7 +821,7 @@ func (d *applicationDirectory) programProviderSnapshot(ctx context.Context) ([]p
 
 func (d *applicationDirectory) programProviderSnapshotWithHolds(ctx context.Context, freshHolds bool) ([]providerFile, []registration.RemovalReceipt, string, registryHolds, error) {
 	if d == nil || !d.lock(ctx) {
-		return nil, nil, "", registryHolds{}, errors.New("registration owner")
+		return nil, nil, "", registryHolds{}, errRegistryLock
 	}
 	// The provider can hold its own mutex here. This projection refreshes
 	// registry data and never changes agent self marks. Leave deferred

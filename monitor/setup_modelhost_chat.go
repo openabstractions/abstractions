@@ -1307,6 +1307,7 @@ func (p *servicePanel) addModelHostInventoryProvider(ctx context.Context, root s
 	_, addErr := p.modelHostOpenAbstractions(ctx, args...)
 	exact, listErr := p.listModelHostProvider(ctx, root, program)
 	if exact {
+		setup.KeepStoreConfigKeys(ctx, program, root.Provider)
 		return nil
 	}
 	if listErr != nil {
@@ -1664,6 +1665,7 @@ func (p *servicePanel) modelHostRegisterRoot(ctx context.Context, path string, a
 	} else if !bytes.Equal(existing, config) {
 		return modelHostRootState{}, modelHostFail(http.StatusConflict, errors.New("the approved inventory config changed before registration"))
 	}
+	setup.KeepStoreRoot(ctx, root.Store, root.Path)
 	if !exact {
 		if err := p.addModelHostInventoryProvider(ctx, root, programs.Inventory); err != nil {
 			return modelHostRootState{}, modelHostFail(http.StatusServiceUnavailable, errors.New("the approved config is saved; provider registration is unresolved and can be retried: "+err.Error()))

@@ -94,6 +94,9 @@ func main() {
 		exitOnFailure(probeCommand(os.Args[1:], os.Stdout, os.Stderr))
 		return
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "dev" {
+		os.Exit(devCommand(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "rights" {
 		exitOnFailure(rightsCommand(os.Args[2:], os.Stdout, os.Stderr))
 		return

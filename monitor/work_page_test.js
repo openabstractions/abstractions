@@ -21,7 +21,8 @@ const workGo = fs.readFileSync(__dirname + '/work_page.go', 'utf8');
 const markup = workGo.slice(workGo.indexOf('var workPage'), workGo.indexOf('const workScript'));
 const script = goConst('activity_messages_page.go', 'messageActivityScript') +
  goConst('activity_message_loops_page.go', 'messageLoopScript') +
- goConst('activity_agent_exits.go', 'agentExitActivityScript') + goConst('work_page.go', 'workScript');
+ goConst('activity_agent_exits.go', 'agentExitActivityScript') +
+ goConst('work_page.go', 'requestSelectionScript') + goConst('work_page.go', 'workScript');
 
 assert(!/Refresh|Next page/.test(markup), 'Activity updates live: no Refresh or Next page button');
 assert(markup.includes('"What happened, and who allowed it."'), 'the page caption');

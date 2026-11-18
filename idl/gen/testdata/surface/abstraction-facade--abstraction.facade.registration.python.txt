@@ -127,6 +127,11 @@ dataclass ModelOffer
   license: str
   terms: str
   files: list[OfferFile]
+  license_url: str
+  source_page: str
+  sizes: list[str]
+  resources: OfferResources | None
+  options: list[OfferOption]
 dataclass ModelOffers
   offers: list[ModelOffer]
 dataclass ModelRecipe
@@ -144,6 +149,13 @@ dataclass OfferFile
   name: str
   artifact: _dependency_request.Artifact
   sources: list[_dependency_request.Source]
+  path: str
+dataclass OfferOption
+  name: str
+  values: list[str]
+dataclass OfferResources
+  base: int | None
+  peak: int | None
 dataclass OffersPage
   outcome: Outcome | None
   providers: list[ProviderOffers]
@@ -407,6 +419,8 @@ def decode_model_recipe(data)
 def decode_needs(data)
 def decode_network_requirement(data)
 def decode_offer_file(data)
+def decode_offer_option(data)
+def decode_offer_resources(data)
 def decode_offers_page(data)
 def decode_page(data)
 def decode_panel_declaration(data)
@@ -454,6 +468,8 @@ def encode_model_recipe(v)
 def encode_needs(v)
 def encode_network_requirement(v)
 def encode_offer_file(v)
+def encode_offer_option(v)
+def encode_offer_resources(v)
 def encode_offers_page(v)
 def encode_page(v)
 def encode_panel_declaration(v)

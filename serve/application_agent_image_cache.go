@@ -255,7 +255,7 @@ func (d *applicationDirectory) admittedAgentImageVerdict(ctx context.Context, pr
 	// the verdict this call retains. Without one the verdict follows the stamp
 	// alone (a nil watch reads unchanged). A reported change has the native
 	// inbox enrollment recheck read the image again.
-	watched, watchErr := watchAgentImage(program, d.requestNativeInboxEnrollment)
+	watched, watchErr := watchAgentImage(program, d.agentAdmissionChangedElsewhere)
 	if watchErr != nil {
 		runtimeDiagnostic(logstore.LevelInfo, "agent enrollment: "+filepath.Dir(program)+" cannot be watched; its image verdict follows the stamp: "+watchErr.Error())
 	}

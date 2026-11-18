@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"bytes"
@@ -205,7 +205,7 @@ func (p *runtimeProviders) finishRetirement(name string, old, next *providerSupe
 	}
 	p.startCurrentSupervisor(name, next)
 	if old != nil && next != nil {
-		p.notify()
+		p.notify("provider declaration edited")
 	}
 }
 
