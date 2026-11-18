@@ -72,6 +72,10 @@ func (h *applicationsHost) connectApp(ctx context.Context, account, name string,
 	// pass's check of the same app follow each other.
 	unlock := h.lockConnection(name)
 	defer unlock()
+	if h.stopping() {
+		h.directory.connections.update(name, func(r *appConnection) { r.InProgress = false })
+		return h.ctx.Err()
+	}
 	// A caller without a deadline of its own is served until it closes,
 	// the helper's host ends or the runtime stops.
 	d := h.directory
@@ -84,6 +88,12 @@ func (h *applicationsHost) connectApp(ctx context.Context, account, name string,
 	d.connections.update(name, func(r *appConnection) { r.InProgress, r.Failure = true, "" })
 	before, beforeErr := h.readHost(ctx, account, name)
 	result, err := h.callConnection(ctx, account, name, integrationConnectionUpdate)
+	if h.stopping() {
+		// A stop is no answer of the app: the record keeps its last check
+		// and the next start's check connects the app.
+		d.connections.update(name, func(r *appConnection) { r.InProgress = false })
+		return h.ctx.Err()
+	}
 	if err != nil {
 		slog.Warn("applications: could not reach its integration to connect", "app", name, "error", err)
 		d.connections.update(name, func(r *appConnection) {
@@ -98,6 +108,10 @@ func (h *applicationsHost) connectApp(ctx context.Context, account, name string,
 		return errors.New(cause)
 	}
 	after, err := h.readHost(ctx, account, name)
+	if h.stopping() {
+		d.connections.update(name, func(r *appConnection) { r.InProgress = false })
+		return h.ctx.Err()
+	}
 	now := time.Now()
 	d.connections.update(name, func(r *appConnection) {
 		r.InProgress, r.Failure, r.UpdatedAt, r.By, r.HasBy = false, "", now, by, true
@@ -585,4 +599,10 @@ func (h *applicationsHost) writeConnectionActivity(name string, by applications.
 	if words := connectionWords(by, title); words != "" {
 		h.v3.policy.writeActivity("application.connection.connected", words, map[string]string{"app": name})
 	}
+}
+
+// stopping reports a runtime whose Close has begun: work it started ends
+// without recording the stop as the app's answer.
+func (h *applicationsHost) stopping() bool {
+	return h.ctx != nil && h.ctx.Err() != nil
 }

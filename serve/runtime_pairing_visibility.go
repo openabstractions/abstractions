@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"time"
 
@@ -30,11 +31,35 @@ func (p *runtimePairing) startVisibility() {
 		case <-p.ctx.Done():
 			return
 		case <-changed:
-			if err := p.postStateWarning(); err != nil && p.report != nil {
+			if err := postedWarning(p.ctx, p.postStateWarning); err != nil && p.report != nil {
 				p.report(err)
 			}
 		}
 	}()
+}
+
+// errStateWarningUnread is a warning whose permission could not be read now.
+var errStateWarningUnread = errors.New("pairing: the permission to post the state warning could not be read")
+
+// postedWarning posts until the warning stands, the person's block refuses
+// it, or ctx ends. The runtime warns once, and a permission or question
+// record that is busy for a moment never loses the warning. A repeated post
+// carries the same request reference and stays one notification.
+func postedWarning(ctx context.Context, post func() error) error {
+	const first, last = 100 * time.Millisecond, time.Minute
+	for wait := first; ; wait = min(2*wait, last) {
+		err := post()
+		if err == nil || errors.Is(err, asks.ErrNotificationSuppressed) || ctx.Err() != nil {
+			return err
+		}
+		again := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			again.Stop()
+			return err
+		case <-again.C:
+		}
+	}
 }
 
 func (p *runtimePairing) postStateWarning() error {
@@ -55,8 +80,11 @@ func (p *runtimePairing) postStateWarning() error {
 				return err
 			}
 			decision := p.rights.decideOwn(p.ctx, notificationPostAction, notificationPostResource)
-			if decision.Outcome == rwire.DecisionOutcomePermitted {
+			switch decision.Outcome {
+			case rwire.DecisionOutcomePermitted:
 				return nil
+			case rwire.DecisionOutcomeUnavailable:
+				return errStateWarningUnread
 			}
 			return asks.ErrNotificationSuppressed
 		})

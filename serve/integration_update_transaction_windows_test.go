@@ -58,7 +58,7 @@ func (tx *installerTransaction) end() {
 func TestIntegrationDiscoveryHoldsRegistrationDuringInstallerTransaction(t *testing.T) {
 	run, root := newIntegrationRun(t)
 	folder := placeIntegration(t, run, root)
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if _, _, ok := run.entry(); !ok {
 		t.Fatal("the integration did not register")
 	}
@@ -73,7 +73,7 @@ func TestIntegrationDiscoveryHoldsRegistrationDuringInstallerTransaction(t *test
 	if err := os.RemoveAll(folder); err != nil {
 		t.Fatal(err)
 	}
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if _, _, ok := run.entry(); !ok {
 		t.Fatal("the registration was removed during an installer transaction")
 	}
@@ -85,7 +85,7 @@ func TestIntegrationDiscoveryHoldsRegistrationDuringInstallerTransaction(t *test
 	case <-testWait(t):
 		t.Fatal("discovery did not look again after the transaction ended")
 	}
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if _, _, ok := run.entry(); ok {
 		t.Fatal("an uninstalled integration stayed registered after the transaction ended")
 	}
@@ -94,7 +94,7 @@ func TestIntegrationDiscoveryHoldsRegistrationDuringInstallerTransaction(t *test
 func TestIntegrationDiscoveryKeepsRegistrationWhenInstallerStateUnknown(t *testing.T) {
 	run, root := newIntegrationRun(t)
 	folder := placeIntegration(t, run, root)
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if _, _, ok := run.entry(); !ok {
 		t.Fatal("the integration did not register")
 	}
@@ -104,7 +104,7 @@ func TestIntegrationDiscoveryKeepsRegistrationWhenInstallerStateUnknown(t *testi
 	if err := os.RemoveAll(folder); err != nil {
 		t.Fatal(err)
 	}
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if _, _, ok := run.entry(); !ok {
 		t.Fatal("the registration was removed while the installer state was unknown")
 	}
@@ -113,7 +113,7 @@ func TestIntegrationDiscoveryKeepsRegistrationWhenInstallerStateUnknown(t *testi
 func TestIntegrationDiscoveryRemovesRegistrationWhenInstallerMutexIsUnheld(t *testing.T) {
 	run, root := newIntegrationRun(t)
 	folder := placeIntegration(t, run, root)
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if _, _, ok := run.entry(); !ok {
 		t.Fatal("the integration did not register")
 	}
@@ -129,7 +129,7 @@ func TestIntegrationDiscoveryRemovesRegistrationWhenInstallerMutexIsUnheld(t *te
 	if err := os.RemoveAll(folder); err != nil {
 		t.Fatal(err)
 	}
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if _, _, ok := run.entry(); ok {
 		t.Fatal("an uninstalled integration stayed registered with an unheld installer mutex")
 	}
@@ -142,7 +142,7 @@ func TestIntegrationDiscoveryKeepsRegistrationAfterAnAbandonedTransaction(t *tes
 	for _, waiting := range []bool{false, true} {
 		run, root := newIntegrationRun(t)
 		folder := placeIntegration(t, run, root)
-		run.d.discoverIntegrations(run.ctx)
+		run.discover(t)
 		rechecked := make(chan struct{}, 1)
 		run.d.integrationRecheck = func() { rechecked <- struct{}{} }
 		ptr, err := windows.UTF16PtrFromString(installerExecuteMutex)
@@ -169,7 +169,7 @@ func TestIntegrationDiscoveryKeepsRegistrationAfterAnAbandonedTransaction(t *tes
 			t.Fatal(err)
 		}
 		if waiting {
-			run.d.discoverIntegrations(run.ctx)
+			run.discover(t)
 			close(die)
 			for run.d.integrationUpdateWaiting("comfyui") {
 				if t.Context().Err() != nil {
@@ -219,7 +219,7 @@ func TestIntegrationTransactionWaitEndsWithTheRuntime(t *testing.T) {
 func TestIntegrationRemovalChecksAgainBeforeItRemoves(t *testing.T) {
 	run, root := newIntegrationRun(t)
 	folder := placeIntegration(t, run, root)
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	revision, program := run.d.registeredRevisions(run.ctx)["comfyui"], run.d.registeredPrograms(run.ctx)["comfyui"]
 	if revision == "" || program == "" {
 		t.Fatal("the integration did not register")

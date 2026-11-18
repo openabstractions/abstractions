@@ -444,6 +444,9 @@ func TestApplicationsNativeParkedObserverRoster(t *testing.T) {
 	defer closeCutoff()
 	cutoffTransport := open()
 	unchanged, parked, err := msg.NewMessagesSessionClient(cutoff, cutoffTransport).WaitHeadersWithFallback(headersName, live, 0)
+	// The client ends the park when the clock reaches the deadline, which can be
+	// a moment before the context's own timer marks it done.
+	<-cutoff.Done()
 	if err != nil || !parked || unchanged.Outcome != live.Outcome || unchanged.Revision != live.Revision || cutoff.Err() != context.DeadlineExceeded ||
 		cutoffTransport.encoded.Load() != 1 || cutoffTransport.received.Load() != 0 {
 		t.Fatalf("Headers cutoff did not retain the unchanged reading locally: %+v parked=%t err=%v", unchanged, parked, err)

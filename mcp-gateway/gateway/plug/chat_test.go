@@ -28,7 +28,11 @@ func TestStandInTurn(t *testing.T) {
 	if marker == "" {
 		return
 	}
-	if err := os.WriteFile(marker, []byte("ran\n"), 0o600); err != nil {
+	// The waiting test reads the marker as soon as it has its name.
+	if err := os.WriteFile(marker+".new", []byte("ran\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(marker+".new", marker); err != nil {
 		t.Fatal(err)
 	}
 }

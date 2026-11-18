@@ -305,6 +305,53 @@ func TestRemoteLastCallCountsIngressContact(t *testing.T) {
 	}
 }
 
+// A permission that cannot be read for a moment delays the warning; it is
+// posted once the read succeeds. The person's block ends it at the first try.
+func TestPairingWarningWaitsForAReadablePermission(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background()) // the runtime's lifetime has no deadline
+	defer cancel()
+	waiting, stop := testWaitContext(t, ctx)
+	defer stop()
+	a, book := firstUseBook(t)
+	state := t.TempDir()
+	a.rights = testRights(t, state)
+	if err := a.rights.install([]string{notificationPostAction}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.rights.policy.Set(a.rights.self(), notificationPostAction, notificationPostResource, true); err != nil {
+		t.Fatal(err)
+	}
+	policy := filepath.Join(state, "rights", "decisions.json")
+	if err := os.Rename(policy, policy+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	p := &runtimePairing{ctx: ctx, asks: a, rights: a.rights, epoch: strings.Repeat("d", 32)}
+	tries := 0
+	if err := postedWarning(waiting, func() error {
+		tries++
+		err := p.postStateWarning()
+		if tries == 1 {
+			if !errors.Is(err, errStateWarningUnread) {
+				t.Errorf("a warning whose permission is unreadable: %v", err)
+			}
+			if err := os.Rename(policy+".moved", policy); err != nil {
+				t.Error(err)
+			}
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	history, _, err := book.NotificationHistory()
+	if err != nil || len(history) != 1 || history[0].Request.Title != pairingStateWarningTitle || tries < 2 {
+		t.Fatal(tries, len(history), err)
+	}
+	tries = 0
+	if err := postedWarning(waiting, func() error { tries++; return asks.ErrNotificationSuppressed }); !errors.Is(err, asks.ErrNotificationSuppressed) || tries != 1 {
+		t.Fatal("a block is tried again", tries, err)
+	}
+}
+
 func TestPairingRecordOutsideCeremonyNotifies(t *testing.T) {
 	for _, blocked := range []bool{false, true} {
 		t.Run(map[bool]string{false: "posted", true: "blocked"}[blocked], func(t *testing.T) {
@@ -371,7 +418,12 @@ func TestPairingRecordOutsideCeremonyNotifies(t *testing.T) {
 					t.Fatal("blocked post not reported")
 				}
 			} else if len(history) != 1 || history[0].Request.Title != pairingStateWarningTitle || strings.Contains(history[0].Request.Body, "untrusted label") {
-				t.Fatalf("bounded generic warning: %+v", history)
+				select {
+				case err := <-reported:
+					t.Fatalf("bounded generic warning: %+v, reported: %v", history, err)
+				default:
+					t.Fatalf("bounded generic warning: %+v", history)
+				}
 			}
 			if s.admitContext(t.Context(), pairingStateAdmission(cert)) == nil || s.admitContext(t.Context(), pairingStateAdmission(other)) == nil {
 				t.Fatal("notification enabled a changed pin", key)

@@ -7,7 +7,8 @@ import (
 )
 
 // helperStartMissing names why the runtime cannot start the plug's helper
-// on this machine, which a closed chat's wake needs, or "". The runtime
+// on this machine, which a closed chat's wake and the plug's own
+// description need, or "". The runtime
 // starts a helper through this account's desktop shell and starts none while
 // that shell runs elevated.
 func helperStartMissing() string {

@@ -154,6 +154,6 @@ func discoverAgentHelpers(t *testing.T, before func(run *unsignedRun, helper str
 		}
 	}
 	run.d.nameRefused = run.f.a.rights.nameRefused
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	return run, root
 }

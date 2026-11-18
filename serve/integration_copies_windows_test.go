@@ -48,7 +48,7 @@ func TestNewerAccountCopyLeavesAdminIntegration(t *testing.T) {
 	}
 	placeIntegration(t, run, machineRoot)
 	machineProgram := run.program
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if _, f, ok := run.entry(); !ok || !samePrograms(f.Source.Program, machineProgram) {
 		t.Fatalf("the machine copy did not register: %v %+v", ok, f.Source)
 	}
@@ -69,7 +69,7 @@ func TestNewerAccountCopyLeavesAdminIntegration(t *testing.T) {
 	}
 
 	// Equal versions: the machine copy stays.
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if _, f, ok := run.entry(); !ok || !samePrograms(f.Source.Program, machineProgram) {
 		t.Fatalf("an account copy of the same version replaced the machine copy: %v %+v", ok, f.Source)
 	}
@@ -77,7 +77,7 @@ func TestNewerAccountCopyLeavesAdminIntegration(t *testing.T) {
 	// A newer account copy leaves it too: another maker's name belongs to
 	// the image an administrator placed in its machine folder.
 	accountVersion = identity.FileVersion{0, 9, 2, 0}
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if _, f, ok := run.entry(); !ok || !samePrograms(f.Source.Program, machineProgram) {
 		t.Fatalf("a newer account copy took an administrator's integration name: %v %+v", ok, f.Source)
 	}
@@ -121,7 +121,7 @@ func TestForeignSignedAccountCopyLeavesMachineHelper(t *testing.T) {
 
 	placeIntegration(t, run, machineRoot)
 	machineProgram := run.program
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if _, f, ok := run.entry(); !ok || !samePrograms(f.Source.Program, machineProgram) {
 		t.Fatalf("the machine copy did not register: %v %+v", ok, f.Source)
 	}
@@ -145,7 +145,7 @@ func TestForeignSignedAccountCopyLeavesMachineHelper(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
 	t.Cleanup(func() { slog.SetDefault(saved) })
 
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if _, f, ok := run.entry(); !ok || !samePrograms(f.Source.Program, machineProgram) {
 		t.Fatalf("a foreign-signed account copy replaced the machine copy: %v %+v", ok, f.Source)
 	}

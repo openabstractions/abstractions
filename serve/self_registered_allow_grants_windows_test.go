@@ -72,7 +72,7 @@ func newAllowRun(t *testing.T, requests []registration.RequestedPermission) *all
 	a.subject = rwire.Subject{Account: run.f.answerer.Account, Program: a.program}
 	run.d.connectRules = run.f.a.rights
 	run.d.operator = func(program string) bool { return samePrograms(program, run.f.panel.Program) }
-	host := &applicationsHost{directory: run.d, v3: &applicationV3Gateway{directory: run.d, policy: run.f.a.rights}}
+	host := joinPressWork(t, &applicationsHost{directory: run.d, v3: &applicationV3Gateway{directory: run.d, policy: run.f.a.rights}})
 	a.turnOn = func(ctx context.Context, name, revision string, authorize func() error) applications.ConnectResult {
 		return host.turnOn(ctx, run.f.panel, applications.ChangeRequest{Application: name, ExpectedRevision: revision}, authorize)
 	}

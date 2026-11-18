@@ -23,7 +23,8 @@ type selfRegisteredRun struct {
 	f                     *answererFixture
 	d                     *applicationDirectory
 	k                     *selfRegisteredQuestions
-	ctx                   context.Context
+	ctx                   context.Context // the test's own requests, bounded by its deadline
+	life                  context.Context // the runtime's lifetime, without a deadline
 	cancel                context.CancelFunc
 	state                 string
 	syntheticProgramImage bool
@@ -385,7 +386,20 @@ func (run *selfRegisteredRun) start(t *testing.T) {
 		// A program review attached to these questions writes there too.
 		k.programReview.stop()
 	})
+	// The runtime above lives without a deadline. The test's own calls are
+	// requests, which carry their caller's.
+	run.life = run.ctx
+	if inSynctestBubble() {
+		return // the bubble's clock moves without a busy computer's delays
+	}
+	requests, end := testWaitContext(t, run.ctx)
+	t.Cleanup(end)
+	run.ctx = requests
 }
+
+// inSynctestBubble reports a synctest bubble, whose clock starts at midnight
+// UTC on 1 January 2000 and where t.Deadline may not be called.
+func inSynctestBubble() bool { return time.Now().UTC().Year() < 2001 }
 
 // restart stops the runtime's question followers and starts it again from
 // the same state folder and Book, in the runtime's start order.

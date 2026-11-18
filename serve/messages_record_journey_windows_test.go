@@ -263,8 +263,7 @@ func (j *recordJourney) start(c *recordChat) {
 }
 
 // bind is the host's session-start call. A call before the helper's
-// presence is admitted answers unavailable; the retry waits on the
-// gateway's own admission through a native tool call.
+// presence is admitted answers unavailable and runs again after settle.
 func (j *recordJourney) bind(c *recordChat) {
 	t := j.t
 	t.Helper()
@@ -337,15 +336,21 @@ func (j *recordJourney) call(c *recordChat, tool string, args map[string]any) (m
 	}
 }
 
-// settle waits for the helper's next state change: Claude's admission wait
-// inside a native tool call, or Codex's next receiver report.
+// recordJourneyAskAgain is the pause before Claude's helper is asked again. It ends
+// no wait: the test's own deadline does.
+const recordJourneyAskAgain = 50 * time.Millisecond
+
+// settle waits for the helper's next state change, which it reports in a
+// line; Claude's helper is asked again after a moment too. It calls no
+// message tool: a body read here takes the message a later step waits for.
 func (j *recordJourney) settle(c *recordChat) {
+	var again <-chan time.Time
 	if c.application == routingClaude {
-		_, _ = c.session.CallTool(j.ctx, &mcp.CallToolParams{Name: "oa_messages_wait", Arguments: map[string]any{"wait_ms": 0}, Meta: c.meta})
-		return
+		again = time.After(recordJourneyAskAgain)
 	}
 	select {
 	case <-c.stderr.lines:
+	case <-again:
 	case <-j.ctx.Done():
 		j.t.Fatal(c.name, "made no progress", c.stderr.String())
 	}

@@ -107,7 +107,7 @@ func messagesStartProgressFixtureWith(t *testing.T, questionContext, recipe stri
 		calls.Add(1)
 		return nil
 	}
-	ctx, cancel := context.WithCancel(run.ctx)
+	ctx, cancel := context.WithCancel(run.life) // the host lives as long as the runtime
 	h := &applicationsHost{directory: run.d, messages: s, messageRights: policy, ctx: ctx, cancel: cancel}
 	t.Cleanup(func() {
 		cancel()

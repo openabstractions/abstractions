@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"path/filepath"
 	"testing"
 
@@ -39,7 +38,7 @@ func TestGatewayRequesterEnrolledOpenCodeAnswererReadsForbidden(t *testing.T) {
 	if outcome, _ := f.answer(stock, q.ID, "allow"); outcome != "forbidden" {
 		t.Fatalf("the enrolled stock OpenCode binary answered the gateway's question: %s", outcome)
 	}
-	if got := f.a.askForAnswering(context.Background(), stock).Outcome; got != rwire.DecisionOutcomeForbidden {
+	if got := f.a.askForAnswering(testContext(t), stock).Outcome; got != rwire.DecisionOutcomeForbidden {
 		t.Errorf("the stock OpenCode binary's request to answer reads %s", got)
 	}
 	plain := newAnswererFixture(t)

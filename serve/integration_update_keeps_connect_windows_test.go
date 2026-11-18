@@ -196,7 +196,7 @@ func integrationUpdateKeepsTheConnect(t *testing.T, basis string) {
 			t.Fatal(err)
 		}
 	}
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	for _, helper := range helpers {
 		writeAgentHelperFolder(t, root, helper, true)
 	}
@@ -209,7 +209,7 @@ func integrationUpdateKeepsTheConnect(t *testing.T, basis string) {
 			t.Fatalf("%s did not register its new image: %+v", helper, registered)
 		}
 	}
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	for _, helper := range helpers {
 		if e, ok := agentEntryFor(t, run, helper); !ok || e.State != "enabled" {
 			t.Fatalf("%s lost its enabled registration across the update: %v %+v", helper, ok, e)

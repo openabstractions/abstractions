@@ -224,7 +224,7 @@ func newTurnOffChat(t *testing.T, signers map[string]identity.Code) *turnOffChat
 	if err != nil {
 		t.Fatal(err)
 	}
-	host := &applicationsHost{directory: d, v3: u.host.v3, messages: store, messageRights: u.run.f.a.rights}
+	host := joinPressWork(t, &applicationsHost{directory: d, v3: u.host.v3, messages: store, messageRights: u.run.f.a.rights})
 	c := &turnOffChat{u: u, host: host}
 	c.start(t)
 	c.h = &helperChat{t: t, f: c.f, app: fixturePanelApp, chat: "kept-chat", source: "native-source"}

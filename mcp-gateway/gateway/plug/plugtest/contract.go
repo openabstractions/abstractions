@@ -838,6 +838,9 @@ func (r *contractRun) openChats(t *testing.T) {
 // The app's page and an agent read its connection and commands from the
 // instance the runtime started; a chat's own plug is no such instance.
 func (r *contractRun) runtimeReadsThePlug(t *testing.T) {
+	if reason := helperStartMissing(); reason != "" {
+		t.Skip(reason)
+	}
 	r.allow(t, "abstraction.facade/command.read")
 	waitFor(t, "the plug's own description", func(ctx context.Context) (bool, string) {
 		answer, err := r.chats[0].call(ctx, gateway.ToolApplicationsDescribe, map[string]any{"application": r.app})

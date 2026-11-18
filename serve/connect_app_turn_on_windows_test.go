@@ -19,13 +19,13 @@ import (
 func TestTurnOffThenTurnOnConnectsAgain(t *testing.T) {
 	run, root := newIntegrationRun(t)
 	placeIntegration(t, run, root)
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	entry, _, ok := run.entry()
 	if !ok {
 		t.Fatal("the installed integration is not registered")
 	}
 	gateway := &applicationV3Gateway{directory: run.d, policy: run.f.a.rights}
-	host := &applicationsHost{directory: run.d, v3: gateway}
+	host := joinPressWork(t, &applicationsHost{directory: run.d, v3: gateway})
 	allow := func() error { return nil }
 	run.d.operator = func(program string) bool { return samePrograms(program, run.f.panel.Program) }
 	removed := run.d.removeForPerson(run.ctx, run.f.panel, applications.ChangeRequest{Application: "comfyui", ExpectedRevision: entry.Revision}, allow)
@@ -65,7 +65,7 @@ func TestTurnOffThenTurnOnConnectsAgain(t *testing.T) {
 func TestTurnOffThenTurnOnKeepsEarlierPermissions(t *testing.T) {
 	run, root := newIntegrationRun(t)
 	placeIntegration(t, run, root)
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	entry, _, ok := run.entry()
 	if !ok {
 		t.Fatal("the installed integration is not registered")
@@ -78,7 +78,7 @@ func TestTurnOffThenTurnOnKeepsEarlierPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	gateway := &applicationV3Gateway{directory: run.d, policy: run.f.a.rights}
-	host := &applicationsHost{directory: run.d, v3: gateway}
+	host := joinPressWork(t, &applicationsHost{directory: run.d, v3: gateway})
 	allow := func() error { return nil }
 	run.d.operator = func(program string) bool { return samePrograms(program, run.f.panel.Program) }
 	removed := run.d.removeForPerson(run.ctx, run.f.panel, applications.ChangeRequest{Application: "comfyui", ExpectedRevision: entry.Revision}, allow)
@@ -100,7 +100,7 @@ func TestTurnOffThenTurnOnKeepsEarlierPermissions(t *testing.T) {
 func TestTurnOnAfterNotNowThenRegistrationStaysOn(t *testing.T) {
 	run, root := newIntegrationRun(t)
 	placeIntegration(t, run, root)
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	entry, _, ok := run.entry()
 	if !ok {
 		t.Fatal("the installed integration is not registered")
@@ -111,7 +111,7 @@ func TestTurnOnAfterNotNowThenRegistrationStaysOn(t *testing.T) {
 		t.Fatal("the Not now was not recorded")
 	}
 	gateway := &applicationV3Gateway{directory: run.d, policy: run.f.a.rights}
-	host := &applicationsHost{directory: run.d, v3: gateway}
+	host := joinPressWork(t, &applicationsHost{directory: run.d, v3: gateway})
 	allow := func() error { return nil }
 	run.d.operator = func(program string) bool { return samePrograms(program, run.f.panel.Program) }
 	on := host.turnOn(run.ctx, run.f.panel, applications.ChangeRequest{Application: "comfyui", ExpectedRevision: entry.Revision}, allow)

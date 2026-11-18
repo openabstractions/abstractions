@@ -170,7 +170,17 @@ type messagePartyRefresh struct {
 func (d *applicationDirectory) refreshMessagePartyFacts(ctx context.Context) (*messagePartyFacts, error) {
 	life := d.pendingLife
 	if life == nil {
-		return d.prepareMessagePartyFacts(ctx)
+		// Without a runtime lifetime the caller reads the facts itself, and
+		// a registration written during the read is read again as the
+		// shared run reads it.
+		var facts *messagePartyFacts
+		var err error
+		for attempt := 0; attempt < partyRunSettles; attempt++ {
+			if facts, err = d.prepareMessagePartyFacts(ctx); err == nil || ctx.Err() != nil {
+				break
+			}
+		}
+		return facts, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -291,11 +301,15 @@ func (d *applicationDirectory) prepareMessagePartyFacts(ctx context.Context) (pu
 			d.roles.Store(nil)
 		}
 		timing.mu.Lock()
-		slog.Info("asks: messaging facts preparation", "total_ms", time.Since(began).Milliseconds(),
+		attrs := []any{"total_ms", time.Since(began).Milliseconds(),
 			"lock_wait_ms", timing.lockWait.Milliseconds(), "registration_read_ms", timing.registration.Milliseconds(),
 			"enrollment_read_ms", timing.enrollment.Milliseconds(), "image_verification_ms", timing.image.Milliseconds(),
-			"roles_build_ms", timing.publish.Milliseconds(), "applications", agentsRead, "failed", err != nil)
+			"roles_build_ms", timing.publish.Milliseconds(), "applications", agentsRead, "failed", err != nil}
 		timing.mu.Unlock()
+		if err != nil {
+			attrs = append(attrs, "error", err)
+		}
+		slog.Info("asks: messaging facts preparation", attrs...)
 	}()
 	lockStart := time.Now()
 	locked := d.lock(ctx)
@@ -355,6 +369,9 @@ func (d *applicationDirectory) prepareMessagePartyFacts(ctx context.Context) (pu
 	timing.add(partyStageRegistration, readStart)
 	if err != nil {
 		return nil, err
+	}
+	if d.partyFactsRead != nil {
+		d.partyFactsRead()
 	}
 	enrollmentStart := time.Now()
 	enrollmentDone := false

@@ -116,7 +116,7 @@ func newPersonFolderUpdateBuilt(t *testing.T, signers map[string]identity.Code, 
 	}
 	self.d.connectRules = r
 	r.applications = self.d
-	u.host = &applicationsHost{directory: self.d, v3: gateway}
+	u.host = joinPressWork(t, &applicationsHost{directory: self.d, v3: gateway})
 	if _, signed := signers["n"]; !signed {
 		// An unsigned build registers after the Panel's Setup pin.
 		if got := self.d.expectConnect(self.ctx, self.f.panel, applications.ConnectExpectation{Application: fixturePanelApp, Program: u.program, SHA256: buildSHA(u.builds["n"])}); got.Outcome != legacy.ApplicationOutcomeApplied {

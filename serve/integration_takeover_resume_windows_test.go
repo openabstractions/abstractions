@@ -37,7 +37,7 @@ func TestInstalledIntegrationTakeoverResumesTheRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if _, f, ok := run.entry(); !ok || !samePrograms(f.Source.Program, installed) {
 		t.Fatalf("the registration stayed with the displaced copy: %v %+v", ok, f.Source)
 	}

@@ -174,7 +174,7 @@ func TestProviderCallerHostedChatListingRequiresLiveInvocationBinding(t *testing
 			}
 			c := &runtimeCredentials{runtimeRights: r, holder: holder}
 			host := router.HostState{Host: "deepseek", Base: "https://api.deepseek.com/v1", Credential: "deepseek", Hosted: true, Profiles: []string{router.ProfileChat}, Servable: true}
-			if got := c.subjectHostAvailability(t.Context(), inference.Subject{Account: bound.Account, Program: bound.Program}, host, nil); got != tc.want || backend.reads.Load() != 0 {
+			if got := c.subjectHostAvailability(testContext(t), inference.Subject{Account: bound.Account, Program: bound.Program}, host, nil); got != tc.want || backend.reads.Load() != 0 {
 				t.Fatalf("availability=%q want %q, backend reads=%d", got, tc.want, backend.reads.Load())
 			}
 		})

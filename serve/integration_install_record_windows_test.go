@@ -31,7 +31,7 @@ func turnedOffInstall(t *testing.T, installedBy func(*unsignedRun) string) (*uns
 	run.d.takeOverName = run.f.a.rights.takeOverName
 	folder := placeIntegration(t, run, root)
 	writeInstallRecord(t, folder, integrationInstall{Format: 3, Program: run.program, Install: "A", InstalledBy: installedBy(run)})
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	entry, _, ok := run.entry()
 	if !ok {
 		t.Fatal("the installed integration is not registered")
@@ -53,7 +53,7 @@ func TestTurnOffSurvivesRepairAndUpgrade(t *testing.T) {
 	run, folder := turnedOffInstall(t, owner)
 	writeUnsignedImage(t, run.program, "ComfyUI", false)
 	writeInstallRecord(t, folder, integrationInstall{Format: 3, Program: run.program, Install: "A", InstalledBy: run.d.owner})
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if _, _, ok := run.entry(); ok {
 		t.Fatal("a repair turned the app on again")
 	}
@@ -65,7 +65,7 @@ func TestReinstallTurnsOnOnlyTheInstallingAccount(t *testing.T) {
 	t.Run("another account installed it", func(t *testing.T) {
 		run, folder := turnedOffInstall(t, owner)
 		writeInstallRecord(t, folder, integrationInstall{Format: 3, Program: run.program, Install: "B", InstalledBy: "S-1-5-21-1-2-3-4242"})
-		run.d.discoverIntegrations(run.ctx)
+		run.discover(t)
 		if _, _, ok := run.entry(); ok {
 			t.Fatal("another account's new install turned the app on here")
 		}
@@ -73,7 +73,7 @@ func TestReinstallTurnsOnOnlyTheInstallingAccount(t *testing.T) {
 	t.Run("an IT tool installed it", func(t *testing.T) {
 		run, folder := turnedOffInstall(t, owner)
 		writeInstallRecord(t, folder, integrationInstall{Format: 3, Program: run.program, Install: "B"})
-		run.d.discoverIntegrations(run.ctx)
+		run.discover(t)
 		if _, _, ok := run.entry(); ok {
 			t.Fatal("an IT tool's new install turned the app on in an account that turned it off")
 		}
@@ -81,7 +81,7 @@ func TestReinstallTurnsOnOnlyTheInstallingAccount(t *testing.T) {
 	t.Run("this account installed it", func(t *testing.T) {
 		run, folder := turnedOffInstall(t, owner)
 		writeInstallRecord(t, folder, integrationInstall{Format: 3, Program: run.program, Install: "B", InstalledBy: run.d.owner})
-		run.d.discoverIntegrations(run.ctx)
+		run.discover(t)
 		if _, _, ok := run.entry(); !ok {
 			all, _ := run.d.v3.readRemovals(run.ctx)
 			t.Fatalf("this account's new install left the app off; owner %q, removals %+v", run.d.owner, all)
@@ -121,7 +121,7 @@ func TestTurnOffWithoutInstallIDSurvivesTheFirstFormatThreeRecord(t *testing.T) 
 		t.Fatal(err)
 	}
 	writeInstallRecord(t, folder, integrationInstall{Format: 3, Program: run.program, Install: "B", InstalledBy: run.d.owner})
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if _, _, ok := run.entry(); ok {
 		t.Fatal("an upgrade turned on an app the person turned off before installs carried an id")
 	}
@@ -134,7 +134,7 @@ func TestUninstallTakesATurnedOffAppsRecord(t *testing.T) {
 	if err := os.RemoveAll(folder); err != nil {
 		t.Fatal(err)
 	}
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if all, err := run.d.v3.readRemovals(run.ctx); err != nil || len(all.Removals) != 0 {
 		t.Fatalf("the uninstalled app's Turn off record stays: %+v, %v", all, err)
 	}
@@ -149,7 +149,7 @@ func TestTwoDiscoveryPassesAtOnceRegisterOnce(t *testing.T) {
 	for range 2 {
 		go func() {
 			defer func() { done <- struct{}{} }()
-			run.d.discoverIntegrations(run.ctx)
+			run.discover(t)
 		}()
 	}
 	<-done

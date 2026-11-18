@@ -60,12 +60,12 @@ func TestTakeoverCarriesStartAnswersInItsEdit(t *testing.T) {
 	writeUnsignedImage(t, installed, "ComfyUI", true)
 	now := rwire.Subject{Account: old.Account, Program: identity.NormalizeSubjectProgram(installed)}
 
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if r := policy.ReadRule(old, grants.ApplicationReceiveAction, "app:comfyui"); r.Outcome != rwire.RuleReadOutcomeFound {
 		t.Fatalf("the takeover ran without the earlier answers: %+v", r)
 	}
 	unreadable = false
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if got := policy.ReadRule(now, grants.ApplicationMessageStartAction, messageStartResource("receiver")); got.Record == nil || !got.Record.Rule.Permit {
 		t.Fatalf("the permit was not carried: %+v", got)
 	}
@@ -132,7 +132,7 @@ func TestTakeoverCompletesBesideAppsThatCannotStart(t *testing.T) {
 	writeUnsignedImage(t, installed, "ComfyUI", true)
 	now := rwire.Subject{Account: old.Account, Program: identity.NormalizeSubjectProgram(installed)}
 
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if got := policy.ReadRule(now, grants.ApplicationReceiveAction, "app:comfyui"); got.Record == nil || !got.Record.Rule.Permit {
 		t.Fatalf("the takeover did not complete in the first pass: %+v", got)
 	}

@@ -154,7 +154,7 @@ func TestTurnOffBeforeAnInstallLeavesTheInstalledAppAsking(t *testing.T) {
 func TestTurnedOffThenInstalledFeatureCallWorks(t *testing.T) {
 	run, folder := turnedOffInstall(t, owner)
 	writeInstallRecord(t, folder, integrationInstall{Format: 3, Program: run.program, Install: "B", InstalledBy: run.d.owner})
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if _, _, ok := run.entry(); !ok {
 		t.Fatal("the new install left the app off")
 	}

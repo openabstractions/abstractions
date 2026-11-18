@@ -58,7 +58,7 @@ func TestASlowHelperAnswersTheStartCheck(t *testing.T) {
 	if _, _, _, err := host.connectionSessionOn(check, run.d.owner, "desktop", exampleIntegrationApp); !errors.Is(err, started) {
 		t.Fatalf("the start check ended before the helper started: %v", err)
 	}
-	if _, _, _, err := host.connectionSessionOn(run.ctx, run.d.owner, "desktop", exampleIntegrationApp); !errors.Is(err, context.DeadlineExceeded) {
+	if _, _, _, err := host.connectionSessionOn(run.life, run.d.owner, "desktop", exampleIntegrationApp); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a caller without a deadline outwaited the declared readiness: %v", err)
 	}
 }

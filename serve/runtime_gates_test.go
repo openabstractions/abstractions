@@ -191,8 +191,24 @@ func stagedProbeBinary(t *testing.T) string {
 }
 
 // probeAs runs the probe binary against the runtime and returns its one result
-// and exit code.
+// and exit code. It asks again while the answer is that nothing could be
+// decided: the permission file was held for a moment.
 func probeAs(t *testing.T, bin string, options runtimeFlags, args ...string) (probeResult, int) {
+	t.Helper()
+	deadline := testWaitDeadline(t)
+	for wait := 50 * time.Millisecond; ; wait = min(2*wait, time.Second) {
+		result, code := probeOnce(t, bin, options, args...)
+		if result.Outcome != "unavailable" && result.Outcome != "policy_unavailable" || time.Now().Add(wait).After(deadline) {
+			return result, code
+		}
+		t.Logf("probe %v: %+v; asked again", args, result)
+		time.Sleep(wait)
+	}
+}
+
+// probeOnce makes the probe's call one time: the answer of a test about the
+// outage itself.
+func probeOnce(t *testing.T, bin string, options runtimeFlags, args ...string) (probeResult, int) {
 	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
@@ -310,7 +326,7 @@ func TestShippedRuntimeGatesEachActionByItsRule(t *testing.T) {
 		"router hosts": "unavailable", "router pick": "unavailable", "jobs submit": "unavailable"}
 	for _, c := range shippedGates(server.URL + "/other.bin") {
 		name := strings.Join(c.args[:2], " ")
-		if outage, _ := probeAs(t, bin, options, c.args...); outage.Outcome != unavailable[name] {
+		if outage, _ := probeOnce(t, bin, options, c.args...); outage.Outcome != unavailable[name] {
 			t.Fatalf("%s during a policy outage: %+v", name, outage)
 		}
 	}

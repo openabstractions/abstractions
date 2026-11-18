@@ -261,10 +261,14 @@ func (d *applicationDirectory) discoverIntegrations(ctx context.Context) {
 	} else {
 		slog.Warn("applications: Turn off records unreadable during discovery", "error", err)
 	}
-	for _, found := range d.chooseIntegrationCopies(ctx, installedIntegrations()) {
-		d.registerIntegration(ctx, registered, found)
+	chosen, unread := d.chooseIntegrationCopies(ctx, installedIntegrations())
+	for _, found := range chosen {
+		if d.registerIntegration(ctx, registered, found) {
+			unread = true
+		}
 		d.enrollByInstall(ctx, filepath.Base(found.folder), found)
 	}
+	d.recheckAfterUnread(ctx, unread)
 	if d.afterDiscovery != nil {
 		d.afterDiscovery(ctx)
 	}
@@ -275,8 +279,9 @@ func (d *applicationDirectory) discoverIntegrations(ctx context.Context) {
 // of its own, and the machine copy at equal versions or when either has none.
 // An account copy counts only when its image has this runtime's authority
 // (integrationCopyTrusted). The other copy does not register, so its program
-// connects without the app's name, and one log line says so.
-func (d *applicationDirectory) chooseIntegrationCopies(ctx context.Context, found []integrationFound) []integrationFound {
+// connects without the app's name, and one log line says so. unread reports
+// versions that could not be read now.
+func (d *applicationDirectory) chooseIntegrationCopies(ctx context.Context, found []integrationFound) (chosen []integrationFound, unread bool) {
 	machine := map[string]int{}
 	for i, f := range found {
 		if f.machine {
@@ -284,8 +289,6 @@ func (d *applicationDirectory) chooseIntegrationCopies(ctx context.Context, foun
 		}
 	}
 	dropped := map[int]bool{}
-	unread := false
-	defer func() { d.recheckAfterUnread(ctx, unread) }()
 	for i, f := range found {
 		if f.machine {
 			continue
@@ -316,21 +319,21 @@ func (d *applicationDirectory) chooseIntegrationCopies(ctx context.Context, foun
 		slog.Info("applications: the machine copy of an integration is used; the account copy connects without the app's name", "app", name,
 			"used", found[m].folder, "unused", f.folder, "used_version", versionText(machineVersion, machineVersioned), "unused_version", versionText(accountVersion, accountVersioned))
 	}
-	var chosen []integrationFound
 	for i, f := range found {
 		if !dropped[i] {
 			f.chosen = true
 			chosen = append(chosen, f)
 		}
 	}
-	return chosen
+	return chosen, unread
 }
 
 // recheckAfterUnread asks for one more discovery pass after a pass whose
-// copy versions were not read, after a pause that doubles from
-// trustRetryFirst. Once the pause passes trustRetryMost no pass is asked
-// for: the next folder change or start reads again. A pass that read every
-// version resets the pause, and nothing is asked for.
+// copy versions were not read or whose registration answered unavailable,
+// after a pause that doubles from trustRetryFirst. Once the pause passes
+// trustRetryMost no pass is asked for: the next folder change or start reads
+// again. A pass that read everything resets the pause, and nothing is asked
+// for.
 func (d *applicationDirectory) recheckAfterUnread(ctx context.Context, unread bool) {
 	d.integrationUnreadMu.Lock()
 	defer d.integrationUnreadMu.Unlock()
@@ -536,7 +539,9 @@ func (d *applicationDirectory) followIntegrationBeforeStart(ctx context.Context,
 	if _, ok := d.installedIntegrationFound(name); !ok {
 		return
 	}
-	for _, found := range d.chooseIntegrationCopies(ctx, installedIntegrations()) {
+	chosen, unread := d.chooseIntegrationCopies(ctx, installedIntegrations())
+	d.recheckAfterUnread(ctx, unread)
+	for _, found := range chosen {
 		if filepath.Base(found.folder) != name {
 			continue
 		}
@@ -548,11 +553,11 @@ func (d *applicationDirectory) followIntegrationBeforeStart(ctx context.Context,
 
 // registerIntegration registers the image in found whose manifest names the
 // folder's app, unless that image is already registered.
-func (d *applicationDirectory) registerIntegration(ctx context.Context, registered map[string]string, found integrationFound) {
+func (d *applicationDirectory) registerIntegration(ctx context.Context, registered map[string]string, found integrationFound) (unread bool) {
 	for _, program := range found.programs {
 		if programRegistered(registered, program) && !d.takeoverUnfinished(ctx, filepath.Base(found.folder), program) {
 			d.followReplacedIntegration(ctx, found, program)
-			return
+			return false
 		}
 	}
 	for _, program := range found.programs {
@@ -561,7 +566,7 @@ func (d *applicationDirectory) registerIntegration(ctx context.Context, register
 			if next {
 				continue
 			}
-			return
+			return false
 		}
 		subject := rights.Subject{Account: d.owner, Program: identity.NormalizeSubjectProgram(applicationV3HeldProgram(held))}
 		regCtx := ctx
@@ -571,7 +576,7 @@ func (d *applicationDirectory) registerIntegration(ctx context.Context, register
 				slog.Info("applications: installed integration not registered; the person turned its name down", "app", name,
 					"program", program, "reason", reason)
 				_ = held.Close()
-				return
+				return false
 			}
 			// The administrator's folder answers its name: an image elsewhere
 			// that holds it gives the installed image its rules and its
@@ -582,19 +587,19 @@ func (d *applicationDirectory) registerIntegration(ctx context.Context, register
 			if d.chatCarry == nil {
 				slog.Warn("applications: installed integration waits to take over its name", "app", name, "error", errChatCarryUnlinked)
 				_ = held.Close()
-				return
+				return false
 			}
 			if err := heldIntegrationChain(held); err != nil {
 				slog.Warn("applications: installed integration does not take over its name; another account may change it", "app", name, "program", program, "error", err)
 				_ = held.Close()
-				return
+				return false
 			}
 			from, err := d.takeOverName(ctx, name, subject)
 			if err == nil && from == "" {
 				if err := d.takeUnheldName(ctx, name, subject, found); err != nil {
 					slog.Warn("applications: installed integration waits for its name", "app", name, "program", program, "error", err)
 					_ = held.Close()
-					return
+					return false
 				}
 			}
 			if err != nil {
@@ -606,7 +611,7 @@ func (d *applicationDirectory) registerIntegration(ctx context.Context, register
 				if err := takeoverStep("moved"); err != nil {
 					slog.Warn("applications: installed integration's takeover stopped", "app", name, "error", err)
 					_ = held.Close()
-					return
+					return false
 				}
 				if from == "" && !programRegistered(registered, program) && d.nameHeldBy != nil {
 					// The image already holds the name's receive with no
@@ -628,7 +633,7 @@ func (d *applicationDirectory) registerIntegration(ctx context.Context, register
 					// The next pass finishes the takeover.
 					slog.Warn("applications: installed integration could not replace the legacy entry of its name", "app", name, "error", err)
 					_ = held.Close()
-					return
+					return false
 				} else if prior != "" {
 					d.pending.withdraw(prior, name)
 					if enrolled != nil {
@@ -645,9 +650,10 @@ func (d *applicationDirectory) registerIntegration(ctx context.Context, register
 			slog.Warn("applications: installed integration not registered", "program", program,
 				"outcome", change.Outcome.String(), "reason", change.Reason)
 		}
-		return
+		return change.Outcome == facade.ApplicationOutcomeUnavailable
 	}
 	slog.Warn("applications: no program in the integration folder names its app", "folder", found.folder)
+	return false
 }
 
 // admitInstalledIntegration holds program of found when the runtime trusts
@@ -1130,7 +1136,9 @@ func (d *applicationDirectory) installedNameForSelf(ctx context.Context, name, p
 	if d.grantUnheldName == nil {
 		return nil
 	}
-	for _, found := range d.chooseIntegrationCopies(ctx, installedIntegrations()) {
+	chosen, unread := d.chooseIntegrationCopies(ctx, installedIntegrations())
+	d.recheckAfterUnread(ctx, unread)
+	for _, found := range chosen {
 		if found.machine || filepath.Base(found.folder) != name || !slices.ContainsFunc(found.programs, func(p string) bool { return samePrograms(p, program) }) {
 			continue
 		}

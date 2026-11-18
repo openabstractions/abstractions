@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-facade/go/resolution"
+	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
 )
 
 // While the policy file is unreadable, the resolver reports the rights
@@ -58,4 +61,50 @@ func TestRightsReadinessFollowsThePolicyFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	await("resolved")
+}
+
+// A command that needs the rights operator waits while the runtime answers
+// not_ready, and goes on once the policy file reads again. A caller whose time
+// ends first gets that answer.
+func TestACommandWaitsWhileTheRightsOperatorIsNotReady(t *testing.T) {
+	options := gatedRuntime(t)
+	machine := client.New(options.endpoint)
+	policy := filepath.Join(options.stateDir, "rights", "decisions.json")
+	if err := os.Rename(policy, policy+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	ended, end := context.WithCancel(testContext(t))
+	answers := 0
+	resolve := func(refused func()) func(context.Context) (*rightsclient.Operator, error) {
+		return func(ctx context.Context) (*rightsclient.Operator, error) {
+			operator, err := machine.ResolveRightsOperator(ctx, client.Requirements{})
+			if err != nil {
+				answers++
+				refused()
+			}
+			return operator, err
+		}
+	}
+	// The runtime sees the move by its own watch of the folder.
+	for {
+		if _, err := machine.ResolveRightsOperator(testContext(t), client.Requirements{}); err != nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	var refusal *client.ResolutionError
+	if _, err := whileNotReady(ended, resolve(end)); !errors.As(err, &refusal) || refusal.Status != "not_ready" {
+		t.Fatalf("a caller whose time ended: %v", err)
+	}
+	answers = 0
+	operator, err := whileNotReady(testContext(t), resolve(func() {
+		if answers == 1 {
+			if err := os.Rename(policy+".moved", policy); err != nil {
+				t.Error(err)
+			}
+		}
+	}))
+	if err != nil || operator == nil || answers == 0 {
+		t.Fatalf("after %d not_ready answers: %v", answers, err)
+	}
 }

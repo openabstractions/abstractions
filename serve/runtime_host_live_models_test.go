@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	identity "github.com/openabstractions/abstraction-identity"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
@@ -19,8 +20,10 @@ func TestLiveModelProviderHasAHostBinding(t *testing.T) {
 	f.gate = open
 	f.gateMu.Unlock()
 	const name = "live-image"
+	// `provider add` stores the long path; a test binary can run under a short one.
+	program := identity.CanonicalProgramPath(registrableSelf(t))
 	file := providerFile{Version: 2, Generation: "live-1", DeclaredBy: declaredByOperator, DeclaredAt: 1,
-		Declaration: providerDeclaration{Name: name, Program: registrableSelf(t), Endpoint: "private-live-image", Transport: transportNative,
+		Declaration: providerDeclaration{Name: name, Program: program, Endpoint: "private-live-image", Transport: transportNative,
 			Contracts: []string{inference.ImageContract, modelsContract}, Resources: []string{"profile:image"}, Activation: wire.ActivationOnDemand.String()}}
 	f.p.endpointFor = func(name string) (string, error) { return fixtureProviderEndpoint(t, name) }
 	f.p.mu.Lock()

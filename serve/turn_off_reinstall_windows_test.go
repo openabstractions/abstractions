@@ -20,7 +20,7 @@ func heldInstall(t *testing.T) (*unsignedRun, string, enrollmentPlace) {
 	run.d.takeOverName = run.f.a.rights.takeOverName
 	folder := placeIntegration(t, run, root)
 	writeInstallRecord(t, folder, integrationInstall{Format: 3, Program: run.program, Install: "A", InstalledBy: run.d.owner})
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	entry, _, ok := run.entry()
 	if !ok {
 		t.Fatal("the installed integration is not registered")
@@ -67,7 +67,7 @@ func TestReinstallAfterTurnOffEndsIdentity(t *testing.T) {
 		if err := os.RemoveAll(folder); err != nil {
 			t.Fatal(err)
 		}
-		run.d.discoverIntegrations(run.ctx)
+		run.discover(t)
 		if held := heldRow(t, run); held != nil {
 			t.Fatalf("the uninstalled app's held place stays: %+v", held)
 		}
@@ -75,7 +75,7 @@ func TestReinstallAfterTurnOffEndsIdentity(t *testing.T) {
 	t.Run("new install in this account", func(t *testing.T) {
 		run, folder, _ := heldInstall(t)
 		writeInstallRecord(t, folder, integrationInstall{Format: 3, Program: run.program, Install: "B", InstalledBy: run.d.owner})
-		run.d.discoverIntegrations(run.ctx)
+		run.discover(t)
 		if held := heldRow(t, run); held != nil {
 			t.Fatalf("the reinstalled app's held place stays: %+v", held)
 		}
@@ -83,7 +83,7 @@ func TestReinstallAfterTurnOffEndsIdentity(t *testing.T) {
 	t.Run("Turn on of another install", func(t *testing.T) {
 		run, folder, held := heldInstall(t)
 		writeInstallRecord(t, folder, integrationInstall{Format: 3, Program: run.program, Install: "B", InstalledBy: "S-1-5-21-1-2-3-4242"})
-		run.d.discoverIntegrations(run.ctx)
+		run.discover(t)
 		all, err := run.d.v3.readRemovals(run.ctx)
 		if err != nil || len(all.Removals) != 1 {
 			t.Fatalf("the Turn off record: %+v %v", all, err)

@@ -447,9 +447,16 @@ func (h *applicationsHost) turnOn(ctx context.Context, subject rwire.Subject, re
 		// The press is the answer. The Panel gets it at once, the row reads
 		// Connecting, and the app's own settings are written after it.
 		name := request.Application
+		// The runtime's Close waits for the settings write as for every
+		// worker. A runtime already stopping starts it no more, and the
+		// next start's check connects the app.
+		if !h.reserveWorker() {
+			return result
+		}
 		d.connections.update(name, func(r *appConnection) { r.InProgress, r.Failure = true, "" })
 		after, cancel := h.afterPress(ctx)
 		go func() {
+			defer h.workers.Done()
 			defer cancel()
 			if h.connectApp(after, subject.Account, name, applications.ConnectedByTurnOn) == nil {
 				h.writeConnectionActivity(name, applications.ConnectedByTurnOn)

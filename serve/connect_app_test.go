@@ -75,7 +75,7 @@ func connectAppRun(t *testing.T, settings string) (*removalRun, *applicationsHos
 	run.d.v3.files["oa-codex-integration"] = f
 	run.d.mu.Unlock()
 	stand := &standInIntegration{helper: `C:\Program Files\OpenAbstractions\integrations\oa-codex-integration\oa-codex-integration.exe`, settings: settings}
-	return run, &applicationsHost{directory: run.d, integrationCalls: stand}, stand
+	return run, joinPressWork(t, &applicationsHost{directory: run.d, integrationCalls: stand}), stand
 }
 
 func connectionRowOf(t *testing.T, run *removalRun) applications.ApplicationConnection {

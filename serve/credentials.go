@@ -727,7 +727,9 @@ func setApplyRule(options serviceOptions, w *waiting, diagnostics io.Writer, com
 
 func setApplyRuleOn(machine *client.Machine, source endpointSource, w *waiting, command, account, name, program string, permit bool) error {
 	call, done := w.call()
-	operator, err := machine.ResolveRightsOperator(call, client.Requirements{})
+	operator, err := whileNotReady(call, func(ctx context.Context) (*rights.Operator, error) {
+		return machine.ResolveRightsOperator(ctx, client.Requirements{})
+	})
 	done()
 	if err != nil {
 		return notResolved(command, source, err)
@@ -743,6 +745,32 @@ func setApplyRuleOn(machine *client.Machine, source endpointSource, w *waiting, 
 		return changeUncertain(command, err)
 	}
 	return changeFailure(command, state)
+}
+
+// whileNotReady resolves a service of the runtime and asks again while the
+// runtime answers not_ready, until ctx ends. The runtime reads its decision
+// state again by itself, so a command that has already stored a credential
+// waits for that instead of ending half done. When ctx ends first, the last
+// not_ready answer is returned.
+func whileNotReady[T any](ctx context.Context, resolve func(context.Context) (T, error)) (T, error) {
+	const first, last = 50 * time.Millisecond, time.Second
+	for wait := first; ; wait = min(2*wait, last) {
+		service, err := resolve(ctx)
+		var refused *client.ResolutionError
+		if !errors.As(err, &refused) {
+			return service, err
+		}
+		if status, known := refused.Refusal(); !known || status != client.ResolutionStatusNotReady {
+			return service, err
+		}
+		again := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			again.Stop()
+			return service, err
+		case <-again.C:
+		}
+	}
 }
 
 // credentialsBackendGOOS is the platform credentialsBackend judges; tests set it.

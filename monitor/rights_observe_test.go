@@ -123,21 +123,29 @@ func TestPanelRightsWatchSecondOperatorExpiryAndAdmission(t *testing.T) {
 	case <-time.After(testWait(t)):
 		t.Fatal("second operator change did not invalidate Panel")
 	}
-	expiring, err := second.SetRuleForContext(ctx, edit.Revision, rule, 250*time.Millisecond, "expiry watch fixture")
-	if err != nil || expiring.Outcome != wire.PolicyEditOutcomeApplied {
-		t.Fatal(expiring, err)
-	}
-	read, err := second.ReadRuleContext(ctx, rule.Subject, rule.Action, rule.Resource)
-	if err != nil || read.Record == nil {
-		t.Fatal(read, err)
-	}
-	_, err = time.Parse("2006-01-02T15:04:05.000Z", read.Record.Expires)
-	if err != nil {
-		t.Fatal(err)
-	}
-	beforeExpiry, err := second.ObservePolicyContext(ctx, "", 0)
-	if err != nil {
-		t.Fatal(err)
+	// The watch position is taken while the rule still stands. On a busy
+	// computer a short rule can end before that; a longer one follows.
+	var expiring rightsclient.PolicyEdit
+	var beforeExpiry rightsclient.PolicyObservation
+	for lifetime, revision := 250*time.Millisecond, edit.Revision; ; lifetime, revision = 2*lifetime, expiring.Revision {
+		expiring, err = second.SetRuleForContext(ctx, revision, rule, lifetime, "expiry watch fixture")
+		if err != nil || expiring.Outcome != wire.PolicyEditOutcomeApplied {
+			t.Fatal(expiring, err)
+		}
+		beforeExpiry, err = second.ObservePolicyContext(ctx, "", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read, err := second.ReadRuleContext(ctx, rule.Subject, rule.Action, rule.Resource)
+		if err != nil || read.Record == nil {
+			t.Fatal(read, err)
+		}
+		if _, err := time.Parse("2006-01-02T15:04:05.000Z", read.Record.Expires); err != nil {
+			t.Fatal(err)
+		}
+		if read.Outcome == wire.RuleReadOutcomeFound {
+			break
+		}
 	}
 	// The service expires the rule on its own schedule; follow until it does.
 	got, err := followRightsRevision(ctx, second, beforeExpiry.Next, time.Second)
@@ -147,7 +155,7 @@ func TestPanelRightsWatchSecondOperatorExpiryAndAdmission(t *testing.T) {
 	if err != nil || got.Outcome != "changed" || got.Revision != expiring.Revision {
 		t.Fatal("expiry changed content revision or failed invalidation", got, err)
 	}
-	read, err = second.ReadRuleContext(ctx, rule.Subject, rule.Action, rule.Resource)
+	read, err := second.ReadRuleContext(ctx, rule.Subject, rule.Action, rule.Resource)
 	if err != nil || read.Outcome != wire.RuleReadOutcomeExpired || read.Revision != expiring.Revision {
 		t.Fatal("expiry not service-confirmed", read, err)
 	}

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -38,7 +37,7 @@ func (f *answererFixture) enrolmentQuestions(t *testing.T, who rwire.Subject) []
 // reason. Afterwards the request reads permitted.
 func TestAnAssistantAsksForItsEnrollmentLikeAnyRight(t *testing.T) {
 	f := newAnswererFixture(t)
-	ctx := context.Background()
+	ctx := testContext(t)
 	routine := f.ask(t, f.comfy, host.ModelLookupAction, "hf")
 	if outcome, _ := f.answer(f.me(), routine.ID, "allow"); outcome != "forbidden" {
 		t.Fatal("unenrolled answer was not refused", outcome)
@@ -99,7 +98,7 @@ func TestANotNowEnrollmentIsAskedAgainOnlyAfterTheInterval(t *testing.T) {
 	firstUseRefuseInterval = time.Second
 	t.Cleanup(func() { firstUseRefuseInterval = previous })
 	f := newAnswererFixture(t)
-	ctx := context.Background()
+	ctx := testContext(t)
 	f.a.askForAnswering(ctx, f.me())
 	first := f.enrolmentQuestions(t, f.answerer)
 	if len(first) != 1 {
@@ -150,7 +149,7 @@ func (f *answererFixture) stopAs(t *testing.T, dontAskAgain bool) {
 // enrolByPrompt is the person's Allow of the enrollment question.
 func (f *answererFixture) enrolByPrompt(t *testing.T) {
 	t.Helper()
-	f.a.askForAnswering(context.Background(), f.me())
+	f.a.askForAnswering(testContext(t), f.me())
 	pending := f.enrolmentQuestions(t, f.answerer)
 	if len(pending) != 1 {
 		t.Fatalf("enrollment questions %d", len(pending))
@@ -158,7 +157,7 @@ func (f *answererFixture) enrolByPrompt(t *testing.T) {
 	if _, _, err := f.a.book.AnswerApplication(pending[0].ID, "allow"); err != nil {
 		t.Fatal(err)
 	}
-	if edit, err := f.a.applyOperatorAllow(context.Background(), f.panel, f.revision(t), pending[0].ID, func() error { return nil }); err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
+	if edit, err := f.a.applyOperatorAllow(testContext(t), f.panel, f.revision(t), pending[0].ID, func() error { return nil }); err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
 		t.Fatalf("the Allow %+v %v", edit, err)
 	}
 }
@@ -167,7 +166,7 @@ func (f *answererFixture) enrolByPrompt(t *testing.T) {
 // interval, then the assistant's request asks the person again; "Stop and
 // don't ask again" never asks again.
 func TestStopQuietensTheEnrollmentAskAndStopForeverEndsIt(t *testing.T) {
-	ctx := context.Background()
+	ctx := testContext(t)
 	t.Run("plain", func(t *testing.T) {
 		f := newAnswererFixture(t)
 		f.enrolByPrompt(t)
@@ -212,7 +211,7 @@ func TestScriptHostsAndOperatorsCannotAskForAnEnrollment(t *testing.T) {
 	runtimeProgram := rwire.Subject{Account: f.answerer.Account, Program: f.a.rights.self().Program}
 	node := answerer{subject: f.lemonade, publisher: asks.Publisher{Subject: "OpenJS Foundation", Trusted: true, OriginalName: "node.exe"}}
 	for _, who := range []answerer{{subject: python}, {subject: f.panel}, node, {subject: runtimeProgram}} {
-		if d := f.a.askForAnswering(context.Background(), who); d.Outcome != rwire.DecisionOutcomeForbidden {
+		if d := f.a.askForAnswering(testContext(t), who); d.Outcome != rwire.DecisionOutcomeForbidden {
 			t.Fatalf("%s asked for an enrollment: %v", who.subject.Program, d.Outcome)
 		}
 		if pending := f.enrolmentQuestions(t, who.subject); len(pending) != 0 {

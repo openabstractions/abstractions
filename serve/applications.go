@@ -196,6 +196,9 @@ type applicationDirectory struct {
 	partyRefresh   *messagePartyRefresh
 	// partyPrepared counts messaging facts preparations.
 	partyPrepared atomic.Int64
+	// partyFactsRead, when set, runs after a facts preparation read the
+	// registration and before it reads the enrollments.
+	partyFactsRead func()
 	// imageStanding is rights' standing of an image against a pin.
 	imageStanding func(context.Context, identity.ImageEvidence, rightspolicy.ImagePin) rightspolicy.ImageStanding
 	// ownedApplicationSet holds the variables an application this runtime

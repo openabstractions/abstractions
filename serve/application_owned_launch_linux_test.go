@@ -169,16 +169,6 @@ func awaitProcessGone(t *testing.T, pid int, what string) {
 	}
 }
 
-func testContext(t *testing.T) context.Context {
-	ctx := t.Context()
-	if deadline, ok := t.Deadline(); ok {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, deadline)
-		t.Cleanup(cancel)
-	}
-	return ctx
-}
-
 // TestLinuxOwnedLaunchStartsPinnedHelperInHomeFolder: an unsigned helper in a
 // folder of the person's home, pinned by its registration, starts bound to
 // its file; closing the session ends the helper and its grandchild.

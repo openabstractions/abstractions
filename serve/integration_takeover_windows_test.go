@@ -40,7 +40,7 @@ func TestInstalledIntegrationTakesOverTheNameAndRules(t *testing.T) {
 	}
 	installed := filepath.Join(folder, "comfyui.exe")
 	writeUnsignedImage(t, installed, "ComfyUI", true)
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 
 	_, f, ok := run.entry()
 	if !ok || !samePrograms(f.Source.Program, installed) {
@@ -73,7 +73,7 @@ func TestIntegrationDiscoveryRefusesAUserWritableMachineFolder(t *testing.T) {
 	run, root := newIntegrationRun(t)
 	integrationMachineCheck = func(image string) error { return realIntegrationMachineCheck(image) }
 	placeIntegration(t, run, root)
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if _, _, ok := run.entry(); ok {
 		t.Fatal("an image in a user-writable integrations folder registered")
 	}
@@ -102,7 +102,7 @@ func TestInstalledIntegrationNeedsNoNameQuestion(t *testing.T) {
 	run, root := newIntegrationRun(t)
 	run.wireNamePending(t)
 	placeIntegration(t, run, root)
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	_, f, ok := run.entry()
 	if !ok || !samePrograms(f.Source.Program, run.program) {
 		t.Fatalf("the installed helper is not registered: %v %+v", ok, f.Source)

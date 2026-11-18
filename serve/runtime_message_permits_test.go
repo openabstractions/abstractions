@@ -327,7 +327,7 @@ func TestFirstUseAllowRetriesOneOldMessageFactBeforeSaving(t *testing.T) {
 	}
 	refresh := r.policy.RefreshMetaHolder
 	defer func() { r.policy.RefreshMetaHolder = refresh }()
-	ctx, cancel := context.WithCancel(run.ctx)
+	ctx, cancel := context.WithCancel(run.life)
 	defer cancel()
 	if _, ok := ctx.Deadline(); ok {
 		t.Fatal("fixture caller has a deadline")

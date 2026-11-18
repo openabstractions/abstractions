@@ -3,15 +3,19 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstraction-watch/go"
 )
 
@@ -36,6 +40,24 @@ func newIntegrationRun(t *testing.T) (*unsignedRun, string) {
 		installerExecuteMutex = mutex
 	})
 	return run, root
+}
+
+// discover makes discovery passes until one read everything it needed, as the
+// passes followIntegrationDiscovery makes for one request. A test of an
+// outage makes its single pass with discoverIntegrations.
+func (run *selfRegisteredRun) discover(t *testing.T) {
+	t.Helper()
+	deadline := testWaitDeadline(t)
+	for {
+		run.d.discoverIntegrations(run.ctx)
+		run.d.integrationUnreadMu.Lock()
+		pause := run.d.integrationUnreadPause
+		run.d.integrationUnreadMu.Unlock()
+		if pause == 0 || pause > trustRetryMost || time.Now().Add(pause).After(deadline) {
+			return
+		}
+		time.Sleep(pause)
+	}
 }
 
 func placeIntegration(t *testing.T, run *unsignedRun, root string) string {
@@ -69,10 +91,33 @@ func awaitEntry(t *testing.T, run *unsignedRun, want bool) {
 func TestIntegrationDiscoveryRegistersAnInstalledHelper(t *testing.T) {
 	run, root := newIntegrationRun(t)
 	placeIntegration(t, run, root)
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	_, f, ok := run.entry()
 	if !ok || !samePrograms(f.Source.Program, run.program) {
 		t.Fatalf("the installed helper is not registered: %v %+v", ok, f.Source)
+	}
+}
+
+// A registration that answers unavailable, as while another process holds the
+// permission file for a moment, asks for another pass: no folder change comes
+// to start one.
+func TestIntegrationDiscoveryRegistersAfterAnUnavailableAnswer(t *testing.T) {
+	run, root := newIntegrationRun(t)
+	placeIntegration(t, run, root)
+	decide := run.d.decide
+	var asked atomic.Int32
+	run.d.decide = func(ctx context.Context, s rights.Subject, action, resource string) (bool, error) {
+		if action == ActionApplicationRegisterSelf && asked.Add(1) <= 2 {
+			return false, errors.New("the permission file is held")
+		}
+		return decide(ctx, s, action, resource)
+	}
+	worker := watch.NewRecheck(run.ctx, 0, run.d.discoverIntegrations)
+	run.d.integrationRecheck = worker.Request
+	worker.Request()
+	awaitEntry(t, run, true)
+	if n := asked.Load(); n != 3 {
+		t.Fatalf("registered after %d answers, want the third", n)
 	}
 }
 
@@ -165,20 +210,20 @@ func TestIntegrationDiscoverySeesAFolderMadeBeforeItsWatch(t *testing.T) {
 func TestIntegrationDiscoveryRemovesAnUninstalledIntegrationOnly(t *testing.T) {
 	run, root := newIntegrationRun(t)
 	folder := placeIntegration(t, run, root)
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	awaitEntry(t, run, true)
 	// An MSI upgrade removes the image for a moment while the folder stays.
 	if err := os.Remove(run.program); err != nil {
 		t.Fatal(err)
 	}
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if _, _, ok := run.entry(); !ok {
 		t.Fatal("a folder whose image is missing lost its registration")
 	}
 	if err := os.RemoveAll(folder); err != nil {
 		t.Fatal(err)
 	}
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if _, _, ok := run.entry(); ok {
 		t.Fatal("an uninstalled integration stayed registered")
 	}
@@ -190,7 +235,7 @@ func TestIntegrationDiscoveryRegistersOnlyTheAppItsFolderNames(t *testing.T) {
 	if err := os.Rename(folder, filepath.Join(root, "other")); err != nil {
 		t.Fatal(err)
 	}
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if _, _, ok := run.entry(); ok {
 		t.Fatal("a folder named other registered the app comfyui")
 	}
@@ -201,7 +246,7 @@ func TestIntegrationDiscoveryRefusesAnUnsignedImageInTheAccountFolder(t *testing
 	integrationMachineRoot = func() string { return "" }
 	integrationAccountRoot = func() string { return root }
 	placeIntegration(t, run, root)
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if _, _, ok := run.entry(); ok {
 		t.Fatal("an unsigned image in the user-writable account folder registered")
 	}
@@ -218,7 +263,7 @@ func TestIntegrationDiscoveryFollowsNoJunction(t *testing.T) {
 		t.Fatalf("mklink /J: %v %s", err, out)
 	}
 	t.Cleanup(func() { _ = os.Remove(link) })
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	if _, _, ok := run.entry(); ok {
 		t.Fatal("a junction in the integrations root registered the image it leads to")
 	}

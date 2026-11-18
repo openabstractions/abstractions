@@ -60,11 +60,18 @@ func (r *connectionRemovals) release(name string) {
 // readiness deadline. It holds the app's connection lock, so a Turn on
 // pressed meanwhile connects after it and the entry is there at the end.
 func (h *applicationsHost) removeEntryAfterTurnOff(ctx context.Context, name, title string) {
+	// The runtime's Close waits for the removal as for every worker; a
+	// runtime already stopping starts none.
+	if !h.reserveWorker() {
+		return
+	}
 	if !h.removals.claim(name) {
+		h.workers.Done()
 		return
 	}
 	after, cancel := h.afterPress(ctx)
 	go func() {
+		defer h.workers.Done()
 		defer cancel()
 		unlock := h.lockConnection(name)
 		// The claim ends while the lock is still held: a Turn off pressed
@@ -84,6 +91,10 @@ func (h *applicationsHost) removeEntryAfterTurnOff(ctx context.Context, name, ti
 			h.directory.connections.update(name, func(r *appConnection) { r.InProgress, r.Failure = false, "" })
 		case errors.Is(err, errConnectionRemoveUnsupported), errors.Is(err, errNoConnectionRemove):
 			slog.Info("applications: the entry in the app's settings stays after Turn off", "app", name, "reason", err)
+		case h.stopping():
+			// The runtime stopped the removal: nothing is recorded, as if it
+			// had not started.
+			slog.Info("applications: the runtime stopped before the entry left the app's settings", "app", name)
 		default:
 			slog.Warn("applications: could not take the entry out of the app's settings after Turn off", "app", name, "error", err)
 			h.writeConnectionRemoveFailed(name, title)

@@ -11,6 +11,7 @@ TestAChat3OnlyDeclarationServesTheChatProfile	0.00	2
 TestAChatHelpersStandardErrorBecomesLauncherRecords	0.28	1
 TestAChatsNewHelperEndsTheRestartSentence	1.00	2
 TestAChildOfAShardRunsTheTestItNames	0.23	2
+TestACommandWaitsWhileTheRightsOperatorIsNotReady	2.50	1
 TestAConnectedCheckEndsAnEarlierFailure	0.68	2
 TestAConnectorOnlyEnrollmentIsVoid	0.37	1
 TestAConnectorStartedByPowerShellAnswersNothing	0.16	2
@@ -86,6 +87,7 @@ TestASlowHelperAnswersTheStartCheck	4.0	3
 TestAStagedRecordingNoRequestNamedIsSwept	0.18	2
 TestAStateDirectoryFromTheRegistrationBuildMigratesOnce	25.14	3
 TestAStopAfterRetiringTheEarlierQuestionAsksAtTheNextStart	0.74	3
+TestAStopIsNoConnectionFailure	1	2
 TestAStoreUnreadPastTheBoundCountsAsGone	0.00	2
 TestAStrippedRenamedPythonChildReceivesNoAccountDefault	0.66	2
 TestASwappedHelperIsCheckedAgainWithoutAnotherEvent	0.5	1
@@ -643,6 +645,8 @@ TestChat3OpenCodeSameBeginningToHost	0.00	2
 TestChatCarriesByKeepAfterAnEarlierMove	3.00	2
 TestChatInventoryOnlyAcceptsSetupsOwnSource	1.00	2
 TestChatOpensAgainAfterTurnOffAndTurnOn	10.00	3
+TestCloseWaitsForTurnOffRemoval	1	2
+TestCloseWaitsForTurnOnSettingsWrite	1	2
 TestIdleChatSendsAndReceivesAfterTurnOffAndTurnOn	10.00	3
 TestChatPagesStopOnARepeatedCursor	0.01	1
 TestChatSettingsProfileFromCatalogue	2.00	2
@@ -1256,6 +1260,7 @@ TestIntegrationDiscoveryKeepsRegistrationWhenInstallerStateUnknown	1.29	1
 TestIntegrationDiscoveryLeavesNamesThePersonOrAnotherProgramHolds	0.65	1
 TestIntegrationDiscoveryRefusesAUserWritableMachineFolder	0.60	3
 TestIntegrationDiscoveryRefusesAnUnsignedImageInTheAccountFolder	0.52	2
+TestIntegrationDiscoveryRegistersAfterAnUnavailableAnswer	0.62	1
 TestIntegrationDiscoveryRegistersAnInstalledHelper	0.62	1
 TestIntegrationDiscoveryRegistersEachAgentHelperAsTheMSIPlacesIt	0.99	1
 TestIntegrationDiscoveryRegistersOnlyTheAppItsFolderNames	0.52	3
@@ -1526,6 +1531,7 @@ TestMediationReadinessRequiresTheServingProcessAndReadyInference	0.86	1
 TestMediationReadinessRetriesEveryProofReadAgainstCurrentRoutes	0.09	1
 TestMediationReadinessRetriesUntilTheRealRouteDescribes	0.09	2
 TestMediationReadinessUsesTheRouteContext	0.05	2
+TestMessagingFactsReadAgainAfterAWriteDuringTheRead	1.00	2
 TestMessageAccessContextFromKey	0.00	2
 TestMessageAccessNoticeBodies	0.00	2
 TestMessageAccessNoticeReachesRequestingChat	0.66	2
@@ -2330,6 +2336,7 @@ TestPairingMinimumRefusedOnNewEpoch	1.03	1
 TestPairingMinimumRefusedOnRestoredOlderFile	0.61	3
 TestPairingOwnedCeremonyWaitsForReconciliation	0.71	3
 TestPairingRecordOutsideCeremonyNotifies	0.86	3
+TestPairingWarningWaitsForAReadablePermission	0.60	2
 TestPairingStateBusyAdmissionAndConditionalFailure	0.68	2
 TestPairingStateBusyReadsAndInvalidStateRemainDistinct	0.28	3
 TestPairingStateDeferredNotificationsKeepEachAttempt	0.29	1

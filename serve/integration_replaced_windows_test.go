@@ -13,7 +13,7 @@ import (
 func TestAReplacedHelperInAWritableMachineFolderIsNotFollowed(t *testing.T) {
 	run, root := newIntegrationRun(t)
 	placeIntegration(t, run, root)
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	_, before, ok := run.entry()
 	if !ok {
 		t.Fatal("the installed helper is not registered")
@@ -23,7 +23,7 @@ func TestAReplacedHelperInAWritableMachineFolderIsNotFollowed(t *testing.T) {
 	}
 	writeUnsignedImage(t, run.program, "ComfyUI", true)
 	integrationMachineCheck = func(string) error { return errors.New("others can write the folder") }
-	run.d.discoverIntegrations(run.ctx)
+	run.discover(t)
 	_, after, ok := run.entry()
 	if !ok {
 		t.Fatal("the registration went away")

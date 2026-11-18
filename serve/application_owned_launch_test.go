@@ -11,7 +11,9 @@ import (
 
 func TestOwnedApplicationImageRequiresLiveBoundTrustedHold(t *testing.T) {
 	checked := 0
-	image := ownedApplicationImage{program: filepath.Join(t.TempDir(), "fixture.exe"), code: identity.Code{Trusted: true}, proof: identity.ProofBound, recheck: func(context.Context) error { checked++; return nil }, close: func() error { return nil }}
+	program := filepath.Join(t.TempDir(), "fixture.exe")
+	image := ownedApplicationImage{program: program, code: identity.Code{Trusted: true}, proof: identity.ProofBound, recheck: func(context.Context) error { checked++; return nil }, close: func() error { return nil },
+		ownedApplicationNativeImage: inertNativeImage(t, program)}
 	if err := image.admit(context.Background()); err != nil || checked != 1 {
 		t.Fatalf("inert hold %v checks%d", err, checked)
 	}

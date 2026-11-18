@@ -50,7 +50,7 @@ func TestAppsPictureSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	host := &applicationsHost{directory: run.d, integrationCalls: pictureIntegrations{}, v3: run.gateway}
+	host := joinPressWork(t, &applicationsHost{directory: run.d, integrationCalls: pictureIntegrations{}, v3: run.gateway})
 	for _, app := range []struct{ name, title string }{
 		{"oa-claude-integration", "Claude Code"}, {"oa-opencode-integration", "OpenCode"},
 		{"oa-comfyui-integration", "ComfyUI"}, {"oa-codex-integration", "Codex"},
