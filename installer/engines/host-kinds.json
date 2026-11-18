@@ -1,0 +1,69 @@
+{
+  "kinds": [
+    {
+      "kind": "lemonade",
+      "title": "Lemonade",
+      "wire": "openai-compatible",
+      "models_wire": "lemonade-api-v1",
+      "default_base": "http://127.0.0.1:13305",
+      "paths": {"chat": "/api/v1/chat/completions"}
+    },
+    {
+      "kind": "lmstudio",
+      "title": "LM Studio",
+      "wire": "openai-compatible",
+      "models_wire": "lmstudio-rest-v0",
+      "default_base": "http://127.0.0.1:1234",
+      "paths": {"chat": "/v1/chat/completions"},
+      "probes": [
+        {"path": "{home}/.lmstudio/.internal/http-server-config.json", "port_pointer": "/port", "host_pointer": "/networkInterface"},
+        {"path": "{home}/.cache/lm-studio/.internal/http-server-config.json", "port_pointer": "/port", "host_pointer": "/networkInterface"}
+      ]
+    },
+    {
+      "kind": "ollama",
+      "title": "Ollama",
+      "wire": "openai-compatible",
+      "models_wire": "ollama-api",
+      "default_base": "http://127.0.0.1:11434",
+      "paths": {"chat": "/v1/chat/completions"},
+      "probes": [
+        {"env": "OLLAMA_HOST"}
+      ]
+    },
+    {
+      "kind": "docker-model-runner",
+      "title": "Docker Model Runner",
+      "wire": "openai-compatible",
+      "default_base": "http://127.0.0.1:12434",
+      "paths": {"chat": "/engines/v1/chat/completions"},
+      "probes": [
+        {"os": "windows", "path": "{appdata}/Docker/settings-store.json", "when_pointer": "/EnableInferenceTCP", "when_equals": "true"},
+        {"os": "darwin", "path": "{home}/Library/Group Containers/group.com.docker/settings-store.json", "when_pointer": "/EnableInferenceTCP", "when_equals": "true"},
+        {"os": "linux", "path": "{home}/.docker/desktop/settings-store.json", "when_pointer": "/EnableInferenceTCP", "when_equals": "true"},
+        {"os": "linux", "requires": "/usr/libexec/docker/cli-plugins/docker-model"},
+        {"os": "linux", "requires": "/usr/lib/docker/cli-plugins/docker-model"},
+        {"os": "linux", "requires": "{home}/.docker/cli-plugins/docker-model"}
+      ]
+    },
+    {
+      "kind": "foundry-local",
+      "title": "Foundry Local",
+      "wire": "openai-compatible",
+      "paths": {"chat": "/v1/chat/completions"}
+    },
+    {
+      "kind": "whispercpp",
+      "title": "whisper.cpp",
+      "wire": "whispercpp-inference",
+      "paths": {"transcription": "/inference"}
+    },
+    {
+      "kind": "piper",
+      "title": "Piper",
+      "wire": "piper-http",
+      "paths": {"speech": "/synthesize"},
+      "speech_formats": ["wav"]
+    }
+  ]
+}

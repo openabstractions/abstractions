@@ -69,7 +69,7 @@ jobs:
               echo "$repo has no release_candidate branch; its tagged module is used"
           done
           go work init
-          find . "$siblings" -name go.mod -not -path '*/testdata/*' -exec dirname {} \; | xargs go work use
+          find . "$siblings" -name go.mod -not -path '*/testdata/*' -exec dirname {} \; | tr '\n' '\0' | xargs -0 go work use
           cat go.work
       - name: build and test standalone MCP gateway
         working-directory: mcp-gateway
@@ -131,7 +131,7 @@ jobs:
               echo "$repo has no release_candidate branch; its tagged module is used"
           done
           go work init
-          find . "$siblings" -name go.mod -not -path '*/testdata/*' -exec dirname {} \; | xargs go work use
+          find . "$siblings" -name go.mod -not -path '*/testdata/*' -exec dirname {} \; | tr '\n' '\0' | xargs -0 go work use
           cat go.work
       - name: build and test
         run: |
