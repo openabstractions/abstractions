@@ -196,12 +196,14 @@ class Refusal(ValueError):
 
 
 class _Reader:
-    __slots__ = ("buf", "pos", "depth")
+    __slots__ = ("buf", "pos", "depth", "proven", "proven_end")
 
     def __init__(self, buf):
         self.buf = buf
         self.pos = 0
         self.depth = 0
+        self.proven = 0
+        self.proven_end = 0
 
     def refuse(self, word):
         return Refusal(word, self.pos)

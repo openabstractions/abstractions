@@ -141,7 +141,9 @@ func TestMessagesPermissionQuestionsShowsOnlyAfterClickHandoff(t *testing.T) {
 		// Owner 2026-11-09: an Allow serve could not save, and released.
 		{"not saved", "allow", rightsclient.PolicyEditOutcomeUnavailable, "OpenAbstractions couldn't save that permission. Codex will ask again.", 1, true},
 		{"unconfirmed", "allow", rightsclient.PolicyEditOutcomeUnavailable, "Allow is saved but not confirmed yet. Ask your agent to continue in the same chat to check again.", 1, false},
-		{"unwritten", "allow", rightsclient.PolicyEditOutcomeConflict, "Allow was recorded, but this answer did not save a permission change. Review Questions before asking your agent to continue.", 1, false},
+		// An Allow refused at every fresh revision is read again up to the
+		// rights edit attempts, then reported unsaved.
+		{"unwritten", "allow", rightsclient.PolicyEditOutcomeConflict, "Allow was recorded, but this answer did not save a permission change. Review Questions before asking your agent to continue.", allowSaveAttempts, false},
 		{"refuse", "refuse", 0, "Codex can't send messages to Claude and OpenCode.", 0, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {

@@ -32,5 +32,3 @@ func (DesktopIntegration) ApplyIntegrationUpdate(context.Context, Transfer) erro
 }
 
 func (DesktopIntegration) waitClosed(context.Context) error { return nil }
-
-func installedIntegrationPackage(string) (string, string, bool, error) { return "", "", false, nil }

@@ -7,7 +7,7 @@ import (
 	asks "github.com/openabstractions/abstraction-asks/go"
 	"github.com/openabstractions/abstraction-asks/go/catalogue"
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 

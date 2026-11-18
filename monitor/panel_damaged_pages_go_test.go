@@ -22,7 +22,6 @@ func TestEveryPanelPageSurvivesDamagedAnswers(t *testing.T) {
 	panel := &servicePanel{}
 	mux := http.NewServeMux()
 	panel.claudeConnectionRoutes(mux, "fixture")
-	panel.codexConnectionRoutes(mux, "fixture")
 	path := writePanelPageManifest(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()

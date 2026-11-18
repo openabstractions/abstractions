@@ -73,3 +73,23 @@ func TestMessageBindingV3RemoveReservationAndRecreate(t *testing.T) {
 		t.Fatal(calls)
 	}
 }
+
+// An app that registered again after the caller read it answers a Remove
+// with conflict, so the caller reads again and removes the new revision.
+func TestRemoveAfterReregistrationAnswersConflict(t *testing.T) {
+	ctx := context.Background()
+	d := registration1459Directory(t, t.TempDir())
+	stale := registration1459Publish(t, d, "receiver", registration1459Program("first.exe"), "Receiver", "operator", "")
+	d.messageBlock = func(context.Context, string) error { return nil }
+	fresh := registration1459Publish(t, d, "receiver", registration1459Program("second.exe"), "Receiver", "operator", stale)
+	if fresh == stale {
+		t.Fatal("registering again kept the revision")
+	}
+	operator := rights.Subject{Account: "account", Program: "operator"}
+	if got := d.changeApplicationV3(ctx, operator, "receiver", stale, "remove"); got.Outcome != wire.ApplicationOutcomeConflict {
+		t.Fatalf("a stale Remove answered %+v, want conflict", got)
+	}
+	if got := d.changeApplicationV3(ctx, operator, "receiver", fresh, "remove"); got.Outcome != wire.ApplicationOutcomeApplied {
+		t.Fatal(got)
+	}
+}

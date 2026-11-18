@@ -91,7 +91,7 @@ func (m *pairedResolution) sync() error {
 			if err != nil {
 				return err
 			}
-			route := &pairedResolutionRoute{listener: listen.Sessions(listener, listen.SessionOptions{}), key: key, generation: generation, name: peer.BindingName, contract: contract, endpoint: endpoint}
+			route := &pairedResolutionRoute{listener: listen.Sessions(listener, listen.SessionOptions{PlainFrames: true}), key: key, generation: generation, name: peer.BindingName, contract: contract, endpoint: endpoint}
 			m.routes[id] = route
 			m.workers.Add(1)
 			go m.serve(route)

@@ -23,7 +23,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
 	api "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
 	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 )
 
 // pinnedFile is one file the runtime's download service fetches by its
@@ -111,7 +111,7 @@ func getVideoSet(w *waiting, command string, source endpointSource, machine *cli
 		if same, _ := fileIs(dest, f); same {
 			continue
 		}
-		if err := g.place(f, dest, engineTree, credential, set.MemoryLimit); err != nil {
+		if err := g.place(f, dest, engineTree, credential); err != nil {
 			return "", err
 		}
 	}
@@ -143,7 +143,7 @@ type setGetter struct {
 // download job. A derived file comes from the download service's copy when
 // its archive lists one; otherwise, and when that copy cannot be given, it
 // is converted from its source file (deriveFile).
-func (g setGetter) place(f pinnedFile, dest string, engine programfiles.Tree, credential string, memoryLimit uint64) error {
+func (g setGetter) place(f pinnedFile, dest string, engine programfiles.Tree, credential string) error {
 	from, derived := g.derived(f)
 	if !derived {
 		if _, err := fmt.Fprintf(g.output, "getting %s (%s) %s\n", f.name, humanBytes(f.size), sourceOf(g.holds, f)); err != nil {
@@ -166,7 +166,7 @@ func (g setGetter) place(f pinnedFile, dest string, engine programfiles.Tree, cr
 			return err
 		}
 	}
-	return g.derive(f, from, dest, engine, credential, memoryLimit)
+	return g.derive(f, from, dest, engine, credential)
 }
 
 // derivedSource is the publisher file f is converted from when no

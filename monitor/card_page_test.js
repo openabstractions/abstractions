@@ -2,6 +2,7 @@
 // Device (card_page.go, SPEC §4 S6): one caption, no Refresh button, live
 // rereads while visible, holders, graphics driver resets and wake apps as
 // rows, each wake app with a switch that allows or stops it.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs = require('fs'), vm = require('./panel_record_test_helper.js').vm, assert = require('assert');
 const go = fs.readFileSync(__dirname + '/card_page.go', 'utf8');
 const script = go.split('<script>')[1].split('</script>')[0];

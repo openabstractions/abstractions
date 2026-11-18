@@ -12,7 +12,6 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/connector"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
@@ -54,9 +53,9 @@ func journeyGatewayFixtureMain() bool {
 	expected := listen.ServerExpectation{Principal: who, Program: identity.CanonicalProgramPath(filepath.Clean(cfg.RuntimeProgram))}
 	_ = os.Unsetenv("OA_JOURNEY_GATEWAY")
 	args := append([]string{os.Args[0]}, cfg.Args...)
-	owned := "--" + nativecli.RuntimeOwnedOpenCodeFlag
-	if slices.Contains(os.Args[1:], owned) {
-		args = append(args, owned)
+	// The runtime's generic box chat start passes through.
+	if slices.Contains(os.Args[1:], "--box-chat") {
+		args = append(args, "--box-chat")
 	}
 	os.Args = args
 	connector.Run(product.Runtime{}, func() *facade.Machine { return facade.NewVerified(cfg.Endpoint, expected) })

@@ -111,6 +111,12 @@ class ChatV3Client
   observe(request, cursor, maxDeltas, maxBytes, waitMs)
   cancel(request)
 object ChatV3Service {wireName, Client}
+class ChatV4Client
+  getHistoryWindow()
+  start(request)
+  observe(request, cursor, maxDeltas, maxBytes, waitMs)
+  cancel(request)
+object ChatV4Service {wireName, Client}
 enum DeltaKind
   Part
   Usage
@@ -282,6 +288,8 @@ enum Role
 enum SealOmission
   EncodedSize
   IncompatibleOrigin
+  ReasoningOff
+  IncompleteHistory
 class SelectionOperatorV2Client
   readEffective(name)
   read(targetProgram, name)
@@ -388,16 +396,19 @@ function decodeChatAdmission(data)
 function decodeChatBlockEnd(data)
 function decodeChatCancellation(data)
 function decodeChatContent(data)
+function decodeChatContentV4(data)
 function decodeChatEvent(data)
 function decodeChatHistoryRead(data)
 function decodeChatInputPart(data)
 function decodeChatMessage(data)
 function decodeChatOptions(data)
+function decodeChatOptionsV4(data)
 function decodeChatPage(data)
 function decodeChatPart(data)
 function decodeChatProgress(data)
 function decodeChatReasoning(data)
 function decodeChatReasoningApplied(data)
+function decodeChatReasoningV4(data)
 function decodeChatReplay(data)
 function decodeChatResult(data)
 function decodeChatTarget(data)
@@ -451,6 +462,7 @@ function decodeRequestEntry(data)
 function decodeRequestPage(data)
 function decodeRequestV2(data)
 function decodeRequestV3(data)
+function decodeRequestV4(data)
 function decodeSelectionCandidateV2(data)
 function decodeSelectionChange(data)
 function decodeSelectionPolicyV2(data)
@@ -481,16 +493,19 @@ function encodeChatAdmission(v)
 function encodeChatBlockEnd(v)
 function encodeChatCancellation(v)
 function encodeChatContent(v)
+function encodeChatContentV4(v)
 function encodeChatEvent(v)
 function encodeChatHistoryRead(v)
 function encodeChatInputPart(v)
 function encodeChatMessage(v)
 function encodeChatOptions(v)
+function encodeChatOptionsV4(v)
 function encodeChatPage(v)
 function encodeChatPart(v)
 function encodeChatProgress(v)
 function encodeChatReasoning(v)
 function encodeChatReasoningApplied(v)
+function encodeChatReasoningV4(v)
 function encodeChatReplay(v)
 function encodeChatResult(v)
 function encodeChatTarget(v)
@@ -544,6 +559,7 @@ function encodeRequestEntry(v)
 function encodeRequestPage(v)
 function encodeRequestV2(v)
 function encodeRequestV3(v)
+function encodeRequestV4(v)
 function encodeSelectionCandidateV2(v)
 function encodeSelectionChange(v)
 function encodeSelectionPolicyV2(v)
@@ -569,6 +585,7 @@ const hostProfiles
 string inferenceChatContract
 string inferenceChatV2Contract
 string inferenceChatV3Contract
+string inferenceChatV4Contract
 string inferenceEmbedContract
 string inferenceImageContract
 string inferenceImageV2Contract
@@ -669,6 +686,16 @@ function newChatContent()
   requiredExtensions
   guarantees
   credential
+function newChatContentV4()
+  messages
+  tools
+  options
+  extensions
+  requiredExtensions
+  guarantees
+  credential
+  messageLists
+  toolLists
 function newChatEvent()
   sequence
   kind
@@ -694,6 +721,14 @@ function newChatMessage()
   parts
   reasoning
 function newChatOptions()
+  maxOutput
+  temperature
+  stop
+  jsonSchema
+  toolChoice
+  parallelTools
+  reasoning
+function newChatOptionsV4()
   maxOutput
   temperature
   stop
@@ -730,6 +765,9 @@ function newChatReasoningApplied()
   support
   budgetSupport
   level
+function newChatReasoningV4()
+  level
+  budget
 function newChatReplay()
   block
   seal
@@ -1050,6 +1088,13 @@ function newRequestV3()
   modelRef
   conversation
   use
+function newRequestV4()
+  identity
+  target
+  content
+  modelRef
+  conversation
+  use
 function newSelectionCandidateV2()
   model
   placement
@@ -1162,6 +1207,7 @@ function newVideoRequest()
 function resolveInferenceChat(machine, options)
 function resolveInferenceChatV2(machine, options)
 function resolveInferenceChatV3(machine, options)
+function resolveInferenceChatV4(machine, options)
 function resolveInferenceEmbed(machine, options)
 function resolveInferenceImage(machine, options)
 function resolveInferenceImageV2(machine, options)

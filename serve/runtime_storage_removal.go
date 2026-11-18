@@ -225,12 +225,12 @@ func (p *runtimeProviders) storageRemovalSources(ctx context.Context) []storages
 				}
 			}
 		}
-		accepted = s.filterPictureInventory(ctx, accepted)
+		accepted = s.filterSetupInventory(ctx, accepted)
 		for _, store := range d.resources("store") {
-			if reservedPictureStore(store) && !slices.Contains(accepted, ResourceStore(store)) {
+			if setupStore(strings.ToLower(store)) && !slices.Contains(accepted, ResourceStore(store)) {
 				// Removal treats a source without a reader as unresolved.
 				// The refusing source supplies no inventory records.
-				sources = append(sources, storageservice.DesignatedSource{Program: d.Program, Stores: []string{setupPictureStore}})
+				sources = append(sources, storageservice.DesignatedSource{Program: d.Program, Stores: []string{strings.ToLower(store)}})
 				break
 			}
 		}

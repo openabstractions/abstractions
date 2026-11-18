@@ -46,19 +46,25 @@ func encodeBinary(value []byte) string {
 }
 func(r *reader)binary()([]byte,error){
  text,err:=r.str();if err!=nil{return nil,err}
- const alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
  if len(text)%4!=0{return nil,r.refuse("bad_binary")}
  out:=make([]byte,0,len(text)/4*3)
  for i:=0;i<len(text);i+=4{
   var v uint32; pad:=0
   for j:=0;j<4;j++{c:=text[i+j];digit:=-1
-   if c=='=' {if j<2||i+4!=len(text){return nil,r.refuse("bad_binary")};pad++;digit=0
-   }else{if pad!=0{return nil,r.refuse("bad_binary")};for k:=0;k<len(alphabet);k++{if alphabet[k]==c{digit=k;break}}}
+   switch{
+   case c=='=':if j<2||i+4!=len(text){return nil,r.refuse("bad_binary")};pad++;digit=0
+   case pad!=0:return nil,r.refuse("bad_binary")
+   case c>='A'&&c<='Z':digit=int(c-'A')
+   case c>='a'&&c<='z':digit=int(c-'a')+26
+   case c>='0'&&c<='9':digit=int(c-'0')+52
+   case c=='+':digit=62
+   case c=='/':digit=63
+   }
    if digit<0{return nil,r.refuse("bad_binary")};v=(v<<6)|uint32(digit)
   }
+  if pad==1&&v&0xff!=0||pad==2&&v&0xffff!=0{return nil,r.refuse("bad_binary")}
   out=append(out,byte(v>>16));if pad<2{out=append(out,byte(v>>8))};if pad==0{out=append(out,byte(v))}
  }
- if encodeBinary(out)!=text{return nil,r.refuse("bad_binary")}
  return out,nil
 }
 `
@@ -112,30 +118,37 @@ function binaryPresent(value) {
   if (!(value instanceof Uint8Array)) throw new Refusal("wrong_type", 0);
   return value.length !== 0;
 }
+const BASE64 = new TextEncoder().encode("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
+const BASE64_DIGIT = (() => { const t = new Int8Array(256).fill(-1); BASE64.forEach((c, i) => { t[c] = i; }); return t; })();
+const ASCII = new TextDecoder("latin1");
 function encodeBinary(value) {
   binaryPresent(value);
-  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  const out = [];
-  for (let i = 0; i < value.length; i += 3) {
-    const left = value.length - i;
-    const v = (value[i] << 16) | ((left > 1 ? value[i+1] : 0) << 8) | (left > 2 ? value[i+2] : 0);
-    out.push(alphabet[(v >>> 18) & 63], alphabet[(v >>> 12) & 63], left > 1 ? alphabet[(v >>> 6) & 63] : "=", left > 2 ? alphabet[v & 63] : "=");
+  const out = new Uint8Array(Math.ceil(value.length / 3) * 4);
+  let o = 0, i = 0;
+  for (const whole = value.length - value.length % 3; i < whole; i += 3) {
+    const v = (value[i] << 16) | (value[i+1] << 8) | value[i+2];
+    out[o++] = BASE64[v >>> 18]; out[o++] = BASE64[(v >>> 12) & 63]; out[o++] = BASE64[(v >>> 6) & 63]; out[o++] = BASE64[v & 63];
   }
-  return out.join("");
+  const left = value.length - i;
+  if (left) {
+    const v = (value[i] << 16) | (left > 1 ? value[i+1] << 8 : 0);
+    out[o++] = BASE64[v >>> 18]; out[o++] = BASE64[(v >>> 12) & 63];
+    out[o++] = left > 1 ? BASE64[(v >>> 6) & 63] : 61; out[o++] = 61;
+  }
+  return ASCII.decode(out);
 }
 function readBinary(r) {
   const text = r.string();
   const bad = () => { throw r.refuse("bad_binary"); };
   if (text.length % 4 !== 0) bad();
-  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   const out = new Uint8Array(text.length / 4 * 3);
   let size = 0;
   for (let i = 0; i < text.length; i += 4) {
     let v = 0, pad = 0;
     for (let j = 0; j < 4; j++) {
-      const c = text[i+j]; let digit = 0;
-      if (c === "=") { if (j < 2 || i+4 !== text.length) bad(); pad++; }
-      else { if (pad !== 0) bad(); digit = alphabet.indexOf(c); if (digit < 0) bad(); }
+      const c = text.charCodeAt(i+j); let digit = 0;
+      if (c === 61) { if (j < 2 || i+4 !== text.length) bad(); pad++; }
+      else { if (pad !== 0) bad(); digit = c < 256 ? BASE64_DIGIT[c] : -1; if (digit < 0) bad(); }
       v = (v << 6) | digit;
     }
     out[size++] = (v >>> 16) & 255;

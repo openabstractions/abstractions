@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 )
 
 // The reviewed LTX-2.5 set on the reviewed Windows engine, as the step's

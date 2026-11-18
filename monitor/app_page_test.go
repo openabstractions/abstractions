@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -129,14 +130,17 @@ func TestAppPageShowsTheRegisteredApp(t *testing.T) {
 	}
 	doc := rec.Body.String()
 	for _, want := range []string{
-		`<h1 class="oa-pagehead-title"><a href="/?k=` + appPageKey + `">Apps</a> › Example &lt;b&gt;</h1>`,
+		`<a class="app-back" href="/?k=` + appPageKey + `">‹ Apps</a>`,
+		`<h1 class="oa-pagehead-title">Example &lt;b&gt;</h1>`,
+		`<input type="checkbox" class="switch" id="app-switch" aria-label="Example &lt;b&gt;">`,
+		`<section id="app-state" class="oa-group" data-notice="" hidden>`,
 		`document.title="Apps › Example \u003cb\u003e";`,
 		`<section id="app-models" class="oa-group" hidden><h2>Models it uses</h2>`,
 		`function appNeedsInference(){`,
-		`<section id="app-permissions" class="oa-group"><h2>Permissions</h2>`,
+		`<section id="app-permissions" class="oa-group"><h2 id="app-permissions-heading">Permissions used by this app</h2>`,
 		`<section id="app-answering" class="oa-group" hidden><h2>Answering for you</h2>`,
-		`<section id="app-activity" class="oa-group"><h2>Recent activity</h2>`,
-		`</h1></div><div class="oa-pagehead-action"><button id="app-open" data-status="app-open-status" disabled>Running</button></div></header>`,
+		`<section id="app-activity" class="oa-group" hidden><h2>Recent activity</h2>`,
+		`</h1></div><div class="oa-pagehead-action"><button id="app-open" data-status="app-open-status" disabled>Running</button><span class="oa-row-control app-switch" id="app-switch-wrap" hidden>`,
 		`<p class="oa-status" id="app-open-status" role="status" aria-live="polite" data-state="idle"></p>`,
 		`<button id="app-remove">Remove…</button>`,
 		`class="oa-nav-item active" href="/?k=` + appPageKey + `"`,
@@ -145,8 +149,13 @@ func TestAppPageShowsTheRegisteredApp(t *testing.T) {
 			t.Errorf("the page lacks %s", want)
 		}
 	}
-	if order := []string{"app-open", "app-open-status", "app-models", "app-permissions", "app-answering", "app-activity", "app-remove-section"}; !inOrder(doc, order) {
+	if order := []string{"app-open", "app-switch", "app-open-status", "app-state", "app-permissions", "app-models", "app-answering", "app-activity", "app-remove-section"}; !inOrder(doc, order) {
 		t.Errorf("sections out of order %v", order)
+	}
+	for _, gone := range []string{"Use OpenAbstractions", ">Connection<", "Assistant identity", "Turn off", "All permissions for this app"} {
+		if strings.Contains(doc, gone) {
+			t.Errorf("the approved page has no %q", gone)
+		}
 	}
 	if strings.Contains(doc, "<b>") {
 		t.Error("an app-supplied title reached the page as markup")
@@ -174,7 +183,7 @@ func TestAppPageGeneralApplicationHasRegisteredStateWithoutAnnouncements(t *test
 		t.Fatalf("status %d: %s", response.Code, response.Body)
 	}
 	doc := response.Body.String()
-	for _, want := range []string{`Apps › Plain Notes`, `<div class="oa-pagehead-action"><button id="app-open" class="oa-primary" data-status="app-open-status">Open</button></div></header>`, `<section id="app-models" class="oa-group" hidden>`} {
+	for _, want := range []string{`Apps › Plain Notes`, `<div class="oa-pagehead-action"><button id="app-open" class="oa-primary" data-status="app-open-status">Open</button><span class="oa-row-control app-switch"`, `<section id="app-models" class="oa-group" hidden>`} {
 		if !strings.Contains(doc, want) {
 			t.Errorf("general app page lacks %q", want)
 		}
@@ -420,7 +429,7 @@ func TestAppPageStartAndRemove(t *testing.T) {
 	}
 }
 
-// An app registered through the facade directory (pretend-lemonade
+// An app registered through the facade directory (pretend-engine
 // --register) is listed by Apps from applications@2 while the native
 // applications@3 owner holds no entry for it. Its page shows it, and Start
 // and Remove act on the directory entry (panel audit 2026-11-01: "This app
@@ -622,5 +631,50 @@ func TestAppStartFailureLinksToDeclaredSetup(t *testing.T) {
 	rig.operator.old = true
 	if _, next := appStartFailure("Example", sectionsApp, program, appDeclaresSetup(context.Background(), sectionsApp)); next != "" || !strings.Contains(rig.log.String(), "ReadPanel answered unknown_method") {
 		t.Fatalf("unreadable: %q %s", next, rig.log.String())
+	}
+}
+
+// conflictOnceRemover answers its first Remove conflict, as an app that
+// registered again after the page read it, and counts the reads.
+type conflictOnceRemover struct {
+	setupApplications
+	removes, observes int
+	page              fwire.ApplicationPage
+}
+
+func (f *conflictOnceRemover) RemoveForPerson(context.Context, string) (fwire.ApplicationChange, error) {
+	f.removes++
+	if f.removes == 1 {
+		return fwire.ApplicationChange{Outcome: fwire.ApplicationOutcomeConflict}, nil
+	}
+	return fwire.ApplicationChange{Outcome: fwire.ApplicationOutcomeApplied}, nil
+}
+
+func (f *conflictOnceRemover) Observe(context.Context, string, int64) (fwire.ApplicationPage, error) {
+	f.observes++
+	return f.page, nil
+}
+
+func TestPersonRemoveReadsAgainAfterConflict(t *testing.T) {
+	apps := &conflictOnceRemover{}
+	change, err := appRemoveForPerson(t.Context(), apps, "comfyui", "")
+	if err != nil || change.Outcome != fwire.ApplicationOutcomeApplied || apps.removes != 2 || apps.observes != 1 {
+		t.Fatalf("remove after a conflict: %+v %v, %d removes, %d reads", change, err, apps.removes, apps.observes)
+	}
+}
+
+func TestPersonRemoveAfterConflictKeepsADifferentRegistration(t *testing.T) {
+	shown := fwire.ApplicationDescriptor{Name: "comfyui", Title: "ComfyUI"}
+	other := fwire.ApplicationDescriptor{Name: "comfyui", Title: "Another ComfyUI"}
+	apps := &conflictOnceRemover{page: fwire.ApplicationPage{Outcome: fwire.ApplicationOutcomePage,
+		Applications: []fwire.ApplicationEntry{{Descriptor: other, Scope: fwire.ScopeLocal}}}}
+	_, err := appRemoveForPerson(t.Context(), apps, "comfyui", applicationDigest(&shown))
+	if !errors.Is(err, errAppEntryChanged) || apps.removes != 1 {
+		t.Fatalf("remove of a changed registration: %v, %d removes", err, apps.removes)
+	}
+	apps = &conflictOnceRemover{page: fwire.ApplicationPage{Outcome: fwire.ApplicationOutcomePage,
+		Applications: []fwire.ApplicationEntry{{Descriptor: shown, Scope: fwire.ScopeLocal}}}}
+	if change, err := appRemoveForPerson(t.Context(), apps, "comfyui", applicationDigest(&shown)); err != nil || change.Outcome != fwire.ApplicationOutcomeApplied || apps.removes != 2 {
+		t.Fatalf("remove of the shown registration: %+v %v, %d removes", change, err, apps.removes)
 	}
 }

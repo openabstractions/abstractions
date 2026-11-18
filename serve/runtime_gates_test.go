@@ -9,6 +9,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/go/privatedir/privatetest"
+	"github.com/openabstractions/abstraction-identity/go/trustedpath/trustedpathtest"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 	"io"
 	"net/http"
@@ -31,7 +32,6 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	routerservice "github.com/openabstractions/abstraction-router/go/service"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )
 
 var gatedRuntimeSeq atomic.Int64
@@ -155,7 +155,7 @@ var probeImage struct {
 
 func probeBinary(t *testing.T) string {
 	t.Helper()
-	return plugtest.PlaceFile(t, stagedProbeBinary(t))
+	return trustedpathtest.PlaceFile(t, stagedProbeBinary(t))
 }
 
 // stagedProbeBinary writes the probe client into a folder of the test's
@@ -738,7 +738,7 @@ func TestIsolatedRuntimeExecutesOnlyGrantedDownload(t *testing.T) {
 	if err := os.Rename(built, program); err != nil {
 		t.Fatal(err)
 	}
-	program = plugtest.PlaceFile(t, program)
+	program = trustedpathtest.PlaceFile(t, program)
 	runtimeProgram, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

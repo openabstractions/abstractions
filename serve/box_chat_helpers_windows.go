@@ -97,7 +97,7 @@ func boxChatEnrollment(ctx context.Context, d *applicationDirectory, app boxChat
 	case enrolled.Enrollment.State != applications.AgentEnrollmentStateEnrolled:
 		return applicationAgentImage{}, boxChatReplyOf(messageswire.BoxChatOutcomeNotConnected, "")
 	case image.Key == "" || !filepath.IsAbs(image.Program) || identity.LocalPath(image.Program) != nil ||
-		app.helperName != nil && !app.helperName.MatchString(filepath.Base(image.Program)):
+		app.helperName != nil && !app.helperName(filepath.Base(image.Program)):
 		return applicationAgentImage{}, boxChatReplyOf(messageswire.BoxChatOutcomeUnavailable, "enrolled_image")
 	default:
 		return image, boxChatReplyOf(messageswire.BoxChatOutcomeAnswered, "")

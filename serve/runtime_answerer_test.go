@@ -72,7 +72,7 @@ func newAnswererFixture(t *testing.T) *answererFixture {
 	r := &runtimeRights{policy: policy, path: policyPath, marker: filepath.Join(dir, defaultsMarkerFile),
 		owner: account, operators: []string{f.panel.Program}}
 	policy.BeforeRemoval = r.recordAutomaticPermissionRemoval
-	directory, err := openApplications(dir, account, func(context.Context, rwire.Subject, string, string) (bool, error) { return true, nil })
+	directory, err := openTestApplications(dir, account, func(context.Context, rwire.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -34,7 +34,7 @@ import (
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	hostdeclaration "github.com/openabstractions/abstraction-provider-modelhost/go/declaration"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
 	routerclient "github.com/openabstractions/abstraction-router/go/client"

@@ -105,7 +105,7 @@ func rsServices(b *strings.Builder, s *Definition) {
 			}
 			fmt.Fprintf(b, "\nfn service_check_%s(%s: &%s) -> ::std::result::Result<(), Refusal> {\n", rsFn(st.Name), param, st.Name)
 			if strings.Contains(body.String(), "r.refuse(") {
-				b.WriteString("    let r = Reader { buf: &[], pos: 0, depth: 0 };\n")
+				b.WriteString("    let r = Reader { buf: &[], pos: 0, depth: 0, proven: Default::default() };\n")
 			}
 			b.WriteString(body.String())
 			b.WriteString("    Ok(())\n}\n")
@@ -138,7 +138,7 @@ pub enum CallError<E> {
 }
 
 fn service_decode<T>(data: &[u8], decode: fn(&mut Reader) -> ::std::result::Result<T, Refusal>) -> ::std::result::Result<T, Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth: 0 };
+    let mut r = Reader { buf: data, pos: 0, depth: 0, proven: Default::default() };
     r.skip_ws();
     let value = decode(&mut r)?;
     r.skip_ws();

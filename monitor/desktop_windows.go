@@ -131,7 +131,6 @@ func runResourceWindow(run *panelRun, quiet bool) error {
 			control.window = window
 			control.mu.Unlock()
 			context.AfterFunc(window, control.close)
-			context.AfterFunc(window, run.panel.codexConnectionsForPanel().close)
 		},
 		Serve: func(ctx context.Context, r win.ResourceRequest) win.ResourceResponse {
 			if screenshot && r.URL == panelResourceOriginWindows+panelScreenshotReadyPath {

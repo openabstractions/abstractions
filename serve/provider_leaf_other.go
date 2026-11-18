@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net"
 	"os"
-	"time"
 
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-provider-kit/go/enginelaunch"
@@ -61,14 +60,12 @@ func (h *leafHandoff) handed() error {
 
 func (h *leafHandoff) close() error { return h.handed() }
 
-// leafJob is the provider itself, by process id and creation time: the
-// provider alone holds the leaf, and it exits with this runtime
-// (PR_SET_PDEATHSIG; kqueue NOTE_EXIT).
+// leafJob is the provider's process group: a process the group's
+// supervision counts as a member by id and start time.
 func leafJob(child providerChild) identity.TreeContains {
-	owned, ok := child.(*commandChild)
+	owned, ok := child.(*supervisedChild)
 	if !ok || owned == nil || owned.StartTime().IsZero() {
 		return nil
 	}
-	pid, created := owned.PID(), owned.StartTime()
-	return func(p int, started time.Time) (bool, error) { return p == pid && started.Equal(created), nil }
+	return owned.tree.Contains
 }

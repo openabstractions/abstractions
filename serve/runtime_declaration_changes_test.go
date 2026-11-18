@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstraction-identity/go/trustedpath/trustedpathtest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -24,7 +25,6 @@ import (
 	inference "github.com/openabstractions/abstraction-inference/go"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
@@ -305,7 +305,7 @@ func TestProductStandingDeclarationIsExempt(t *testing.T) {
 	}
 	// The installation, its program and its declarations folder, lies in a
 	// folder root alone can change on Linux.
-	tools = plugtest.PlaceTree(t, tools)
+	tools = trustedpathtest.PlaceTree(t, tools)
 	program = filepath.Join(tools, filepath.Base(program))
 	placedDeclarations := filepath.Join(tools, filepath.Base(dir))
 	if placedDeclarations != dir {
@@ -340,7 +340,7 @@ func TestProductStandingDeclarationIsExempt(t *testing.T) {
 	// notice registers it with product standing; the test waits for that pass.
 	bundled := t.TempDir()
 	writeBundledDeclaration(t, bundled, product.ModelHost, filepath.Base(program), "modelhost", []string{"serve"})
-	plugtest.PlaceInto(t, dir, bundled)
+	trustedpathtest.PlaceInto(t, dir, bundled)
 	if err := directory.hostBindingOwner.Load().installationDiscovery.Load().RequestAndWait(); err != nil {
 		t.Fatal(err)
 	}

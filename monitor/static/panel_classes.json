@@ -1,6 +1,7 @@
 {
   "about": "The class names the Panel shell and shared components emit (research/panel-redesign/SPEC.md §6). The one source: panel_shell.go embeds it as panelShellClasses and panelShellClassPrefixes; static/panel_rules.js reads it for the rendered-DOM class rule.",
   "classes": [
+    "app-back", "app-summary", "app-switch", "app-permissions-plain", "app-about-uninstall", "app-activity-all", "app-tile", "app-tile-head", "app-tile-icon", "app-row-tiled",
     "oa-shell", "oa-nav", "oa-brand", "oa-nav-search", "oa-nav-group", "oa-nav-item", "active",
     "oa-nav-icon", "oa-icon-setup", "oa-icon-status", "oa-icon-inference", "oa-icon-rights", "oa-icon-work", "oa-icon-downloads",
     "oa-icon-card", "oa-icon-storage", "oa-icon-registry", "oa-icon-machines", "oa-icon-credentials", "oa-icon-settings", "oa-icon-logging", "oa-icon-logs",

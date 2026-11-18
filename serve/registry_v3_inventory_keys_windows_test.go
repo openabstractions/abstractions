@@ -12,7 +12,7 @@ import (
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
-	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
+	"github.com/openabstractions/abstraction-storage/go/storeconfig"
 )
 
 // TestInventoryStoreProviderReadsExactlyItsKeys registers an inventoryd store
@@ -64,22 +64,22 @@ func TestInventoryStoreProviderReadsExactlyItsKeys(t *testing.T) {
 	candidate.Spec.Program = program
 	candidate.State = registration.StatePendingApproval
 	candidate.Spec.Providers[0].Services = []string{"abstraction.storage/inventory-source@1"}
-	candidate.Spec.Providers[0].Resources = []string{"store:" + localsource.SetupPictureStore}
+	candidate.Spec.Providers[0].Resources = []string{"store:" + storeconfig.SetupPictureStore}
 	candidate.Spec.Providers[0].Models = []registration.ScopedModel{}
-	candidate.Spec.Providers[0].ConfigKeys = localsource.ConfigKeys()
+	candidate.Spec.Providers[0].ConfigKeys = storeconfig.ConfigKeys()
 	if created := d.publishProgramRegistration(t.Context(), "", true, candidate, &source, "operator"); created.Outcome != registration.OutcomeApplied {
 		t.Fatal(created)
 	}
 	if !d.keepProgramOwned(t.Context(), program, program, "kept-question") {
 		t.Fatal("Keep refused")
 	}
-	for _, key := range localsource.ConfigKeys() {
+	for _, key := range storeconfig.ConfigKeys() {
 		if err := d.providerConfigReadProof(t.Context(), peer, key); err != nil {
 			t.Fatalf("%s refused: %v", key, err)
 		}
 	}
 	for _, other := range wire.ConfigKeyDescriptors() {
-		if slices.Contains(localsource.ConfigKeys(), other.Key) {
+		if slices.Contains(storeconfig.ConfigKeys(), other.Key) {
 			continue
 		}
 		if d.providerConfigReadProof(t.Context(), peer, other.Key) == nil {

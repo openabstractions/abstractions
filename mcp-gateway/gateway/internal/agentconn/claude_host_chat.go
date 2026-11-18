@@ -81,6 +81,7 @@ func addHostSessionTools(ctx context.Context, server *mcp.Server, chat *hostChat
 		// The Mod registered its key: only the Mod ends this child.
 		if adapter := chat.adapter(); adapter.latched() && !adapter.admits(in.AdapterKey, true) {
 			mu.Unlock()
+			log.Printf("agentconn: chat end refused: the call does not carry the chat's adapter key")
 			return hostSessionReply("unavailable", "", "", ""), nil, nil
 		}
 		outcome := "ended"

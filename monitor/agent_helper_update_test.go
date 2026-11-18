@@ -183,32 +183,3 @@ func TestAgentHelperUpdateRequiresOwnershipAndFreshKeep(t *testing.T) {
 		})
 	}
 }
-
-func TestCodexHelperUpdateRejectsStaleUnownedAndCanceledIntent(t *testing.T) {
-	for _, mode := range []string{"stale", "unowned", "cancel"} {
-		t.Run(mode, func(t *testing.T) {
-			c := codexPanelFixture(t)
-			c.current = codexConnectionView{Owned: mode != "unowned", Registration: "saved", Program: "fixed-helper"}
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			if mode == "cancel" {
-				cancel()
-			}
-			c.update = func(ctx context.Context, verify func(context.Context, string, string) error) (claudePanelImage, bool, string, error) {
-				if ctx.Err() != nil {
-					return nil, false, "", ctx.Err()
-				}
-				t.Fatal("update reached without admitted intent")
-				return nil, false, "", nil
-			}
-			revision := "1"
-			if mode == "stale" {
-				revision = "old"
-			}
-			if _, err := c.updateHelper(ctx, revision); err == nil {
-				t.Fatal("unproved update")
-			}
-			c.close()
-		})
-	}
-}

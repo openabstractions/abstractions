@@ -207,7 +207,7 @@ func TestOpenCodeVideoHandleWaitsForNativeJobProgressAndEnd(t *testing.T) {
 	st, ct := mcp.NewInMemoryTransports()
 	served := make(chan error, 1)
 	go func() {
-		served <- runOpenCodeChatServerID(ctx, server, bound.(*messagesBackend), st, "ses_fixture_video")
+		served <- hostChatServe(startedChatHost{"ses_fixture_video"}, nil)(ctx, server, bound.(*messagesBackend), agentServe{transport: st})
 	}()
 	progress := make(chan *mcp.ProgressNotificationParams, 16)
 	client := mcp.NewClient(&mcp.Implementation{Name: "opencode", Version: "1"}, &mcp.ClientOptions{

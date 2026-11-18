@@ -2,6 +2,7 @@
 // integration (OpenCode, Claude, Codex) as one row of the same
 // shape in each state; Apps lists the ones on this computer and connected,
 // in that shape (setup_integrations.go, owner report 2026-11-22).
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs = require('fs'), assert = require('assert'), vm = require('./panel_record_test_helper.js').vm;
 const h = require('./testdata/setup_page_test_helper.js');
 const {assertPanelRules} = require('./static/panel_rules.js');

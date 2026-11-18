@@ -13,7 +13,7 @@ import (
 func TestPackingCatalogueSettlementParksAndWakesForOwnerChanges(t *testing.T) {
 	policy := modelpack.DefaultPackPolicy()
 	policy.ReplacePlain = true
-	catalogue, err := modelpack.OpenCatalogue(modelpack.CatalogueOptions{
+	catalogue, err := modelpack.OpenCatalogue(modelpack.CatalogueOptions{Context: t.Context(),
 		Dir: filepath.Join(t.TempDir(), "catalogue"), Policy: &policy, Logf: t.Logf,
 	})
 	if err != nil {

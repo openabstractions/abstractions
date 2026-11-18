@@ -8,6 +8,7 @@
 // runtime share one "OpenAbstractions" group after the apps, their identical
 // set-up rules show once, and the exact rules sit in Advanced's one
 // Technical details.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs=require('fs'),vm=require('./panel_record_test_helper.js').vm,assert=require('assert');
 function node(tag='div'){return {tagName:tag.toUpperCase(),value:'',checked:false,hidden:false,disabled:false,textContent:'',className:'',title:'',children:[],listeners:{},attrs:{},dataset:{},get options(){return this.children},replaceChildren(){this.children=[]},setAttribute(k,v){this.attrs[k]=String(v)},getAttribute(k){return Object.hasOwn(this.attrs,k)?this.attrs[k]:null},hasAttribute(k){return Object.hasOwn(this.attrs,k)},removeAttribute(k){delete this.attrs[k]},append(...items){this.children.push(...items)},addEventListener(name,fn){(this.listeners[name]??=[]).push(fn)},querySelector(){return this.save},querySelectorAll(){return this.children.flatMap(n=>n.tagName==='BUTTON'?[n]:n.querySelectorAll?n.querySelectorAll():[])}}}
 const fields=new Map();
@@ -17,11 +18,11 @@ function raw(file,name){const s=fs.readFileSync(__dirname+'/'+file,'utf8'),m='co
 const plain=raw('panel_shell.go','plainScript').split('<script>')[1].split('</script>')[0];
 const page=fs.readFileSync(__dirname+'/rights_page.go','utf8').split('<script>')[1].split('</script>')[0].replace('` + serviceCommonScript + `',raw('service_page.go','serviceCommonScript'));
 
-const panel='C:\\OA\\OpenAbstractions Panel.exe',runtime='C:\\OA\\openabstractions.exe',app='C:\\Apps\\pretend-lemonade.exe',account='S-1-5-21-1';
+const panel='C:\\OA\\OpenAbstractions Panel.exe',runtime='C:\\OA\\openabstractions.exe',app='C:\\Apps\\pretend-engine.exe',account='S-1-5-21-1';
 const own=(program,action,resource,why,setBy)=>({Subject:{Account:account,Program:program},Action:action,Resource:resource,Permit:true,Why:why,SetBy:{Account:account,Program:setBy}});
-const operator=program=>[own(program,'abstraction.facade/application.read','app:pretend-lemonade','registered by the app',runtime),own(program,'abstraction.inference/complete','host:demonstration-model-server','inference server add',panel)];
+const operator=program=>[own(program,'abstraction.facade/application.read','app:pretend-engine','registered by the app',runtime),own(program,'abstraction.inference/complete','host:demonstration-model-server','inference server add',panel)];
 const names={[panel]:'OpenAbstractions Panel',[runtime]:'OpenAbstractions',[app]:'Pretend Lemonade'};
-const plainWords={'abstraction.facade/application.read':'application read','abstraction.inference/complete':'use models','abstraction.download/fetch':'download files'};
+const plainWords={'abstraction.facade/application.read':'application read','abstraction.inference/complete':'use AI models','abstraction.download/fetch':'download files'};
 const first={Outcome:'page',Revision:'r1',Catalog:Object.keys(plainWords),ActionPlain:plainWords,Names:names,Rules:[...operator(panel),...operator(runtime),{Subject:{Account:account,Program:app},Action:'abstraction.inference/complete',Resource:'host:demonstration-model-server',Permit:true,Why:'',SetBy:{Account:account,Program:panel}}],Definitions:[],Bundles:[],SelectorAvailable:false,Next:'p2',Complete:false};
 const second={...first,Rules:[own(panel,'abstraction.download/fetch','registry','installation',runtime),own(runtime,'abstraction.download/fetch','registry','installation',runtime)],Next:'',Complete:true};
 let releaseSecond;const secondRead=new Promise(r=>releaseSecond=r);
@@ -31,7 +32,7 @@ const context={console,URLSearchParams,AbortController,location:{search:'?k=test
  if(path==='/rights?cursor=')return ok(first);
  if(path==='/rights?cursor=p2'){await secondRead;return ok(second)}
  if(path==='/explore')return ok({self:{account,program:panel},selfAccountName:'Owner',probes:[]});
- if(path.startsWith('/apps/registrations'))return ok({outcome:'page',entries:[{role:'application',program:app,name:'pretend-lemonade',title:'Pretend Lemonade'}]});
+ if(path.startsWith('/apps/registrations'))return ok({outcome:'page',entries:[{role:'application',program:app,name:'pretend-engine',title:'Pretend Lemonade'}]});
  if(path.startsWith('/questions')||path.startsWith('/choices'))return ok({Outcome:'page',Records:[],Next:'',Complete:true});
  if(path.startsWith('/rights/requests'))return ok({outcome:'unsupported'});
  if(path==='/rights/assistant')return ok({outcome:'page',revision:'r1',assistants:[],candidates:[],warning:{answers:[],staysWithYou:[]}});

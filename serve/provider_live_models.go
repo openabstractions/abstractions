@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sync"
 	"time"
@@ -279,3 +280,108 @@ const readingSpacingMax = 30 * time.Minute
 
 // liveReadingWait bounds one first reading of a started provider.
 const liveReadingWait = 30 * time.Second
+
+// observeWait is the longest wait models@1 Observe allows. On a session
+// whose hello offers parked waits the Observe parks with no end of its own;
+// a timed one answers unchanged at its end and is asked again.
+const observeWait = 30 * time.Second
+
+// followModels holds one parked models@1 Observe on the running provider
+// until ctx ends with the launch. Each change is read, kept and surveyed;
+// it never starts the provider and keeps no timer of its own. While the
+// provider cannot reach its engine the follow waits for the provider's next
+// ready reading or the next request it is handed (wakeFollow). A provider
+// that ends or refuses ends the follow until the next launch.
+func (s *providerSupervisor) followModels(ctx context.Context) {
+	client, closeClient := s.followClient(ctx)
+	defer func() { closeClient() }()
+	// fresh is whether no call has succeeded on client yet. A call that
+	// fails after one succeeded reopens the client once: a kept session
+	// ends at its binding's age limit and the follow rides across that.
+	fresh := true
+	failed := func(err error) bool {
+		if fresh || ctx.Err() != nil {
+			s.reportFollow(err)
+			return true
+		}
+		slog.Debug("the model follow reopens its session with the provider", "provider", s.file.Declaration.Name, "error", err)
+		closeClient()
+		client, closeClient = s.followClient(ctx)
+		fresh = true
+		return false
+	}
+	version := ""
+	for ctx.Err() == nil {
+		seen, err := client.Observe(version, observeWait.Milliseconds())
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			if failed(err) {
+				return
+			}
+			continue
+		}
+		fresh = false
+		switch seen.Outcome {
+		case models.ModelListObservationOutcomeUnchanged:
+			version = seen.Version
+		case models.ModelListObservationOutcomeChanged:
+			reading, err := readModelPages(client.List)
+			if err != nil {
+				if failed(err) {
+					return
+				}
+				continue
+			}
+			version = seen.Version
+			s.p.liveReadings.keepUnless(s.readingKey(), reading, s.stop)
+			s.p.notify("provider live models changed")
+		case models.ModelListObservationOutcomeUnavailable:
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.followWake:
+			}
+		default:
+			s.reportFollow(fmt.Errorf("models@1 observe: %s %s", seen.Outcome, seen.Reason))
+			return
+		}
+	}
+}
+
+// followClient is the follow's models@1 client: a kept session with the
+// provider, on which Observe parks when the provider's hello offers parked
+// waits, or the provider's endpoint for one that keeps no session. Its
+// close ends the session.
+func (s *providerSupervisor) followClient(ctx context.Context) (*models.ModelsClient, func()) {
+	named := s.localFrameClient(observeWait + liveReadingWait)
+	if session, err := named.OpenSession(ctx); err == nil {
+		s.followOpen.Add(1)
+		var once sync.Once
+		return models.NewModelsClient(session).WithContext(ctx), func() {
+			once.Do(func() {
+				_ = session.Close()
+				s.followOpen.Add(-1)
+			})
+		}
+	} else if !errors.Is(err, listen.ErrNoSession) {
+		slog.Debug("the model follow keeps no session with the provider", "provider", s.file.Declaration.Name, "error", err)
+	}
+	return models.NewModelsClient(named.WithContext(ctx)), func() {}
+}
+
+// wakeFollow takes up a follow that waits while the provider's engine is
+// unreachable; with no follow waiting it leaves one wake for the next.
+func (s *providerSupervisor) wakeFollow() {
+	select {
+	case s.followWake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *providerSupervisor) reportFollow(err error) {
+	if s.p.report != nil {
+		s.p.report(fmt.Errorf("provider %s: following its models: %w", s.file.Declaration.Name, err))
+	}
+}

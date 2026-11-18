@@ -334,6 +334,9 @@ func enableApplicationV3(ctx context.Context, h *applicationsHost, policy *runti
 	h.directory.adminConnectApply = func(ctx context.Context, name, revision, program string) {
 		g.applyAdminConnect(ctx, policy, name, revision, program)
 	}
+	h.directory.allowTurnOn = func(ctx context.Context, name, revision string, authorize func() error) applications.ConnectResult {
+		return h.turnOn(ctx, policy.self(), applications.ChangeRequest{Application: name, ExpectedRevision: revision}, authorize)
+	}
 	g.pending = startPendingConnects(h.directory.dir, h.report)
 	if recovery := policy.rightsRecovery; recovery != nil && recovery.bindings != nil {
 		recovery.bindings.connects.Store(g.pending)

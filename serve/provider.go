@@ -10,6 +10,7 @@ import (
 	"fmt"
 	logservice "github.com/openabstractions/abstraction-logging/go/service"
 	watch "github.com/openabstractions/abstraction-watch/go"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations/releases"
 	"io"
 	"maps"
 	"os"
@@ -488,6 +489,13 @@ func validResource(r string) bool {
 // offers its contracts as resolver candidates. It implements the facade
 // runtime's DeclaredProviders.
 type runtimeProviders struct {
+	// applicationForProgram is the kept registration whose program is
+	// program, or "", read on ctx; an error is a registration that could not
+	// be read. Nil knows none.
+	applicationForProgram func(ctx context.Context, program string) (string, error)
+	// agentEnrollment reads an agent enrollment for the integration update
+	// wait; nil reads none.
+	agentEnrollment releases.EnrolledFunc
 	// heldOffMu guards heldOffLogged, the sorted names the operator off
 	// list held off at the last logged read.
 	heldOffMu                   sync.Mutex
@@ -597,6 +605,14 @@ type runtimeProviders struct {
 	// unbuilt holds the host declarations whose kind the router builds no
 	// host for, each logged once per runtime start.
 	unbuilt sync.Map
+	// outdatedOurs holds, per too-old declaration and its declaring
+	// program image, whether that program is proven OpenAbstractions' own;
+	// its trust is read once per declaration and image, and a build of the
+	// hosts only reads the image's size and modification time.
+	outdatedOurs sync.Map
+	// outdatedTrust is the trust check of a declaring program's image;
+	// programImageTrust when nil.
+	outdatedTrust func(context.Context, string) error
 	// crashRecord writes a provider's crash under its program (LOG-S18);
 	// nil writes none. Guarded by mu.
 	crashRecord func(program string, crash logservice.ObservedCrash)
@@ -2115,6 +2131,7 @@ func (p *runtimeProviders) awaitProviderActivation(ctx context.Context, lookup f
 			if ctx.Err() != nil {
 				return nil, "caller"
 			}
+			s.wakeFollow()
 			return s, ""
 		}
 		if selected == nil {
@@ -2213,7 +2230,7 @@ func (p *runtimeProviders) listPinnedContext(ctx context.Context) ([]wire.Pinned
 				state, known = supervisor.state(), true
 				// State is a copy of the last probe. Registry readers verifying
 				// picture inventory need the same current scope as composition.
-				state.Accepted = supervisor.filterPictureInventory(ctx, state.Accepted)
+				state.Accepted = supervisor.filterSetupInventory(ctx, state.Accepted)
 			}
 			if !known {
 				state = wire.DeclarationState{Declaration: f.Declaration.wire(), DeclaredBy: f.DeclaredBy, DeclaredUnixMs: f.DeclaredAt,

@@ -25,7 +25,7 @@ type presenterNotice struct {
 	ExpiresMs int64
 }
 
-// noticeOpenSetup is the "Open Setup" action of a Setup that didn't finish.
+// noticeOpenSetup is the "Set up engines" action of a Setup that didn't finish.
 const noticeOpenSetup = "open-setup"
 const noticeReviewQuestions = "review-questions"
 
@@ -49,7 +49,7 @@ func presenterNoticeRequest(n presenterNotice, now time.Time) askclient.Notifica
 		q.Actions = append(q.Actions, askclient.NotificationAction{ID: noticeReviewQuestions, Title: "Review", Activation: askclient.NotificationActivationApp})
 		q.Tag = ""
 	case noticeOpenSetup:
-		q.Actions = append(q.Actions, askclient.NotificationAction{ID: noticeOpenSetup, Title: "Open Catalog", Activation: askclient.NotificationActivationApp})
+		q.Actions = append(q.Actions, askclient.NotificationAction{ID: noticeOpenSetup, Title: "Set up engines", Activation: askclient.NotificationActivationApp})
 	}
 	return q
 }

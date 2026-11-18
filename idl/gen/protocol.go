@@ -1019,7 +1019,7 @@ func rsProtocol(b *strings.Builder, s *Definition) {
 	for _, name := range envelopes(s) {
 		rsEncoder(b, s, *s.Struct(name), true)
 		fmt.Fprintf(b, "\npub fn encode_%s(v: &%s) -> Vec<u8> {\n    let mut out = Vec::new();\n    enc_wire_%s(&mut out, v);\n    out\n}\n", rsFn(name), name, rsFn(name))
-		fmt.Fprintf(b, "\npub fn decode_%s_document(data: &[u8]) -> Result<%s, Refusal> {\n    let mut r = Reader { buf: data, pos: 0, depth: 0 };\n    r.skip_ws();\n    let v = decode_%s(&mut r)?;\n    r.skip_ws();\n    if r.pos < r.buf.len() {\n        return r.refuse(\"trailing_bytes\");\n    }\n    Ok(v)\n}\n", rsFn(name), name, rsFn(name))
+		fmt.Fprintf(b, "\npub fn decode_%s_document(data: &[u8]) -> Result<%s, Refusal> {\n    let mut r = Reader { buf: data, pos: 0, depth: 0, proven: Default::default() };\n    r.skip_ws();\n    let v = decode_%s(&mut r)?;\n    r.skip_ws();\n    if r.pos < r.buf.len() {\n        return r.refuse(\"trailing_bytes\");\n    }\n    Ok(v)\n}\n", rsFn(name), name, rsFn(name))
 	}
 }
 

@@ -7,9 +7,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
@@ -35,10 +35,11 @@ func shippedAgentPrograms(t *testing.T) (gateway, claude, codex, vendor string) 
 	}
 	dir := t.TempDir()
 	runtimeSource := filepath.Join(dir, "plugruntime.go")
-	if err := os.WriteFile(runtimeSource, []byte("package plugruntime\n\nimport facade \"github.com/openabstractions/abstraction-facade/go/client\"\n\nvar Machine = func() *facade.Machine { return facade.New(`"+unservedRuntimeEndpoint+"`) }\n"), 0o600); err != nil {
+	if err := os.WriteFile(runtimeSource, []byte("package plugruntime\n\nimport (\n\t\"github.com/openabstractions/abstraction-facade/go/bootstrap\"\n\tfacade \"github.com/openabstractions/abstraction-facade/go/client\"\n)\n\nvar Machine = func() *facade.Machine { return facade.New(`"+unservedRuntimeEndpoint+"`) }\n\nvar Selection = bootstrap.SelectInstalled\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	found, err := filepath.Glob(filepath.Join(root, "mcp-gateway", "gateway", "plug", "internal", "plugruntime", "*.go"))
+	found = slices.DeleteFunc(found, func(name string) bool { return strings.HasSuffix(name, "_test.go") })
 	if err != nil || len(found) != 1 {
 		t.Fatalf("plug runtime source: %v %v", found, err)
 	}
@@ -104,7 +105,7 @@ func (fileCLI) Version() string { return "fixture" }
 // Connect writes the installed helper into the agent's own settings, and the
 // page reads it back as connected.
 func TestConnectSavesTheInstalledHelper(t *testing.T) {
-	gateway, claude, codex, vendor := shippedAgentPrograms(t)
+	gateway, claude, _, vendor := shippedAgentPrograms(t)
 	standInCommands(t)
 	state := func(t *testing.T) func() (string, error) {
 		dir := filepath.Join(t.TempDir(), "connections")
@@ -152,160 +153,4 @@ func TestConnectSavesTheInstalledHelper(t *testing.T) {
 			t.Fatalf("the page reads %+v %v", view, err)
 		}
 	})
-	t.Run("codex", func(t *testing.T) {
-		t.Setenv("CODEX_HOME", t.TempDir())
-		name := "codex"
-		if runtime.GOOS == "windows" {
-			name += ".exe"
-		}
-		program := filepath.Join(t.TempDir(), name)
-		raw, err := os.ReadFile(vendor)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(program, raw, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		c := &codexPanelConnections{title: codexConnectionTitle, platform: func() bool { return true }, manager: hold(t, gateway), command: runCodexPanelCommand, state: state(t),
-			prepare: hold(t, codex), enroll: enrolled,
-			admit: func(ctx context.Context, image claudePanelImage) (claudePanelImage, error) {
-				return fileImage(t, image.Program()), nil
-			},
-			cli: func(context.Context) (claudePanelCLI, error) { return fileCLI{fileImage(t, program)}, nil }}
-		c.declare = c.declareCompanion
-		defer c.close()
-		view, err := c.read(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		view, err = c.change(t.Context(), false, view.Revision)
-		if err != nil || !view.Owned || view.Registration != "saved" || view.Program != fileImage(t, codex).Program() {
-			t.Fatalf("Connect: %+v %v", view, err)
-		}
-	})
-}
-
-// A Connect on a slow computer takes the time it needs. Cancel and a closed
-// window end a change that never finishes, and the next Connect completes it.
-func TestConnectTakesTheTimeItNeeds(t *testing.T) {
-	gateway, _, codex, vendor := shippedAgentPrograms(t)
-	standInCommands(t)
-	saved := startsEarlierHelper
-	startsEarlierHelper = func(setup.AgentParty, string) bool { return false }
-	t.Cleanup(func() { startsEarlierHelper = saved })
-	name := "codex"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	program := filepath.Join(t.TempDir(), name)
-	raw, err := os.ReadFile(vendor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(program, raw, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	home := t.TempDir()
-	t.Setenv("CODEX_HOME", home)
-	dir := filepath.Join(t.TempDir(), "connections")
-	if err := privatedir.Make(dir); err != nil {
-		t.Fatal(err)
-	}
-	hold := func(program string) func(context.Context) (claudePanelImage, error) {
-		return func(context.Context) (claudePanelImage, error) { return fileImage(t, program), nil }
-	}
-	open := func() *codexPanelConnections {
-		c := &codexPanelConnections{title: codexConnectionTitle, platform: func() bool { return true }, manager: hold(gateway), command: runCodexPanelCommand,
-			state: func() (string, error) { return dir, nil }, prepare: hold(codex),
-			enroll: func(context.Context, claudePanelImage) (string, error) { return "enrolled", nil },
-			admit: func(ctx context.Context, image claudePanelImage) (claudePanelImage, error) {
-				return fileImage(t, image.Program()), nil
-			},
-			cli: func(context.Context) (claudePanelCLI, error) { return fileCLI{fileImage(t, program)}, nil }}
-		c.declare = c.declareCompanion
-		return c
-	}
-	work := func(text string) {
-		_ = os.Remove(filepath.Join(home, "fake-started"))
-		if text == "" {
-			if err := os.Remove(filepath.Join(home, "fake-work")); err != nil {
-				t.Fatal(err)
-			}
-			return
-		}
-		if err := os.WriteFile(filepath.Join(home, "fake-work"), []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	connect := func(c *codexPanelConnections) (codexConnectionView, error) {
-		view, err := c.read(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c.change(t.Context(), false, view.Revision)
-	}
-	started := func() {
-		tick := time.NewTicker(20 * time.Millisecond)
-		defer tick.Stop()
-		for {
-			if _, err := os.Stat(filepath.Join(home, "fake-started")); err == nil {
-				return
-			}
-			select {
-			case <-t.Context().Done():
-				t.Fatal("the change never started")
-			case <-tick.C:
-			}
-		}
-	}
-	interrupted := func(c *codexPanelConnections, end func()) {
-		work("hang")
-		done := make(chan error, 1)
-		go func() { _, err := connect(c); done <- err }()
-		started()
-		end()
-		if err := <-done; err == nil {
-			t.Fatal("an ended Connect reported success")
-		}
-		work("")
-		next := open()
-		defer next.close()
-		if view, err := connect(next); err != nil || view.Registration != "saved" {
-			t.Fatalf("the next Connect: %+v %v", view, err)
-		}
-		if view, err := next.change(t.Context(), true, mustRead(t, next).Revision); err != nil || view.Registration != "absent" {
-			t.Fatalf("Disconnect: %+v %v", view, err)
-		}
-	}
-
-	t.Run("slow", func(t *testing.T) {
-		work("40s")
-		c := open()
-		defer c.close()
-		if view, err := connect(c); err != nil || !view.Owned || view.Registration != "saved" {
-			t.Fatalf("Connect on a slow computer: %+v %v", view, err)
-		}
-		work("")
-		if view, err := c.change(t.Context(), true, mustRead(t, c).Revision); err != nil || view.Registration != "absent" {
-			t.Fatalf("Disconnect: %+v %v", view, err)
-		}
-	})
-	t.Run("cancel", func(t *testing.T) {
-		c := open()
-		defer c.close()
-		interrupted(c, c.cancelAction)
-	})
-	t.Run("close", func(t *testing.T) {
-		c := open()
-		interrupted(c, func() { go c.close() })
-	})
-}
-
-func mustRead(t *testing.T, c *codexPanelConnections) codexConnectionView {
-	t.Helper()
-	view, err := c.read(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return view
 }

@@ -112,9 +112,9 @@ func ValidateCompanionBackup(raw []byte) error { _, _, err := parseCompanionBack
 // Capture returns bytes for the existing parent intent's bounded CAS. It
 // creates no files or archive and retains no unrelated vendor profile entries.
 func CaptureCompanionBackup(ctx context.Context, declaration []byte, parentRef string, authorize func() error) ([]byte, error) {
-	return captureCompanionBackup(ctx, declaration, parentRef, authorize, RunClaude, RunCodex)
+	return captureCompanionBackup(ctx, declaration, parentRef, authorize, RunClaude)
 }
-func captureCompanionBackup(ctx context.Context, declaration []byte, parentRef string, authorize func() error, claudeRun ClaudeRunner, codexRun CodexRunner) ([]byte, error) {
+func captureCompanionBackup(ctx context.Context, declaration []byte, parentRef string, authorize func() error, claudeRun ClaudeRunner) ([]byte, error) {
 	if !backupParent(parentRef) || authorize == nil {
 		return nil, backupRefused("authority")
 	}
@@ -144,17 +144,7 @@ func captureCompanionBackup(ctx context.Context, declaration []byte, parentRef s
 		}
 		return out, guard()
 	}
-	dr := func(c context.Context, p, dir string, args []string) (CodexResult, error) {
-		if err := guard(); err != nil {
-			return CodexResult{}, err
-		}
-		out, err := codexRun(c, p, dir, args)
-		if err != nil {
-			return out, err
-		}
-		return out, guard()
-	}
-	if reading, err := observeCompanionDeclaration(ctx, declaration, cr, dr); err != nil || reading.State != CopyCurrent {
+	if reading, err := observeCompanionDeclaration(ctx, declaration, cr); err != nil || reading.State != CopyCurrent {
 		return nil, backupRefused("not-current")
 	}
 	// The bounded restore owner supports the same closed source roster. A new
@@ -210,36 +200,17 @@ func captureCompanionBackup(ctx context.Context, declaration []byte, parentRef s
 			if err = closedProducerReceipt(m.Owner, saved.Receipt); err != nil {
 				return nil, err
 			}
-			if m.Owner == ClaudeProducer {
-				err = observeDeclaredClaudeSnapshot(ctx, d, m, cr, &saved.Native)
-			} else {
-				err = observeDeclaredCodexSnapshot(ctx, d, m, dr, &saved.Native)
-			}
-			if err != nil {
+			if err = observeDeclaredClaudeSnapshot(ctx, d, m, cr, &saved.Native); err != nil {
 				return nil, err
 			}
 			if err = closedNative(m.Owner, saved.Native); err != nil {
 				return nil, err
 			}
-			var cache string
-			if m.Owner == ClaudeProducer {
-				var entry struct{ InstallPath string }
-				if json.Unmarshal(saved.Native.Registry, &entry) != nil {
-					return nil, backupRefused("cache-path")
-				}
-				cache = entry.InstallPath
-			} else {
-				var receipt codexHookOwnership
-				if json.Unmarshal(saved.Receipt, &receipt) != nil {
-					return nil, backupRefused("receipt")
-				}
-				stored, err := fileid.ParseStoredFileID(receipt.Cache)
-				if err != nil {
-					return nil, err
-				}
-				cache = stored.Path()
+			var entry struct{ InstallPath string }
+			if json.Unmarshal(saved.Native.Registry, &entry) != nil {
+				return nil, backupRefused("cache-path")
 			}
-			_, saved.CacheID, err = setupIdentityClosed(ctx, cache, true)
+			_, saved.CacheID, err = setupIdentityClosed(ctx, entry.InstallPath, true)
 			if err != nil {
 				return nil, err
 			}
@@ -396,42 +367,18 @@ func closedHostReceipt(raw []byte) error {
 	return nil
 }
 func closedProducerReceipt(owner string, raw []byte) error {
-	allowed := names("Project", "State", "Self", "CLI", "Marketplace", "Scope", "Files", "MarketplaceOwned", "PluginOwned", "InstalledVersion")
-	if owner == CodexProducer {
-		allowed = names("Scope", "State", "Name", "Cache", "Market", "Plugin", "Program", "FileKey", "Version", "Files", "CacheFiles")
-	}
-	fields, err := closedObject(raw, allowed)
-	if err != nil {
-		return err
-	}
-	if owner == CodexProducer {
-		return closedNative(owner, companionNative{Market: fields["Market"], Plugin: fields["Plugin"]})
-	}
-	return nil
+	_, err := closedObject(raw, names("Project", "State", "Self", "CLI", "Marketplace", "Scope", "Files", "MarketplaceOwned", "PluginOwned", "InstalledVersion"))
+	return err
 }
 func closedNative(owner string, s companionNative) error {
-	market, plugin := names("name", "source", "path", "scope"), names("id", "scope", "projectPath", "readFromFolder", "version", "folderVersion", "enabled", "installPath")
-	if owner == CodexProducer {
-		market = names("name", "root")
-		plugin = names("pluginId", "name", "marketplaceName", "version", "installed", "enabled", "source")
-	}
-	if _, err := closedObject(s.Market, market); err != nil {
+	if _, err := closedObject(s.Market, names("name", "source", "path", "scope")); err != nil {
 		return err
 	}
-	p, err := closedObject(s.Plugin, plugin)
-	if err != nil {
+	if _, err := closedObject(s.Plugin, names("id", "scope", "projectPath", "readFromFolder", "version", "folderVersion", "enabled", "installPath")); err != nil {
 		return err
 	}
-	if owner == CodexProducer {
-		if _, err := closedObject(p["source"], names("source", "path")); err != nil {
-			return err
-		}
-	} else {
-		if _, err := closedObject(s.Registry, names("scope", "projectPath", "installPath", "version")); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := closedObject(s.Registry, names("scope", "projectPath", "installPath", "version"))
+	return err
 }
 func selectedClaudeRegistry(ctx context.Context, m companionMember, market string) (json.RawMessage, error) {
 	home, err := setupio.ClaudeConfigDir()

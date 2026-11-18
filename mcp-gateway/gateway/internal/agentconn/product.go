@@ -4,6 +4,8 @@
 package agentconn
 
 import (
+	"encoding/json"
+
 	facade "github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
 )
@@ -40,4 +42,38 @@ func Run(p Product, machine func() *facade.Machine) {
 	Use(p)
 	gatewayMachine = machine
 	main()
+}
+
+// The kind and app manifest name the program's main passed, if it named
+// them.
+var (
+	ownKind         Kind
+	ownKindGiven    bool
+	ownManifestName string
+)
+
+// RunAs is Run for a helper whose main names its chat kind and passes its
+// stamped application manifest. The chat's app then comes from the
+// runtime's record of this program.
+func RunAs(p Product, machine func() *facade.Machine, kind Kind, application []byte) {
+	ownKind, ownKindGiven = kind, true
+	var doc struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(application, &doc); err == nil {
+		ownManifestName = doc.Name
+	}
+	Run(p, machine)
+}
+
+// MainAs is RunAs against the runtime it discovers.
+func MainAs(p Product, kind Kind, application []byte) { RunAs(p, facade.Discover, kind, application) }
+
+// chatHelperBase is the per-kind name the program's chat routes under, or ""
+// for a plain app connection.
+func chatHelperBase(program string) string {
+	if ownKindGiven {
+		return ownKind.helperBase()
+	}
+	return dedicatedAgentApplication(program)
 }

@@ -39,7 +39,7 @@ func newPictureFake(w *stepWorld) *pictureFake {
 	id := sha256.Sum256(encoded)
 	plan.ID = hex.EncodeToString(id[:])
 	return &pictureFake{transfer: &stepTransfer{payload: payload, state: "running", operation: "op-picture"}, plan: plan,
-		offer: StepPictureOffer{Title: "FLUX.2 Klein 4B", Engine: Lemonade, EngineReady: true}}
+		offer: StepPictureOffer{Title: "FLUX.2 Klein 4B", Engine: SelectionEngine, EngineReady: true}}
 }
 
 func (f *pictureFake) controller(w *stepWorld) ModelController {

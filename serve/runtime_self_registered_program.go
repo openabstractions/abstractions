@@ -132,7 +132,7 @@ func (k *selfRegisteredQuestions) removeOwned(name, program string, answer asks.
 	}()
 	admit := func(ctx context.Context) error {
 		found, err := k.a.book.WithApplicationRecordContext(ctx, answer.ID, func(current asks.Record, _ string, _ []string) error {
-			if current.ID != answer.ID || current.Key != asks.SelfRegisteredKey || current.Pending() ||
+			if current.ID != answer.ID || !asks.IsSelfRegistered(current.Key) || current.Pending() ||
 				current.Option != "remove" || current.AnsweredBy != asks.AnsweredByOperator ||
 				!current.Answered.Equal(answer.Answered) {
 				return errors.New("registration: exact person Remove answer unavailable")

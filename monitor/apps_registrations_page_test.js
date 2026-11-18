@@ -1,6 +1,7 @@
 // Drive the actual Apps script (service_page.go) through the registry's own
 // observation: arrival, a new runtime epoch (stale), withdrawal, an
 // unavailable registry and page exit. The Apps list never writes.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs=require('fs'),vm=require('./panel_record_test_helper.js').vm,assert=require('assert');
 const {assertPanelRules}=require('./static/panel_rules.js');
 const {allowlistedClasses}=require('./panel_fake_dom_test_helper.js');
@@ -41,13 +42,6 @@ const take=(source='applications')=>{const i=pending.findIndex(e=>e.query.get('s
  assert.equal(editor.caption.textContent,'Not running','the process observation confirms the app is stopped');
  assert.equal(editor.connection.hidden,true);
  assert.equal(preview.caption.textContent,'Status unknown','an unavailable observation makes no claim');
- assert.equal(el('apps-providers').children[0].label.textContent,'engine <img>','only a real provider declaration appears, as text');
- assert.equal(el('apps-providers').children[0].caption.textContent,'Starts when needed','an on-demand provider says it starts when needed');
- assert.equal(el('apps-providers').children[0].href,'/registry?k=test#providers-section');
- assert.equal(el('apps-providers').children[1].label.textContent,'notes service');
- assert.equal(el('apps-providers').children[1].caption.textContent,'Running',
-  'attaching to a registered program does not claim to manage its process');
- assert.equal(el('apps-providers').children.length,2,'no model-server presets are manufactured');
  let watch=take();assert.equal(watch.query.get('cursor'),'a1');assert.equal(watch.query.get('wait_ms'),'30000','registration changes use the registry\'s bounded Observe');
  watch.resolve({outcome:'stale',cursor:'a2',entries:[app('comfyui','ComfyUI',1),app('editor','Editor <img>',1),app('notes','Notes')]});await until(waiting);
  assert.deepEqual(labels(),['ComfyUI','Editor <img>','Notes'],'a new runtime epoch replaces the complete snapshot');
@@ -65,25 +59,9 @@ const take=(source='applications')=>{const i=pending.findIndex(e=>e.query.get('s
  first={outcome:'page',cursor:'a4',entries:[app('notes','Notes'),app('paint','Paint')]};
  const retry=timers.entries().next().value;timers.delete(retry[0]);retry[1]();await until(waiting);
  assert.deepEqual(labels(),['Notes','Paint'],'the retry starts again from a full read');assert.equal(el('apps-health').hidden,true,'the banner hides once the registry reads again');
- let service=take('providers');assert.equal(service.query.get('cursor'),'p1');
- const serviceRow=el('apps-providers').children[0];
- service.resolve({outcome:'page',cursor:'p2',entries:[provider('engine <img>','ready')]});
- await until(()=>pending.some(e=>e.query.get('source')==='providers'));
- assert.strictEqual(el('apps-providers').children[0],serviceRow,'provider readiness keeps its row');
- assert.equal(serviceRow.caption.textContent,'Running');
- service=take('providers');service.resolve({outcome:'forbidden',entries:[]});await until(()=>timers.size===1);
- assert.equal(el('apps-health-label').textContent,'This Panel may not read the list of providers');
- assert.strictEqual(el('apps-providers').children[0],serviceRow,'the last provider snapshot remains clearly accompanied by the failure');
- assert.deepEqual(labels(),['Notes','Paint'],'provider refusal preserves the independent app snapshot');
- firstProviders={outcome:'page',cursor:'p3',entries:[]};
- const providerRetry=timers.entries().next().value;timers.delete(providerRetry[0]);providerRetry[1]();
- await until(()=>pending.some(e=>e.query.get('source')==='providers'));
- assert.equal(el('apps-providers').children[0].textContent,'No services yet.','withdrawal replaces the complete provider snapshot');
- assertPanelRules({tagName:'SECTION',children:[el('apps-providers')]},'Apps',{naming:true,allowClasses:allowlistedClasses('status')});
- const late=take(),lateProvider=take('providers');events.get('pagehide')();assert(late.signal.aborted&&late.aborted&&lateProvider.aborted,'page exit cancels both registry observations');
+ assert(!pending.some(e=>e.query.get('source')==='providers'),'background services are on the Services page, and Apps reads none');
+ const late=take();events.get('pagehide')();assert(late.signal.aborted&&late.aborted,'page exit cancels the registry observation');
  late.resolve({outcome:'page',cursor:'a5',entries:[]});await new Promise(resolve=>setImmediate(resolve));
- lateProvider.resolve({outcome:'page',cursor:'p4',entries:[provider('late')]});await new Promise(resolve=>setImmediate(resolve));
- assert.equal(el('apps-providers').children[0].textContent,'No services yet.','late provider response cannot change a closed page');
  assert.deepEqual(labels(),['Notes','Paint'],'a late response cannot change a closed page');assert.equal(timers.size,0);assert.equal(writes,0,'the Apps list never writes');
  console.log('PASS: Apps follows the registry through epochs and withdrawal, names an unavailable registry, retries from a full read and cancels on page exit');
 })().catch(error=>{if(context.appsRun)context.appsRun.abort();console.error(error);process.exitCode=1});

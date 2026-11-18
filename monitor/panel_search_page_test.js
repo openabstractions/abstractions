@@ -2,6 +2,7 @@
 // and the served /setup/integrations reply. The sidebar search on that page
 // finds OpenCode as an app row and a page by its name, and a hit
 // opens Apps scrolled to the row the Apps page drew.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 if (process.argv.length < 3) {
   require('node:test').test('Panel search finds app rows', {skip: 'run by TestPanelSearchFindsAppRows (monitor), which serves the page this test reads'});
   return;

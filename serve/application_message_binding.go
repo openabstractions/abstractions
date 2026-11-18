@@ -6,10 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
-	"path/filepath"
 	"strings"
 
-	cas "github.com/openabstractions/abstraction-cas/go"
 	store "github.com/openabstractions/abstraction-cas/go/api"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	identity "github.com/openabstractions/abstraction-identity"
@@ -126,19 +124,10 @@ func (d *applicationDirectory) publishMessageLegacyLocked(ctx context.Context, v
 			candidate.Question = ""
 			next[v.Name] = candidate
 		}
-		raw, err := json.Marshal(next)
-		if err != nil {
-			return err
-		}
 		if err := d.narrowRegistrationEnrollments(ctx, next); err != nil {
 			return err
 		}
-		err = cas.ChangeLimitContext(ctx, filepath.Join(d.dir, selfRegisteredFile), d.store.MaxBytes, func(current []byte) ([]byte, error) {
-			if (current == nil) != (base.Data == nil) || !bytes.Equal(current, base.Data) {
-				return nil, cas.ErrMoved
-			}
-			return raw, nil
-		})
+		raw, err := d.writeMarksLocked(ctx, base.Data, next, nil)
 		if err == nil {
 			d.unconfirmed = next
 			d.selfBase = store.Value{Data: raw}
@@ -153,6 +142,10 @@ func (d *applicationDirectory) publishMessageLegacyLocked(ctx context.Context, v
 	d.generations[v.Name]++
 	return appChange(wire.ApplicationOutcomeApplied, ""), true
 }
+
+// errRegistrationChanged is a Remove whose expected revision is no longer
+// the registration's: the app registered again after the caller read it.
+var errRegistrationChanged = errors.New("applications: registration changed")
 
 // reserveMessageV3 freezes a different receiver before retiring questions or
 // editing Rights. The existing index is the durable reservation; a retry uses
@@ -179,12 +172,12 @@ func (d *applicationDirectory) reserveMessageV3(ctx context.Context, name, expec
 		}
 		if !exists {
 			if expected != "" {
-				return errors.New("applications: registration changed")
+				return errRegistrationChanged
 			}
 			return nil
 		}
 		if entry.Revision != expected {
-			return errors.New("applications: registration changed")
+			return errRegistrationChanged
 		}
 		if replacement != nil && source == "self" && (entry.Source != "self" || !d.v3.files[name].Source.sameProgram(*replacement)) {
 			return errors.New("applications: registration owner changed")

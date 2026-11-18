@@ -30,7 +30,7 @@ func TestReplyOnlyWokenTurnKnowsSenderChatFromWake(t *testing.T) {
 	}{{"first tool with an Allow in force", true}, {"without an Allow, then Allow", false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, ctx, _ := mainDiagnosticFixture(t)
-			binding := codexReceiverTestBinding(t)
+			binding := receiverTestBinding(t)
 			chat := "chat-" + strings.Repeat("8", 48)
 			state, err := hostWakeReceipt(ctx, "oa-claude-integration", chat, binding.thread)
 			if err != nil {
@@ -149,7 +149,7 @@ func (p noticeQuestionProbe) RequestFullTools(i, c string, r wire.FullToolsReque
 
 func TestReplyOnlyAnswerPromptOwnQuestion(t *testing.T) {
 	_, ctx, _ := mainDiagnosticFixture(t)
-	binding := codexReceiverTestBinding(t)
+	binding := receiverTestBinding(t)
 	chat := "chat-" + strings.Repeat("8", 48)
 	state, err := hostWakeReceipt(ctx, "oa-claude-integration", chat, binding.thread)
 	if err != nil {
@@ -221,7 +221,7 @@ func (p *answeringPerson) AwaitPermissionQuestions(_ context.Context, ids []stri
 // for it; after the person's Allow the same call runs.
 func TestReplyOnlyRefusedToolAsksAndWaits(t *testing.T) {
 	_, ctx, _ := mainDiagnosticFixture(t)
-	binding := codexReceiverTestBinding(t)
+	binding := receiverTestBinding(t)
 	chat := "chat-" + strings.Repeat("9", 48)
 	state, err := hostWakeReceipt(ctx, "oa-claude-integration", chat, binding.thread)
 	if err != nil {

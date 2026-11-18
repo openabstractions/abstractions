@@ -55,7 +55,7 @@ type packageLifecycle struct {
 }
 
 var providerPackageLifecycles = map[string]packageLifecycle{
-	lemonadeProviderID: lemonadePackageLifecycle,
+	selectionProviderID: selectionProviderPackageLifecycle,
 }
 
 func packageLifecycleFor(componentID string) packageLifecycle {
@@ -355,7 +355,7 @@ func removePackageTreeContext(ctx context.Context, a Artifact, root string) (int
 		return 0, fmt.Errorf("%s is not a folder from this removal; remove it, then retry", aside)
 	}
 	// An engine folder a provider installed in the version, such as
-	// Lemonade's package folder, is read-only for the account (inference
+	// the selection provider's package folder, is read-only for the account (inference
 	// CONTRACT.md INF-F3); it is given back before its files go. The move to
 	// the sibling name proved that nothing in the version ran.
 	receipt, err := matchingReceiptContext(ctx, a, aside)

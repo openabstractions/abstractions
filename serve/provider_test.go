@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstraction-identity/go/trustedpath/trustedpathtest"
 	"io"
 	"os"
 	"os/exec"
@@ -30,7 +31,6 @@ import (
 	rights "github.com/openabstractions/abstraction-rights/go/client"
 	router "github.com/openabstractions/abstraction-router/go"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )
 
 // providerFixtureArg makes this test binary a fixture provider:
@@ -646,7 +646,7 @@ func copyTestBinary(t *testing.T, name string) string {
 	if err := out.Close(); err != nil {
 		t.Fatal(err)
 	}
-	return identity.CanonicalProgramPath(filepath.Clean(plugtest.PlaceFile(t, target)))
+	return identity.CanonicalProgramPath(filepath.Clean(trustedpathtest.PlaceFile(t, target)))
 }
 
 func runProvider(t *testing.T, args ...string) (string, error) {

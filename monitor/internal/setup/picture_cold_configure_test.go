@@ -17,7 +17,6 @@ import (
 	"time"
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 )
 
@@ -148,14 +147,14 @@ func TestConfigureColdPictureStoreRefreshesBeforeProviderStage(t *testing.T) {
 				original = rewriteReplacementFixture(t, f.j.Path, original, fault)
 			}
 			if scenario.lostReplace || scenario.engineState != "" {
-				pictureSetsInstalled = func(Home) ([]string, error) {
+				pictureSetsInstalled = func(context.Context, Home) ([]string, error) {
 					t.Fatal("Registry evidence opened the model pack loader")
 					return nil, nil
 				}
 			}
 			row := presenterPictureRow(store, filepath.Join(filepath.Dir(storeProgram), "Abstraction Panel.exe"))
 			refreshed := func() bool {
-				catalog, err := localsource.LoadConfig(config)
+				catalog, err := loadSetupStoreDocument(config)
 				return err == nil && len(catalog.ExtraRoots) == 1 && catalog.ExtraRoots[0].Store == "oa-picture"
 			}
 			registry := coldPictureRegistry{theNoiseRegistryFake: f.registry, row: row, refreshed: refreshed,

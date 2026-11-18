@@ -26,7 +26,7 @@ type claudeParkedHeadersFixture struct {
 	closed  chan struct{}
 }
 
-func (*claudeParkedHeadersFixture) claudeParkedBinding() error { return nil }
+func (*claudeParkedHeadersFixture) parkedBinding() error { return nil }
 
 func (*claudeParkedHeadersFixture) wait(ctx context.Context, _, revision string, waitMs int64) (wire.Page, error) {
 	if _, ok := ctx.Deadline(); !ok || revision != "" || waitMs != 0 {
@@ -79,7 +79,7 @@ func checkClaudeBackgroundRetirement(t *testing.T, transfer bool) {
 	gate := newAgentToolAdmission()
 	gate.Confirm(time.Now().Add(codexHeadersTestAdmission))
 	b := &messagesBackend{application: "oa-claude-integration", instance: presence.Instance, contextName: "source", status: &messagesInboxStatus{admission: gate, chatSource: true},
-		native: func(context.Context) (nativeMessages, error) { return runtime, nil }, codexHeaders: func(_, _ context.Context) (codexHeadersSession, error) {
+		native: func(context.Context) (nativeMessages, error) { return runtime, nil }, headerSessions: func(_, _ context.Context) (headersSession, error) {
 			return fixture, nil
 		}}
 	if transfer {
@@ -90,7 +90,7 @@ func checkClaudeBackgroundRetirement(t *testing.T, transfer bool) {
 		b.responder = func(context.Context) (gateway.AsksResponder, error) {
 			return nil, fmt.Errorf("this launcher has no grant")
 		}
-		b.openResponderObserve = func(context.Context, context.Context) (*openCodeAsksObserver, error) {
+		b.openResponderObserve = func(context.Context, context.Context) (*asksObserver, error) {
 			return nil, fmt.Errorf("a launcher without a grant must not observe Asks")
 		}
 	}
@@ -126,7 +126,7 @@ func checkClaudeBackgroundRetirement(t *testing.T, transfer bool) {
 			return &handover.Successor{In: successorIn, Out: successorOut, Stop: stop}, nil
 		}
 	}
-	stdio := newAgentStdio(fromHost, toHost, nil, launch, false, nil)
+	stdio := newAgentStdio(fromHost, toHost, nil, launch, nil)
 	server := gateway.NewServer(b)
 	done := make(chan error, 1)
 	go func() {
@@ -250,15 +250,39 @@ func checkClaudeBackgroundRetirement(t *testing.T, transfer bool) {
 	}
 }
 
+// answeredPing is a mute child's stdin: it answers the hand-over's ping once
+// on answer and passes every other line on.
+type answeredPing struct {
+	io.WriteCloser
+	answer *io.PipeWriter
+}
+
+func (p answeredPing) Write(line []byte) (int, error) {
+	var message handover.RPC
+	if json.Unmarshal(line, &message) != nil || message.Method != "ping" {
+		return p.WriteCloser.Write(line)
+	}
+	go func() {
+		_, _ = fmt.Fprintf(p.answer, "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}\n", message.ID)
+		_ = p.answer.Close()
+	}()
+	return len(line), nil
+}
+
 func TestClaudeBackgroundWriterRefusesAReadyPageAfterRouteTransfer(t *testing.T) {
 	ctx := testCaller(t)
 	fromHost, toRelay := io.Pipe()
 	successorOut, successorWriter := io.Pipe()
 	t.Cleanup(func() { _ = toRelay.Close(); _ = successorWriter.Close() })
+	pong, answer := io.Pipe()
 	out := new(lockedBuffer)
 	s := newAgentStdio(fromHost, out, nil, func(context.Context) (*handover.Successor, error) {
-		return &handover.Successor{In: stdoutCloser{io.Discard}, Out: successorOut}, nil
-	}, false, func() bool { return false })
+		// The silent successor answers the hand-over's ping alone.
+		return &handover.Successor{In: answeredPing{WriteCloser: stdoutCloser{io.Discard}, answer: answer}, Out: struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(pong, successorOut), successorOut}}, nil
+	}, func() bool { return false })
 	s.LockOutput()
 	s.claudeBackgroundEnabled = true
 	s.UnlockOutput()
@@ -345,7 +369,7 @@ func (b *lockedBuffer) Bytes() []byte {
 
 func TestClaudeBackgroundDuplicateIDLeavesOriginalObservationInFlight(t *testing.T) {
 	out := new(lockedBuffer)
-	s := newAgentStdio(eofReader{}, out, nil, nil, false, func() bool { return false })
+	s := newAgentStdio(eofReader{}, out, nil, nil, func() bool { return false })
 	s.LockOutput()
 	s.claudeBackgroundEnabled = true
 	s.UnlockOutput()
@@ -388,7 +412,7 @@ func (s claudeAsksSignal) Observe(cursor string, waitMs int64) (waitwire.Waiting
 	switch {
 	case cursor == "" && waitMs == 0:
 		return waitwire.WaitingChange{Outcome: waitwire.OutcomePage, Next: "r1"}, nil
-	case cursor == "r1" && waitMs == openCodeAsksObserveMaxMs:
+	case cursor == "r1" && waitMs == asksObserveMaxMs:
 		select {
 		case <-s.change:
 			s.advance()
@@ -396,7 +420,7 @@ func (s claudeAsksSignal) Observe(cursor string, waitMs int64) (waitwire.Waiting
 		case <-s.ctx.Done():
 			return waitwire.WaitingChange{}, s.ctx.Err()
 		}
-	case cursor == "r2" && waitMs == openCodeAsksObserveMaxMs:
+	case cursor == "r2" && waitMs == asksObserveMaxMs:
 		<-s.ctx.Done()
 		return waitwire.WaitingChange{}, s.ctx.Err()
 	default:
@@ -412,7 +436,7 @@ type claudeAsksFixtureSession struct {
 	*fixtureResponderObserveSession
 }
 
-func (claudeAsksFixtureSession) claudeParkedBinding() error { return nil }
+func (claudeAsksFixtureSession) parkedBinding() error { return nil }
 
 func TestClaudeBackgroundAsksObserveWakesWithoutAHeadersChange(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
@@ -432,10 +456,10 @@ func TestClaudeBackgroundAsksObserveWakesWithoutAHeadersChange(t *testing.T) {
 	b := &messagesBackend{status: status("source"), chatReceiver: receiver, asksAnswering: true,
 		asksAccess: func(context.Context) (string, error) { return "permitted", nil },
 		responder:  func(context.Context) (gateway.AsksResponder, error) { return responder, nil },
-		codexHeaders: func(_, _ context.Context) (codexHeadersSession, error) {
+		headerSessions: func(_, _ context.Context) (headersSession, error) {
 			return headers, nil
 		},
-		openResponderObserve: func(setup, lifetime context.Context) (*openCodeAsksObserver, error) {
+		openResponderObserve: func(setup, lifetime context.Context) (*asksObserver, error) {
 			owner, stop := context.WithCancel(lifetime)
 			session := claudeAsksFixtureSession{&fixtureResponderObserveSession{negotiated: true,
 				ResponderWaitDispatcher: &waitwire.ResponderWaitDispatcher{HandlerFor: func(request context.Context) waitwire.ResponderWait {
@@ -443,7 +467,7 @@ func TestClaudeBackgroundAsksObserveWakesWithoutAHeadersChange(t *testing.T) {
 						responder.choices = []asks.AnswerableChoice{{ID: privateChoice}}
 					}}
 				}}}}
-			o := &openCodeAsksObserver{session: session, owner: owner, stop: stop}
+			o := &asksObserver{session: session, owner: owner, stop: stop}
 			var err error
 			o.cursor, err = o.seed(setup)
 			if err != nil {

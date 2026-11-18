@@ -1,4 +1,5 @@
 // Generated codec receiving, without a browser or native/runtime effects.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const assert=require('assert');
 const {bridge,nativeJSON,fixture,prepare}=require('./panel_record_test_helper.js');
 (async()=>{

@@ -1,4 +1,5 @@
 // Drives the page's actual click owner with inert DOM/transport. No native UI.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict'),{test}=require('node:test');
 const source=fs.readFileSync(__dirname+'/permission_review.go','utf8');
 const marker='const permissionReviewScript = `',start=source.indexOf(marker)+marker.length;

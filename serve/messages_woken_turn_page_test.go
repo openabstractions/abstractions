@@ -1,0 +1,232 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
+	identity "github.com/openabstractions/abstraction-identity"
+)
+
+// wokenTurnPage is a chat whose turn, woken by wake key "w1", has read its
+// page: the store holds the accepted messages, and a Wait answered the
+// turn's process with the live page.
+type wokenTurnPage struct {
+	t       *testing.T
+	s       *messageStore
+	h       *applicationsHost
+	sender  messageActor
+	request msg.SendRequest
+	turn    identity.Process
+	keys    []string
+}
+
+func newWokenTurnPage(t *testing.T, messages int) *wokenTurnPage {
+	return newWokenTurnPageOf(t, messages, msg.KindNote)
+}
+
+func newWokenTurnPageOf(t *testing.T, messages int, kind msg.Kind) *wokenTurnPage {
+	s, now, sender, request := messagesStoreFixture(t)
+	request.Kind = kind
+	if kind == msg.KindQuestion {
+		request.AnswerByUnixMs = request.ExpiresUnixMs
+	}
+	ctx := context.Background()
+	p := &wokenTurnPage{t: t, s: s, h: &applicationsHost{messages: s, ctx: ctx}, sender: sender, request: request,
+		turn: identity.Process{PID: 61, StartTime: now.Add(-time.Minute), Generation: 1}}
+	for i := range messages {
+		request.IdempotencyKey, request.Body = fmt.Sprintf("key-%d", i), fmt.Sprintf("body %d", i)
+		if out := s.accept(ctx, sender, "receiver", request, false, ""); out.Outcome != msg.OutcomeSent {
+			t.Fatal(out)
+		}
+		p.keys = append(p.keys, s.key(sender, request.IdempotencyKey))
+	}
+	owner := messageDeliveryOwner("s", "i", p.turn)
+	allowed := messagesPermitted(t, s, sender, "receiver", request.Context)
+	page, _ := s.deliveryPage(ctx, sender.Account, "receiver", request.Context, owner, "", true, allowed, nil)
+	if page.Outcome != msg.OutcomePage || len(page.Messages) == 0 {
+		t.Fatal(page)
+	}
+	s.markAnswered(ctx, sender.Account, "receiver", request.Context, page.Cursor, owner)
+	return p
+}
+
+// declare is the turn's TurnWake with "w1" while its start runs.
+func (p *wokenTurnPage) declare(process identity.Process) {
+	p.h.wokenTurnOwners.Store("w1", wokenTurnOwner{actor: messageActor{Account: p.sender.Account, Program: "receiver", Context: p.request.Context}, process: messageOwnerProcess(process)})
+}
+
+// end ends the woken turn as turnEnd reports.
+func (p *wokenTurnPage) end(turnEnd func(context.Context) bool) {
+	p.h.finishWokenTurn(turnEnd, "w1", p.request.ExpiresUnixMs)
+}
+
+func (p *wokenTurnPage) acked() int {
+	n := 0
+	for _, key := range p.keys {
+		record, err := p.s.readRecord(context.Background(), key)
+		if err != nil || record == nil {
+			p.t.Fatal(record, err)
+		}
+		if record.Acked {
+			n++
+		}
+	}
+	return n
+}
+
+// offeredAgain reports that a Wait of another process gets the page again.
+func (p *wokenTurnPage) offeredAgain() bool {
+	other := messageDeliveryOwner("s", "j", identity.Process{PID: 62, StartTime: p.turn.StartTime.Add(time.Second), Generation: 1})
+	allowed := messagesPermitted(p.t, p.s, p.sender, "receiver", p.request.Context)
+	page, _ := p.s.deliveryPage(context.Background(), p.sender.Account, "receiver", p.request.Context, other, "", true, allowed, nil)
+	return len(page.Messages) > 0
+}
+
+func succeeded(context.Context) bool { return true }
+
+// A woken turn that ended with success reads its page: the runtime commits
+// it without the turn's next Wait.
+func TestWokenTurnThatEndsWellReadsItsPage(t *testing.T) {
+	p := newWokenTurnPage(t, 2)
+	p.declare(p.turn)
+	p.end(succeeded)
+	if p.acked() != 2 || p.offeredAgain() {
+		t.Fatalf("%d of 2 acknowledged after a turn that ended well", p.acked())
+	}
+}
+
+// A turn that stopped at its spending limit ended with no success: its page
+// is offered again.
+func TestWokenTurnAtItsSpendingLimitOffersThePageAgain(t *testing.T) {
+	p := newWokenTurnPage(t, 2)
+	p.declare(p.turn)
+	p.end(func(context.Context) bool { return false })
+	if p.acked() != 0 || !p.offeredAgain() {
+		t.Fatalf("%d acknowledged after a turn with no success", p.acked())
+	}
+}
+
+// A turn killed, or still running when the wait for it ends, commits
+// nothing.
+func TestKilledOrTimedOutWokenTurnOffersThePageAgain(t *testing.T) {
+	p := newWokenTurnPage(t, 1)
+	p.declare(p.turn)
+	p.h.finishWokenTurn(func(ctx context.Context) bool { <-ctx.Done(); return false }, "w1", 0)
+	if p.acked() != 0 || !p.offeredAgain() {
+		t.Fatal("a timed-out turn's page was committed")
+	}
+}
+
+// Of eleven messages due, the page holds ten; only those ten are read, and
+// the eleventh keeps its start.
+func TestMessagesOutsideThePageKeepTheirStart(t *testing.T) {
+	p := newWokenTurnPage(t, 11)
+	p.declare(p.turn)
+	p.end(succeeded)
+	if got := p.acked(); got != 10 {
+		t.Fatalf("%d of 11 acknowledged, want the page's 10", got)
+	}
+	if record, err := p.s.readRecord(context.Background(), p.keys[10]); err != nil || record.Acked || !p.offeredAgain() {
+		t.Fatal("the message outside the page was read", err)
+	}
+}
+
+// After a runtime restart the new runtime knows no inbox that declared the
+// wake: a turn that ended well commits nothing, and so does a declaration by
+// a process the page was not answered to.
+func TestRestartDuringAWokenTurnOffersThePageAgain(t *testing.T) {
+	p := newWokenTurnPage(t, 1)
+	p.end(succeeded)
+	if p.acked() != 0 {
+		t.Fatal("a page committed with no declaring inbox")
+	}
+	p.declare(identity.Process{PID: 99, StartTime: p.turn.StartTime, Generation: 1})
+	p.end(succeeded)
+	if p.acked() != 0 || !p.offeredAgain() {
+		t.Fatal("a page committed for another process's declaration")
+	}
+}
+
+// reply is the turn's reply to the message with key, as its own record.
+func (p *wokenTurnPage) reply(key string) string {
+	ctx := context.Background()
+	question, err := p.s.readRecord(ctx, key)
+	if err != nil || question == nil {
+		p.t.Fatal(question, err)
+	}
+	replier := messageActor{Account: p.sender.Account, Program: "receiver", Application: "receiver", Context: p.request.Context}
+	reply := msg.SendRequest{To: "app:" + p.sender.Application, Context: p.sender.Context, Kind: msg.KindReply, Subject: "answer", Body: "answer", IdempotencyKey: "answer-" + question.ID, ExpiresUnixMs: p.request.ExpiresUnixMs, ReplyTo: question.ID}
+	accepted := p.s.acceptReply(ctx, replier, p.sender.Program, reply, false, question.ContextID, &messageReplyTarget{key: key, token: question.Token, operation: "complete"})
+	if accepted.Outcome != msg.OutcomeSent {
+		p.t.Fatal(accepted)
+	}
+	r, replyKey, err := p.s.readByID(ctx, accepted.MessageID)
+	if err != nil || r == nil {
+		p.t.Fatal(r, err)
+	}
+	if err := p.s.completeReply(ctx, r, replyKey); err != nil {
+		p.t.Fatal(err)
+	}
+	return replyKey
+}
+
+func (p *wokenTurnPage) isAcked(key string) bool {
+	record, err := p.s.readRecord(context.Background(), key)
+	if err != nil || record == nil {
+		p.t.Fatal(record, err)
+	}
+	return record.Acked
+}
+
+// A reply to one question of the page answers that question alone: the
+// other is read only by the page, at the end of a turn that ended well, and
+// the reply stays a record of its own.
+func TestReplyToOneMessageChangesNothingForTheOthers(t *testing.T) {
+	t.Run("turn_without_success", func(t *testing.T) {
+		p := newWokenTurnPageOf(t, 2, msg.KindQuestion)
+		p.declare(p.turn)
+		p.reply(p.keys[0])
+		p.end(func(context.Context) bool { return false })
+		if !p.isAcked(p.keys[0]) || p.isAcked(p.keys[1]) || !p.offeredAgain() {
+			t.Fatal("a reply to one question changed the other's delivery")
+		}
+	})
+	t.Run("turn_that_ends_well", func(t *testing.T) {
+		p := newWokenTurnPageOf(t, 2, msg.KindQuestion)
+		p.declare(p.turn)
+		replyKey := p.reply(p.keys[0])
+		p.end(succeeded)
+		if p.acked() != 2 || p.offeredAgain() {
+			t.Fatalf("%d of 2 acknowledged after a turn that ended well", p.acked())
+		}
+		if replyKey == p.keys[0] || replyKey == p.keys[1] || p.isAcked(replyKey) {
+			t.Fatal("the reply is not a record of its own")
+		}
+	})
+}
+
+// When a second, different process of the chat declares the woken turn's
+// wake first, the key becomes a conflict: neither live page is committed,
+// and the page is offered again.
+func TestWakeDeclaredByTwoProcessesReadsNoPage(t *testing.T) {
+	p := newWokenTurnPage(t, 2)
+	other := identity.Process{PID: 63, StartTime: p.turn.StartTime.Add(2 * time.Second), Generation: 1}
+	otherOwner := messageDeliveryOwner("s", "k", other)
+	allowed := messagesPermitted(t, p.s, p.sender, "receiver", p.request.Context)
+	page, _ := p.s.deliveryPage(context.Background(), p.sender.Account, "receiver", p.request.Context, otherOwner, "", true, allowed, nil)
+	if len(page.Messages) == 0 {
+		t.Fatal("the other process got no page")
+	}
+	p.s.markAnswered(context.Background(), p.sender.Account, "receiver", p.request.Context, page.Cursor, otherOwner)
+	p.h.wokenTurnOwners.Store("w1", wokenTurnOwner{})
+	actor := messageActor{Account: p.sender.Account, Program: "receiver", Context: p.request.Context}
+	p.h.declareWokenTurnOwner("w1", wokenTurnOwner{actor: actor, process: messageOwnerProcess(other)})
+	p.h.declareWokenTurnOwner("w1", wokenTurnOwner{actor: actor, process: messageOwnerProcess(p.turn)})
+	p.end(succeeded)
+	if p.acked() != 0 || !p.offeredAgain() {
+		t.Fatalf("%d acknowledged after two processes declared the wake", p.acked())
+	}
+}

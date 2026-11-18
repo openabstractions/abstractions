@@ -1,4 +1,5 @@
 // Inert Models/Providers composition; no browser, native runtime or effects.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const {fakeDocument}=require('./panel_fake_dom_test_helper.js');
 const source=fs.readFileSync(__dirname+'/program_review_page.go','utf8');

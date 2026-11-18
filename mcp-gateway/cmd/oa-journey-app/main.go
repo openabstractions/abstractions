@@ -1,13 +1,13 @@
 // Command oa-journey-app is the journey suite's stand-in for an installed
-// application with an open verb, the way ComfyUI's native launch helper is
-// one (release/testing/journeys.py, J-COMFY-OPEN). The driver copies it into
+// application with an open verb, the way an app's native launch helper is
+// one (release/testing/journeys.py). The driver copies it into
 // an install folder and embeds its applications@3 manifest as the
 // OA_APPLICATION_MANIFEST resource, so the runtime reads, keeps and starts it
 // exactly as it does the real program.
 //
 //	oa-journey-app --register     self-registration, as Setup runs the helper
-//	oa-journey-app register-self  the same, under the ComfyUI connector's verb
-//	                              (J-CONNECT places it as comfyui-connector.exe)
+//	oa-journey-app register-self  the same, under a connector's verb
+//	                              (a journey places it under the connector's file name)
 //	oa-journey-app owned-host     the manifest's host recipe: the runtime's
 //	                              owned launch starts this mode
 //
@@ -20,7 +20,7 @@
 // lease, and serves the owned MCP channel (OA length frames on stdin and
 // stdout): server/discover, subscriptions/listen and tools/call for the open
 // verb, which answers applied. It also serves the application model the way
-// ComfyUI's host adapter does: app_describe and app_contexts, one context of
+// an app's host adapter does: app_describe and app_contexts, one context of
 // saved workflows, and the read commands workflow.list {search?, source?} and
 // workflow.inputs {workflow}. It writes every received method and every
 // Invocation to journey-app.log and exits after withdrawing when stdin closes
@@ -284,7 +284,7 @@ func serve(ctx context.Context, dir, instance string, backendDelay time.Duration
 			activation := applications.HostActivationResult{Outcome: applications.HostActivationOutcomeApplied}
 			if time.Now().Before(backendReady) {
 				activation = applications.HostActivationResult{Outcome: applications.HostActivationOutcomeRefused,
-					Reason: "starting:loading_custom_nodes: ComfyUI's server is loading its custom nodes"}
+					Reason: "starting:loading_custom_nodes: the app's server is loading its custom nodes"}
 			}
 			canonical := applications.EncodeHostActivationResult(&activation)
 			text := string(canonical)
@@ -303,7 +303,7 @@ func serve(ctx context.Context, dir, instance string, backendDelay time.Duration
 	}
 }
 
-// The stand-in's application model: ComfyUI's saved-workflow commands.
+// The stand-in's application model: saved-workflow commands.
 const (
 	journeyContext = "workflows"
 	journeyEpoch   = "e1"
@@ -350,7 +350,7 @@ func appModelAnswer(ctx context.Context, dir, instance, tool string, arguments j
 			phase, revision = "running", "r2"
 		}
 		return &appmodel.ContextSnapshot{Outcome: appmodel.ReadingOutcomePage, Context: startup, Revision: revision,
-			Entities: []appmodel.Entity{{ID: "backend", Kind: "backend", Label: "ComfyUI backend", Properties: `{"phase":"` + phase + `","cause":""}`}}}
+			Entities: []appmodel.Entity{{ID: "backend", Kind: "backend", Label: "App backend", Properties: `{"phase":"` + phase + `","cause":""}`}}}
 	case "app_changes":
 		request, err := appmodel.DecodeChangesRequest(arguments)
 		if err != nil || !slowBackend || request.Context != startup {

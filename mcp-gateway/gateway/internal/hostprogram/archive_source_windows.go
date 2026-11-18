@@ -9,9 +9,22 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Keep the admitted source object stable while its expected bytes and roster
-// are read. A preexisting writer or replacement conflicts with this hold.
+// OpenSource holds the admitted source object stable while its expected
+// bytes and roster are read and while a program started from it runs its
+// command. A preexisting writer, a rename and a delete conflict with this
+// hold.
 func OpenSource(ctx context.Context, name string) (*os.File, error) {
+	return openSource(ctx, name, windows.FILE_SHARE_READ)
+}
+
+// OpenMovableSource is OpenSource for a long-lived watcher: a rename or
+// delete may proceed, so a package can move a running helper aside. The file
+// key read below still names the object that was admitted.
+func OpenMovableSource(ctx context.Context, name string) (*os.File, error) {
+	return openSource(ctx, name, windows.FILE_SHARE_READ|windows.FILE_SHARE_DELETE)
+}
+
+func openSource(ctx context.Context, name string, share uint32) (*os.File, error) {
 	admitted, err := fileid.Open(ctx, fileid.Self, name, fileid.Options{Links: fileid.RefuseLinks})
 	if err != nil {
 		return nil, err
@@ -22,7 +35,7 @@ func OpenSource(ctx context.Context, name string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	h, err := windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.SECURITY_SQOS_PRESENT|windows.SECURITY_IDENTIFICATION, 0)
+	h, err := windows.CreateFile(p, windows.GENERIC_READ, share, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.SECURITY_SQOS_PRESENT|windows.SECURITY_IDENTIFICATION, 0)
 	if err != nil {
 		return nil, err
 	}

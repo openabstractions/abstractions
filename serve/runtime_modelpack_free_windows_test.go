@@ -38,10 +38,10 @@ func TestRuntimeShippedPackPolicyKeepsLooseModelAfterRestart(t *testing.T) {
 	// policy.
 	b.stop()
 	shipped := newRuntimePacking(b.logs.logf)
-	if _, _, err := shipped.open(packingSetup{state: b.state}); err != nil {
+	if _, _, err := shipped.open(packingSetup{ctx: t.Context(), state: b.state}); err != nil {
 		t.Fatal(err)
 	}
-	loader, err := modelpack.OpenLoader(modelplace.ModelStoreIn(b.state), modelpack.LoaderOptions{Name: "provider", Conditions: mainsCores{}, Logf: b.logs.logf})
+	loader, err := modelpack.OpenLoader(modelplace.ModelStoreIn(b.state), modelpack.LoaderOptions{Context: t.Context(), Name: "provider", Conditions: mainsCores{}, Logf: b.logs.logf})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestRuntimeFreesAPackedBF16ModelAndKeepsItListed(t *testing.T) {
 	}
 
 	// A provider host fills the package and proves it (INF-MP17).
-	loader, err := modelpack.OpenLoader(modelplace.ModelStoreIn(b.state), modelpack.LoaderOptions{Name: "provider", Conditions: mainsCores{}, Logf: b.logs.logf})
+	loader, err := modelpack.OpenLoader(modelplace.ModelStoreIn(b.state), modelpack.LoaderOptions{Context: t.Context(), Name: "provider", Conditions: mainsCores{}, Logf: b.logs.logf})
 	if err != nil {
 		t.Fatal(err)
 	}

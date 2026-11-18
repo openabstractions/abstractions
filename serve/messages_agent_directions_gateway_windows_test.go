@@ -122,9 +122,9 @@ func TestMessagesAgentDirectionsThroughGatewayProcesses(t *testing.T) {
 	// Each session is the actual gateway process serving the dedicated chat
 	// server of its program. Its host binds the chat as the shipped
 	// integrations do: Claude's plugin hook calls oa_claude_session_start with
-	// the session ID and launch folder, OpenCode's plugin passes its session
-	// in the chat environment and calls oa_opencode_session_start, and the
-	// Codex host sends the thread ID as request metadata. Both Claude chats
+	// the session ID and launch folder, the OpenCode stand-in plug sends its
+	// session as request metadata on oa_chat_start, and the Codex host sends
+	// the thread ID as request metadata. Both Claude chats
 	// run in one project folder.
 	project := t.TempDir()
 	claudeConfig := t.TempDir()
@@ -167,7 +167,7 @@ func TestMessagesAgentDirectionsThroughGatewayProcesses(t *testing.T) {
 			cmd.Dir = project
 			cmd.Env = append(cmd.Env, "CLAUDE_CODE_SESSION_ID="+g.chat, "CLAUDE_CONFIG_DIR="+claudeConfig)
 		case opencodeApp:
-			cmd.Env = append(cmd.Env, "OA_OPENCODE_HOST_CHAT_ID="+g.chat, "OA_OPENCODE_HOST_CHAT_TITLE="+g.title)
+			g.meta = mcp.Meta{"threadId": g.chat, "chatTitle": g.title}
 		case codexApp:
 			g.meta = mcp.Meta{"threadId": g.chat}
 		}
@@ -185,9 +185,9 @@ func TestMessagesAgentDirectionsThroughGatewayProcesses(t *testing.T) {
 		case claudeApp:
 			g.start(t, ctx, "oa_claude_session_start", map[string]any{"chat_title": g.title, "launch": map[string]any{"cwd": project, "origin": "desktop", "mode": "default"}})
 		case opencodeApp:
-			g.start(t, ctx, "oa_opencode_session_start", map[string]any{})
+			g.start(t, ctx, "oa_chat_start", map[string]any{})
 		case codexApp:
-			g.start(t, ctx, "oa_codex_session_start", map[string]any{})
+			g.start(t, ctx, "oa_chat_start", map[string]any{})
 		}
 		// The bound chat's receiving inbox is open and listed as live.
 		var peerPin *identity.Binding
@@ -329,6 +329,10 @@ func (g *directionGateway) start(t *testing.T, ctx context.Context, tool string,
 		}
 		if err == nil && !out.IsError && answer.Outcome == "observed" {
 			return
+		}
+		if err == nil && answer.Outcome == "refused" || err != nil && strings.Contains(err.Error(), "unknown tool") {
+			// A refusal or a missing tool is definite.
+			t.Fatal(tool, "refused", g.name, answer, err, g.diagnostics.String())
 		}
 		if time.Now().After(deadline) {
 			t.Fatal(tool, g.name, answer, out, err, g.diagnostics.String())

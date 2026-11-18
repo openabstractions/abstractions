@@ -5,15 +5,16 @@ package setup
 import (
 	"context"
 	"errors"
+	"fmt"
 	"runtime"
 )
 
-func queryLemonadeFeature() (FeatureStatus, string, error) {
-	return FeatureStatus{Reason: "The OpenAbstractions Lemonade Image feature requires Windows x64"}, "", nil
+func querySelectionProviderFeature() (FeatureStatus, string, error) {
+	return FeatureStatus{Reason: fmt.Sprintf("The OpenAbstractions %s Image feature requires Windows x64", portableProviderTitle)}, "", nil
 }
 
 func queryEngineFeature(engine AppID) (FeatureStatus, string, error) {
-	if engine != Lemonade && engine != TheNoise && engine != PyTorch {
+	if !featureEngine(engine) {
 		return FeatureStatus{}, "", errors.New("unknown installed engine feature")
 	}
 	return FeatureStatus{Reason: "The selected local image engine requires Windows x64"}, "", nil

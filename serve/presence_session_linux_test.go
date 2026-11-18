@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -145,6 +146,9 @@ func TestLinuxCallerInAnotherMountNamespaceIsNotTheProgram(t *testing.T) {
 		conn = a.conn
 	case err := <-exited:
 		ended = true
+		if restricted, _ := os.ReadFile("/proc/sys/kernel/apparmor_restrict_unprivileged_userns"); strings.TrimSpace(string(restricted)) == "1" && strings.Contains(out.String(), syscall.EACCES.Error()) {
+			t.Skipf("not run: this machine's AppArmor confines a process in its own user namespace, and it can't reach the endpoint: %v", err)
+		}
 		t.Fatalf("the caller in its own namespaces ended without calling: %v\n%s", err, out.Bytes())
 	case <-wait.Done():
 		end()

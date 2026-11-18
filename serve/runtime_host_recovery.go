@@ -58,7 +58,7 @@ func (p *runtimeProviders) hostSources(d *applicationDirectory) hostSourceStamp 
 		if !scan(dir, false) || !scan(setAsideFolder(dir), true) {
 			return nil
 		}
-		paths = append(paths, filepath.Join(d.dir, "descriptors.json"), filepath.Join(d.dir, selfRegisteredFile), filepath.Join(d.dir, registrationEnrollmentFile))
+		paths = append(paths, filepath.Join(d.dir, "descriptors.json"), filepath.Join(d.dir, selfRegisteredFile), filepath.Join(d.dir, registrationEnrollmentFile), filepath.Join(d.dir, connectionsFile))
 	}
 	for _, path := range paths {
 		if path == "" {

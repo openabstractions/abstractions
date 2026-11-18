@@ -9,11 +9,28 @@ const HEX = "0123456789abcdef";
 const ENC = new TextEncoder();
 const SHORT = { 0x22: '\\"', 0x5c: "\\\\", 0x08: "\\b", 0x0c: "\\f", 0x0a: "\\n", 0x0d: "\\r", 0x09: "\\t" };
 
+// Out writes into one growing byte buffer; b is a view of the bytes written.
 class Out {
-  constructor() { this.b = []; }
-  byte(c) { this.b.push(c); }
-  ascii(s) { for (let i = 0; i < s.length; i++) this.b.push(s.charCodeAt(i)); }
-  bytes() { return Uint8Array.from(this.b); }
+  constructor() { this.buf = new Uint8Array(256); this.n = 0; }
+  get b() { return this.buf.subarray(0, this.n); }
+  room(k) {
+    if (this.n + k <= this.buf.length) return;
+    let size = this.buf.length * 2;
+    while (size < this.n + k) size *= 2;
+    const grown = new Uint8Array(size);
+    grown.set(this.buf.subarray(0, this.n));
+    this.buf = grown;
+  }
+  byte(c) { this.room(1); this.buf[this.n++] = c; }
+  ascii(s) { this.room(s.length); for (let i = 0; i < s.length; i++) this.buf[this.n++] = s.charCodeAt(i); }
+  // utf8 writes s as UTF-8 and returns the offset where it starts.
+  utf8(s) {
+    this.room(s.length * 3);
+    const at = this.n;
+    this.n += ENC.encodeInto(s, this.buf.subarray(at)).written;
+    return at;
+  }
+  bytes() { return this.buf.slice(0, this.n); }
 }
 
 function escByte(out, c) {
@@ -82,7 +99,14 @@ function rawmap(out, m, depth) {
 
 function esc(out, s) {
   out.byte(0x22);
-  for (const c of ENC.encode(s)) escByte(out, c);
+  const at = out.utf8(s), end = out.n;
+  let i = at;
+  while (i < end) { const c = out.buf[i]; if (c < 0x20 || c === 0x22 || c === 0x5c) break; i++; }
+  if (i < end) {
+    const rest = out.buf.slice(i, end);
+    out.n = i;
+    for (const c of rest) escByte(out, c);
+  }
   out.byte(0x22);
 }
 
@@ -189,6 +213,23 @@ export const OwnRegistrationState = Object.freeze({
   Pending: "pending",
   Kept: "kept",
   Disabled: "disabled",
+});
+
+export const ConnectionState = Object.freeze({
+  Connected: "connected",
+  NeedsRestart: "needs_restart",
+  Connecting: "connecting",
+  CouldntCheck: "couldnt_check",
+  Failed: "failed",
+  TurnedOff: "turned_off",
+  NotTurnedOn: "not_turned_on",
+  AppMissing: "app_missing",
+});
+
+export const ConnectedBy = Object.freeze({
+  YourInstall: "your_install",
+  Install: "install",
+  TurnOn: "turn_on",
 });
 
 export const ServiceErrorCode = Object.freeze({
@@ -1737,6 +1778,36 @@ function writeLocalHostObservation(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeFormerStartProfile(out, v, depth) {
+  { const n = ENC.encode(v.name).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "name");
+  out.ascii(": ");
+  esc(out, v.name);
+  if (v.chatSettingsWake) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "chat_settings_wake");
+    out.ascii(": ");
+    out.ascii(v.chatSettingsWake ? "true" : "false");
+  }
+  if (v.receivesBeforeChatNamed) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "receives_before_chat_named");
+    out.ascii(": ");
+    out.ascii(v.receivesBeforeChatNamed ? "true" : "false");
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeIntegration(out, v, depth) {
   { const n = ENC.encode(v.name).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw new Refusal("bad_value",0);
@@ -1833,6 +1904,14 @@ function writeIntegration(out, v, depth) {
     esc(out, "labels");
     out.ascii(": ");
     strs(out, v.labels, depth + 1);
+  }
+  if (v.formerStartProfile !== undefined && v.formerStartProfile !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "former_start_profile");
+    out.ascii(": ");
+    writeFormerStartProfile(out, v.formerStartProfile, depth + 1);
   }
   out.byte(0x0a);
   pad(out, depth);
@@ -1950,6 +2029,177 @@ function writeModelOfferRow(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeApplicationConnection(out, v, depth) {
+  { const n = ENC.encode(v.application).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.title).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.title)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.revision).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.revision)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.reason).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.reason)) throw new Refusal("bad_value",0);
+  if (v.chats < 0 || v.chats > 65535) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.connectedAt).length; if (n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.connectedAt)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.publisher).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.publisher)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.installedAt).length; if (n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.installedAt)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.integrationVersion).length; if (n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.integrationVersion)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.appVersion).length; if (n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.appVersion)) throw new Refusal("bad_value",0);
+    if (typeof v.state !== "string") throw new Refusal("wrong_type",0);
+    if (v.connectedBy !== null) {
+    if (typeof v.connectedBy !== "string") throw new Refusal("wrong_type",0);
+    }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "application");
+  out.ascii(": ");
+  esc(out, v.application);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "title");
+  out.ascii(": ");
+  esc(out, v.title);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "state");
+  out.ascii(": ");
+  esc(out, v.state);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "revision");
+  out.ascii(": ");
+  esc(out, v.revision);
+  if (v.reason !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "reason");
+    out.ascii(": ");
+    esc(out, v.reason);
+  }
+  if (v.running) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "running");
+    out.ascii(": ");
+    out.ascii(v.running ? "true" : "false");
+  }
+  if (v.chats !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "chats");
+    out.ascii(": ");
+    num(out, v.chats);
+  }
+  if (v.connectedAt !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "connected_at");
+    out.ascii(": ");
+    esc(out, v.connectedAt);
+  }
+  if (v.publisher !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "publisher");
+    out.ascii(": ");
+    esc(out, v.publisher);
+  }
+  if (v.installedAt !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "installed_at");
+    out.ascii(": ");
+    esc(out, v.installedAt);
+  }
+  if (v.connectedBy !== undefined && v.connectedBy !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "connected_by");
+    out.ascii(": ");
+    esc(out, v.connectedBy);
+  }
+  if (v.integrationVersion !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "integration_version");
+    out.ascii(": ");
+    esc(out, v.integrationVersion);
+  }
+  if (v.appVersion !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "app_version");
+    out.ascii(": ");
+    esc(out, v.appVersion);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeApplicationConnectionPage(out, v, depth) {
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw new Refusal("bad_value",0);
+  { const n = v.applications.length; if (n > 64) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.reason).length; if (n > 4096) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.next).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.next)) throw new Refusal("bad_value",0);
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "cursor");
+  out.ascii(": ");
+  esc(out, v.cursor);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "applications");
+  out.ascii(": ");
+  writeList(out, v.applications, depth + 1, writeApplicationConnection);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "reason");
+  out.ascii(": ");
+  esc(out, v.reason);
+  if (v.next !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "next");
+    out.ascii(": ");
+    esc(out, v.next);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeRemoval(out, v, depth) {
   { const n = ENC.encode(v.application).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw new Refusal("bad_value",0);
@@ -2038,6 +2288,70 @@ function writeRemovalPage(out, v, depth) {
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
+}
+
+function writeQuestionGrantLine(out, v, depth) {
+  { const n = ENC.encode(v.words).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.words)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.purpose).length; if (n > 4096) throw new Refusal("bad_value",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "words");
+  out.ascii(": ");
+  esc(out, v.words);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "purpose");
+  out.ascii(": ");
+  esc(out, v.purpose);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeQuestionGrants(out, v, depth) {
+  const encodedCounter = new CompactEncodedCounter(out.b.length);
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw new Refusal("bad_value",0);
+  { const n = v.lines.length; if (n > 128) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.reason).length; if (n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.reason)) throw new Refusal("bad_value",0);
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  encodedCounter.check(out.b, 1048576);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "cursor");
+  out.ascii(": ");
+  esc(out, v.cursor);
+  encodedCounter.check(out.b, 1048576);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "lines");
+  out.ascii(": ");
+  writeList(out, v.lines, depth + 1, writeQuestionGrantLine);
+  encodedCounter.check(out.b, 1048576);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "reason");
+  out.ascii(": ");
+  esc(out, v.reason);
+  encodedCounter.check(out.b, 1048576);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+  encodedCounter.check(out.b, 1048576);
 }
 
 function writeModelOfferPage(out, v, depth) {
@@ -2633,6 +2947,56 @@ function writeOAApplicationsOperatorRemovalsForPersonArguments(out, v, depth) {
   esc(out, "cursor");
   out.ascii(": ");
   esc(out, v.cursor);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsOperatorObserveConnectionsArguments(out, v, depth) {
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw new Refusal("bad_value",0);
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "cursor");
+  out.ascii(": ");
+  esc(out, v.cursor);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "wait_ms");
+  out.ascii(": ");
+  num(out, v.waitMs);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsOperatorReadQuestionGrantsArguments(out, v, depth) {
+  { const n = ENC.encode(v.questionId).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.questionId)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw new Refusal("bad_value",0);
+  if (v.limit < 1n || v.limit > 128n) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "question_id");
+  out.ascii(": ");
+  esc(out, v.questionId);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "cursor");
+  out.ascii(": ");
+  esc(out, v.cursor);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "limit");
+  out.ascii(": ");
+  num(out, v.limit);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -3262,6 +3626,30 @@ function writeOAApplicationsOperatorRemovalsForPersonResult(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOAApplicationsOperatorObserveConnectionsResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeApplicationConnectionPage(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAApplicationsOperatorReadQuestionGrantsResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeQuestionGrants(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAApplicationsOperatorReadBoxResult(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
@@ -3328,6 +3716,8 @@ export function encode(v) {
 
 // A BOM inside a JSON string is data, not a stream signature.
 const DEC = new TextDecoder("utf-8", {ignoreBOM: true});
+// STRICT refuses every byte sequence that is not well-formed UTF-8.
+const STRICT = new TextDecoder("utf-8", {ignoreBOM: true, fatal: true});
 const DEPTH_LIMIT = 1000;
 const I64_DIGITS = 19;
 const UNESCAPE = { 0x22: 0x22, 0x5c: 0x5c, 0x2f: 0x2f, 0x62: 0x08, 0x66: 0x0c, 0x6e: 0x0a, 0x72: 0x0d, 0x74: 0x09 };
@@ -3372,7 +3762,7 @@ function validUtf8(b) {
 }
 
 class Reader {
-  constructor(buf) { this.buf = buf; this.pos = 0; this.depth = 0; this.limit = DEPTH_LIMIT; }
+  constructor(buf) { this.buf = buf; this.pos = 0; this.depth = 0; this.limit = DEPTH_LIMIT; this.proven = 0; this.provenEnd = 0; }
 
   refuse(word) { return new Refusal(word, this.pos); }
 
@@ -3390,7 +3780,22 @@ class Reader {
   string() {
     if (this.at() !== 0x22) throw this.refuse("wrong_type");
     this.pos++;
-    const out = [];
+    // A run without escapes or control bytes decodes in place.
+    const start = this.pos;
+    let end = start;
+    while (end < this.buf.length) {
+      const c = this.buf[end];
+      if (c === 0x22 || c === 0x5c || c < 0x20) break;
+      end++;
+    }
+    if (end < this.buf.length && this.buf[end] === 0x22) {
+      let text;
+      try { text = STRICT.decode(this.buf.subarray(start, end)); } catch { this.pos = end + 1; throw this.refuse("bad_string"); }
+      this.pos = end + 1;
+      return text;
+    }
+    const out = Array.from(this.buf.subarray(start, end));
+    this.pos = end;
     for (;;) {
       if (this.pos >= this.buf.length) throw this.refuse("malformed");
       const c = this.buf[this.pos];
@@ -3649,6 +4054,41 @@ function readList(r, elem) {
   r.pos++;
   r.depth--;
   return out;
+}
+
+class CompactEncodedCounter {
+  constructor(start) { this.start = this.pos = start; this.count = 0; this.quoted = this.escaped = false; }
+  check(out, limit) {
+    if (out.length-this.start > 1048576) throw new Refusal("encoded_size", 0);
+    for (; this.pos < out.length; this.pos++) {
+      const b = out[this.pos];
+      if (!this.quoted && (b === 32 || b === 9 || b === 10 || b === 13)) continue;
+      if (++this.count > limit) throw new Refusal("encoded_size", 0);
+      if (this.quoted) {
+        if (this.escaped) this.escaped = false;
+        else if (b === 0x5c) this.escaped = true;
+        else if (b === 0x22) this.quoted = false;
+      } else if (b === 0x22) this.quoted = true;
+    }
+  }
+}
+
+function checkEncodedSize(r, limit) {
+  if (r.proven > 0 && limit >= r.proven && r.pos < r.provenEnd) return;
+  let depth = r.depth, quoted = false, escaped = false, count = 0;
+  for (let i = r.pos; i < r.buf.length; i++) {
+    if (i-r.pos >= 1048576) throw r.refuse("encoded_size");
+    const c = r.buf[i];
+    if (!quoted && (c === 32 || c === 9 || c === 10 || c === 13)) continue;
+    if (++count > limit) throw r.refuse("encoded_size");
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (c === 0x5c) escaped = true;
+      else if (c === 0x22) quoted = false;
+    } else if (c === 0x22) quoted = true;
+    else if (c === 0x7b || c === 0x5b) { if (++depth > 1000) throw r.refuse("depth_exceeded"); }
+    else if (c === 0x7d || c === 0x5d) { if (--depth <= r.depth) { r.proven = limit; r.provenEnd = i; return; } }
+  }
 }
 
 // One registered application name. The receiving Facade owns lookup and native
@@ -4058,6 +4498,17 @@ export function newLocalHostObservation() {
   return { outcome: "", cursor: "", host: null, reason: "" };
 }
 
+// The start profile an earlier release stored for the integration's app. name
+// is the profile's name in the stored start recipe. chat_settings_wake says
+// that release ran the app's woken turns with the chat's own settings; a start
+// permit carried from such a recipe keeps that wake. receives_before_chat_named
+// says that release's helper received messages through an open inbox before its
+// chat was named; without it, such an inbox counts as a receiver only while it
+// watches the addressed context. It grants no right on its own.
+export function newFormerStartProfile() {
+  return { name: "", chatSettingsWake: false, receivesBeforeChatNamed: false };
+}
+
 // One integration OpenAbstractions knows (ruling 2026-12-13 agent-roster 4).
 // name is the app name its declaration registers. title names the agent to the
 // person. signer is the helper image's signer: openabstractions-release for the
@@ -4068,10 +4519,11 @@ export function newLocalHostObservation() {
 // darwin, linux) to the helper image's file name. download is the publisher's
 // page. core_min and core_below bound the runtime versions the integration
 // supports. labels are further words a person may use for the agent; they
-// translate a receiver label only. An entry protects its name and grants no
-// right, enrollment or Keep.
+// translate a receiver label only. former_start_profile names the start profile
+// an earlier release stored for the app, which carries that release's start
+// permits. An entry protects its name and grants no right, enrollment or Keep.
 export function newIntegration() {
-  return { name: "", title: "", signer: "", selfRegisters: false, helperImages: {}, download: "", coreMin: "", coreBelow: "", labels: [] };
+  return { name: "", title: "", signer: "", selfRegisters: false, helperImages: {}, download: "", coreMin: "", coreBelow: "", labels: [], formerStartProfile: null };
 }
 
 // The signed integration catalogue integrations.json, shipped from
@@ -4098,6 +4550,31 @@ export function newModelOfferRow() {
   return { provider: "", model: "", engine: "", title: "", totalSize: 0n };
 }
 
+// One app of this account on the Apps page. title is the app's name from its
+// manifest. revision is the registration revision Connect and RemoveForPerson
+// take, empty for app_missing. reason is the failing call's one sentence, for
+// failed and couldnt_check. running says whether the app runs now. chats counts
+// the open chats attached to the helper; it is absent when none is attached or
+// the count is not known. connected_at is the last successful connection as an
+// RFC 3339 time. publisher is the verified publisher, empty for an unknown one.
+// installed_at is when the current install first appeared, as an RFC 3339 time.
+// connected_by says what made the connection. integration_version is the
+// installed integration's version from its manifest, and app_version the
+// version the app reports, empty when unread. Every field is display data and
+// carries no authority.
+export function newApplicationConnection() {
+  return { application: "", title: "", state: "", revision: "", reason: "", running: false, chats: 0, connectedAt: "", publisher: "", installedAt: "", connectedBy: null, integrationVersion: "", appVersion: "" };
+}
+
+// Every app of this account, ordered by name, in pages of at most 64. next is
+// the cursor of this snapshot's next page and is empty on its last page; cursor
+// names the snapshot. A next cursor of a snapshot that changed answers the
+// current snapshot's first page. forbidden, invalid and unavailable carry no
+// apps and a reason.
+export function newApplicationConnectionPage() {
+  return { outcome: "", cursor: "", applications: [], reason: "", next: "" };
+}
+
 // One app the person removed: its name, the title, program and publisher its
 // registration had, when the person removed it as an RFC 3339 time, and the
 // revision Connect takes to bring it back. The removal covers that name and
@@ -4115,6 +4592,26 @@ export function newRemoval() {
 // other outcome carries no removals, an empty cursor and a reason.
 export function newRemovalPage() {
   return { outcome: "", cursor: "", removals: [], reason: "" };
+}
+
+// One request an app's question lists, in the order Allow grants them: the
+// request in the definition table's words and the app's own purpose sentence,
+// empty when it gave none. Both are display data and carry no authority.
+export function newQuestionGrantLine() {
+  return { words: "", purpose: "" };
+}
+
+// One page of the requests an app's question lists, in the order Allow grants
+// them. The runtime packs whole lines into one reply, up to the call's limit,
+// and never cuts a line. Only page carries lines and cursor; an empty cursor on
+// page marks the last page. The cursor binds the question id and the list's
+// digest, and a cursor of another list answers stale. unknown answers a
+// question this account's runtime does not hold, or one that is no
+// application.self_registered question. unavailable answers a list the runtime
+// lacks or whose bytes differ from the digest the question recorded; Allow on
+// that question then grants nothing and asks again.
+export function newQuestionGrants() {
+  return { outcome: "", cursor: "", lines: [], reason: "" };
 }
 
 // A page of the Panel's Download rows, ordered bytewise by provider, model and
@@ -4268,6 +4765,14 @@ function newOAApplicationsOperatorRemoveForPersonArguments() {
 
 function newOAApplicationsOperatorRemovalsForPersonArguments() {
   return { cursor: "" };
+}
+
+function newOAApplicationsOperatorObserveConnectionsArguments() {
+  return { cursor: "", waitMs: 0n };
+}
+
+function newOAApplicationsOperatorReadQuestionGrantsArguments() {
+  return { questionId: "", cursor: "", limit: 0n };
 }
 
 function newOAApplicationsOperatorReadBoxArguments() {
@@ -4444,6 +4949,14 @@ function newOAApplicationsOperatorRemoveForPersonResult() {
 
 function newOAApplicationsOperatorRemovalsForPersonResult() {
   return { value: newRemovalPage() };
+}
+
+function newOAApplicationsOperatorObserveConnectionsResult() {
+  return { value: newApplicationConnectionPage() };
+}
+
+function newOAApplicationsOperatorReadQuestionGrantsResult() {
+  return { value: newQuestionGrants() };
 }
 
 function newOAApplicationsOperatorReadBoxResult() {
@@ -6780,6 +7293,54 @@ function readLocalHostObservation(r) {
   return v;
 }
 
+function readFormerStartProfile(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newFormerStartProfile();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "name") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.name = r.string();
+      } else if (key === "chat_settings_wake") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.chatSettingsWake = r.boolean();
+      } else if (key === "receives_before_chat_named") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.receivesBeforeChatNamed = r.boolean();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.name).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.name)) throw r.refuse("bad_value");
+  return v;
+}
+
 function readIntegration(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -6833,6 +7394,10 @@ function readIntegration(r) {
         if (seen & 256) throw r.refuse("duplicate_field");
         seen |= 256;
         v.labels = r.strList();
+      } else if (key === "former_start_profile") {
+        if (seen & 512) throw r.refuse("duplicate_field");
+        seen |= 512;
+        v.formerStartProfile = readFormerStartProfile(r);
       } else {
         if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
         unknownKeys.add(key);
@@ -7040,6 +7605,172 @@ function readModelOfferRow(r) {
   return v;
 }
 
+function readApplicationConnection(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newApplicationConnection();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "application") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.application = r.string();
+      } else if (key === "title") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.title = r.string();
+      } else if (key === "state") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.state = r.string();
+      } else if (key === "revision") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.revision = r.string();
+      } else if (key === "reason") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.reason = r.string();
+      } else if (key === "running") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.running = r.boolean();
+      } else if (key === "chats") {
+        if (seen & 64) throw r.refuse("duplicate_field");
+        seen |= 64;
+        v.chats = Number(r.integer(-2147483648n, 2147483647n));
+      } else if (key === "connected_at") {
+        if (seen & 128) throw r.refuse("duplicate_field");
+        seen |= 128;
+        v.connectedAt = r.string();
+      } else if (key === "publisher") {
+        if (seen & 256) throw r.refuse("duplicate_field");
+        seen |= 256;
+        v.publisher = r.string();
+      } else if (key === "installed_at") {
+        if (seen & 512) throw r.refuse("duplicate_field");
+        seen |= 512;
+        v.installedAt = r.string();
+      } else if (key === "connected_by") {
+        if (seen & 1024) throw r.refuse("duplicate_field");
+        seen |= 1024;
+        v.connectedBy = r.string();
+      } else if (key === "integration_version") {
+        if (seen & 2048) throw r.refuse("duplicate_field");
+        seen |= 2048;
+        v.integrationVersion = r.string();
+      } else if (key === "app_version") {
+        if (seen & 4096) throw r.refuse("duplicate_field");
+        seen |= 4096;
+        v.appVersion = r.string();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 15) >>> 0) !== 15) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.application).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.application)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.title).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.title)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.revision).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.revision)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.reason).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.reason)) throw r.refuse("bad_value");
+  if (v.chats < 0 || v.chats > 65535) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.connectedAt).length; if (n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.connectedAt)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.publisher).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.publisher)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.installedAt).length; if (n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.installedAt)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.integrationVersion).length; if (n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.integrationVersion)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.appVersion).length; if (n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.appVersion)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readApplicationConnectionPage(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newApplicationConnectionPage();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "cursor") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.cursor = r.string();
+      } else if (key === "applications") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.applications = readList(r, readApplicationConnection);
+      } else if (key === "reason") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.reason = r.string();
+      } else if (key === "next") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.next = r.string();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 15) >>> 0) !== 15) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw r.refuse("bad_value");
+  { const n = v.applications.length; if (n > 64) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.reason).length; if (n > 4096) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.next).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.next)) throw r.refuse("bad_value");
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
 function readRemoval(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -7158,6 +7889,105 @@ function readRemovalPage(r) {
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw r.refuse("bad_value");
   { const n = v.removals.length; if (n > 64) throw r.refuse("bad_value"); }
   { const n = ENC.encode(v.reason).length; if (n > 4096) throw r.refuse("bad_value"); }
+    if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
+function readQuestionGrantLine(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newQuestionGrantLine();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "words") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.words = r.string();
+      } else if (key === "purpose") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.purpose = r.string();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.words).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.words)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.purpose).length; if (n > 4096) throw r.refuse("bad_value"); }
+  return v;
+}
+
+function readQuestionGrants(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  checkEncodedSize(r, 1048576);
+  r.enter();
+  r.pos++;
+  const v = newQuestionGrants();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "cursor") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.cursor = r.string();
+      } else if (key === "lines") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.lines = readList(r, readQuestionGrantLine);
+      } else if (key === "reason") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.reason = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 15) >>> 0) !== 15) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw r.refuse("bad_value");
+  { const n = v.lines.length; if (n > 128) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.reason).length; if (n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.reason)) throw r.refuse("bad_value");
     if (v.outcome !== "applied" && v.outcome !== "page" && v.outcome !== "unknown" && v.outcome !== "stale" && v.outcome !== "conflict" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable") { throw r.refuse("bad_enum"); }
   return v;
 }
@@ -8576,6 +9406,96 @@ function readOAApplicationsOperatorRemovalsForPersonArguments(r) {
   if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
   { const n = ENC.encode(v.cursor).length; if (n > 256) throw r.refuse("bad_value"); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readOAApplicationsOperatorObserveConnectionsArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorObserveConnectionsArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "cursor") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.cursor = r.string();
+      } else if (key === "wait_ms") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.waitMs = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw r.refuse("bad_value");
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw r.refuse("bad_value");
+  return v;
+}
+
+function readOAApplicationsOperatorReadQuestionGrantsArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorReadQuestionGrantsArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "question_id") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.questionId = r.string();
+      } else if (key === "cursor") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.cursor = r.string();
+      } else if (key === "limit") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.limit = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.questionId).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.questionId)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.cursor).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.cursor)) throw r.refuse("bad_value");
+  if (v.limit < 1n || v.limit > 128n) throw r.refuse("bad_value");
   return v;
 }
 
@@ -10185,6 +11105,76 @@ function readOAApplicationsOperatorRemovalsForPersonResult(r) {
   return v;
 }
 
+function readOAApplicationsOperatorObserveConnectionsResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorObserveConnectionsResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readApplicationConnectionPage(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAApplicationsOperatorReadQuestionGrantsResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAApplicationsOperatorReadQuestionGrantsResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readQuestionGrants(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
 function readOAApplicationsOperatorReadBoxResult(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -10416,12 +11406,17 @@ const JSON_RECORDS = Object.freeze({
   DeclareLocalHostResult: [writeDeclareLocalHostResult, readDeclareLocalHostResult],
   LocalHost: [writeLocalHost, readLocalHost],
   LocalHostObservation: [writeLocalHostObservation, readLocalHostObservation],
+  FormerStartProfile: [writeFormerStartProfile, readFormerStartProfile],
   Integration: [writeIntegration, readIntegration],
   Integrations: [writeIntegrations, readIntegrations],
   ModelOfferDownloadPlan: [writeModelOfferDownloadPlan, readModelOfferDownloadPlan],
   ModelOfferRow: [writeModelOfferRow, readModelOfferRow],
+  ApplicationConnection: [writeApplicationConnection, readApplicationConnection],
+  ApplicationConnectionPage: [writeApplicationConnectionPage, readApplicationConnectionPage],
   Removal: [writeRemoval, readRemoval],
   RemovalPage: [writeRemovalPage, readRemovalPage],
+  QuestionGrantLine: [writeQuestionGrantLine, readQuestionGrantLine],
+  QuestionGrants: [writeQuestionGrants, readQuestionGrants],
   ModelOfferPage: [writeModelOfferPage, readModelOfferPage],
 });
 
@@ -10448,7 +11443,7 @@ export function fromJson(kind, data) {
 }
 
 // refusals is in the order two of them are chosen between.
-const refusals = ["malformed", "bad_string", "number_spelling", "wrong_type", "depth_exceeded", "duplicate_key", "duplicate_field", "unknown_field", "missing_field", "bad_enum", "bad_value", "trailing_bytes"];
+const refusals = ["malformed", "bad_string", "number_spelling", "wrong_type", "depth_exceeded", "duplicate_key", "duplicate_field", "unknown_field", "missing_field", "bad_enum", "bad_value", "encoded_size", "trailing_bytes"];
 
 function refusalRank(word) {
   return refusals.indexOf(word);
@@ -10475,7 +11470,9 @@ function _serviceCheck(kind, value, depth = 0) {
   let valid = false;
   if (kind === "string") {
     valid = typeof value === "string";
-    if (valid) for (const ch of value) {
+    if (valid && typeof value.isWellFormed === "function") {
+      if (!value.isWellFormed()) throw new Refusal("bad_string", 0);
+    } else if (valid) for (const ch of value) {
       const cp = ch.codePointAt(0);
       if (cp >= 0xd800 && cp <= 0xdfff) throw new Refusal("bad_string", 0);
     }
@@ -10556,12 +11553,17 @@ _serviceRecords["LocalHostDeclaration"] = [["base","string","never"],["profiles"
 _serviceRecords["DeclareLocalHostResult"] = [["outcome","string","never"],["reason","string","never"],];
 _serviceRecords["LocalHost"] = [["base","string","never"],["profiles","list<string>","never"],["wire","string","zero"],["pid","i64","never"],];
 _serviceRecords["LocalHostObservation"] = [["outcome","string","never"],["cursor","string","never"],["host","LocalHost","absent"],["reason","string","never"],];
-_serviceRecords["Integration"] = [["name","string","never"],["title","string","never"],["signer","string","never"],["selfRegisters","bool","zero"],["helperImages","map<string,string>","never"],["download","string","zero"],["coreMin","string","zero"],["coreBelow","string","zero"],["labels","list<string>","zero"],];
+_serviceRecords["FormerStartProfile"] = [["name","string","never"],["chatSettingsWake","bool","zero"],["receivesBeforeChatNamed","bool","zero"],];
+_serviceRecords["Integration"] = [["name","string","never"],["title","string","never"],["signer","string","never"],["selfRegisters","bool","zero"],["helperImages","map<string,string>","never"],["download","string","zero"],["coreMin","string","zero"],["coreBelow","string","zero"],["labels","list<string>","zero"],["formerStartProfile","FormerStartProfile","absent"],];
 _serviceRecords["Integrations"] = [["integrations","list<Integration>","never"],];
 _serviceRecords["ModelOfferDownloadPlan"] = [["outcome","string","never"],["reason","string","never"],["offer","OAImported7","absent"],["totalSize","i64","absent"],["token","string","absent"],];
 _serviceRecords["ModelOfferRow"] = [["provider","string","never"],["model","string","never"],["engine","string","never"],["title","string","never"],["totalSize","i64","never"],];
+_serviceRecords["ApplicationConnection"] = [["application","string","never"],["title","string","never"],["state","string","never"],["revision","string","never"],["reason","string","zero"],["running","bool","zero"],["chats","i32","zero"],["connectedAt","string","zero"],["publisher","string","zero"],["installedAt","string","zero"],["connectedBy","string","absent"],["integrationVersion","string","zero"],["appVersion","string","zero"],];
+_serviceRecords["ApplicationConnectionPage"] = [["outcome","string","never"],["cursor","string","never"],["applications","list<ApplicationConnection>","never"],["reason","string","never"],["next","string","zero"],];
 _serviceRecords["Removal"] = [["application","string","never"],["title","string","never"],["program","string","never"],["revision","string","never"],["removedAt","string","never"],["publisher","string","never"],];
 _serviceRecords["RemovalPage"] = [["outcome","string","never"],["cursor","string","never"],["removals","list<Removal>","never"],["reason","string","never"],];
+_serviceRecords["QuestionGrantLine"] = [["words","string","never"],["purpose","string","never"],];
+_serviceRecords["QuestionGrants"] = [["outcome","string","never"],["cursor","string","never"],["lines","list<QuestionGrantLine>","never"],["reason","string","never"],];
 _serviceRecords["ModelOfferPage"] = [["outcome","string","never"],["reason","string","never"],["cursor","string","never"],["rows","list<ModelOfferRow>","never"],];
 _serviceRecords["OAApplicationsFindAgentUpdateArguments"] = [["request","AgentUpdateRequest","never"],];
 _serviceRecords["OAApplicationsPrepareAgentUpdateArguments"] = [["request","AgentUpdateRequest","never"],];
@@ -10599,6 +11601,8 @@ _serviceRecords["OAApplicationsOperatorExpectConnectArguments"] = [["expectation
 _serviceRecords["OAApplicationsOperatorConnectArguments"] = [["request","ChangeRequest","never"],];
 _serviceRecords["OAApplicationsOperatorRemoveForPersonArguments"] = [["request","ChangeRequest","never"],];
 _serviceRecords["OAApplicationsOperatorRemovalsForPersonArguments"] = [["cursor","string","never"],];
+_serviceRecords["OAApplicationsOperatorObserveConnectionsArguments"] = [["cursor","string","never"],["waitMs","i64","never"],];
+_serviceRecords["OAApplicationsOperatorReadQuestionGrantsArguments"] = [["questionId","string","never"],["cursor","string","never"],["limit","i64","never"],];
 _serviceRecords["OAApplicationsOperatorReadBoxArguments"] = [["application","string","never"],];
 _serviceRecords["OAApplicationsOperatorSetBoxArguments"] = [["application","string","never"],["boxed","bool","never"],];
 _serviceRecords["OAApplicationsOperatorReadPanelArguments"] = [["application","string","never"],];
@@ -10643,6 +11647,8 @@ _serviceRecords["OAApplicationsOperatorExpectConnectResult"] = [["value","OAImpo
 _serviceRecords["OAApplicationsOperatorConnectResult"] = [["value","ConnectResult","never"],];
 _serviceRecords["OAApplicationsOperatorRemoveForPersonResult"] = [["value","Change","never"],];
 _serviceRecords["OAApplicationsOperatorRemovalsForPersonResult"] = [["value","RemovalPage","never"],];
+_serviceRecords["OAApplicationsOperatorObserveConnectionsResult"] = [["value","ApplicationConnectionPage","never"],];
+_serviceRecords["OAApplicationsOperatorReadQuestionGrantsResult"] = [["value","QuestionGrants","never"],];
 _serviceRecords["OAApplicationsOperatorReadBoxResult"] = [["value","ApplicationBox","never"],];
 _serviceRecords["OAApplicationsOperatorSetBoxResult"] = [["value","ApplicationBox","never"],];
 _serviceRecords["OAApplicationsOperatorReadPanelResult"] = [["value","PanelReading","never"],];
@@ -10655,14 +11661,16 @@ function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   },0);
 }
 
-function _serviceExchange(transport, frame, service, method, argumentsBytes) {
+// The frame is encoded once. Its arguments were checked before encoding;
+// the receiver decodes them.
+function _serviceExchange(transport, service, method, argumentsBytes) {
+  const frame = _serviceRequest(service, method, argumentsBytes);
   const timedExchange = transport.exchangeFrameTimed;
   if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
   const timed = _serviceRequest(service, method, argumentsBytes, 0n);
-  const decoded = _serviceDecode(readOAServiceFrame, timed, 0);
   // The generated depth-zero writer ends its last member with 0, LF, and }.
   const at = timed.length - 3;
-  if (decoded.timeoutMs !== 0n || timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
+  if (timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
     throw new Refusal("malformed", Math.max(0,at));
   }
   return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
@@ -10688,9 +11696,7 @@ export class ApplicationsClient {
     _args.request = request;
     _serviceCheck("OAApplicationsFindAgentUpdateArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsFindAgentUpdateArguments, _args, 1);
-    _serviceDecode(readOAApplicationsFindAgentUpdateArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "FindAgentUpdate", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "FindAgentUpdate", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "FindAgentUpdate", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "FindAgentUpdate");
     const _result = _serviceDecode(readOAApplicationsFindAgentUpdateResult, _reply, 1);
     return _result.value;
@@ -10701,9 +11707,7 @@ export class ApplicationsClient {
     _args.request = request;
     _serviceCheck("OAApplicationsPrepareAgentUpdateArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsPrepareAgentUpdateArguments, _args, 1);
-    _serviceDecode(readOAApplicationsPrepareAgentUpdateArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "PrepareAgentUpdate", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "PrepareAgentUpdate", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "PrepareAgentUpdate", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "PrepareAgentUpdate");
     const _result = _serviceDecode(readOAApplicationsPrepareAgentUpdateResult, _reply, 1);
     return _result.value;
@@ -10714,9 +11718,7 @@ export class ApplicationsClient {
     _args.intent = intent;
     _serviceCheck("OAApplicationsCommitAgentUpdateArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsCommitAgentUpdateArguments, _args, 1);
-    _serviceDecode(readOAApplicationsCommitAgentUpdateArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "CommitAgentUpdate", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "CommitAgentUpdate", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "CommitAgentUpdate", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "CommitAgentUpdate");
     const _result = _serviceDecode(readOAApplicationsCommitAgentUpdateResult, _reply, 1);
     return _result.value;
@@ -10727,9 +11729,7 @@ export class ApplicationsClient {
     _args.request = request;
     _serviceCheck("OAApplicationsSetActivationArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsSetActivationArguments, _args, 1);
-    _serviceDecode(readOAApplicationsSetActivationArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "SetActivation", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "SetActivation", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "SetActivation", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "SetActivation");
     const _result = _serviceDecode(readOAApplicationsSetActivationResult, _reply, 1);
     return _result.value;
@@ -10740,9 +11740,7 @@ export class ApplicationsClient {
     _args.expected = expected;
     _serviceCheck("OAApplicationsReconcileActivationArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsReconcileActivationArguments, _args, 1);
-    _serviceDecode(readOAApplicationsReconcileActivationArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "ReconcileActivation", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "ReconcileActivation", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "ReconcileActivation", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "ReconcileActivation");
     const _result = _serviceDecode(readOAApplicationsReconcileActivationResult, _reply, 1);
     return _result.value;
@@ -10753,9 +11751,7 @@ export class ApplicationsClient {
     _args.recipeDigest = recipeDigest;
     _serviceCheck("OAApplicationsConfirmReceiverStartArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsConfirmReceiverStartArguments, _args, 1);
-    _serviceDecode(readOAApplicationsConfirmReceiverStartArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "ConfirmReceiverStart", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "ConfirmReceiverStart", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "ConfirmReceiverStart", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "ConfirmReceiverStart");
     const _result = _serviceDecode(readOAApplicationsConfirmReceiverStartResult, _reply, 1);
     return _result.value;
@@ -10766,9 +11762,7 @@ export class ApplicationsClient {
     _args.application = application;
     _serviceCheck("OAApplicationsReadAgentEnrollmentArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsReadAgentEnrollmentArguments, _args, 1);
-    _serviceDecode(readOAApplicationsReadAgentEnrollmentArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "ReadAgentEnrollment", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "ReadAgentEnrollment", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "ReadAgentEnrollment", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "ReadAgentEnrollment");
     const _result = _serviceDecode(readOAApplicationsReadAgentEnrollmentResult, _reply, 1);
     return _result.value;
@@ -10779,9 +11773,7 @@ export class ApplicationsClient {
     _args.request = request;
     _serviceCheck("OAApplicationsSetAgentEnrollmentArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsSetAgentEnrollmentArguments, _args, 1);
-    _serviceDecode(readOAApplicationsSetAgentEnrollmentArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "SetAgentEnrollment", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "SetAgentEnrollment", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "SetAgentEnrollment", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "SetAgentEnrollment");
     const _result = _serviceDecode(readOAApplicationsSetAgentEnrollmentResult, _reply, 1);
     return _result.value;
@@ -10792,9 +11784,7 @@ export class ApplicationsClient {
     _args.request = request;
     _serviceCheck("OAApplicationsRegisterArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsRegisterArguments, _args, 1);
-    _serviceDecode(readOAApplicationsRegisterArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "Register", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "Register", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "Register", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "Register");
     const _result = _serviceDecode(readOAApplicationsRegisterResult, _reply, 1);
     return _result.value;
@@ -10805,9 +11795,7 @@ export class ApplicationsClient {
     _args.application = application;
     _serviceCheck("OAApplicationsAskConfirmationArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsAskConfirmationArguments, _args, 1);
-    _serviceDecode(readOAApplicationsAskConfirmationArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "AskConfirmation", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "AskConfirmation", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "AskConfirmation", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "AskConfirmation");
     const _result = _serviceDecode(readOAApplicationsAskConfirmationResult, _reply, 1);
     return _result.value;
@@ -10818,9 +11806,7 @@ export class ApplicationsClient {
     _args.request = request;
     _serviceCheck("OAApplicationsRemoveArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsRemoveArguments, _args, 1);
-    _serviceDecode(readOAApplicationsRemoveArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "Remove", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "Remove", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "Remove", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "Remove");
     const _result = _serviceDecode(readOAApplicationsRemoveResult, _reply, 1);
     return _result.value;
@@ -10832,9 +11818,7 @@ export class ApplicationsClient {
     _args.presence = presence;
     _serviceCheck("OAApplicationsAnnounceArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsAnnounceArguments, _args, 1);
-    _serviceDecode(readOAApplicationsAnnounceArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "Announce", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "Announce", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "Announce", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "Announce");
     const _result = _serviceDecode(readOAApplicationsAnnounceResult, _reply, 1);
     return _result.value;
@@ -10846,9 +11830,7 @@ export class ApplicationsClient {
     _args.instance = instance;
     _serviceCheck("OAApplicationsWithdrawArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsWithdrawArguments, _args, 1);
-    _serviceDecode(readOAApplicationsWithdrawArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "Withdraw", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "Withdraw", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "Withdraw", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "Withdraw");
     const _result = _serviceDecode(readOAApplicationsWithdrawResult, _reply, 1);
     return _result.value;
@@ -10861,9 +11843,7 @@ export class ApplicationsClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAApplicationsHoldArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsHoldArguments, _args, 1);
-    _serviceDecode(readOAApplicationsHoldArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "Hold", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "Hold", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "Hold", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "Hold");
     const _result = _serviceDecode(readOAApplicationsHoldResult, _reply, 1);
     return _result.value;
@@ -10874,9 +11854,7 @@ export class ApplicationsClient {
     _args.query = query;
     _serviceCheck("OAApplicationsObserveArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsObserveArguments, _args, 1);
-    _serviceDecode(readOAApplicationsObserveArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "Observe", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "Observe", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "Observe");
     const _result = _serviceDecode(readOAApplicationsObserveResult, _reply, 1);
     return _result.value;
@@ -10888,9 +11866,7 @@ export class ApplicationsClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAApplicationsObserveOwnArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsObserveOwnArguments, _args, 1);
-    _serviceDecode(readOAApplicationsObserveOwnArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "ObserveOwn", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "ObserveOwn", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "ObserveOwn", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "ObserveOwn");
     const _result = _serviceDecode(readOAApplicationsObserveOwnResult, _reply, 1);
     return _result.value;
@@ -10902,9 +11878,7 @@ export class ApplicationsClient {
     _args.request = request;
     _serviceCheck("OAApplicationsActivateArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsActivateArguments, _args, 1);
-    _serviceDecode(readOAApplicationsActivateArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "Activate", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "Activate", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "Activate", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "Activate");
     const _result = _serviceDecode(readOAApplicationsActivateResult, _reply, 1);
     return _result.value;
@@ -10915,9 +11889,7 @@ export class ApplicationsClient {
     _args.query = query;
     _serviceCheck("OAApplicationsDescribeArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsDescribeArguments, _args, 1);
-    _serviceDecode(readOAApplicationsDescribeArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "Describe", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "Describe", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "Describe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "Describe");
     const _result = _serviceDecode(readOAApplicationsDescribeResult, _reply, 1);
     return _result.value;
@@ -10929,9 +11901,7 @@ export class ApplicationsClient {
     _args.request = request;
     _serviceCheck("OAApplicationsOpenArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsOpenArguments, _args, 1);
-    _serviceDecode(readOAApplicationsOpenArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "Open", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "Open", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "Open", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "Open");
     const _result = _serviceDecode(readOAApplicationsOpenResult, _reply, 1);
     return _result.value;
@@ -10942,9 +11912,7 @@ export class ApplicationsClient {
     _args.query = query;
     _serviceCheck("OAApplicationsDescribeOpenArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsDescribeOpenArguments, _args, 1);
-    _serviceDecode(readOAApplicationsDescribeOpenArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "DescribeOpen", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "DescribeOpen", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "DescribeOpen", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "DescribeOpen");
     const _result = _serviceDecode(readOAApplicationsDescribeOpenResult, _reply, 1);
     return _result.value;
@@ -10955,9 +11923,7 @@ export class ApplicationsClient {
     _args.query = query;
     _serviceCheck("OAApplicationsCommandsArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsCommandsArguments, _args, 1);
-    _serviceDecode(readOAApplicationsCommandsArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "Commands", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "Commands", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "Commands", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "Commands");
     const _result = _serviceDecode(readOAApplicationsCommandsResult, _reply, 1);
     return _result.value;
@@ -10969,9 +11935,7 @@ export class ApplicationsClient {
     _args.call = call;
     _serviceCheck("OAApplicationsCallArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsCallArguments, _args, 1);
-    _serviceDecode(readOAApplicationsCallArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "Call", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "Call", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "Call", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "Call");
     const _result = _serviceDecode(readOAApplicationsCallResult, _reply, 1);
     return _result.value;
@@ -10983,9 +11947,7 @@ export class ApplicationsClient {
     _args.call = call;
     _serviceCheck("OAApplicationsCallWithDetailArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsCallWithDetailArguments, _args, 1);
-    _serviceDecode(readOAApplicationsCallWithDetailArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "CallWithDetail", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "CallWithDetail", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "CallWithDetail", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "CallWithDetail");
     const _result = _serviceDecode(readOAApplicationsCallWithDetailResult, _reply, 1);
     return _result.value;
@@ -10995,9 +11957,7 @@ export class ApplicationsClient {
     const _args = newOAApplicationsReadSignInStartArguments();
     _serviceCheck("OAApplicationsReadSignInStartArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsReadSignInStartArguments, _args, 1);
-    _serviceDecode(readOAApplicationsReadSignInStartArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "ReadSignInStart", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "ReadSignInStart", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "ReadSignInStart", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "ReadSignInStart");
     const _result = _serviceDecode(readOAApplicationsReadSignInStartResult, _reply, 1);
     return _result.value;
@@ -11008,9 +11968,7 @@ export class ApplicationsClient {
     _args.use = use;
     _serviceCheck("OAApplicationsRequestSetupArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsRequestSetupArguments, _args, 1);
-    _serviceDecode(readOAApplicationsRequestSetupArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "RequestSetup", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "RequestSetup", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "RequestSetup", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "RequestSetup");
     const _result = _serviceDecode(readOAApplicationsRequestSetupResult, _reply, 1);
     return _result.value;
@@ -11021,9 +11979,7 @@ export class ApplicationsClient {
     _args.after = after;
     _serviceCheck("OAApplicationsReceiveSetupRequestArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsReceiveSetupRequestArguments, _args, 1);
-    _serviceDecode(readOAApplicationsReceiveSetupRequestArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "ReceiveSetupRequest", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "ReceiveSetupRequest", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "ReceiveSetupRequest", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "ReceiveSetupRequest");
     const _result = _serviceDecode(readOAApplicationsReceiveSetupRequestResult, _reply, 1);
     return _result.value;
@@ -11034,9 +11990,7 @@ export class ApplicationsClient {
     _args.receipt = receipt;
     _serviceCheck("OAApplicationsReportSetupStepArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsReportSetupStepArguments, _args, 1);
-    _serviceDecode(readOAApplicationsReportSetupStepArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "ReportSetupStep", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "ReportSetupStep", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "ReportSetupStep", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "ReportSetupStep");
     const _result = _serviceDecode(readOAApplicationsReportSetupStepResult, _reply, 1);
     return _result.value;
@@ -11047,9 +12001,7 @@ export class ApplicationsClient {
     _args.host = host;
     _serviceCheck("OAApplicationsDeclareLocalHostArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsDeclareLocalHostArguments, _args, 1);
-    _serviceDecode(readOAApplicationsDeclareLocalHostArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "DeclareLocalHost", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "DeclareLocalHost", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "DeclareLocalHost", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "DeclareLocalHost");
     const _result = _serviceDecode(readOAApplicationsDeclareLocalHostResult, _reply, 1);
     return _result.value;
@@ -11062,9 +12014,7 @@ export class ApplicationsClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAApplicationsObserveLocalHostArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsObserveLocalHostArguments, _args, 1);
-    _serviceDecode(readOAApplicationsObserveLocalHostArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@3", "ObserveLocalHost", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@3", "ObserveLocalHost", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@3", "ObserveLocalHost", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@3", "ObserveLocalHost");
     const _result = _serviceDecode(readOAApplicationsObserveLocalHostResult, _reply, 1);
     return _result.value;
@@ -11088,9 +12038,7 @@ export class ApplicationsOperatorClient {
     _args.cursor = cursor;
     _serviceCheck("OAApplicationsOperatorListModelOffersArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsOperatorListModelOffersArguments, _args, 1);
-    _serviceDecode(readOAApplicationsOperatorListModelOffersArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.applications/operator@1", "ListModelOffers", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "ListModelOffers", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.applications/operator@1", "ListModelOffers", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "ListModelOffers");
     const _result = _serviceDecode(readOAApplicationsOperatorListModelOffersResult, _reply, 1);
     return _result.value;
@@ -11103,9 +12051,7 @@ export class ApplicationsOperatorClient {
     _args.engine = engine;
     _serviceCheck("OAApplicationsOperatorReadModelOfferArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsOperatorReadModelOfferArguments, _args, 1);
-    _serviceDecode(readOAApplicationsOperatorReadModelOfferArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.applications/operator@1", "ReadModelOffer", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "ReadModelOffer", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.applications/operator@1", "ReadModelOffer", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "ReadModelOffer");
     const _result = _serviceDecode(readOAApplicationsOperatorReadModelOfferResult, _reply, 1);
     return _result.value;
@@ -11117,9 +12063,7 @@ export class ApplicationsOperatorClient {
     _args.key = key;
     _serviceCheck("OAApplicationsOperatorReserveOfferDownloadArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsOperatorReserveOfferDownloadArguments, _args, 1);
-    _serviceDecode(readOAApplicationsOperatorReserveOfferDownloadArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.applications/operator@1", "ReserveOfferDownload", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "ReserveOfferDownload", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.applications/operator@1", "ReserveOfferDownload", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "ReserveOfferDownload");
     const _result = _serviceDecode(readOAApplicationsOperatorReserveOfferDownloadResult, _reply, 1);
     return _result.value;
@@ -11130,9 +12074,7 @@ export class ApplicationsOperatorClient {
     _args.expectation = expectation;
     _serviceCheck("OAApplicationsOperatorExpectConnectArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsOperatorExpectConnectArguments, _args, 1);
-    _serviceDecode(readOAApplicationsOperatorExpectConnectArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.applications/operator@1", "ExpectConnect", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "ExpectConnect", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.applications/operator@1", "ExpectConnect", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "ExpectConnect");
     const _result = _serviceDecode(readOAApplicationsOperatorExpectConnectResult, _reply, 1);
     return _result.value;
@@ -11143,9 +12085,7 @@ export class ApplicationsOperatorClient {
     _args.request = request;
     _serviceCheck("OAApplicationsOperatorConnectArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsOperatorConnectArguments, _args, 1);
-    _serviceDecode(readOAApplicationsOperatorConnectArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.applications/operator@1", "Connect", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "Connect", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.applications/operator@1", "Connect", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "Connect");
     const _result = _serviceDecode(readOAApplicationsOperatorConnectResult, _reply, 1);
     return _result.value;
@@ -11156,9 +12096,7 @@ export class ApplicationsOperatorClient {
     _args.request = request;
     _serviceCheck("OAApplicationsOperatorRemoveForPersonArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsOperatorRemoveForPersonArguments, _args, 1);
-    _serviceDecode(readOAApplicationsOperatorRemoveForPersonArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.applications/operator@1", "RemoveForPerson", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "RemoveForPerson", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.applications/operator@1", "RemoveForPerson", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "RemoveForPerson");
     const _result = _serviceDecode(readOAApplicationsOperatorRemoveForPersonResult, _reply, 1);
     return _result.value;
@@ -11169,11 +12107,42 @@ export class ApplicationsOperatorClient {
     _args.cursor = cursor;
     _serviceCheck("OAApplicationsOperatorRemovalsForPersonArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsOperatorRemovalsForPersonArguments, _args, 1);
-    _serviceDecode(readOAApplicationsOperatorRemovalsForPersonArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.applications/operator@1", "RemovalsForPerson", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "RemovalsForPerson", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.applications/operator@1", "RemovalsForPerson", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "RemovalsForPerson");
     const _result = _serviceDecode(readOAApplicationsOperatorRemovalsForPersonResult, _reply, 1);
+    return _result.value;
+  }
+
+  async observeConnections(cursor, waitMs) {
+    const _args = newOAApplicationsOperatorObserveConnectionsArguments();
+    _args.cursor = cursor;
+    _args.waitMs = waitMs;
+    _serviceCheck("OAApplicationsOperatorObserveConnectionsArguments", _args);
+    const _payload = _serviceEncode(writeOAApplicationsOperatorObserveConnectionsArguments, _args, 1);
+    const _frame = await _serviceExchange(this._transport, "abstraction.applications/operator@1", "ObserveConnections", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "ObserveConnections");
+    const _result = _serviceDecode(readOAApplicationsOperatorObserveConnectionsResult, _reply, 1);
+    return _result.value;
+  }
+
+  observeConnectionsPages(cursor, waitMs) {
+    if (typeof waitMs!=="bigint" || waitMs < 0n || waitMs > 30000n) throw new RangeError("observe wait_ms is 0..30000");
+    const _observeClient=this; let _observeTail=Promise.resolve(), _observeClosed=false;
+    return { [Symbol.asyncIterator]() { return this; },
+      next() { const _observePending=_observeTail.then(async()=>{ if(_observeClosed)return {done:true,value:undefined}; const _observePage=await _observeClient.observeConnections(cursor, waitMs); cursor=_observePage["cursor"];return {done:false,value:_observePage}; }); _observeTail=_observePending.catch(()=>{});return _observePending; },
+      async return() { _observeClosed=true;return {done:true,value:undefined}; } };
+  }
+
+  async readQuestionGrants(questionId, cursor, limit) {
+    const _args = newOAApplicationsOperatorReadQuestionGrantsArguments();
+    _args.questionId = questionId;
+    _args.cursor = cursor;
+    _args.limit = limit;
+    _serviceCheck("OAApplicationsOperatorReadQuestionGrantsArguments", _args);
+    const _payload = _serviceEncode(writeOAApplicationsOperatorReadQuestionGrantsArguments, _args, 1);
+    const _frame = await _serviceExchange(this._transport, "abstraction.applications/operator@1", "ReadQuestionGrants", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "ReadQuestionGrants");
+    const _result = _serviceDecode(readOAApplicationsOperatorReadQuestionGrantsResult, _reply, 1);
     return _result.value;
   }
 
@@ -11182,9 +12151,7 @@ export class ApplicationsOperatorClient {
     _args.application = application;
     _serviceCheck("OAApplicationsOperatorReadBoxArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsOperatorReadBoxArguments, _args, 1);
-    _serviceDecode(readOAApplicationsOperatorReadBoxArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.applications/operator@1", "ReadBox", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "ReadBox", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.applications/operator@1", "ReadBox", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "ReadBox");
     const _result = _serviceDecode(readOAApplicationsOperatorReadBoxResult, _reply, 1);
     return _result.value;
@@ -11196,9 +12163,7 @@ export class ApplicationsOperatorClient {
     _args.boxed = boxed;
     _serviceCheck("OAApplicationsOperatorSetBoxArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsOperatorSetBoxArguments, _args, 1);
-    _serviceDecode(readOAApplicationsOperatorSetBoxArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.applications/operator@1", "SetBox", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "SetBox", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.applications/operator@1", "SetBox", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "SetBox");
     const _result = _serviceDecode(readOAApplicationsOperatorSetBoxResult, _reply, 1);
     return _result.value;
@@ -11209,9 +12174,7 @@ export class ApplicationsOperatorClient {
     _args.application = application;
     _serviceCheck("OAApplicationsOperatorReadPanelArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsOperatorReadPanelArguments, _args, 1);
-    _serviceDecode(readOAApplicationsOperatorReadPanelArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.applications/operator@1", "ReadPanel", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "ReadPanel", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.applications/operator@1", "ReadPanel", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "ReadPanel");
     const _result = _serviceDecode(readOAApplicationsOperatorReadPanelResult, _reply, 1);
     return _result.value;
@@ -11222,9 +12185,7 @@ export class ApplicationsOperatorClient {
     _args.application = application;
     _serviceCheck("OAApplicationsOperatorReadBoxGrantsArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsOperatorReadBoxGrantsArguments, _args, 1);
-    _serviceDecode(readOAApplicationsOperatorReadBoxGrantsArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.applications/operator@1", "ReadBoxGrants", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "ReadBoxGrants", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.applications/operator@1", "ReadBoxGrants", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "ReadBoxGrants");
     const _result = _serviceDecode(readOAApplicationsOperatorReadBoxGrantsResult, _reply, 1);
     return _result.value;
@@ -11238,9 +12199,7 @@ export class ApplicationsOperatorClient {
     _args.read = read;
     _serviceCheck("OAApplicationsOperatorGrantBoxFolderArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsOperatorGrantBoxFolderArguments, _args, 1);
-    _serviceDecode(readOAApplicationsOperatorGrantBoxFolderArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.applications/operator@1", "GrantBoxFolder", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.applications/operator@1", "GrantBoxFolder", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.applications/operator@1", "GrantBoxFolder", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.applications/operator@1", "GrantBoxFolder");
     const _result = _serviceDecode(readOAApplicationsOperatorGrantBoxFolderResult, _reply, 1);
     return _result.value;
@@ -11269,7 +12228,7 @@ export const applicationsOperatorContract = "abstraction.applications/operator@1
 /** Bind abstraction.applications/operator@1 through a facade Machine. Operator-only applications service. */
 export async function resolveApplicationsOperator(machine, options = {}) {
   const {guarantees = [], scope = 'any'} = options;
-  const binding = await machine.resolveService(applicationsOperatorContract, {guarantees, scope});
+  const binding = await machine.resolveService(applicationsOperatorContract, {guarantees, scope, waitMs: 30000});
   return new ApplicationsOperatorClient(binding);
 }
 
@@ -11832,19 +12791,26 @@ _namedRecords["LocalHostDeclaration"] = [["base","string","never"],["profiles","
 _namedRecords["DeclareLocalHostResult"] = [["outcome","string","never"],["reason","string","never"],];
 _namedRecords["LocalHost"] = [["base","string","never"],["profiles","list<string>","never"],["wire","string","zero"],["pid","i64","never"],];
 _namedRecords["LocalHostObservation"] = [["outcome","string","never"],["cursor","string","never"],["host","LocalHost","absent"],["reason","string","never"],];
-_namedRecords["Integration"] = [["name","string","never"],["title","string","never"],["signer","string","never"],["selfRegisters","bool","zero"],["helperImages","map<string,string>","never"],["download","string","zero"],["coreMin","string","zero"],["coreBelow","string","zero"],["labels","list<string>","zero"],];
+_namedRecords["FormerStartProfile"] = [["name","string","never"],["chatSettingsWake","bool","zero"],["receivesBeforeChatNamed","bool","zero"],];
+_namedRecords["Integration"] = [["name","string","never"],["title","string","never"],["signer","string","never"],["selfRegisters","bool","zero"],["helperImages","map<string,string>","never"],["download","string","zero"],["coreMin","string","zero"],["coreBelow","string","zero"],["labels","list<string>","zero"],["formerStartProfile","FormerStartProfile","absent"],];
 _namedRecords["Integrations"] = [["integrations","list<Integration>","never"],];
 _namedRecords["ModelOfferDownloadPlan"] = [["outcome","string","never"],["reason","string","never"],["offer","OAImported7","absent"],["totalSize","i64","absent"],["token","string","absent"],];
 _namedRecords["ModelOfferRow"] = [["provider","string","never"],["model","string","never"],["engine","string","never"],["title","string","never"],["totalSize","i64","never"],];
+_namedRecords["ApplicationConnection"] = [["application","string","never"],["title","string","never"],["state","string","never"],["revision","string","never"],["reason","string","zero"],["running","bool","zero"],["chats","i32","zero"],["connectedAt","string","zero"],["publisher","string","zero"],["installedAt","string","zero"],["connectedBy","string","absent"],["integrationVersion","string","zero"],["appVersion","string","zero"],];
+_namedRecords["ApplicationConnectionPage"] = [["outcome","string","never"],["cursor","string","never"],["applications","list<ApplicationConnection>","never"],["reason","string","never"],["next","string","zero"],];
 _namedRecords["Removal"] = [["application","string","never"],["title","string","never"],["program","string","never"],["revision","string","never"],["removedAt","string","never"],["publisher","string","never"],];
 _namedRecords["RemovalPage"] = [["outcome","string","never"],["cursor","string","never"],["removals","list<Removal>","never"],["reason","string","never"],];
+_namedRecords["QuestionGrantLine"] = [["words","string","never"],["purpose","string","never"],];
+_namedRecords["QuestionGrants"] = [["outcome","string","never"],["cursor","string","never"],["lines","list<QuestionGrantLine>","never"],["reason","string","never"],];
 _namedRecords["ModelOfferPage"] = [["outcome","string","never"],["reason","string","never"],["cursor","string","never"],["rows","list<ModelOfferRow>","never"],];
 function _namedCheck(kind, value, depth = 0, limit = DEPTH_LIMIT) {
   if (depth > limit) throw new Refusal("depth_exceeded", 0);
   let valid = false;
   if (kind === "string") {
     valid = typeof value === "string";
-    if (valid) for (const ch of value) {
+    if (valid && typeof value.isWellFormed === "function") {
+      if (!value.isWellFormed()) throw new Refusal("bad_string", 0);
+    } else if (valid) for (const ch of value) {
       const cp = ch.codePointAt(0);
       if (cp >= 0xd800 && cp <= 0xdfff) throw new Refusal("bad_string", 0);
     }
@@ -12062,6 +13028,10 @@ export function checkLocalHostObservation(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("LocalHostObservation", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
+export function checkFormerStartProfile(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("FormerStartProfile", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
 export function checkIntegration(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("Integration", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
@@ -12078,12 +13048,28 @@ export function checkModelOfferRow(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("ModelOfferRow", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
+export function checkApplicationConnection(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("ApplicationConnection", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkApplicationConnectionPage(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("ApplicationConnectionPage", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
 export function checkRemoval(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("Removal", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function checkRemovalPage(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("RemovalPage", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkQuestionGrantLine(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("QuestionGrantLine", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkQuestionGrants(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("QuestionGrants", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function checkModelOfferPage(v, depth = 0, limit = DEPTH_LIMIT) {
@@ -12105,9 +13091,7 @@ export function encodeNamedApplicationTargetAt(v, depth) {
   checkNamedApplicationTarget(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeNamedApplicationTarget(out, v, depth);
-  const bytes = out.bytes();
-  decodeNamedApplicationTargetAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeNamedApplicationTarget(v) {
@@ -12142,9 +13126,7 @@ export function encodeCapturedAgentApplicationAt(v, depth) {
   checkCapturedAgentApplication(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeCapturedAgentApplication(out, v, depth);
-  const bytes = out.bytes();
-  decodeCapturedAgentApplicationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeCapturedAgentApplication(v) {
@@ -12179,9 +13161,7 @@ export function encodeAgentMessageResourceAt(v, depth) {
   checkAgentMessageResource(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeAgentMessageResource(out, v, depth);
-  const bytes = out.bytes();
-  decodeAgentMessageResourceAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeAgentMessageResource(v) {
@@ -12216,9 +13196,7 @@ export function encodeHostActivationResultAt(v, depth) {
   checkHostActivationResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeHostActivationResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeHostActivationResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeHostActivationResult(v) {
@@ -12253,9 +13231,7 @@ export function encodeRegisterRequestAt(v, depth) {
   checkRegisterRequest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRegisterRequest(out, v, depth);
-  const bytes = out.bytes();
-  decodeRegisterRequestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRegisterRequest(v) {
@@ -12290,9 +13266,7 @@ export function encodeConnectExpectationAt(v, depth) {
   checkConnectExpectation(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeConnectExpectation(out, v, depth);
-  const bytes = out.bytes();
-  decodeConnectExpectationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeConnectExpectation(v) {
@@ -12327,9 +13301,7 @@ export function encodeApplicationBoxAt(v, depth) {
   checkApplicationBox(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeApplicationBox(out, v, depth);
-  const bytes = out.bytes();
-  decodeApplicationBoxAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeApplicationBox(v) {
@@ -12364,9 +13336,7 @@ export function encodeBoxGrantAt(v, depth) {
   checkBoxGrant(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeBoxGrant(out, v, depth);
-  const bytes = out.bytes();
-  decodeBoxGrantAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeBoxGrant(v) {
@@ -12401,9 +13371,7 @@ export function encodeBoxWorkspaceAt(v, depth) {
   checkBoxWorkspace(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeBoxWorkspace(out, v, depth);
-  const bytes = out.bytes();
-  decodeBoxWorkspaceAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeBoxWorkspace(v) {
@@ -12438,9 +13406,7 @@ export function encodeBoxGrantsAt(v, depth) {
   checkBoxGrants(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeBoxGrants(out, v, depth);
-  const bytes = out.bytes();
-  decodeBoxGrantsAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeBoxGrants(v) {
@@ -12475,9 +13441,7 @@ export function encodePanelReadingAt(v, depth) {
   checkPanelReading(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePanelReading(out, v, depth);
-  const bytes = out.bytes();
-  decodePanelReadingAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePanelReading(v) {
@@ -12512,9 +13476,7 @@ export function encodeChangeRequestAt(v, depth) {
   checkChangeRequest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChangeRequest(out, v, depth);
-  const bytes = out.bytes();
-  decodeChangeRequestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChangeRequest(v) {
@@ -12549,9 +13511,7 @@ export function encodeConnectResultAt(v, depth) {
   checkConnectResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeConnectResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeConnectResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeConnectResult(v) {
@@ -12586,9 +13546,7 @@ export function encodeAgentEnrollmentRequestAt(v, depth) {
   checkAgentEnrollmentRequest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeAgentEnrollmentRequest(out, v, depth);
-  const bytes = out.bytes();
-  decodeAgentEnrollmentRequestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeAgentEnrollmentRequest(v) {
@@ -12623,9 +13581,7 @@ export function encodeAgentEnrollmentAt(v, depth) {
   checkAgentEnrollment(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeAgentEnrollment(out, v, depth);
-  const bytes = out.bytes();
-  decodeAgentEnrollmentAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeAgentEnrollment(v) {
@@ -12660,9 +13616,7 @@ export function encodeAgentEnrollmentResultAt(v, depth) {
   checkAgentEnrollmentResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeAgentEnrollmentResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeAgentEnrollmentResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeAgentEnrollmentResult(v) {
@@ -12697,9 +13651,7 @@ export function encodeAgentUpdateMemberAt(v, depth) {
   checkAgentUpdateMember(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeAgentUpdateMember(out, v, depth);
-  const bytes = out.bytes();
-  decodeAgentUpdateMemberAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeAgentUpdateMember(v) {
@@ -12734,9 +13686,7 @@ export function encodeAgentUpdateRequestAt(v, depth) {
   checkAgentUpdateRequest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeAgentUpdateRequest(out, v, depth);
-  const bytes = out.bytes();
-  decodeAgentUpdateRequestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeAgentUpdateRequest(v) {
@@ -12771,9 +13721,7 @@ export function encodeAgentUpdateImageAt(v, depth) {
   checkAgentUpdateImage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeAgentUpdateImage(out, v, depth);
-  const bytes = out.bytes();
-  decodeAgentUpdateImageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeAgentUpdateImage(v) {
@@ -12808,9 +13756,7 @@ export function encodeAgentUpdateResultAt(v, depth) {
   checkAgentUpdateResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeAgentUpdateResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeAgentUpdateResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeAgentUpdateResult(v) {
@@ -12845,9 +13791,7 @@ export function encodeSignInStartAt(v, depth) {
   checkSignInStart(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSignInStart(out, v, depth);
-  const bytes = out.bytes();
-  decodeSignInStartAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSignInStart(v) {
@@ -12882,9 +13826,7 @@ export function encodeSignInStartResultAt(v, depth) {
   checkSignInStartResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSignInStartResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeSignInStartResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSignInStartResult(v) {
@@ -12919,9 +13861,7 @@ export function encodeSetupResultAt(v, depth) {
   checkSetupResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSetupResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeSetupResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSetupResult(v) {
@@ -12956,9 +13896,7 @@ export function encodeSetupRequestAt(v, depth) {
   checkSetupRequest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSetupRequest(out, v, depth);
-  const bytes = out.bytes();
-  decodeSetupRequestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSetupRequest(v) {
@@ -12993,9 +13931,7 @@ export function encodeSetupRequestReadAt(v, depth) {
   checkSetupRequestRead(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSetupRequestRead(out, v, depth);
-  const bytes = out.bytes();
-  decodeSetupRequestReadAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSetupRequestRead(v) {
@@ -13030,9 +13966,7 @@ export function encodeSetupPresenterReceiptAt(v, depth) {
   checkSetupPresenterReceipt(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSetupPresenterReceipt(out, v, depth);
-  const bytes = out.bytes();
-  decodeSetupPresenterReceiptAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSetupPresenterReceipt(v) {
@@ -13067,9 +14001,7 @@ export function encodeSetupStepReportAt(v, depth) {
   checkSetupStepReport(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSetupStepReport(out, v, depth);
-  const bytes = out.bytes();
-  decodeSetupStepReportAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSetupStepReport(v) {
@@ -13104,9 +14036,7 @@ export function encodeActivateRequestAt(v, depth) {
   checkActivateRequest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeActivateRequest(out, v, depth);
-  const bytes = out.bytes();
-  decodeActivateRequestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeActivateRequest(v) {
@@ -13141,9 +14071,7 @@ export function encodeQueryAt(v, depth) {
   checkQuery(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeQuery(out, v, depth);
-  const bytes = out.bytes();
-  decodeQueryAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeQuery(v) {
@@ -13178,9 +14106,7 @@ export function encodeChangeAt(v, depth) {
   checkChange(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChange(out, v, depth);
-  const bytes = out.bytes();
-  decodeChangeAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChange(v) {
@@ -13215,9 +14141,7 @@ export function encodePageAt(v, depth) {
   checkPage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePage(out, v, depth);
-  const bytes = out.bytes();
-  decodePageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePage(v) {
@@ -13252,9 +14176,7 @@ export function encodeOwnRegistrationKeepAt(v, depth) {
   checkOwnRegistrationKeep(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeOwnRegistrationKeep(out, v, depth);
-  const bytes = out.bytes();
-  decodeOwnRegistrationKeepAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeOwnRegistrationKeep(v) {
@@ -13289,9 +14211,7 @@ export function encodeOwnRegistrationAt(v, depth) {
   checkOwnRegistration(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeOwnRegistration(out, v, depth);
-  const bytes = out.bytes();
-  decodeOwnRegistrationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeOwnRegistration(v) {
@@ -13326,9 +14246,7 @@ export function encodeOwnRegistrationPageAt(v, depth) {
   checkOwnRegistrationPage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeOwnRegistrationPage(out, v, depth);
-  const bytes = out.bytes();
-  decodeOwnRegistrationPageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeOwnRegistrationPage(v) {
@@ -13363,9 +14281,7 @@ export function encodeActivationResultAt(v, depth) {
   checkActivationResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeActivationResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeActivationResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeActivationResult(v) {
@@ -13400,9 +14316,7 @@ export function encodeOpenRequestAt(v, depth) {
   checkOpenRequest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeOpenRequest(out, v, depth);
-  const bytes = out.bytes();
-  decodeOpenRequestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeOpenRequest(v) {
@@ -13437,9 +14351,7 @@ export function encodeOpenResultAt(v, depth) {
   checkOpenResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeOpenResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeOpenResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeOpenResult(v) {
@@ -13474,9 +14386,7 @@ export function encodeDescribeResultAt(v, depth) {
   checkDescribeResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDescribeResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeDescribeResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDescribeResult(v) {
@@ -13511,9 +14421,7 @@ export function encodeCommandsResultAt(v, depth) {
   checkCommandsResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeCommandsResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeCommandsResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeCommandsResult(v) {
@@ -13548,9 +14456,7 @@ export function encodeCallResultAt(v, depth) {
   checkCallResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeCallResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeCallResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeCallResult(v) {
@@ -13585,9 +14491,7 @@ export function encodeCallWithDetailResultAt(v, depth) {
   checkCallWithDetailResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeCallWithDetailResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeCallWithDetailResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeCallWithDetailResult(v) {
@@ -13622,9 +14526,7 @@ export function encodeActivationConfigurationAt(v, depth) {
   checkActivationConfiguration(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeActivationConfiguration(out, v, depth);
-  const bytes = out.bytes();
-  decodeActivationConfigurationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeActivationConfiguration(v) {
@@ -13659,9 +14561,7 @@ export function encodeLocalHostDeclarationAt(v, depth) {
   checkLocalHostDeclaration(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeLocalHostDeclaration(out, v, depth);
-  const bytes = out.bytes();
-  decodeLocalHostDeclarationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeLocalHostDeclaration(v) {
@@ -13696,9 +14596,7 @@ export function encodeDeclareLocalHostResultAt(v, depth) {
   checkDeclareLocalHostResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDeclareLocalHostResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeDeclareLocalHostResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDeclareLocalHostResult(v) {
@@ -13733,9 +14631,7 @@ export function encodeLocalHostAt(v, depth) {
   checkLocalHost(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeLocalHost(out, v, depth);
-  const bytes = out.bytes();
-  decodeLocalHostAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeLocalHost(v) {
@@ -13770,9 +14666,7 @@ export function encodeLocalHostObservationAt(v, depth) {
   checkLocalHostObservation(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeLocalHostObservation(out, v, depth);
-  const bytes = out.bytes();
-  decodeLocalHostObservationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeLocalHostObservation(v) {
@@ -13785,6 +14679,41 @@ export function encodeLocalHostObservation(v) {
 
 export function decodeLocalHostObservation(data) {
   const [v, n] = decodeLocalHostObservationAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeFormerStartProfileAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readFormerStartProfile(r);
+  return [v, r.pos];
+}
+
+export function encodeFormerStartProfileAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkFormerStartProfile(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeFormerStartProfile(out, v, depth);
+  return out.bytes();
+}
+
+export function encodeFormerStartProfile(v) {
+  const bytes = encodeFormerStartProfileAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeFormerStartProfile(data) {
+  const [v, n] = decodeFormerStartProfileAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();
@@ -13807,9 +14736,7 @@ export function encodeIntegrationAt(v, depth) {
   checkIntegration(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeIntegration(out, v, depth);
-  const bytes = out.bytes();
-  decodeIntegrationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeIntegration(v) {
@@ -13844,9 +14771,7 @@ export function encodeIntegrationsAt(v, depth) {
   checkIntegrations(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeIntegrations(out, v, depth);
-  const bytes = out.bytes();
-  decodeIntegrationsAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeIntegrations(v) {
@@ -13881,9 +14806,7 @@ export function encodeModelOfferDownloadPlanAt(v, depth) {
   checkModelOfferDownloadPlan(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeModelOfferDownloadPlan(out, v, depth);
-  const bytes = out.bytes();
-  decodeModelOfferDownloadPlanAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeModelOfferDownloadPlan(v) {
@@ -13918,9 +14841,7 @@ export function encodeModelOfferRowAt(v, depth) {
   checkModelOfferRow(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeModelOfferRow(out, v, depth);
-  const bytes = out.bytes();
-  decodeModelOfferRowAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeModelOfferRow(v) {
@@ -13933,6 +14854,76 @@ export function encodeModelOfferRow(v) {
 
 export function decodeModelOfferRow(data) {
   const [v, n] = decodeModelOfferRowAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeApplicationConnectionAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readApplicationConnection(r);
+  return [v, r.pos];
+}
+
+export function encodeApplicationConnectionAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkApplicationConnection(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeApplicationConnection(out, v, depth);
+  return out.bytes();
+}
+
+export function encodeApplicationConnection(v) {
+  const bytes = encodeApplicationConnectionAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeApplicationConnection(data) {
+  const [v, n] = decodeApplicationConnectionAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeApplicationConnectionPageAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readApplicationConnectionPage(r);
+  return [v, r.pos];
+}
+
+export function encodeApplicationConnectionPageAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkApplicationConnectionPage(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeApplicationConnectionPage(out, v, depth);
+  return out.bytes();
+}
+
+export function encodeApplicationConnectionPage(v) {
+  const bytes = encodeApplicationConnectionPageAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeApplicationConnectionPage(data) {
+  const [v, n] = decodeApplicationConnectionPageAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();
@@ -13955,9 +14946,7 @@ export function encodeRemovalAt(v, depth) {
   checkRemoval(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRemoval(out, v, depth);
-  const bytes = out.bytes();
-  decodeRemovalAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRemoval(v) {
@@ -13992,9 +14981,7 @@ export function encodeRemovalPageAt(v, depth) {
   checkRemovalPage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRemovalPage(out, v, depth);
-  const bytes = out.bytes();
-  decodeRemovalPageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRemovalPage(v) {
@@ -14007,6 +14994,76 @@ export function encodeRemovalPage(v) {
 
 export function decodeRemovalPage(data) {
   const [v, n] = decodeRemovalPageAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeQuestionGrantLineAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readQuestionGrantLine(r);
+  return [v, r.pos];
+}
+
+export function encodeQuestionGrantLineAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkQuestionGrantLine(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeQuestionGrantLine(out, v, depth);
+  return out.bytes();
+}
+
+export function encodeQuestionGrantLine(v) {
+  const bytes = encodeQuestionGrantLineAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeQuestionGrantLine(data) {
+  const [v, n] = decodeQuestionGrantLineAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeQuestionGrantsAt(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readQuestionGrants(r);
+  return [v, r.pos];
+}
+
+export function encodeQuestionGrantsAt(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkQuestionGrants(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeQuestionGrants(out, v, depth);
+  return out.bytes();
+}
+
+export function encodeQuestionGrants(v) {
+  const bytes = encodeQuestionGrantsAt(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeQuestionGrants(data) {
+  const [v, n] = decodeQuestionGrantsAt(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();
@@ -14029,9 +15086,7 @@ export function encodeModelOfferPageAt(v, depth) {
   checkModelOfferPage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeModelOfferPage(out, v, depth);
-  const bytes = out.bytes();
-  decodeModelOfferPageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeModelOfferPage(v) {

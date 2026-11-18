@@ -6,8 +6,8 @@ import (
 )
 
 func TestPictureEngineRefusalUsesOnlyReviewedLocalRequests(t *testing.T) {
-	const named = "Z-Image-Turbo needs Diffusers Image, which isn't installed on this computer. Install it from the Catalog in OpenAbstractions Panel, then try again."
-	const defaultModel = "Pictures need an engine, and none is installed on this computer. Install one from the Catalog in OpenAbstractions Panel, then try again."
+	const named = "Z-Image-Turbo needs Diffusers Image, which isn't installed on this computer. Install it on the Set up engines page in OpenAbstractions Panel, then try again."
+	const defaultModel = "Pictures need an engine, and none is installed on this computer. Install one on the Set up engines page in OpenAbstractions Panel, then try again."
 	for _, test := range []struct {
 		label, model, profile, hosting, reason, want string
 		missing, implicit                            bool

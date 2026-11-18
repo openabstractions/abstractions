@@ -20,6 +20,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/go/trustedpath"
 	rights "github.com/openabstractions/abstraction-rights/go"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 	"golang.org/x/sys/windows"
 )
 
@@ -43,16 +44,96 @@ type installedRuntimeFile struct {
 	Created int64  `json:"created"`
 }
 
+// providerInstallPredecessor is the upgrade receipt. Its JSON holds the
+// head's keys, then one key per receipt feature of the component table in
+// that table's order, then "runtime".
 type providerInstallPredecessor struct {
-	Schema        int                    `json:"schema"`
-	Scope         string                 `json:"scope"`
-	Installer     processIdentity        `json:"installer"`
-	Begun         time.Time              `json:"begun"`
-	Old           providerInstallProduct `json:"old"`
-	Incoming      providerInstallProduct `json:"incoming"`
-	LocalStores   string                 `json:"local_stores"`
-	LemonadeImage string                 `json:"lemonade_image"`
-	Runtime       installedRuntimeFile   `json:"runtime"`
+	providerInstallHead
+	// Features holds "installed" or "absent" per receipt feature's provider.
+	Features map[string]string
+	Runtime  installedRuntimeFile
+}
+
+type providerInstallHead struct {
+	Schema    int                    `json:"schema"`
+	Scope     string                 `json:"scope"`
+	Installer processIdentity        `json:"installer"`
+	Begun     time.Time              `json:"begun"`
+	Old       providerInstallProduct `json:"old"`
+	Incoming  providerInstallProduct `json:"incoming"`
+}
+
+var receiptFeatures = product.ReceiptFeatures()
+
+func (p providerInstallPredecessor) MarshalJSON() ([]byte, error) {
+	head, err := json.Marshal(p.providerInstallHead)
+	if err != nil {
+		return nil, err
+	}
+	out := bytes.TrimSuffix(head, []byte("}"))
+	for _, f := range receiptFeatures {
+		key, _ := json.Marshal(f.Key)
+		value, err := json.Marshal(p.Features[f.Provider])
+		if err != nil {
+			return nil, err
+		}
+		out = append(append(append(append(out, ','), key...), ':'), value...)
+	}
+	runtimeFile, err := json.Marshal(p.Runtime)
+	if err != nil {
+		return nil, err
+	}
+	out = append(append(out, `,"runtime":`...), runtimeFile...)
+	return append(out, '}'), nil
+}
+
+func (p *providerInstallPredecessor) UnmarshalJSON(data []byte) error {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, &p.providerInstallHead); err != nil {
+		return err
+	}
+	if raw, ok := keys["runtime"]; ok {
+		if err := json.Unmarshal(raw, &p.Runtime); err != nil {
+			return err
+		}
+	}
+	p.Features = map[string]string{}
+	for _, f := range receiptFeatures {
+		var value string
+		if raw, ok := keys[f.Key]; ok {
+			if err := json.Unmarshal(raw, &value); err != nil {
+				return err
+			}
+		}
+		p.Features[f.Provider] = value
+	}
+	return nil
+}
+
+func (p providerInstallPredecessor) featureInstalled(provider string) bool {
+	return p.Features[provider] == featureInstalled
+}
+
+// installedRoster says, per receipt feature's provider, whether the old
+// installation installed it.
+func (p providerInstallPredecessor) installedRoster() map[string]bool {
+	out := make(map[string]bool, len(receiptFeatures))
+	for _, f := range receiptFeatures {
+		out[f.Provider] = p.featureInstalled(f.Provider)
+	}
+	return out
+}
+
+func (p providerInstallPredecessor) featuresValid() bool {
+	for _, f := range receiptFeatures {
+		if v := p.Features[f.Provider]; v != featureInstalled && v != featureAbsent {
+			return false
+		}
+	}
+	return len(p.Features) == len(receiptFeatures)
 }
 
 func (p providerInstallProduct) valid() bool {
@@ -75,8 +156,7 @@ func (p providerInstallPredecessor) valid() bool {
 		p.Installer.Created >= 0 && !p.Begun.IsZero() && p.Old.valid() && p.Incoming.valid() &&
 		p.Old.Code != p.Incoming.Code && p.Old.Version != p.Incoming.Version &&
 		(p.Old.Version == "0.8.0" || p.Old.Version == "0.8.1") &&
-		(p.LocalStores == featureInstalled || p.LocalStores == featureAbsent) &&
-		(p.LemonadeImage == featureInstalled || p.LemonadeImage == featureAbsent) &&
+		p.featuresValid() &&
 		(p.Runtime == (installedRuntimeFile{}) || p.Runtime.valid())
 }
 
@@ -183,16 +263,16 @@ func stageProviderInstallPredecessor(request serviceRequest, predecessors []rela
 		if err != nil || !containsFolder(guard.Folders, root) {
 			return errProviderInstallPredecessor
 		}
-		stores, err := installedProviderFeature(request.scope, old.Code, "LocalStores")
-		if err != nil {
-			return errProviderInstallPredecessor
+		features := map[string]string{}
+		for _, f := range receiptFeatures {
+			state, err := installedProviderFeature(request.scope, old.Code, f.Feature)
+			if err != nil {
+				return errProviderInstallPredecessor
+			}
+			features[f.Provider] = state
 		}
-		lemonade, err := installedProviderFeature(request.scope, old.Code, "LemonadeImage")
-		if err != nil {
-			return errProviderInstallPredecessor
-		}
-		p := providerInstallPredecessor{Schema: 1, Scope: request.scope, Installer: admitted, Begun: guard.Begun, Old: old,
-			Incoming: providerInstallProduct{request.incoming, request.version, fileid.StripExtendedPathPrefix(root)}, LocalStores: stores, LemonadeImage: lemonade}
+		p := providerInstallPredecessor{providerInstallHead: providerInstallHead{Schema: 1, Scope: request.scope, Installer: admitted, Begun: guard.Begun, Old: old,
+			Incoming: providerInstallProduct{request.incoming, request.version, fileid.StripExtendedPathPrefix(root)}}, Features: features}
 		if err := p.checkOldDeclarationRoster(); err != nil {
 			return err
 		}
@@ -202,11 +282,16 @@ func stageProviderInstallPredecessor(request serviceRequest, predecessors []rela
 
 func (p providerInstallPredecessor) checkOldDeclarationRoster() error {
 	path := filepath.Join(p.Old.Root, "tools", installationDeclarationsDir)
-	want := map[string]bool{"local-stores.json": p.LocalStores == featureInstalled, "lemonade-image.json": p.LemonadeImage == featureInstalled}
+	want := map[string]bool{}
+	anyInstalled := false
+	for provider, installed := range p.installedRoster() {
+		want[provider+".json"] = installed
+		anyInstalled = anyInstalled || installed
+	}
 	// An omitted MSI feature does not explain an unexpected loose declaration
 	// left where this predecessor read its installed providers.
 	folder, err := fileid.Open(context.Background(), fileid.Self, path, fileid.Options{Read: true, Links: fileid.RefuseLinks})
-	if errors.Is(err, os.ErrNotExist) && !want["local-stores.json"] && !want["lemonade-image.json"] {
+	if errors.Is(err, os.ErrNotExist) && !anyInstalled {
 		return nil
 	}
 	if err != nil {
@@ -462,9 +547,7 @@ func readProviderPredecessor(ctx context.Context, tools string, codes []string, 
 	if err != nil || current != p.Runtime || ctx.Err() != nil {
 		return nil, errProviderInstallPredecessor
 	}
-	return &predecessorProviderRoster{tools: filepath.Join(p.Old.Root, "tools"), installed: map[string]bool{
-		"local-stores": p.LocalStores == featureInstalled, "lemonade-image": p.LemonadeImage == featureInstalled,
-	}}, nil
+	return &predecessorProviderRoster{tools: filepath.Join(p.Old.Root, "tools"), installed: p.installedRoster()}, nil
 }
 
 func readProviderPredecessorFile(scope, code string) ([]byte, error) {

@@ -9,7 +9,7 @@ import (
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-identity/fileid"
-	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
+	"github.com/openabstractions/abstraction-storage/go/storeconfig"
 
 	cwire "github.com/openabstractions/abstraction-config/go/abstraction/config"
 )
@@ -24,7 +24,7 @@ func TestLegacyPictureStoreTakesConfigKeysByReplace(t *testing.T) {
 		return slices.ContainsFunc(cwire.ConfigKeyDescriptors(), func(c cwire.KeyDescriptor) bool { return c.Key == key })
 	}
 	const name = "oa-setup-picture"
-	store := "store:" + localsource.SetupPictureStore
+	store := "store:" + storeconfig.SetupPictureStore
 	declaration := wire.Declaration{Name: name, Program: program,
 		Arguments: []string{"serve", "--endpoint", "{endpoint}", "--config", `C:\cfg\inventoryd.json`, "--config-roots-only"},
 		Endpoint:  name, Transport: wire.DeclarationTransportNative, Contracts: []string{inventorySourceContract},
@@ -60,13 +60,13 @@ func TestLegacyPictureStoreTakesConfigKeysByReplace(t *testing.T) {
 	if len(spec.Providers[f].ConfigKeys) != 0 {
 		t.Fatalf("legacy facet already lists keys: %v", spec.Providers[f].ConfigKeys)
 	}
-	spec.Providers[f].ConfigKeys = localsource.ConfigKeys()
+	spec.Providers[f].ConfigKeys = storeconfig.ConfigKeys()
 	if out := r.registerProgram(run.ctx, caller, record.Revision, false, spec, fileid.Self); out.Outcome != registration.OutcomeApplied {
 		t.Fatalf("registry@3 Replace: %+v", out)
 	}
 	after, found := programRegistrationNow(run.d, record.Key)
 	if !found || len(after.Spec.Providers) != len(record.Spec.Providers) ||
-		!slices.Equal(after.Spec.Providers[f].ConfigKeys, localsource.ConfigKeys()) {
+		!slices.Equal(after.Spec.Providers[f].ConfigKeys, storeconfig.ConfigKeys()) {
 		t.Fatalf("replace did not keep one record with the keys: %+v", after)
 	}
 	now := listed()

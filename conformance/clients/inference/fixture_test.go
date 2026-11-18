@@ -184,6 +184,7 @@ func TestResolvedInference(t *testing.T) {
 	var recordsMu sync.Mutex
 	var records []inference.Record
 	provider, err := inference.New(inference.Config{Router: r, Idle: 3 * time.Second,
+		LocalHTTP: up.engineHTTP,
 		Decide: func(_ context.Context, s inference.Subject, action, resource string) (string, error) {
 			asked.mu.Lock()
 			asked.programs = append(asked.programs, s.Program)
@@ -398,4 +399,16 @@ func goConsumer(ctx context.Context, t *testing.T, chat *iclient.Chat, up *upstr
 		t.Fatalf("go denied host: %+v %v", denied, err)
 	}
 	t.Log("PASS go: complete, stream, cancel, refusal, absence")
+}
+
+// engineHTTP is the checked transport for the two model servers this fixture
+// started: each is reached through its own client, under the name it was
+// registered with, and any other local host is refused.
+func (u *upstream) engineHTTP(_ context.Context, selected *router.Host) (*http.Client, error) {
+	for name, server := range map[string]*httptest.Server{"ollama": u.ollama, "lmstudio": u.lmstudio} {
+		if selected.Name == name && selected.Base == server.URL {
+			return server.Client(), nil
+		}
+	}
+	return nil, fmt.Errorf("inference fixture: %s at %s is not a model server this fixture started", selected.Name, selected.Base)
 }

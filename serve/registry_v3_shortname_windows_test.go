@@ -42,7 +42,7 @@ func TestApplicationV3ShortAliasProgramReloadsItsProvenance(t *testing.T) {
 	decoder := (&applicationV3Gateway{}).decoder
 	open := func() *applicationDirectory {
 		t.Helper()
-		d, err := openApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+		d, err := openTestApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 		if err != nil {
 			t.Fatal(err)
 		}

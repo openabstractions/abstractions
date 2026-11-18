@@ -28,7 +28,7 @@ func TestApplicationV3AnnounceRefusesSharedInterpreter(t *testing.T) {
 		t.Fatalf("%s is not classified as a shared interpreter", program)
 	}
 	account := "fixture-account"
-	d, err := openApplications(t.TempDir(), account, func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+	d, err := openTestApplications(t.TempDir(), account, func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

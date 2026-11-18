@@ -1,9 +1,11 @@
 package agentconn
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -51,7 +53,7 @@ func TestChatStartBindsTheHostChat(t *testing.T) {
 	if _, err := runtime.InboxOpenChat(presence.Instance, source, "", wire.ChatBinding{}); err != nil {
 		t.Fatal(err)
 	}
-	bound, err := bindMessagesBackend(new(chaosBackend), application, presence.Instance, source, func(context.Context) (nativeMessages, error) { return openCodeTitleView{runtime}, nil })
+	bound, err := bindMessagesBackend(new(chaosBackend), application, presence.Instance, source, func(context.Context) (nativeMessages, error) { return chatTitleView{runtime}, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +122,7 @@ func TestChatStartLatchesNoKeyInAReplyOnlyTurn(t *testing.T) {
 	if _, err := runtime.InboxOpenChat(presence.Instance, source, "", wire.ChatBinding{}); err != nil {
 		t.Fatal(err)
 	}
-	bound, err := bindMessagesBackend(new(chaosBackend), application, presence.Instance, source, func(context.Context) (nativeMessages, error) { return openCodeTitleView{runtime}, nil })
+	bound, err := bindMessagesBackend(new(chaosBackend), application, presence.Instance, source, func(context.Context) (nativeMessages, error) { return chatTitleView{runtime}, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +204,7 @@ func TestHostChatOpensWithTheHostsLaunch(t *testing.T) {
 			if _, err := runtime.InboxOpenChat(presence.Instance, source, "", wire.ChatBinding{}); err != nil {
 				t.Fatal(err)
 			}
-			bound, err := bindMessagesBackend(new(chaosBackend), application, presence.Instance, source, func(context.Context) (nativeMessages, error) { return openCodeTitleView{runtime}, nil })
+			bound, err := bindMessagesBackend(new(chaosBackend), application, presence.Instance, source, func(context.Context) (nativeMessages, error) { return chatTitleView{runtime}, nil })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -290,7 +292,7 @@ func (h *wakingHost) ChatOf(context.Context, []byte) (wire.ChatBinding, error) {
 
 func (h *wakingHost) StartsOpenTurns() bool { return true }
 
-func (h *wakingHost) StartTurn(_ context.Context, inbox, pointer, hostChat string) (bool, error) {
+func (h *wakingHost) StartTurn(_ context.Context, inbox, pointer, hostChat string, _ WakeIssued) (bool, error) {
 	h.mu.Lock()
 	if h.decline {
 		h.mu.Unlock()
@@ -327,7 +329,7 @@ func openHostChat(t *testing.T, host *wakingHost) (*chaosRuntime, string, func()
 	if _, err := runtime.InboxOpenChat(presence.Instance, source, "", wire.ChatBinding{}); err != nil {
 		t.Fatal(err)
 	}
-	bound, err := bindMessagesBackend(new(chaosBackend), application, presence.Instance, source, func(context.Context) (nativeMessages, error) { return openCodeTitleView{runtime}, nil })
+	bound, err := bindMessagesBackend(new(chaosBackend), application, presence.Instance, source, func(context.Context) (nativeMessages, error) { return chatTitleView{runtime}, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,46 +381,26 @@ func openHostChat(t *testing.T, host *wakingHost) (*chaosRuntime, string, func()
 	return runtime, stateDir, runtime.deliver, waitObserved
 }
 
+// TestHostChatWakeRunsOpenChatTurn: each new message starts one turn in an
+// open chat, also while an earlier pointer is unread (messaging-record ruling
+// 2026-12-12, Wake). The first message's pointer stays unread throughout.
 func TestHostChatWakeRunsOpenChatTurn(t *testing.T) {
 	shortenAgentTiming(t)
 	host := &wakingHost{}
-	_, stateDir, deliver, waitObserved := openHostChat(t, host)
-	deliver()
-	waitObserved()
-	if host.count() != 1 {
-		t.Fatalf("turns started = %d, want 1", host.count())
-	}
-	deliver()
-	waitObserved()
-	if host.count() != 1 {
-		t.Fatalf("a second message while the first is unread started %d turns", host.count())
-	}
-	tickets := filepath.Join(stateDir, "wake-tickets.json")
-	raw, err := os.ReadFile(tickets)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var book map[string]any
-	if err := json.Unmarshal(raw, &book); err != nil {
-		t.Fatal(err)
-	}
-	threads, _ := book["Threads"].(map[string]any)
-	for _, rows := range threads {
-		for _, row := range rows.([]any) {
-			row.(map[string]any)["Read"] = true
+	_, _, deliver, waitObserved := openHostChat(t, host)
+	for want := 1; want <= 3; want++ {
+		deliver()
+		waitObserved()
+		if got := host.count(); got != want {
+			t.Fatalf("turns started after message %d = %d, want %d", want, got, want)
 		}
 	}
-	raw, err = json.Marshal(book)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(tickets, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	deliver()
-	waitObserved()
-	if host.count() != 2 {
-		t.Fatalf("turns started = %d, want 2", host.count())
+	host.mu.Lock()
+	turns := slices.Clone(host.turns)
+	host.mu.Unlock()
+	slices.Sort(turns)
+	if distinct := slices.Compact(turns); len(distinct) != 3 {
+		t.Fatalf("pointers repeat a ticket: %d distinct of 3", len(distinct))
 	}
 }
 
@@ -458,4 +440,137 @@ func (w lockedWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.b.Write(p)
+}
+
+// TestChatStartHeadersWatch: oa_chat_start offers the headers_watch opt-in
+// to any host piece; a watch without the call's adapter_key, or one reusing
+// that key as its id, is invalid; a watch start is never replayed to a
+// successor.
+func TestChatStartHeadersWatch(t *testing.T) {
+	const watchKey = "123456789012345678901234567890ab"
+	const adapterKey = "123456789012345678901234567890cd"
+	if !agentPrivateStart(ToolChatStart, json.RawMessage(`{"adapter_key":"`+adapterKey+`","headers_watch":{"watch":"`+watchKey+`"}}`)) {
+		t.Fatal("a chat start with a headers watch entered the handover replay")
+	}
+	if agentPrivateStart(ToolChatStart, json.RawMessage(`{"chat_title":"Plan"}`)) {
+		t.Fatal("an ordinary chat start left the handover replay")
+	}
+	ctx := testCaller(t)
+	server := mcp.NewServer(&mcp.Implementation{Name: "helper", Version: "1"}, nil)
+	addHostChatTools(server, &hostChatBinding{lifetime: ctx})
+	st, ct := mcp.NewInMemoryTransports()
+	served, err := server.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer served.Close()
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "host", Version: "1"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	tools, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offered := false
+	for _, tool := range tools.Tools {
+		if tool.Name == ToolChatStart {
+			raw, _ := json.Marshal(tool.InputSchema)
+			offered = strings.Contains(string(raw), `"headers_watch"`)
+		}
+	}
+	if !offered {
+		t.Fatal("oa_chat_start offers no headers_watch")
+	}
+	for _, arguments := range []map[string]any{
+		{"headers_watch": map[string]any{"watch": watchKey}},
+		{"adapter_key": adapterKey, "headers_watch": map[string]any{"watch": adapterKey}},
+	} {
+		out, err := session.CallTool(ctx, &mcp.CallToolParams{Name: ToolChatStart, Arguments: arguments})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text := out.Content[0].(*mcp.TextContent).Text; !out.IsError || !strings.Contains(text, `"invalid"`) {
+			t.Fatalf("%v answered %s", arguments, text)
+		}
+	}
+}
+
+// TestChatStartHeadersWatchFollowsTheAdapterKey: a chat start whose
+// adapter_key the connection accepts starts the headers push and answers its
+// watch id; a later start with another key is refused for its adapter_key
+// and starts nothing.
+func TestChatStartHeadersWatchFollowsTheAdapterKey(t *testing.T) {
+	const watchKey = "123456789012345678901234567890ab"
+	const adapterKey = "123456789012345678901234567890cd"
+	const otherKey = "123456789012345678901234567890ef"
+	shortenAgentTiming(t)
+	runtime := newChaosRuntime()
+	const application, source = "example-integration", "source-1"
+	_, diagnosticContext, _ := mainDiagnosticFixture(t)
+	ctx, cancel := context.WithCancel(diagnosticContext)
+	defer cancel()
+	presence, err := runtime.Announce(ctx, facade.ApplicationPresence{Application: application, LeaseMs: 60000, Contexts: []facade.ApplicationContext{{Name: source}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtime.InboxOpenChat(presence.Instance, source, "", wire.ChatBinding{}); err != nil {
+		t.Fatal(err)
+	}
+	bound, err := bindMessagesBackend(new(chaosBackend), application, presence.Instance, source, func(context.Context) (nativeMessages, error) { return chatTitleView{runtime}, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := bound.(*messagesBackend)
+	configureInertChatPresence(b, runtime)
+	stdio := newAgentStdio(eofReader{}, &bytes.Buffer{}, nil, nil, nil)
+	setProcessAgentStdio(stdio)
+	t.Cleanup(func() { setProcessAgentStdio(nil) })
+	var started []string
+	saved := startChatHeadersWatch
+	startChatHeadersWatch = func(_ *messagesBackend, _, _ context.Context, s *agentStdio, _ *messagesBackend, key string) bool {
+		if s != stdio {
+			t.Error("the watch started on another stdio")
+		}
+		started = append(started, key)
+		return true
+	}
+	t.Cleanup(func() { startChatHeadersWatch = saved })
+	st, ct := mcp.NewInMemoryTransports()
+	done := make(chan error, 1)
+	go func() {
+		done <- hostChatServe(metaHost{}, nil)(ctx, gateway.NewServer(b), b, agentServe{transport: st})
+	}()
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "host", Version: "1"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { session.Close(); cancel(); <-done }()
+	start := func(key string) map[string]any {
+		t.Helper()
+		params := &mcp.CallToolParams{Name: ToolChatStart, Arguments: map[string]any{"adapter_key": key, "headers_watch": map[string]any{"watch": watchKey}}}
+		params.SetMeta(map[string]any{"example/chat": "chat-1"})
+		for {
+			out, err := session.CallTool(ctx, params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := out.Content[0].(*mcp.TextContent).Text
+			var answer map[string]any
+			if json.Unmarshal([]byte(text), &answer) != nil {
+				t.Fatalf("answer %s", text)
+			}
+			if !strings.Contains(text, `"unavailable"`) || ctx.Err() != nil {
+				return answer
+			}
+		}
+	}
+	if answer := start(adapterKey); answer["headers_watch"] != watchKey || len(started) != 1 || started[0] != watchKey {
+		t.Fatalf("an accepted key's watch: %v, started %q", answer, started)
+	}
+	answer := start(otherKey)
+	if !strings.Contains(fmt.Sprint(answer), "refused") || !strings.Contains(fmt.Sprint(answer), "adapter_key") || len(started) != 1 {
+		t.Fatalf("another key: %v, started %q", answer, started)
+	}
 }

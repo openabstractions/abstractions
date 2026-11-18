@@ -21,7 +21,7 @@ func TestStepRequestSetupPreparesTheModelWithNoCatalogApp(t *testing.T) {
 			ctx := context.Background()
 			w := newStepWorld(t)
 			picture := newPictureFake(w)
-			picture.offer.EngineReady, picture.offer.PlanID, picture.offer.Packages = false, "engine-plan", []AppID{Lemonade}
+			picture.offer.EngineReady, picture.offer.PlanID, picture.offer.Packages = false, "engine-plan", []AppID{SelectionEngine}
 			picture.offer.PackageBytes, picture.offer.PackagePeakBytes, picture.offer.PackageLicenses = 2_000_000_000, 3_000_000_000, []string{"BSD-3-Clause"}
 			s := picture.with(w, w.step())
 			s.AccountDefaults = true

@@ -95,6 +95,12 @@ func agentUpdateFixture(t *testing.T) (*selfRegisteredRun, applications.AgentUpd
 }
 func agentUpdateFixtureWithImage(t *testing.T, configure func(*selfRegisteredRun)) (*selfRegisteredRun, applications.AgentUpdateRequest) {
 	t.Helper()
+	return agentUpdateFixtureNamed(t, configure, map[string]string{"batch-codex": "Codex integration", "batch-claude": "Claude Code integration"}, "batch-codex", "batch-claude")
+}
+
+// agentUpdateFixtureNamed enrolls one connection per name, with its title.
+func agentUpdateFixtureNamed(t *testing.T, configure func(*selfRegisteredRun), titles map[string]string, names ...string) (*selfRegisteredRun, applications.AgentUpdateRequest) {
+	t.Helper()
 	run := agent1478Fixture(t)
 	run.d.agentCompanionProducer = &agentCompanionFixture{}
 	if configure != nil {
@@ -106,7 +112,7 @@ func agentUpdateFixtureWithImage(t *testing.T, configure func(*selfRegisteredRun
 		t.Fatal(err)
 	}
 	request := applications.AgentUpdateRequest{SourceProgram: source, Members: []applications.AgentUpdateMember{}}
-	for _, name := range []string{"batch-codex", "batch-claude"} {
+	for _, name := range names {
 		program := filepath.Join(root, name+".exe")
 		stage := program + ".staged"
 		if err := os.WriteFile(program, []byte("old "+name), 0600); err != nil {
@@ -115,7 +121,7 @@ func agentUpdateFixtureWithImage(t *testing.T, configure func(*selfRegisteredRun
 		if err := os.WriteFile(stage, []byte("new installed gateway"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		title := map[string]string{"batch-codex": "Codex integration", "batch-claude": "Claude Code integration"}[name]
+		title := titles[name]
 		if got := run.d.register(run.ctx, run.f.panel, wire.ApplicationDescriptor{Name: name, Program: program, Title: title}); got.Outcome != wire.ApplicationOutcomeApplied {
 			t.Fatal(got)
 		}

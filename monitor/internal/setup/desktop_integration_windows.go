@@ -175,7 +175,7 @@ func (p DesktopIntegration) runPackageWithHost(ctx context.Context, path, action
 	}
 	current, reinstall, err := p.packageState()
 	if err != nil || current != action {
-		return errors.Join(err, errors.New("The desktop integration changed. Check the Catalog again."))
+		return errors.Join(err, errors.New("The desktop integration changed. Check Apps again."))
 	}
 	properties := `ALLUSERS="" REBOOT=ReallySuppress`
 	if reinstall {
@@ -466,24 +466,4 @@ func (p DesktopIntegration) waitClosed(ctx context.Context) error {
 		}
 	}
 	return nil
-}
-
-// installedIntegrationPackage is the version and product name of the one installed
-// product of upgradeCode for this account; ok is false when none is
-// installed.
-func installedIntegrationPackage(upgradeCode string) (version, name string, ok bool, err error) {
-	products, err := relatedProducts(upgradeCode)
-	if err != nil || len(products) == 0 {
-		return "", "", false, err
-	}
-	if len(products) > 1 {
-		return "", "", false, errors.New("Windows Installer found multiple packages for this integration.")
-	}
-	if version, err = getProductInfo(products[0], "VersionString"); err != nil {
-		return "", "", false, err
-	}
-	if name, err = getProductInfo(products[0], "ProductName"); err != nil || name == "" {
-		name = upgradeCode
-	}
-	return version, name, true, nil
 }

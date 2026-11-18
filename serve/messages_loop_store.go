@@ -219,8 +219,7 @@ func (s *messageStore) prepareMessageLoop(ctx context.Context, actor messageActo
 		return nil
 	}
 	if parent == nil || parent.Actor.Remote != nil || parent.ContextID != thread ||
-		parent.Actor.Account != actor.Account || !samePrograms(parent.Actor.Program, receiver) ||
-		!samePrograms(parent.Receiver, actor.Program) || parent.Actor.returnContext() != request.Context ||
+		parent.Actor.Account != actor.Account || parent.Actor.returnContext() != request.Context ||
 		request.To != "app:"+parent.Actor.Application {
 		return nil
 	}
@@ -230,6 +229,19 @@ func (s *messageStore) prepareMessageLoop(ctx context.Context, actor messageActo
 		return nil
 	}
 	if original.Context != actor.returnContext() {
+		return nil
+	}
+	asker, err := s.inboxProgramCounts(ctx, actor.Account, receiver, request.Context, parent.Actor.Program)
+	if err != nil {
+		messageLoopUnavailable()
+		return nil
+	}
+	answerer, err := s.inboxProgramCounts(ctx, actor.Account, actor.Program, original.Context, parent.Receiver)
+	if err != nil {
+		messageLoopUnavailable()
+		return nil
+	}
+	if !asker || !answerer {
 		return nil
 	}
 	if original.Kind != msg.KindNote && original.Kind != msg.KindReply && original.Kind != msg.KindQuestion {

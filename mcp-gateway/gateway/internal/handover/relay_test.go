@@ -258,7 +258,7 @@ func TestAgentHandoverToolListenAbortKeepsLocalRoute(t *testing.T) {
 			exited := make(chan struct{})
 			var stops atomic.Int32
 			s := New(fromHost, io.Discard, Options{Names: testNames{}, Launch: func(context.Context) (*Successor, error) {
-				return &Successor{In: probe, Out: fromChild, Exited: exited, Stop: func() {
+				return &Successor{In: pingAnswerer{probe, toParent}, Out: fromChild, Exited: exited, Stop: func() {
 					stops.Add(1)
 					_ = fromHelper.Close()
 					_ = toParent.Close()
@@ -423,7 +423,7 @@ func TestAgentHandoverStoppedSuccessorAnswersHostRequest(t *testing.T) {
 	reports := make(chan string, 8)
 	report := func(problem string) { reports <- problem }
 	stdio := New(fromHost, toHost, Options{Report: report, Names: testNames{}, Launch: func(context.Context) (*Successor, error) {
-		return &Successor{In: toSuccessor, Out: fromSuccessor, Stop: func() { _ = toSuccessor.Close() }}, nil
+		return &Successor{In: pingAnswerer{toSuccessor, successorOut}, Out: fromSuccessor, Stop: func() { _ = toSuccessor.Close() }}, nil
 	}})
 	replies := make(chan RPC, 8)
 	go func() {
@@ -596,11 +596,16 @@ func assertSuccessorCannotSwap(t *testing.T, displace func(context.Context, *Rel
 	}()
 	ackMatched := make(chan struct{})
 	stopped := make(chan struct{})
-	successor := &Successor{In: in, Out: out, Stop: func() { close(stopped) },
+	cleared := 0
+	successor := &Successor{In: pingAnswerer{in, childOut}, Out: out, Stop: func() { close(stopped) },
 		ReplayDeadline: func(deadline time.Time) error {
 			err := errors.Join(in.SetWriteDeadline(deadline), out.SetReadDeadline(deadline))
+			// The ping's answer clears the deadline first, the
+			// acknowledgment second.
 			if err == nil && deadline.IsZero() {
-				close(ackMatched)
+				if cleared++; cleared == 2 {
+					close(ackMatched)
+				}
 			}
 			return err
 		}}

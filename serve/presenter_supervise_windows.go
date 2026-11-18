@@ -2,13 +2,12 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"time"
 
+	clicommand "github.com/openabstractions/abstractions/serve/command"
 	"golang.org/x/sys/windows"
 )
 
@@ -46,7 +45,7 @@ type presenterSupervision struct {
 // installedPresenterSupervision supervises the installed presenter.
 func installedPresenterSupervision(logf func(string, ...any)) presenterSupervision {
 	return presenterSupervision{
-		alive: installedPresenterAlive,
+		alive: presenterClaims{logf: logf, logged: map[string]clicommand.ClaimOwner{}}.alive,
 		image: func() (string, error) {
 			self, err := os.Executable()
 			if err != nil {
@@ -71,29 +70,88 @@ func installedPresenterSupervision(logf func(string, ...any)) presenterSupervisi
 	}
 }
 
-// installedPresenterClaim is the session-local name the installed presenter
-// claims (monitor/presenter_instance_windows.go claimQuestionPresenter with
-// no explicit runtime endpoint).
-var installedPresenterClaim = fmt.Sprintf(`Local\OpenAbstractions.QuestionPresenter.%x`, sha256.Sum256(nil))
+func init() { presenterClaimHeld = installedPresenterAlive }
 
-// installedPresenterAlive opens the presenter's claim without holding it:
-// the claim exists exactly while a presenter runs in this session.
-func installedPresenterAlive() bool {
-	name, err := windows.UTF16PtrFromString(installedPresenterClaim)
+// installedPresenterAlive reports whether this account's installed
+// presenter runs in this session.
+func installedPresenterAlive() bool { return presenterClaims{}.alive() }
+
+// presenterClaims reads the claims a presenter of this account holds for
+// endpoint ("" is the installed runtime) without holding them.
+type presenterClaims struct {
+	endpoint string
+	// owner reads whose an existing claim is; nil reads the object's owner.
+	owner func(string) clicommand.ClaimOwner
+	// running reports whether a presenter of this account runs in this
+	// session without its claim; nil scans the session's processes.
+	running func() bool
+	logf    func(string, ...any)
+	// logged keeps the last case logged for each claim, so each is logged
+	// once until it changes.
+	logged map[string]clicommand.ClaimOwner
+}
+
+// alive reports whether a presenter of this account holds its claim, or
+// the earlier claim that names no account, as an older presenter of this
+// account does during an update. A claim of another account, or one whose
+// owner cannot be read, counts as no presenter: the supervisor then starts
+// this account's own, and the case is logged once. While such a claim
+// stands, a presenter process of this account in this session counts as
+// running: the one started beside the claim runs without holding it.
+func (c presenterClaims) alive() bool {
+	owner := c.owner
+	if owner == nil {
+		owner = clicommand.ReadClaimOwner
+	}
+	account, err := clicommand.CurrentAccount()
+	if err != nil {
+		c.note("this account", clicommand.ClaimUnreadable)
+		return false
+	}
+	taken := false
+	for _, name := range []string{clicommand.QuestionPresenterClaim(account, c.endpoint), clicommand.EarlierQuestionPresenterClaim(c.endpoint)} {
+		got := owner(name)
+		c.note(name, got)
+		if got == clicommand.ClaimOwn {
+			return true
+		}
+		taken = taken || got == clicommand.ClaimForeign || got == clicommand.ClaimUnreadable
+	}
+	if !taken {
+		return false
+	}
+	if c.running != nil {
+		return c.running()
+	}
+	self, err := os.Executable()
 	if err != nil {
 		return false
 	}
-	handle, err := windows.OpenMutex(windows.SYNCHRONIZE, false, name)
-	if err != nil {
-		return false
+	handles := clicommand.AccountProcesses(filepath.Join(filepath.Dir(self), presenterImage))
+	for _, h := range handles {
+		windows.CloseHandle(h)
 	}
-	windows.CloseHandle(handle)
-	return true
+	return len(handles) > 0
+}
+
+func (c presenterClaims) note(name string, owner clicommand.ClaimOwner) {
+	if c.logf == nil || c.logged == nil || c.logged[name] == owner {
+		return
+	}
+	previous, seen := c.logged[name]
+	c.logged[name] = owner
+	if owner == clicommand.ClaimForeign || owner == clicommand.ClaimUnreadable {
+		c.logf("presenter claim %s is %s; it does not count as this account's presenter", name, owner)
+	} else if seen && (previous == clicommand.ClaimForeign || previous == clicommand.ClaimUnreadable) {
+		c.logf("presenter claim %s is %s now", name, owner)
+	}
 }
 
 // run checks the presenter every interval until ctx ends and starts it when
 // none runs. A presenter that exits again before the next check doubles the
-// interval up to most; one that stays up resets it.
+// interval up to most; one that stays up resets it. A start that was refused, as
+// while the desktop shell is gone, is tried again at the next check: a question
+// that waits shows as soon as the desktop is back.
 func (s presenterSupervision) run(ctx context.Context) {
 	sleep := s.sleep
 	if sleep == nil {
@@ -107,9 +165,11 @@ func (s presenterSupervision) run(ctx context.Context) {
 	// An elevated desktop shell is logged once when found and once when it
 	// is unelevated again, never on every check.
 	shellElevated := false
+	// A refusal is logged once, until its cause changes or a start succeeds.
+	refused := ""
 	for sleep(ctx, wait) {
 		if s.alive() {
-			wait, launched = s.every, false
+			wait, launched, refused = s.every, false, ""
 			continue
 		}
 		if launched {
@@ -136,14 +196,20 @@ func (s presenterSupervision) run(ctx context.Context) {
 			logf("presenter not started: %v; elevated callers are decided without a question until the shell is unelevated", err)
 		case elevated:
 		case err != nil:
-			logf("presenter not started: %v", err)
+			if cause := err.Error(); cause != refused {
+				logf("presenter not started: %v", err)
+				refused = cause
+			}
 		default:
+			refused = ""
 			logf("presenter started")
 		}
 		if shellElevated && !elevated {
 			logf("the desktop shell is unelevated again")
 		}
 		shellElevated = elevated
-		launched = true
+		if launched = err == nil; !launched {
+			wait = s.every
+		}
 	}
 }

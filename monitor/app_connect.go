@@ -20,7 +20,6 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
@@ -74,17 +73,24 @@ func (p *servicePanel) appConnect(w http.ResponseWriter, r *http.Request, name s
 	ctx, cancel := panelCall(r)
 	defer cancel()
 	p.logAction(ctx, "application.connect", map[string]string{"application.name": name})
-	if party, agent := appConnectAgent(name); agent && body.Revision == "" {
+	party, agent := appConnectAgent(name)
+	if agent && body.Revision == "" {
 		// An agent's Connect without requests runs its enrollment alone,
 		// once the program it connects is installed for this account.
-		if agentHostMissing(party) {
+		if agentHostMissing(ctx, party) {
 			title, _ := integrations.TitleOf(integrations.HelperOf(string(party)))
 			slog.Warn("app page: could not connect", "app", name, "cause", "unavailable", "reason", "host_missing")
+			p.appConnectStopped(name, title)
 			panelJSON(w, appActionReply{Outcome: applications.ConnectOutcomeUnavailable.String(), Message: appHostMissingMessage(title)})
 			return
 		}
+	}
+	if body.Revision == "" && p.appTurnOnRemoved(w, ctx, name, agent) {
+		return
+	}
+	if agent && body.Revision == "" {
 		p.startConnectedAgentEnrollment(ctx, name)
-		panelJSON(w, appActionReply{Outcome: applications.ConnectOutcomeApplied.String(), Message: "Answer the question OpenAbstractions shows to finish connecting."})
+		panelJSON(w, appActionReply{Outcome: applications.ConnectOutcomeApplied.String(), Message: appConnectAskingLine})
 		return
 	}
 	// Connect acts on the native entry the page showed. A read that fails is
@@ -96,6 +102,7 @@ func (p *servicePanel) appConnect(w http.ResponseWriter, r *http.Request, name s
 	}
 	if err != nil {
 		slog.Warn("app page: could not connect", "app", name, "cause", panelErrorCause(err), "error", err.Error(), "step", "read entry")
+		p.appConnectStopped(name, "")
 		panelError(w, err)
 		return
 	}
@@ -109,13 +116,16 @@ func (p *servicePanel) appConnect(w http.ResponseWriter, r *http.Request, name s
 	if err == nil && result.Outcome != applications.ConnectOutcomeApplied && result.Outcome != applications.ConnectOutcomeUnchanged {
 		slog.Warn("app page: could not connect", "app", name, "cause", result.Outcome.String(), "reason", result.Reason)
 	}
+	title := appEntryTitle(*entry)
 	if appUnknownMethod(err) {
 		log.Printf("app page: Connect answered unknown_method for %s", name)
+		p.appConnectStopped(name, title)
 		panelJSON(w, appActionReply{Outcome: "unsupported", Message: "Restart OpenAbstractions to finish the update, then connect."})
 		return
 	}
 	if err != nil {
 		slog.Warn("app page: could not connect", "app", name, "cause", panelErrorCause(err), "error", err.Error())
+		p.appConnectStopped(name, title)
 		panelError(w, err)
 		return
 	}
@@ -126,8 +136,13 @@ func (p *servicePanel) appConnect(w http.ResponseWriter, r *http.Request, name s
 	}
 	message := "OpenAbstractions could not connect this app."
 	switch result.Outcome {
+	case applications.ConnectOutcomeApplied, applications.ConnectOutcomeUnchanged:
+	default:
+		p.appConnectStopped(name, title)
+	}
+	switch result.Outcome {
 	case applications.ConnectOutcomeApplied:
-		message = appEntryTitle(*entry) + " is connected."
+		message = title + " is connected."
 	case applications.ConnectOutcomeUnchanged:
 		message = "The app's permissions stayed the same."
 	case applications.ConnectOutcomeConflict:
@@ -138,6 +153,89 @@ func (p *servicePanel) appConnect(w http.ResponseWriter, r *http.Request, name s
 		}
 	}
 	panelJSON(w, appActionReply{Outcome: result.Outcome.String(), Message: message})
+}
+
+// appTurnOnRemoved turns on an app the person turned off through its
+// removal. The runtime registers an installed integration again in the same
+// call; any other app's next registration applies. An agent's enrollment
+// follows. It reports whether it answered: an app without a removal is left
+// to the caller, and so is an agent whose removal could not be read.
+func (p *servicePanel) appTurnOnRemoved(w http.ResponseWriter, ctx context.Context, name string, agent bool) bool {
+	operator, err := appRemovedOperator(p, ctx)
+	var removed *applications.Removal
+	if err == nil {
+		removed, err = removalOf(ctx, operator, name)
+	}
+	if err != nil && agent {
+		slog.Warn("app page: could not read whether the app was turned off", "app", name, "cause", panelErrorCause(err), "error", err.Error())
+		return false
+	}
+	var result applications.ConnectResult
+	if err == nil && removed != nil {
+		result, err = operator.ConnectRemoval(ctx, name, removed.Revision)
+	}
+	if err != nil {
+		slog.Warn("app page: could not turn on", "app", name, "cause", panelErrorCause(err), "error", err.Error())
+		p.appConnectStopped(name, "")
+		panelError(w, err)
+		return true
+	}
+	if removed == nil {
+		return false
+	}
+	title := removed.Title
+	if title == "" {
+		title = name
+	}
+	if result.Outcome != applications.ConnectOutcomeApplied && result.Outcome != applications.ConnectOutcomeUnchanged {
+		slog.Warn("app page: could not turn on", "app", name, "cause", result.Outcome.String(), "reason", result.Reason)
+		p.appConnectStopped(name, title)
+		panelJSON(w, appActionReply{Outcome: result.Outcome.String(), Message: title + " was not turned on. Try again."})
+		return true
+	}
+	switch {
+	case agent:
+		p.startConnectedAgentEnrollment(ctx, name)
+		panelJSON(w, appActionReply{Outcome: result.Outcome.String(), Message: appConnectAskingLine})
+	case result.Revision != "":
+		panelJSON(w, appActionReply{Outcome: result.Outcome.String(), Message: title + " is connected."})
+	default:
+		panelJSON(w, appActionReply{Outcome: result.Outcome.String(), Message: title + " turns on the next time you open it.", Later: true})
+	}
+	return true
+}
+
+// removalOf finds the person's removal of the app named name, or nil.
+func removalOf(ctx context.Context, operator removedAppsOperator, name string) (*applications.Removal, error) {
+	for cursor := ""; ; {
+		page, err := operator.RemovalsForPerson(ctx, cursor)
+		if err != nil {
+			return nil, err
+		}
+		if page.Outcome != applications.OutcomePage {
+			return nil, errors.New("removals read " + page.Outcome.String())
+		}
+		for i := range page.Removals {
+			if page.Removals[i].Application == name {
+				return &page.Removals[i], nil
+			}
+		}
+		if page.Cursor == "" {
+			return nil, nil
+		}
+		cursor = page.Cursor
+	}
+}
+
+// appConnectStopped writes the Activity line of a Connect that did not
+// connect, naming the app by title, the title in its record. A record that
+// could not be read names it by its registered name and writes a log line.
+func (p *servicePanel) appConnectStopped(name, title string) {
+	if title == "" {
+		log.Printf("app page: the Activity line of %s's stopped Connect names the app by its registered name: its title is unreadable", name)
+		title = name
+	}
+	p.appActivity.add(applicationActivity{App: title, What: "Connect stopped. OpenAbstractions couldn't connect " + title + ".", Outcome: "Not connected"})
 }
 
 // appConnectChange names what differs between the entry the page showed and
@@ -171,9 +269,10 @@ func appAgentConnectGroup(name, title string) string {
 func appHostMissingMessage(host string) string { return "Install " + host + " first, then connect." }
 
 // agentHostMissing reports whether the vendor program party's integration
-// binds as its host is absent from this account; tests set it.
-var agentHostMissing = func(party setup.AgentParty) bool {
-	official, ok := product.OfficialAgentProgram(string(party))
+// binds as its host, the agent_host its kept Panel manifest declares, is
+// absent from this account; tests set it.
+var agentHostMissing = func(ctx context.Context, party setup.AgentParty) bool {
+	official, ok := declaredHostOf(ctx, setup.AppID(party))
 	if !ok {
 		return false
 	}
@@ -185,10 +284,15 @@ var agentHostMissing = func(party setup.AgentParty) bool {
 	return errors.Is(err, fs.ErrNotExist)
 }
 
-// appHostName names the program an agent integration runs inside: the
-// integration's title without its " integration" suffix.
+// appHostName names the program an agent integration runs inside.
 func appHostName(entry fwire.ApplicationEntry) string {
-	return strings.TrimSuffix(appEntryTitle(entry), " integration")
+	return integratedApp(appEntryTitle(entry))
+}
+
+// integratedApp is the app a row's title is about: an integration's title
+// without the words that name the integration, and any other title whole.
+func integratedApp(title string) string {
+	return strings.TrimPrefix(strings.TrimSuffix(title, " integration"), "OpenAbstractions for ")
 }
 
 // appConnectAgent is the agent integration of an app: the app named by an
@@ -258,8 +362,10 @@ var appConnectEnrollments sync.WaitGroup
 // which answers at once while the Keep question waits for the person.
 func (p *servicePanel) startConnectedAgentEnrollment(ctx context.Context, name string) {
 	appConnectEnrollments.Add(1)
+	appConnectAskingMark(name, 1)
 	go func() {
 		defer appConnectEnrollments.Done()
+		defer appConnectAskingMark(name, -1)
 		p.enrollConnectedAgent(context.WithoutCancel(ctx), name)
 	}()
 }
@@ -325,4 +431,56 @@ func appConnectEnrollmentNotice(name string) string {
 	}
 	return oaGroup("app-connect-enrollment", "Messaging is not set up", "OpenAbstractions could not finish connecting this app for messages. Press Connect again.",
 		oaRow("Cause", cause.(string), "", ""))
+}
+
+// appConnectAskingLine is what the person reads while the question of an
+// enrollment this Panel started waits for an answer.
+const appConnectAskingLine = "Answer the question OpenAbstractions shows to finish connecting."
+
+// appConnectAskingRun is the enrollments this Panel runs for one app; ended
+// closes when the last of them returns.
+type appConnectAskingRun struct {
+	count int
+	ended chan struct{}
+}
+
+var (
+	appConnectAskingMu   sync.Mutex
+	appConnectAskingRuns = map[string]*appConnectAskingRun{}
+)
+
+func appConnectAskingMark(name string, delta int) {
+	appConnectAskingMu.Lock()
+	defer appConnectAskingMu.Unlock()
+	run := appConnectAskingRuns[name]
+	if run == nil {
+		run = &appConnectAskingRun{ended: make(chan struct{})}
+		appConnectAskingRuns[name] = run
+	}
+	if run.count += delta; run.count <= 0 {
+		delete(appConnectAskingRuns, name)
+		close(run.ended)
+	}
+}
+
+// appConnectAsking says whether an enrollment for name still runs.
+func appConnectAsking(name string) bool {
+	appConnectAskingMu.Lock()
+	defer appConnectAskingMu.Unlock()
+	return appConnectAskingRuns[name] != nil
+}
+
+// appConnectAnswered returns when no enrollment for name runs any more, or
+// when the page that asked is gone.
+func appConnectAnswered(ctx context.Context, name string) {
+	appConnectAskingMu.Lock()
+	run := appConnectAskingRuns[name]
+	appConnectAskingMu.Unlock()
+	if run == nil {
+		return
+	}
+	select {
+	case <-run.ended:
+	case <-ctx.Done():
+	}
 }

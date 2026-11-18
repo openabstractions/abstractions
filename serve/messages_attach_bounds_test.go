@@ -15,7 +15,7 @@ import (
 // second start for a later try.
 func TestMessagesAttachStartKeepsC68Bounds(t *testing.T) {
 	h, key, r, calls, _ := chatStartFixture(t)
-	other, otherErr := h.messages.contextForChat(context.Background(), h.directory.owner, r.Receiver, "019a6c1e-2b3d-7e4f-8a5b-000000000002", &msg.ChatBinding{ChatID: "019a6c1e-2b3d-7e4f-8a5b-000000000002"})
+	other, otherErr := h.messages.contextForChat(context.Background(), h.directory.owner, r.Receiver, "22222222-2222-4222-8222-222222222222", retainedChatOf(t, "22222222-2222-4222-8222-222222222222"))
 	if otherErr != nil {
 		t.Fatal(otherErr)
 	}

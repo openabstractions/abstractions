@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -38,6 +39,21 @@ func (testEngines) PictureSetupModel() (name, title, engine string, ok bool) {
 }
 
 func (testEngines) PictureSetupNeeds() (int64, int64) { return 32 << 30, 33 << 30 }
+
+// testVideoSetup reports whether the host offers LTX-2.5: where its reviewed
+// engine runs, Windows x64.
+var testVideoSetup = runtime.GOOS == "windows" && runtime.GOARCH == "amd64"
+
+// testVideoDownload is LTX-2.5's download as the host reports it.
+const testVideoDownload = 41_461_183_934
+
+func (testEngines) VideoSetupModel() (name, title string, ok bool) {
+	return "ltx-2.5", "LTX-2.5", testVideoSetup
+}
+
+func (testEngines) VideoSetupNeeds() (int64, int64, []PresetTime) {
+	return testVideoDownload, 53 << 30, []PresetTime{{Size: "512x512", Frames: 25, Seconds: 160}, {Size: "1280x704", Frames: 121, Seconds: 903}}
+}
 
 // testAgents are a host's agent names as the core host ships them.
 type testAgents struct{}

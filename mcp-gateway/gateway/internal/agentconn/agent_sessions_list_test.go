@@ -63,54 +63,6 @@ func TestClaudeListingConfigInheritsCallerDeadline(t *testing.T) {
 	}
 }
 
-// The registered Codex recipe lists the existing threads with their folder
-// and title. The private listing names threads by their vendor IDs and
-// carries no attach-* context; nothing starts.
-func TestAgentSessionsListCodexThreads(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("owned process fixture is Windows-only")
-	}
-	t.Setenv("OA_CODEX_ATTACH_FIXTURE", "1")
-	t.Setenv("OA_CODEX_ATTACH_ACCOUNT", "chatgpt")
-	startprofiletest.ClearProviderSelectors(t)
-	marker := filepath.Join(t.TempDir(), "codex-delivery.json")
-	t.Setenv("OA_CODEX_ATTACH_MARKER", marker)
-	work := filepath.Join(t.TempDir(), "current")
-	if err := os.Mkdir(work, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("OA_CODEX_ATTACH_CWD", work)
-	p := startprofile.Profile{Name: "codex-v1", Context: "recipe-inbox", Folder: t.TempDir(), StateDir: t.TempDir(), CLIFileID: "fixture-locator", Model: "fixture-model", TimeoutMS: 10000, OutputBytes: 4096, MemoryBytes: fixtureAgentMemory, BudgetCents: 100}
-	sessions, err := listFixture(t, p)
-	if err != nil || len(sessions) == 0 {
-		t.Fatal(sessions, err)
-	}
-	found := false
-	for _, s := range sessions {
-		found = found || s.Chat == codexAttachThread && s.Cwd == work
-	}
-	raw, _ := json.Marshal(receiverSessionsPage{Sessions: sessions})
-	if !found || strings.Contains(string(raw), agentAttachPrefix) {
-		t.Fatal("listing", string(raw))
-	}
-	if _, e := os.Stat(marker); !errors.Is(e, os.ErrNotExist) {
-		t.Fatal("a listing reached a thread")
-	}
-	// The app-server's account/read decides the sign-in: no account and an
-	// API-key account refuse, and an app-server without the method leaves it
-	// unknown, so the listing goes ahead.
-	for _, account := range []string{"none", "apiKey"} {
-		t.Setenv("OA_CODEX_ATTACH_ACCOUNT", account)
-		if _, err := listFixture(t, p); !errors.Is(err, errCodexSignInUnavailable) {
-			t.Fatalf("account %s listed: %v", account, err)
-		}
-	}
-	t.Setenv("OA_CODEX_ATTACH_ACCOUNT", "")
-	if sessions, err := listFixture(t, p); err != nil || len(sessions) == 0 {
-		t.Fatal("an unknown sign-in stopped the listing", sessions, err)
-	}
-}
-
 // The registered Claude recipe lists the sessions of its signed-in
 // configuration with the launch facts their records state. Sessions OA holds
 // are never listed; a session whose records name no origin lists without one.

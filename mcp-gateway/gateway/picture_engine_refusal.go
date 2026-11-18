@@ -25,7 +25,7 @@ func (o *OA) pictureEngineRefusal(ctx context.Context, in JobSubmitInput, reason
 	usesDefault, _ := ctx.Value(pictureDefaultModelKey{}).(bool)
 	if usesDefault || in.Model == "" {
 		if missing("") {
-			return "Pictures need an engine, and none is installed on this computer. Install one from the Catalog in OpenAbstractions Panel, then try again."
+			return "Pictures need an engine, and none is installed on this computer. Install one on the Set up engines page in OpenAbstractions Panel, then try again."
 		}
 		return ""
 	}
@@ -37,6 +37,6 @@ func (o *OA) pictureEngineRefusal(ctx context.Context, in JobSubmitInput, reason
 	if !ok || !missing(engine) {
 		return ""
 	}
-	return fmt.Sprintf("%s needs %s, which isn't installed on this computer. Install it from the Catalog in OpenAbstractions Panel, then try again.",
+	return fmt.Sprintf("%s needs %s, which isn't installed on this computer. Install it on the Set up engines page in OpenAbstractions Panel, then try again.",
 		title, installer)
 }

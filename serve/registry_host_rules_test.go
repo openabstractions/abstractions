@@ -978,7 +978,7 @@ func TestRuntimeChatRecoversAfterCheckedHostReadFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	report := func(err error) { t.Log(err) }
-	questions, err := composeAsks(options, r, report)
+	questions, err := composeOpenAsks(t, options, r, report)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1561,7 +1561,7 @@ func TestRuntimeSetupProductUpgradeKeepsHostAllowWithoutAsking(t *testing.T) {
 		t.Fatal(err)
 	}
 	options, _ := isolatedRuntime(t)
-	questions, err := composeAsks(options, f.r, func(err error) { t.Error(err) })
+	questions, err := composeOpenAsks(t, options, f.r, func(err error) { t.Error(err) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1608,7 +1608,7 @@ func TestRuntimeFailedHostRebindLeavesPriorAllowInert(t *testing.T) {
 		t.Fatal(err)
 	}
 	options, _ := isolatedRuntime(t)
-	questions, err := composeAsks(options, r, func(err error) { t.Error(err) })
+	questions, err := composeOpenAsks(t, options, r, func(err error) { t.Error(err) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1679,7 +1679,7 @@ func TestInferenceCompleteUsesTheSelectedRuntimeBinding(t *testing.T) {
 				t.Fatal(err)
 			}
 			options, _ := isolatedRuntime(t)
-			questions, err := composeAsks(options, r, func(err error) { t.Error(err) })
+			questions, err := composeOpenAsks(t, options, r, func(err error) { t.Error(err) })
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -391,8 +391,18 @@ func TestMessageAllowReportFailureKeepsTheSavedAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if edit, err := a.applyPermissionAllow(ctx, f.run.f.panel, revision, id, authorize); err != nil || edit.Outcome != rwire.PolicyEditOutcomeConflict || reports.Load() != 1 {
+	// The saved Allow is recognised by its receipt: Rights answers applied
+	// at the current revision and writes nothing, so no change report, no
+	// diagnostic and no Activity line follow.
+	diagnostic.Store(nil)
+	if edit, err := a.applyPermissionAllow(ctx, f.run.f.panel, revision, id, authorize); err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied || edit.Revision != revision || reports.Load() != 1 {
 		t.Fatal("receipt reconciliation repeated the save", edit, err, reports.Load())
+	}
+	if got := diagnostic.Load(); got != nil {
+		t.Fatal("the recognised Allow reported again", *got)
+	}
+	if after, _, err := a.rights.policy.SelectorSnapshotContext(ctx); err != nil || after != revision {
+		t.Fatal("the recognised Allow wrote the policy", after, revision, err)
 	}
 }
 

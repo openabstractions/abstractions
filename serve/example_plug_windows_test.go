@@ -128,7 +128,7 @@ func examplePlugReceives(t *testing.T) {
 		t.Cleanup(func() { g.session.Close() })
 	}
 	gateways[exampleIntegrationApp].start(t, ctx, "oa_chat_start", map[string]any{})
-	gateways[codexApp].start(t, ctx, "oa_codex_session_start", map[string]any{})
+	gateways[codexApp].start(t, ctx, "oa_chat_start", map[string]any{})
 	for _, g := range gateways {
 		for deadline := testWaitDeadline(t); g.context == ""; {
 			run.d.mu.Lock()

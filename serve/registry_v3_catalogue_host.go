@@ -3,12 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"strings"
-
-	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstraction-identity/fileid"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 const catalogueHostSource = "operator_catalogue"
@@ -20,20 +15,20 @@ type catalogueHostRecord struct {
 	PublisherKey string              `json:"publisher_key,omitempty"`
 }
 
+// validCatalogueHosts reports whether each kept host record is well formed. A
+// record written before hosts carried their key (0.9.0 and earlier) names a
+// signed image outside any catalog; it binds only after its image is proved
+// against a trusted declaration's agent_host.signer at use. No compiled vendor
+// name is read.
 func validCatalogueHosts(hosts map[string]catalogueHostRecord) bool {
 	if len(hosts) > 16 {
 		return false
 	}
 	for name, record := range hosts {
-		official, ok := product.OfficialAgentProgram(name)
-		if !ok || record.Source != catalogueHostSource || !agentHex(record.Reference, 24) || !record.Image.valid() || !record.Image.signed() {
+		if name == "" || record.Source != catalogueHostSource || !agentHex(record.Reference, 24) || !record.Image.valid() || !record.Image.signed() || record.Image.Code.Catalog {
 			return false
 		}
-		if record.PublisherKey == "" {
-			if record.Image.Code.Subject != official.Signer {
-				return false
-			}
-		} else if !validCataloguePublisherKey(record.PublisherKey) || record.Image.Code.Catalog {
+		if record.PublisherKey != "" && !validCataloguePublisherKey(record.PublisherKey) {
 			return false
 		}
 	}
@@ -47,42 +42,6 @@ func validCataloguePublisherKey(value string) bool {
 
 func sameCatalogueHost(existing, current catalogueHostRecord) bool {
 	return existing.Image == current.Image && (existing.PublisherKey == "" || existing.PublisherKey == current.PublisherKey)
-}
-
-// holdCatalogueHost resolves the program through the compiled catalogue in
-// the native account folder. Only the image owner supplies the held proof.
-func holdCatalogueHost(ctx context.Context, peer fileid.Peer, name, localData string, open func(context.Context, fileid.Peer, string) (*heldApplicationManifest, error)) (*heldApplicationManifest, applicationV3Source, error) {
-	official, ok := product.OfficialAgentProgram(name)
-	if !ok || !filepath.IsAbs(localData) {
-		return nil, applicationV3Source{}, errors.New("applications: unknown catalogue host")
-	}
-	program := filepath.Join(localData, filepath.FromSlash(official.LocalAppData))
-	held, err := open(ctx, peer, program)
-	if err != nil {
-		return nil, applicationV3Source{}, err
-	}
-	image := applicationV3Source{Program: identity.NormalizeSubjectProgram(applicationV3HeldProgram(held)), FileKey: applicationV3HeldKey(held), Code: held.Code, Proof: held.Proof}
-	if !image.valid() || !image.signed() || image.Code.Subject != official.Signer || !identity.SameSubjectProgram(image.Program, program) || held.Recheck(ctx) != nil {
-		return nil, applicationV3Source{}, errors.Join(errors.New("applications: catalogue host image mismatch"), held.Close())
-	}
-	return held, image, nil
-}
-
-// holdKeptCatalogueHost reopens the exact approved host image without
-// publishing or repairing registration. The caller supplies the reference
-// from a current native enrollment capture and owns Close.
-func holdKeptCatalogueHost(ctx context.Context, peer fileid.Peer, name, localData, reference string, record catalogueHostRecord, open func(context.Context, fileid.Peer, string) (*heldApplicationManifest, error)) (*heldApplicationManifest, error) {
-	if reference == "" || reference != record.Reference || record.Source != catalogueHostSource || record.PublisherKey != "" {
-		return nil, errors.New("applications: kept catalogue host reference changed")
-	}
-	held, image, err := holdCatalogueHost(ctx, peer, name, localData, open)
-	if err != nil {
-		return nil, err
-	}
-	if image != record.Image {
-		return nil, errors.Join(errors.New("applications: kept catalogue host image changed"), held.Close())
-	}
-	return held, nil
 }
 
 // withKeptCatalogueEffect retains the original host handle until the exact

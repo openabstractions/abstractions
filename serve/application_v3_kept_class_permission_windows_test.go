@@ -30,7 +30,6 @@ import (
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rightsservice "github.com/openabstractions/abstraction-rights/go/authorization"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // The kept-class permission follows the manifest's RequestedPermission, never
@@ -104,8 +103,7 @@ func testKeptClassAllowAndRevocation(t *testing.T, name, title, command, kind st
 	answer(t, permission, keepQuestion.ID, "keep")
 	agent1478Wait(t, run, catalogueAgentApplication, "enrolled")
 	local := t.TempDir()
-	official, _ := product.OfficialAgentProgram(catalogueHostParty)
-	hostProgram := filepath.Join(local, filepath.FromSlash(official.LocalAppData))
+	hostProgram := filepath.Join(local, "Programs", "Host", "Host.exe")
 	if err := os.MkdirAll(filepath.Dir(hostProgram), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -116,11 +114,11 @@ func testKeptClassAllowAndRevocation(t *testing.T, name, title, command, kind st
 	open := func(ctx context.Context, peer fileid.Peer, path string) (*heldApplicationManifest, error) {
 		h, err := openHeldApplicationImage(ctx, peer, path)
 		if err == nil {
-			h.Code, h.Proof = identity.Code{Subject: official.Signer, Trusted: true}, identity.ProofBound
+			h.Code, h.Proof = identity.Code{Subject: "Fixture Host Vendor", Trusted: true}, identity.ProofBound
 		}
 		return h, err
 	}
-	held, source, err := holdCatalogueHost(ctx, fileid.Self, catalogueHostParty, local, open)
+	held, source, err := fixtureHostImage(ctx, hostProgram, open)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +132,7 @@ func testKeptClassAllowAndRevocation(t *testing.T, name, title, command, kind st
 	var allowHostHold atomic.Pointer[heldApplicationManifest]
 	type checkKeptPreparation struct{}
 	d.catalogueHostHold = func(ctx context.Context, host catalogueHostRecord) (*heldApplicationManifest, error) {
-		held, err := holdKeptCatalogueHost(ctx, fileid.Self, catalogueHostParty, local, host.Reference, host, open)
+		held, err := fixtureKeptHostImage(ctx, hostProgram, host, open)
 		if err != nil {
 			return nil, err
 		}
@@ -541,4 +539,26 @@ func graphEditTestOperators(t *testing.T, a *runtimeAsks) (*askclient.Permission
 		}
 	})
 	return askclient.NewPermissionOperatorWithTransport(listen.FrameClient{Endpoint: endpoint}), rightsclient.NewSelectorOperatorWithTransport(listen.FrameClient{Endpoint: policyEndpoint})
+}
+
+// fixtureHostImage holds a fixture host image and names it as a kept host
+// record does.
+func fixtureHostImage(ctx context.Context, program string, open func(context.Context, fileid.Peer, string) (*heldApplicationManifest, error)) (*heldApplicationManifest, applicationV3Source, error) {
+	held, err := open(ctx, fileid.Self, program)
+	if err != nil {
+		return nil, applicationV3Source{}, err
+	}
+	return held, applicationV3Source{Program: identity.NormalizeSubjectProgram(applicationV3HeldProgram(held)), FileKey: applicationV3HeldKey(held), Code: held.Code, Proof: held.Proof}, nil
+}
+
+// fixtureKeptHostImage reopens the kept fixture host image unchanged.
+func fixtureKeptHostImage(ctx context.Context, program string, record catalogueHostRecord, open func(context.Context, fileid.Peer, string) (*heldApplicationManifest, error)) (*heldApplicationManifest, error) {
+	held, image, err := fixtureHostImage(ctx, program, open)
+	if err != nil {
+		return nil, err
+	}
+	if image != record.Image {
+		return nil, errors.Join(errors.New("fixture host image changed"), held.Close())
+	}
+	return held, nil
 }

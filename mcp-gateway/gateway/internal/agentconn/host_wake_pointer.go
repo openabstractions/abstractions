@@ -41,6 +41,20 @@ func HostWakeWithdraw(ctx context.Context, application, state, inbox, chat, wake
 	})
 }
 
+// HostWakeIssued reports whether ticket is one HostWakePointer or the open
+// chat's wake put in a pointer for chat. The tickets live in state, so a
+// restarted helper still knows them; a ticket another helper's book issued
+// is unknown.
+func HostWakeIssued(ctx context.Context, application, state, inbox, chat, ticket string) (bool, error) {
+	var known bool
+	err := hostWakeTickets(ctx, application, state, inbox, chat, func(tickets *wakeTicketState) error {
+		var err error
+		known, err = tickets.Pointed(ctx, ticket)
+		return err
+	})
+	return known, err
+}
+
 // hostWakeTickets opens the wake tickets of a plug's chat in state for use.
 func hostWakeTickets(ctx context.Context, application, state, inbox, chat string, use func(*wakeTicketState) error) error {
 	root, _, err := setupIdentity(ctx, state, true)

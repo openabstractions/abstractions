@@ -20,7 +20,7 @@ func TestUnreadableCatalogueRefusesEverySelfRegistration(t *testing.T) {
 	state := t.TempDir()
 	app := rights.Subject{Account: "account", Program: filepath.Join(state, "notes.exe")}
 	panel := rights.Subject{Account: "account", Program: filepath.Join(state, "panel.exe")}
-	d, err := openApplications(state, "account", func(_ context.Context, s rights.Subject, action, resource string) (bool, error) {
+	d, err := openTestApplications(state, "account", func(_ context.Context, s rights.Subject, action, resource string) (bool, error) {
 		return action == ActionApplicationRegisterSelf && s == app || action == ActionApplicationManage && s == panel, nil
 	})
 	if err != nil {

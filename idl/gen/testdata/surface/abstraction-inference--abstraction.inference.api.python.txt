@@ -122,6 +122,16 @@ dataclass ChatContent
   required_extensions: list[str]
   guarantees: list[ChatGuarantee | str]
   credential: str
+dataclass ChatContentV4
+  messages: list[ChatMessage]
+  tools: list[ChatTool]
+  options: ChatOptionsV4 | None
+  extensions: dict[str, str]
+  required_extensions: list[str]
+  guarantees: list[ChatGuarantee | str]
+  credential: str
+  message_lists: list[str]
+  tool_lists: list[str]
 class ChatDispatcher
   __init__(handler)
   service_contract()
@@ -185,6 +195,14 @@ dataclass ChatOptions
   tool_choice: ChatToolChoice | None
   parallel_tools: bool | None
   reasoning: ChatReasoning | None
+dataclass ChatOptionsV4
+  max_output: int
+  temperature: Temperature | None
+  stop: list[str]
+  json_schema: str
+  tool_choice: ChatToolChoice | None
+  parallel_tools: bool | None
+  reasoning: ChatReasoningV4 | None
 dataclass ChatPage
   outcome: PageOutcome | None
   events: list[ChatEvent]
@@ -243,6 +261,9 @@ enum ChatReasoningSupport
   APPROXIMATED = 'approximated'
   NOT_SUPPORTED = 'not_supported'
   OVERRIDDEN = 'overridden'
+dataclass ChatReasoningV4
+  level: ChatReasoningLevel | str
+  budget: int | None
 dataclass ChatReplay
   block: int
   seal: ReasoningSeal
@@ -339,6 +360,24 @@ class ChatV3Client(ChatV3)
   observe(request: str, cursor: int, max_deltas: int, max_bytes: int, wait_ms: int) -> ChatPage
   cancel(request: str) -> ChatCancellation
 class ChatV3Dispatcher
+  __init__(handler)
+  service_contract()
+  describe_service()
+  describe_service_metadata()
+  write_frame(frame)
+  exchange_frame(frame, closed)
+class ChatV4
+  get_history_window() -> ChatHistoryRead
+  start(request: RequestV4) -> ChatAdmission
+  observe(request: str, cursor: int, max_deltas: int, max_bytes: int, wait_ms: int) -> ChatPage
+  cancel(request: str) -> ChatCancellation
+class ChatV4Client(ChatV4)
+  __init__(transport)
+  get_history_window() -> ChatHistoryRead
+  start(request: RequestV4) -> ChatAdmission
+  observe(request: str, cursor: int, max_deltas: int, max_bytes: int, wait_ms: int) -> ChatPage
+  cancel(request: str) -> ChatCancellation
+class ChatV4Dispatcher
   __init__(handler)
   service_contract()
   describe_service()
@@ -869,6 +908,13 @@ dataclass RequestV3
   model_ref: str
   conversation: str
   use: ChatUse | None
+dataclass RequestV4
+  identity: _dependency_acceptance.RequestIdentity
+  target: ChatTarget
+  content: ChatContentV4
+  model_ref: str
+  conversation: str
+  use: ChatUse | None
 enum Role
   SYSTEM = 'system'
   USER = 'user'
@@ -877,6 +923,8 @@ enum Role
 enum SealOmission
   ENCODED_SIZE = 'encoded_size'
   INCOMPATIBLE_ORIGIN = 'incompatible_origin'
+  REASONING_OFF = 'reasoning_off'
+  INCOMPLETE_HISTORY = 'incomplete_history'
 dataclass SelectionCandidateV2
   model: str
   placement: CandidatePlacement | None
@@ -1142,16 +1190,19 @@ def decode_chat_admission(data)
 def decode_chat_block_end(data)
 def decode_chat_cancellation(data)
 def decode_chat_content(data)
+def decode_chat_content_v4(data)
 def decode_chat_event(data)
 def decode_chat_history_read(data)
 def decode_chat_input_part(data)
 def decode_chat_message(data)
 def decode_chat_options(data)
+def decode_chat_options_v4(data)
 def decode_chat_page(data)
 def decode_chat_part(data)
 def decode_chat_progress(data)
 def decode_chat_reasoning(data)
 def decode_chat_reasoning_applied(data)
+def decode_chat_reasoning_v4(data)
 def decode_chat_replay(data)
 def decode_chat_result(data)
 def decode_chat_target(data)
@@ -1205,6 +1256,7 @@ def decode_request_entry(data)
 def decode_request_page(data)
 def decode_request_v2(data)
 def decode_request_v3(data)
+def decode_request_v4(data)
 def decode_selection_candidate_v2(data)
 def decode_selection_change(data)
 def decode_selection_policy_v2(data)
@@ -1235,16 +1287,19 @@ def encode_chat_admission(v)
 def encode_chat_block_end(v)
 def encode_chat_cancellation(v)
 def encode_chat_content(v)
+def encode_chat_content_v4(v)
 def encode_chat_event(v)
 def encode_chat_history_read(v)
 def encode_chat_input_part(v)
 def encode_chat_message(v)
 def encode_chat_options(v)
+def encode_chat_options_v4(v)
 def encode_chat_page(v)
 def encode_chat_part(v)
 def encode_chat_progress(v)
 def encode_chat_reasoning(v)
 def encode_chat_reasoning_applied(v)
+def encode_chat_reasoning_v4(v)
 def encode_chat_replay(v)
 def encode_chat_result(v)
 def encode_chat_target(v)
@@ -1298,6 +1353,7 @@ def encode_request_entry(v)
 def encode_request_page(v)
 def encode_request_v2(v)
 def encode_request_v3(v)
+def encode_request_v4(v)
 def encode_selection_candidate_v2(v)
 def encode_selection_change(v)
 def encode_selection_policy_v2(v)

@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
@@ -89,11 +88,11 @@ func parseCompanion(raw []byte) (companionDeclaration, error) {
 	}
 	seen := map[string]bool{}
 	for _, m := range d.Members {
-		if (m.Owner != ClaudeProducer && m.Owner != CodexProducer) || (m.Requirement != "required" && m.Requirement != "none") || m.Binding == "" || seen[m.Binding] || !filepath.IsAbs(m.Receipt) || !filepath.IsAbs(m.Root) || m.Files == nil {
+		if m.Owner != ClaudeProducer || (m.Requirement != "required" && m.Requirement != "none") || m.Binding == "" || seen[m.Binding] || !filepath.IsAbs(m.Receipt) || !filepath.IsAbs(m.Root) || m.Files == nil {
 			return d, errors.New("invalid companion member")
 		}
 		seen[m.Binding] = true
-		if (m.Scope != "user" && m.Scope != "local") || m.Owner == CodexProducer && m.Scope != "user" || m.Name == "" || len(m.Name) > 64 || m.Binding != PluginHash([]byte(m.Owner+"\x00"+m.State+"\x00"+m.Project+"\x00"+m.Scope+"\x00"+m.Name)) {
+		if (m.Scope != "user" && m.Scope != "local") || m.Name == "" || len(m.Name) > 64 || m.Binding != PluginHash([]byte(m.Owner+"\x00"+m.State+"\x00"+m.Project+"\x00"+m.Scope+"\x00"+m.Name)) {
 			return d, errors.New("invalid companion scope binding")
 		}
 		for _, stored := range []string{m.State, m.Project, m.CLI} {
@@ -108,27 +107,15 @@ func parseCompanion(raw []byte) (companionDeclaration, error) {
 			return d, errors.New("none companion carries a recipe")
 		}
 		if m.Requirement == "required" {
-			if m.Owner == ClaudeProducer {
-				digest := strings.TrimPrefix(m.Version, "oa-cache-")
-				if len(digest) != 64 || m.Version == digest {
-					return d, errors.New("unknown Claude recipe version")
-				}
-				if _, e := hex.DecodeString(digest); e != nil {
-					return d, e
-				}
-			} else {
-				parts := strings.Split(m.Version, ".")
-				if len(parts) != 3 {
-					return d, errors.New("unknown Codex recipe version")
-				}
-				for _, part := range parts {
-					v, e := strconv.ParseUint(part, 10, 16)
-					if e != nil || strconv.FormatUint(v, 10) != part {
-						return d, errors.New("unknown Codex recipe version")
-					}
-				}
+			digest := strings.TrimPrefix(m.Version, "oa-cache-")
+			if len(digest) != 64 || m.Version == digest {
+				return d, errors.New("unknown Claude recipe version")
+			}
+			if _, e := hex.DecodeString(digest); e != nil {
+				return d, e
 			}
 		}
+
 		for name, digest := range m.Files {
 			if filepath.IsAbs(name) || strings.Contains(name, "\\") || strings.Contains(name, "..") || len(digest) != 64 {
 				return d, errors.New("invalid companion file")
@@ -216,29 +203,6 @@ func desiredCompanion(ctx context.Context, s CompanionSelection, receipt, progra
 			}
 			m.Version = SetClaudeGeneration(files)
 		}
-	case "codex":
-		m.Owner = CodexProducer
-		m.Scope = "user"
-		home, err := codexHome()
-		if err != nil {
-			return nil, err
-		}
-		scope, pid, err := setupIdentity(ctx, home, true)
-		if err != nil {
-			return nil, err
-		}
-		defer scope.Close()
-		m.Project = pid
-		key := PluginHash([]byte(scope.FileID().Key() + "\x00" + s.Name))[:2*codexSourceKeyBytes]
-		m.Root, _, _, _, _ = codexHookPaths(s.State, home, key)
-		if s.Requirement == "required" {
-			files = map[string][]byte{}
-			for name, body := range CodexFiles(s.Name) {
-				files["plugins/"+codexHookPlugin+"/"+name] = body
-			}
-			files[".agents/plugins/marketplace.json"] = codexHookCatalog("oa-session-" + key)
-			m.Version = codexHookVersion
-		}
 	default:
 		return nil, errors.New("unknown companion producer")
 	}
@@ -267,7 +231,7 @@ func readCompanionDeclarationInConfig(ctx context.Context, config, program, key 
 		return nil, err
 	}
 	aggregate := companionDeclaration{Version: 1, Program: program, FileKey: key, Members: []companionMember{}}
-	for _, host := range []string{"claude", "codex"} {
+	for _, host := range []string{"claude"} {
 		state := filepath.Join(config, host+"-connections")
 		entries, err := os.ReadDir(state)
 		if errors.Is(err, os.ErrNotExist) {
@@ -352,7 +316,7 @@ func unlistedCompanions(ctx context.Context, config, program string, members []c
 			required[m.Root+".json"] = true
 		}
 	}
-	for _, host := range []string{"claude", "codex"} {
+	for _, host := range []string{"claude"} {
 		state := filepath.Join(config, host+"-connections")
 		entries, err := os.ReadDir(state)
 		if errors.Is(err, os.ErrNotExist) {
@@ -363,9 +327,6 @@ func unlistedCompanions(ctx context.Context, config, program string, members []c
 		}
 		count := 0
 		prefix := "claude-plugin-"
-		if host == "codex" {
-			prefix = "codex-session-start-"
-		}
 		for _, entry := range entries {
 			if !strings.HasPrefix(entry.Name(), prefix) || !strings.HasSuffix(entry.Name(), ".json") {
 				continue
@@ -379,21 +340,12 @@ func unlistedCompanions(ctx context.Context, config, program string, members []c
 			if err != nil {
 				return err
 			}
-			matches := false
-			if host == "claude" {
-				var marker ClaudeMarker
-				if json.Unmarshal(raw, &marker) != nil {
-					return errors.New("invalid companion receipt")
-				}
-				self, e := fileid.ParseStoredFileID(marker.Self)
-				matches = e == nil && self.Path() == program && marker.MarketplaceOwned && marker.PluginOwned
-			} else {
-				var marker codexHookOwnership
-				if json.Unmarshal(raw, &marker) != nil {
-					return errors.New("invalid companion receipt")
-				}
-				matches = marker.Program == program && marker.Cache != ""
+			var marker ClaudeMarker
+			if json.Unmarshal(raw, &marker) != nil {
+				return errors.New("invalid companion receipt")
 			}
+			self, e := fileid.ParseStoredFileID(marker.Self)
+			matches := e == nil && self.Path() == program && marker.MarketplaceOwned && marker.PluginOwned
 			if matches && !required[path] {
 				return errors.New("installed companion has no matching required declaration")
 			}
@@ -439,9 +391,6 @@ func SuccessorCompanionDeclaration(ctx context.Context, raw []byte, program, key
 			return nil, e
 		}
 		host := "claude"
-		if m.Owner == CodexProducer {
-			host = "codex"
-		}
 		selection := CompanionSelection{Host: host, Requirement: m.Requirement, State: state.Path(), Project: project.Path(), Scope: m.Scope, CLI: cli.Path(), Name: m.Name}
 		if host == "claude" && m.Scope == "user" {
 			selection.Project = ""

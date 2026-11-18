@@ -21,9 +21,9 @@ import (
 // the child-captured pre-rollback snapshot, so its helper key is historical.
 // Its exact bytes are CAS preconditions; they provide no native authority.
 func RestoreCompanionBackup(ctx context.Context, prior, current, goal []byte, authorize func() error) error {
-	return restoreCompanionBackup(ctx, prior, current, goal, authorize, RunClaude, RunCodex)
+	return restoreCompanionBackup(ctx, prior, current, goal, authorize, RunClaude)
 }
-func restoreCompanionBackup(ctx context.Context, priorRaw, currentRaw, goalRaw []byte, authorize func() error, claudeRun ClaudeRunner, codexRun CodexRunner) error {
+func restoreCompanionBackup(ctx context.Context, priorRaw, currentRaw, goalRaw []byte, authorize func() error, claudeRun ClaudeRunner) error {
 	prior, old, err := parseCompanionBackup(priorRaw)
 	if err != nil {
 		return err
@@ -81,18 +81,8 @@ func restoreCompanionBackup(ctx context.Context, priorRaw, currentRaw, goalRaw [
 		}
 		return out, guard()
 	}
-	dr := func(c context.Context, p, dir string, args []string) (CodexResult, error) {
-		if err := guard(); err != nil {
-			return CodexResult{}, err
-		}
-		out, err := codexRun(c, p, dir, args)
-		if err != nil {
-			return out, err
-		}
-		return out, guard()
-	}
 	// Exact already-restored state is the sole successful no-op path.
-	if reading, err := observeCompanionDeclaration(ctx, goalRaw, cr, dr); err == nil && reading.State == CopyCurrent {
+	if reading, err := observeCompanionDeclaration(ctx, goalRaw, cr); err == nil && reading.State == CopyCurrent {
 		hostsCurrent := true
 		for i, m := range goal.Members {
 			want, e := reboundHostReceipt(ctx, prior.Members[i].HostReceipt, goal, m)
@@ -117,11 +107,7 @@ func restoreCompanionBackup(ctx context.Context, priorRaw, currentRaw, goalRaw [
 		}
 	}()
 	for i, m := range old.Members {
-		goalNative := false
-		if m.Requirement == "required" && m.Owner == CodexProducer {
-			goalNative = observeDeclaredCodex(ctx, goal, m, dr) == nil
-		}
-		state, err := newCompanionRestoreState(ctx, m, now.Members[i], prior.Members[i], current.Members[i], goal, guard, goalNative)
+		state, err := newCompanionRestoreState(ctx, m, now.Members[i], prior.Members[i], current.Members[i], goal, guard)
 		if err != nil {
 			return err
 		}
@@ -134,7 +120,7 @@ func restoreCompanionBackup(ctx context.Context, priorRaw, currentRaw, goalRaw [
 		}
 	}
 	for i, state := range states {
-		if err = state.admitNative(ctx, prior.Members[i], current.Members[i], cr, dr); err != nil {
+		if err = state.admitNative(ctx, prior.Members[i], current.Members[i], cr); err != nil {
 			return err
 		}
 	}
@@ -145,19 +131,14 @@ func restoreCompanionBackup(ctx context.Context, priorRaw, currentRaw, goalRaw [
 			}
 			continue
 		}
-		if state.member.Owner == ClaudeProducer {
-			err = state.restoreClaude(ctx, goal, prior.Members[i], current.Members[i], cr)
-		} else {
-			err = state.restoreCodex(ctx, goal, prior.Members[i], current.Members[i], dr)
-		}
-		if err != nil {
+		if err = state.restoreClaude(ctx, goal, prior.Members[i], current.Members[i], cr); err != nil {
 			return err
 		}
 		if err = state.replace(ctx, state.member.Receipt, state.hostGoal); err != nil {
 			return err
 		}
 	}
-	reading, err := observeCompanionDeclaration(ctx, goalRaw, cr, dr)
+	reading, err := observeCompanionDeclaration(ctx, goalRaw, cr)
 	if err != nil {
 		return errors.Join(backupRefused("restore-readback"), err)
 	}
@@ -167,34 +148,23 @@ func restoreCompanionBackup(ctx context.Context, priorRaw, currentRaw, goalRaw [
 	return guard()
 }
 
-func (s *companionRestoreState) admitNative(ctx context.Context, prior, current companionBackupMember, cr ClaudeRunner, dr CodexRunner) error {
+func (s *companionRestoreState) admitNative(ctx context.Context, prior, current companionBackupMember, cr ClaudeRunner) error {
 	if s.member.Requirement == "none" {
 		return nil
 	}
 	if err := s.admitPriorCache(ctx, prior); err != nil {
 		return err
 	}
-	state, project, cli, err := declaredContext(ctx, s.member)
+	_, project, cli, err := declaredContext(ctx, s.member)
 	if err != nil {
 		return err
 	}
-	var native companionNative
-	if s.member.Owner == ClaudeProducer {
-		native, err = readClaudeNativeSnapshot(ctx, s.member, cr, cli.Path(), project.Path())
-	} else {
-		key := PluginHash([]byte(project.Key() + "\x00" + s.member.Name))[:2*codexSourceKeyBytes]
-		native, err = readCodexNativeSnapshot(ctx, dr, cli.Path(), state.Path(), "oa-session-"+key)
-	}
+	native, err := readClaudeNativeSnapshot(ctx, s.member, cr, cli.Path(), project.Path())
 	if err != nil {
 		return err
 	}
 	if known, err := nativeMatchesEither(native, current.Native, prior.Native); err != nil || known {
 		return err
-	}
-	if s.member.Owner == CodexProducer && len(native.Plugin) == 0 && bytes.Equal(s.expected[s.member.Root+".json"], s.receiptIntermediate) {
-		if marketSame, err := nativeMarketEqual(native, current.Native); err != nil || marketSame {
-			return err
-		}
 	}
 	return backupRefused("person-changed-native-entry")
 }
@@ -221,18 +191,10 @@ func (s *companionRestoreState) admitPriorCache(ctx context.Context, prior compa
 		return backupRefused("old-cache-identity")
 	}
 	files := map[string]string{}
-	if s.member.Owner == ClaudeProducer {
-		for name, body := range prior.Files {
-			if strings.HasPrefix(name, "plugin/") {
-				files[strings.TrimPrefix(name, "plugin/")] = PluginHash(body)
-			}
+	for name, body := range prior.Files {
+		if strings.HasPrefix(name, "plugin/") {
+			files[strings.TrimPrefix(name, "plugin/")] = PluginHash(body)
 		}
-	} else {
-		var receipt codexHookOwnership
-		if json.Unmarshal(prior.Receipt, &receipt) != nil {
-			return backupRefused("receipt")
-		}
-		files = receipt.CacheFiles
 	}
 	for name, digest := range files {
 		body, err := readOwnedCompanionFile(ctx, stored.Path(), name)
@@ -255,7 +217,7 @@ type companionRestoreState struct {
 	handles                                    []setupIdentityRef
 }
 
-func newCompanionRestoreState(ctx context.Context, m, current companionMember, prior, now companionBackupMember, goal companionDeclaration, guard func() error, goalNative bool) (*companionRestoreState, error) {
+func newCompanionRestoreState(ctx context.Context, m, current companionMember, prior, now companionBackupMember, goal companionDeclaration, guard func() error) (*companionRestoreState, error) {
 	s := &companionRestoreState{member: m, current: current, expected: map[string][]byte{}, goals: map[string][]byte{}, guard: guard}
 	complete := false
 	defer func() {
@@ -315,9 +277,6 @@ func newCompanionRestoreState(ctx context.Context, m, current companionMember, p
 			before = now.Files[filepath.ToSlash(relative)]
 		}
 		allowed := bytes.Equal(actual, before) || bytes.Equal(actual, target) || path == m.Root+".json" && bytes.Equal(actual, s.receiptIntermediate)
-		if !allowed && path == m.Root+".json" && m.Owner == CodexProducer && goalNative {
-			allowed = equivalentCodexRestoreReceipt(actual, target)
-		}
 		if !allowed {
 			return nil, backupRefused("person-changed-owned-file")
 		}
@@ -428,16 +387,11 @@ func reboundProducerReceipt(ctx context.Context, raw []byte, goal companionDecla
 	if json.Unmarshal(raw, &fields) != nil {
 		return nil, backupRefused("producer-receipt")
 	}
-	if m.Owner == ClaudeProducer {
-		stored, err := actualHelperStored(ctx, goal.Program, goal.FileKey)
-		if err != nil {
-			return nil, err
-		}
-		fields["Self"], _ = json.Marshal(stored)
-	} else {
-		fields["Program"], _ = json.Marshal(goal.Program)
-		fields["FileKey"], _ = json.Marshal(goal.FileKey)
+	stored, err := actualHelperStored(ctx, goal.Program, goal.FileKey)
+	if err != nil {
+		return nil, err
 	}
+	fields["Self"], _ = json.Marshal(stored)
 	return canonicalCompanion(fields)
 }
 func intermediateProducerReceipt(ctx context.Context, prior, current []byte, goal companionDeclaration, m companionMember) ([]byte, error) {
@@ -449,29 +403,8 @@ func intermediateProducerReceipt(ctx context.Context, prior, current []byte, goa
 	if json.Unmarshal(raw, &old) != nil || json.Unmarshal(current, &new) != nil {
 		return nil, backupRefused("producer-receipt")
 	}
-	if m.Owner == ClaudeProducer {
-		old["InstalledVersion"] = new["InstalledVersion"]
-	} else {
-		old["Plugin"] = json.RawMessage("null")
-		old["Cache"] = json.RawMessage(`""`)
-		delete(old, "CacheFiles")
-	}
+	old["InstalledVersion"] = new["InstalledVersion"]
 	return canonicalCompanion(old)
-}
-
-func equivalentCodexRestoreReceipt(actual, goal []byte) bool {
-	var a, b map[string]json.RawMessage
-	if json.Unmarshal(actual, &a) != nil || json.Unmarshal(goal, &b) != nil {
-		return false
-	}
-	for _, fields := range []map[string]json.RawMessage{a, b} {
-		delete(fields, "Cache")
-		delete(fields, "CacheFiles")
-	}
-	// Both maps came from json.Unmarshal, so they canonicalise; a value that
-	// does not is not equivalent.
-	same, err := canonicalEqual(a, b)
-	return err == nil && same
 }
 
 func (s *companionRestoreState) restoreClaude(ctx context.Context, goal companionDeclaration, prior, current companionBackupMember, run ClaudeRunner) error {
@@ -579,124 +512,6 @@ func readClaudeNativeSnapshot(ctx context.Context, m companionMember, run Claude
 	return snapshot, closedNative(m.Owner, snapshot)
 }
 
-func (s *companionRestoreState) restoreCodex(ctx context.Context, goal companionDeclaration, prior, current companionBackupMember, run CodexRunner) error {
-	state, project, cli, err := declaredContext(ctx, s.member)
-	if err != nil {
-		return err
-	}
-	key := PluginHash([]byte(project.Key() + "\x00" + s.member.Name))[:2*codexSourceKeyBytes]
-	market := "oa-session-" + key
-	read := func() (companionNative, error) {
-		return readCodexNativeSnapshot(ctx, run, cli.Path(), state.Path(), market)
-	}
-	native, err := read()
-	if err != nil {
-		return err
-	}
-	intermediate := bytes.Equal(s.expected[s.member.Root+".json"], s.receiptIntermediate)
-	known, err := nativeMatchesEither(native, current.Native, prior.Native)
-	if err != nil {
-		return err
-	}
-	if !known && intermediate && len(native.Plugin) == 0 {
-		if known, err = nativeMarketEqual(native, current.Native); err != nil {
-			return err
-		}
-	}
-	if !known {
-		return backupRefused("person-changed-native-entry")
-	}
-	if err = s.source(ctx); err != nil {
-		return err
-	}
-	atPrior, err := sameNative(native, prior.Native)
-	if err != nil {
-		return err
-	}
-	if !atPrior {
-		if len(native.Plugin) > 0 {
-			if err = s.check(ctx); err != nil {
-				return err
-			}
-			if err = s.admitPriorCache(ctx, prior); err != nil {
-				return err
-			}
-			result, err := run(ctx, cli.Path(), state.Path(), []string{"plugin", "remove", codexHookPlugin + "@" + market, "--json"})
-			if err != nil || result.Code != 0 {
-				return backupRefused("native-remove-unknown")
-			}
-			native, err = read()
-			if err != nil {
-				return errors.Join(backupRefused("native-remove-unconfirmed"), err)
-			}
-			marketSame, err := nativeMarketEqual(native, current.Native)
-			if err != nil {
-				return err
-			}
-			if len(native.Plugin) != 0 || !marketSame {
-				return backupRefused("native-remove-unconfirmed")
-			}
-		}
-		if err = s.replace(ctx, s.member.Root+".json", s.receiptIntermediate); err != nil {
-			return err
-		}
-		if err = s.check(ctx); err != nil {
-			return err
-		}
-		if err = s.admitPriorCache(ctx, prior); err != nil {
-			return err
-		}
-		result, err := run(ctx, cli.Path(), state.Path(), []string{"plugin", "add", codexHookPlugin + "@" + market, "--json"})
-		if err != nil || result.Code != 0 {
-			return backupRefused("native-add-unknown")
-		}
-	}
-	if native, err = confirmNative(read, prior.Native); err != nil {
-		return err
-	}
-	// The vendor may recreate its directory or normalize JSON. Record only
-	// actual cache identity/digests after checking the retained source recipe.
-	cache := filepath.Join(project.Path(), "plugins", "cache", market, codexHookPlugin, s.member.Version)
-	_, cacheID, err := setupIdentityClosed(ctx, cache, true)
-	if err != nil {
-		return err
-	}
-	var receipt codexHookOwnership
-	if json.Unmarshal(s.receiptGoal, &receipt) != nil {
-		return backupRefused("receipt")
-	}
-	receipt.Cache = cacheID
-	receipt.Market = native.Market
-	receipt.Plugin = native.Plugin
-	receipt.CacheFiles = map[string]string{}
-	for name, body := range prior.Files {
-		prefix := "plugins/" + codexHookPlugin + "/"
-		if !strings.HasPrefix(name, prefix) {
-			continue
-		}
-		relative := strings.TrimPrefix(name, prefix)
-		actual, err := readOwnedCompanionFile(ctx, cache, relative)
-		if err != nil {
-			return err
-		}
-		var a, b any
-		if json.Unmarshal(actual, &a) != nil || json.Unmarshal(body, &b) != nil || !reflect.DeepEqual(a, b) {
-			return backupRefused("native-cache-differs")
-		}
-		receipt.CacheFiles[relative] = PluginHash(actual)
-	}
-	raw, err := canonicalCompanion(receipt)
-	if err != nil {
-		return err
-	}
-	return s.replace(ctx, s.member.Root+".json", raw)
-}
-
-// nativeMarketEqual compares the marketplace rows of two native snapshots.
-func nativeMarketEqual(a, b companionNative) (bool, error) {
-	return canonicalEqual(a.Market, b.Market)
-}
-
 // nativeMatchesEither reports whether native equals snapshot a or b.
 func nativeMatchesEither(native, a, b companionNative) (bool, error) {
 	if same, err := sameNative(native, a); err != nil || same {
@@ -720,48 +535,4 @@ func confirmNative(read func() (companionNative, error), want companionNative) (
 		return native, backupRefused("native-old-version-unconfirmed")
 	}
 	return native, nil
-}
-func readCodexNativeSnapshot(ctx context.Context, run CodexRunner, cli, state, market string) (companionNative, error) {
-	var out companionNative
-	result, err := run(ctx, cli, state, []string{"plugin", "marketplace", "list", "--json"})
-	if err != nil || result.Code != 0 {
-		return out, backupRefused("native-read")
-	}
-	var markets struct {
-		Marketplaces []json.RawMessage `json:"marketplaces"`
-	}
-	if json.Unmarshal(result.Output, &markets) != nil {
-		return out, backupRefused("native-read")
-	}
-	for _, row := range markets.Marketplaces {
-		var entry struct{ Name string }
-		if json.Unmarshal(row, &entry) != nil {
-			return out, backupRefused("native-read")
-		}
-		if entry.Name == market {
-			if out.Market != nil {
-				return out, backupRefused("native-ambiguous")
-			}
-			out.Market = append([]byte(nil), row...)
-		}
-	}
-	result, err = run(ctx, cli, state, []string{"plugin", "list", "--marketplace", market, "--json"})
-	if err != nil || result.Code != 0 {
-		return out, backupRefused("native-read")
-	}
-	var plugins struct {
-		Installed []json.RawMessage `json:"installed"`
-	}
-	if json.Unmarshal(result.Output, &plugins) != nil || len(plugins.Installed) > 1 {
-		return out, backupRefused("native-read")
-	}
-	if len(plugins.Installed) == 1 {
-		out.Plugin = append([]byte(nil), plugins.Installed[0]...)
-	}
-	if len(out.Plugin) > 0 {
-		if err := closedNative(CodexProducer, out); err != nil {
-			return out, err
-		}
-	}
-	return out, nil
 }

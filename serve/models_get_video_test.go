@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 )
 
 // --get downloads the pinned sd-server archive and every file of the set by

@@ -41,10 +41,15 @@ type heldAct struct {
 }
 
 // appWords names a program as a person reads it: a registered app by its
-// registered title, any other program by its file title.
-func (c *rightsChanges) appWords(program string) string {
+// registered title, any other program by its file title. A title that
+// could not be read on ctx is logged, and the program reads by its file title.
+func (c *rightsChanges) appWords(ctx context.Context, program string) string {
 	if c != nil && c.title != nil {
-		if title := c.title(program); title != "" && !ownWords(title) {
+		title, err := c.title(ctx, program)
+		if err != nil {
+			slog.Warn("runtime: an app's registered title could not be read; it reads by its file title", "program", program, "error", err)
+		}
+		if title != "" && !ownWords(title) {
 			return title
 		}
 	}

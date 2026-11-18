@@ -4,6 +4,7 @@
 // (/rights/answered?app=), permission edits that change the fake server's
 // state, Answering for you, Open in the head and the two-step Remove. No browser or
 // service starts.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs=require('fs'),vm=require('./panel_record_test_helper.js').vm,assert=require('assert');
 const {assertPanelRules}=require('./static/panel_rules.js');
 const {assertLiveUpdateKeepsRow,allowlistedClasses}=require('./panel_fake_dom_test_helper.js');
@@ -36,8 +37,9 @@ const answers=[{id:'x',sentence:'Notes wants to look up models.',answerer:progra
 let connectReply={outcome:'applied',message:'Example is connected.'};const writes=[],actions=[],assistantStops=[],answeredQueries=[];let openOutcome='ready';
 const ok=v=>({ok:true,json:async()=>v});
 const timers=new Map(),events=new Map(),observations=[];let timerID=0;
+const visibilityListeners=[];
 const context={console,URLSearchParams,AbortController,Date,location:{search:'?k=key&changed=1',pathname:'/app/example'},history:{replaceState(_,__,url){context.location.search=url.slice(url.indexOf('?'))}},setTimeout(fn,ms){timers.set(++timerID,{fn,ms});return timerID},clearTimeout(id){timers.delete(id)},addEventListener(name,fn){events.set(name,fn)},
- document:{getElementById:el,createElement:node,documentElement:{dataset:{}},visibilityState:'visible',addEventListener(){}},
+ document:{getElementById:el,createElement:node,documentElement:{dataset:{}},visibilityState:'visible',addEventListener(type,fn){if(type==='visibilitychange')visibilityListeners.push(fn)}},
  fetch:async(path,opts={})=>{
   if(path==='/app/example/facts'){factsReads++;
    if(factsOutcome==='transport')throw Error('Facts connection lost');
@@ -58,8 +60,9 @@ const context={console,URLSearchParams,AbortController,Date,location:{search:'?k
 context.window=context;vm.createContext(context);
 vm.runInContext(constant('panel_shell.go','plainScript').split('<script>')[1].split('</script>')[0],context);
 vm.runInContext(constant('service_page.go','serviceCommonScript')+constant('app_page.go','appPageScript'),context);
-// tick runs the page's half-minute reread now, as the timer would.
-async function tick(){const entry=[...timers].find(([,timer])=>timer.ms===10000);assert(entry,'the page keeps a reread timer while visible');timers.delete(entry[0]);await entry[1].fn();await context.appFactsReady}
+// tick is the person returning to the page: the page reads its facts
+// again. The page keeps no reread timer.
+async function tick(){assert(![...timers.values()].some(timer=>timer.ms===10000),'the page keeps no reread timer');assert(visibilityListeners.length,'the page rereads when it becomes visible');for(const fn of visibilityListeners)fn();await value('appFactsChain')}
 async function until(predicate){for(let i=0;i<100;i++){if(predicate())return;await new Promise(resolve=>setImmediate(resolve))}throw Error('expected app observer progress')}
 const observeAfter=entry=>new URLSearchParams(entry.path.split('?')[1]).get('after');
 const value=s=>vm.runInContext(s,context);
@@ -79,7 +82,7 @@ async function retryPause(){await until(()=>[...timers.values()].some(t=>t.ms===
  assert.equal(context.location.search,'?k=key&changed=1','a conflict loads the current requests and carries its reason');
  context.location.search='?k=key';el('app-connect').disabled=false;actions.length=0;
  assert.equal(context.document.documentElement.dataset.ready,'1','oaReady marks the page ready once its first reads finished');
- for(const id of ['app-models-status','app-activity-status','app-permissions-status'])assert.equal(el(id).attrs['data-state'],'idle','a successful first read clears Loading: '+id);
+ for(const id of ['app-models-status','app-permissions-status'])assert.equal(el(id).attrs['data-state'],'idle','a successful first read clears Loading: '+id);
  assert.deepEqual(answeredQueries,['/rights/answered?app=example'],'the answers are filtered for this app on the server');
  // Models it uses: the model's name, never a path, and its server's
  // registered title or "Model server", never a raw host.
@@ -87,19 +90,16 @@ async function retryPause(){await until(()=>[...timers.values()].some(t=>t.ms===
  assert.deepEqual(models.map(r=>r.label.textContent),['Llama','Qwen'],'the shared oaModelName names each model');
  assert(models[0].caption.textContent.startsWith('Last used today')&&models[0].caption.textContent.endsWith(' on Engine host'));
  assert(models[1].caption.textContent.endsWith(' on Model server'));
- // Recent activity: a page of five, Show more past it.
- assert.equal(el('app-activity-list').children.length,5);assert.equal(el('app-activity-more').hidden,false);
+ // Recent activity: the newest event, with a link to Activity.
+ assert.equal(el('app-activity').hidden,false);assert.equal(el('app-activity-list').children.length,1);
  assert.equal(el('app-activity-list').children[0].label.textContent,'Notes wants to look up models','the newest event comes first');
- el('app-activity-more').onclick();
- assert.equal(el('app-activity-list').children.length,7);assert.equal(el('app-activity-more').hidden,true);
- assert.equal(el('app-activity-status').textContent,'Showing all 7 recent events.');
  // Permissions in plain words; a content digest reads as stored content.
  let rows=el('app-permissions-list').children;
  assert.deepEqual(rows.map(r=>r.label.textContent),['Look up models','Inference: complete','Storage: content read','Download in the background','Say when it is running'],'its own rules, then the defaults that apply');
  assert.equal(rows[2].caption.textContent,'Stored content');
- // One control per permission (agent-ux 2026-11-22): the Allow switch and
- // Remove, with no separate state word beside them.
- for(const r of rows.slice(0,3)){const controls=r.children[1].children;assert.deepEqual(controls.map(c=>c.tag),['input','button'],'switch and Remove only');assert.equal(controls[1].textContent,'Remove')}
+ // One control per permission: the switch named by the permission; the
+ // skin draws its On or Off. Remove is on the Permissions page.
+ for(const r of rows.slice(0,3)){const controls=r.children[1].children;assert.deepEqual(controls.map(c=>c.tag),['input'],'the switch only');assert.equal(controls[0].getAttribute('aria-label'),r.label.textContent)}
  assert(rows[1].caption.textContent.startsWith('Local · Until '));
  // Live: the click changes the server's state, the page reads it again,
  // then a timer reread runs; the row element and its sentence survive both.
@@ -110,17 +110,15 @@ async function retryPause(){await until(()=>[...timers.values()].some(t=>t.ms===
   change:()=>{rules=rules.map(r=>r.Action==='abstraction.model/lookup'?{...r,Expires:new Date(now+7200000).toISOString()}:r)},data:()=>rules,
   tick,row:()=>el('app-permissions-list').children[0],status:r=>r.status,label:'App page, permissions'});
  assert.deepEqual(writes[0],{edit:'set',permit:false,revision:'r1',account,program,action:'abstraction.model/lookup',resource:'hf'});
- assert.equal(rules[0].Permit,false,'the server state changed');assert.equal(factsReads,reads+2,'the click and the timer read the facts again');
+ assert.equal(rules[0].Permit,false,'the server state changed');assert.equal(factsReads,reads+2,'the click and the return to the page read the facts again');
  assert.equal(row.toggle.checked,false);assert.equal(row.status.textContent,'Look up models is blocked.','the switch writes one sentence into its row');
- assert(row.caption.textContent.startsWith('Hugging Face · Until '),'the reread updated the row in place');
+ assert(row.caption.textContent.startsWith('On Hugging Face · Until '),'the reread updated the row in place');
  const activityRow=el('app-activity-list').children[0];await tick();
  assert.strictEqual(el('app-activity-list').children[0],activityRow,'an unchanged reread leaves the activity rows alone');
- assert.equal(el('app-activity-status').textContent,'Showing all 7 recent events.','the Show more sentence survives the reread');
  const expiring=el('app-permissions-list').children[1];expiring.toggle.checked=true;await expiring.toggle.onchange();
  assert.equal(writes[1].permit,true);assert(!('ttl_ms' in writes[1]),'the switch\'s Allow lasts until removed (ruling 31(b))');
- await el('app-permissions-list').children[0].remove.onclick();
- assert.equal(writes[2].edit,'revoke');assert.equal(el('app-permissions-list').children.length,4);
- assert.equal(el('app-permissions-status').textContent,'Look up models was removed.','Remove writes one sentence once its row is gone');
+ await context.appRuleEdit(el('app-permissions-list').children[0].rule,{edit:'revoke'},el('app-permissions-list').children[0],'Look up models was removed.');
+ assert.equal(writes[2].edit,'revoke');assert.equal(el('app-permissions-list').children.length,4,'a permission removed on the Permissions page leaves the list');
  // A default for all apps that applies: named as such, its switch reachable,
  // and Block saves this app's own block, which wins over the default.
  let perms=el('app-permissions-list').children;
@@ -133,7 +131,7 @@ async function retryPause(){await until(()=>[...timers.values()].some(t=>t.ms===
  perms=el('app-permissions-list').children;
  assert(!perms.some(r=>r.caption.textContent==='Allowed for all apps'&&r.label.textContent==='Download in the background'),'the default no longer applies once blocked');
  const blocked=perms.find(r=>r.rule&&r.rule.Action==='abstraction.job/acceptance.submit');
- assert(blocked&&blocked.toggle.checked===false,'the block of this app shows with its switch and Remove');
+ assert(blocked&&blocked.toggle.checked===false,'the block of this app shows with its switch');
  assert.equal(blocked.status.textContent,'Download in the background is blocked for Example.','Block writes one sentence into the new row of this app');
  assert(perms.some(r=>r.label.textContent==='Say when it is running'&&r.caption.textContent==='Allowed for all apps'),'an every-resource default applies on the own entry of this app');
  // A script host: no default applies, and the page says so in one row.
@@ -221,9 +219,20 @@ async function retryPause(){await until(()=>[...timers.values()].some(t=>t.ms===
  assert.equal(factsReads,beforeObserve+2,'same-revision expiry rereads the authoritative facts');
  assert.equal(observeAfter(observations[0]),'opaque-policy-expired');
  // Access loss invalidates the current view; unchanged recovery reads it once.
- for(const failure of ['forbidden','transport']){
-  const prior=factsReads;
+ // A watch that fails or is unavailable keeps the list the facts read: the
+ // page watches again after the pause and never keeps the early failure.
+ for(const failure of ['unavailable','transport']){
+  const prior=factsReads,rows=el('app-permissions-list').children.length;
   if(failure==='transport')observations.shift().reject(Error('connection lost'));else observations.shift().resolve({Outcome:failure});
+  await until(()=>[...timers.values()].some(t=>t.ms===5000));
+  assert(value('appRulesAvailable'),failure+': the list stays');assert.equal(el('app-permissions-list').children.length,rows);
+  assert.notEqual(el('app-permissions-status').attrs['data-state'],'error',failure+': no failure line');
+  await retryPause();await until(()=>observations.length===1);
+  assert.equal(factsReads,prior,failure+': the watch resumes without rereading');
+ }
+ for(const failure of ['forbidden']){
+  const prior=factsReads;
+  observations.shift().resolve({Outcome:failure});
   await until(()=>[...timers.values()].some(t=>t.ms===5000));noPermissions();
   await retryPause();await until(()=>observations.length===1);
   assert.equal(factsReads,prior+1,'recovery obtains one fresh facts snapshot');
@@ -261,5 +270,10 @@ async function retryPause(){await until(()=>[...timers.values()].some(t=>t.ms===
  await tick();
  assert.equal(factsReads,closedReads,'the existing page timer does no reading after close');
  assert.equal(timers.size,0,'close does not reschedule the existing page timer');
- console.log('PASS: The app page shows server-filtered models (names and server titles only), its own permissions with switches and Remove, the defaults that apply with Block, a note for a script host, all surviving rereads, live answering access, activity with Show more, Open that reads Running once open, and a two-step Remove');
+ // Off and not turned on yet: the permissions as a plain list, without switches.
+ value("appSetOff('off')");assert.equal(el('app-permissions-plain').hidden,false);assert.equal(el('app-permissions-list').hidden,true);
+ assert(el('app-permissions-plain').children.length>0&&el('app-permissions-plain').children.every(li=>li.tag==='li'));
+ value("appSetOff('not_on')");assert.equal(el('app-permissions-heading').textContent,'Permissions needed by this app');
+ value("appSetOff('')");assert.equal(el('app-permissions-heading').textContent,'Permissions used by this app');assert.equal(el('app-permissions-plain').hidden,true);
+ console.log('PASS: The app page shows server-filtered models (names and server titles only), its own permissions with one switch each, the defaults that apply with Block, a note for a script host, all surviving rereads, live answering access, its newest activity, Open that reads Running once open, and a two-step Remove');
 })().catch(e=>{console.error(e);process.exitCode=1});

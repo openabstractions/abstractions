@@ -34,9 +34,9 @@ func privateCrashFile(dir, prefix string) (*os.File, error) {
 	return f, nil
 }
 
-// crashLaunch is the crash files one launch passes its child as descriptors
-// 3, 4 and on, its only extra files. owned are files the launch closes once
-// it returned.
+// crashLaunch is the crash files one launch passes its child, each at the
+// descriptor number this process holds it by. owned are files the launch
+// closes once it returned.
 type crashLaunch struct {
 	files []*os.File
 	owned []*os.File
@@ -46,11 +46,29 @@ type crashLaunch struct {
 // descriptor keeps f's access; readOnly is a Windows refinement.
 func (l *crashLaunch) pass(f *os.File, readOnly bool) (string, error) {
 	l.files = append(l.files, f)
-	return strconv.Itoa(2 + len(l.files)), nil
+	return strconv.Itoa(int(f.Fd())), nil
 }
 
-// command makes cmd inherit the files.
-func (l *crashLaunch) command(cmd *exec.Cmd) { cmd.ExtraFiles = append(cmd.ExtraFiles, l.files...) }
+// inherit is the descriptors a supervised start passes at their own
+// numbers.
+func (l *crashLaunch) inherit() []uintptr {
+	fds := make([]uintptr, 0, len(l.files))
+	for _, f := range l.files {
+		fds = append(fds, f.Fd())
+	}
+	return fds
+}
+
+// command makes cmd inherit the files at their own numbers.
+func (l *crashLaunch) command(cmd *exec.Cmd) {
+	for _, f := range l.files {
+		at := int(f.Fd()) - 3
+		for len(cmd.ExtraFiles) <= at {
+			cmd.ExtraFiles = append(cmd.ExtraFiles, nil)
+		}
+		cmd.ExtraFiles[at] = f
+	}
+}
 
 // close closes the owned files once the launch returned; the caller keeps
 // the others.

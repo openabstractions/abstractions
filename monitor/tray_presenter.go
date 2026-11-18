@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"github.com/openabstractions/abstraction-asks/go/typedpermission"
+	"github.com/openabstractions/abstraction-facade/go-core/redact"
 	"log"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -15,6 +17,7 @@ import (
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	facade "github.com/openabstractions/abstraction-facade/go"
 	"github.com/openabstractions/abstraction-facade/go-core/protected"
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
 	"github.com/openabstractions/abstraction-router/go/hostedcatalogue"
@@ -77,12 +80,18 @@ type questionPresenter struct {
 	// spend reads a credential's service and daily limit for the
 	// first-spend question (first_spend_question.go); nil keeps the
 	// credential's generic words. Tests replace it.
-	spend              func(ctx context.Context, credential string) (spendLimit, bool)
+	spend func(ctx context.Context, credential string) (spendLimit, bool)
+	// questionGrants reads the full list an app's question shows for its
+	// Details; nil keeps the lines the question's slots hold.
+	questionGrants     func(ctx context.Context, id string) ([]applications.QuestionGrantLine, error)
 	providerForms      providerFormFactory
 	providerComplete   func(context.Context, askclient.RecordMetadata, *askclient.PermissionRequest) error
 	permissionFailures chan<- map[string]string
-	account            string
-	budget             time.Duration
+	// shown records the words of each question window as the person reads
+	// them (popupWindowRecord); nil records nothing.
+	shown   func(ctx context.Context, attrs map[string]string)
+	account string
+	budget  time.Duration
 	// resultHold is how long the Ask window shows an answer's result; zero
 	// uses askResultHold. Tests shorten it.
 	resultHold time.Duration
@@ -166,6 +175,12 @@ func (c *answerCommit) begin(option string) <-chan string {
 	go func() {
 		defer close(c.done)
 		c.result, c.text = c.record(option)
+		if c.result.savePending() {
+			// The window says nothing while the save runs and closes at
+			// its own bound.
+			c.text = ""
+			return
+		}
 		c.sentence <- c.text
 	}()
 	return c.sentence
@@ -347,6 +362,7 @@ func (p *questionPresenter) presentProviderMode(ctx context.Context, record askc
 	if prompt.panelOnly {
 		return presentResult{Outcome: presentPermissions}
 	}
+	prompt = selfRegisteredFullList(ctx, prompt, record, content.Content, p.questionGrants)
 	prompt = firstSpendPrompt(ctx, prompt, details.Permission, p.spend)
 	var providerAnswered *presentResult
 	var providerPermission *presentResult
@@ -456,6 +472,9 @@ func (p *questionPresenter) presentProviderMode(ctx context.Context, record askc
 	occurrence, err := questionOccurrence(record, prompt)
 	if err != nil {
 		return presentResult{Outcome: presentFailed, Err: err}
+	}
+	if p.shown != nil {
+		p.shown(ctx, popupWindowRecord(record, details.Permission, prompt))
 	}
 
 	watchCtx, stopWatch := context.WithCancel(ctx)
@@ -924,6 +943,9 @@ func presentFresh(ctx context.Context, fresh []askclient.RecordMetadata, present
 				log.Printf("presenter notice: %v", err)
 			}
 		}
+		if result.savePending() {
+			followPendingSave(ctx, result, postPresenterNotice)
+		}
 	}
 	return true
 }
@@ -1018,6 +1040,52 @@ func presenterResultReport(result presentResult) presenterReport {
 	return presenterReport{}
 }
 
+// savePending reports an Allow whose save outlived the answer call.
+func (r presentResult) savePending() bool {
+	return r.TypedAnswered != nil && r.TypedAnswered.Later != nil
+}
+
+// followPendingSave waits for an Allow's save that outlived its answer call
+// and posts the one notice its own outcome gives: "Couldn't save that
+// permission" when it ended unsaved, nothing when it saved. The returned
+// channel closes when the wait ends.
+func followPendingSave(ctx context.Context, result presentResult, post func(context.Context, presenterNotice) error) <-chan struct{} {
+	ended := make(chan struct{})
+	if !result.savePending() {
+		close(ended)
+		return ended
+	}
+	later := result.TypedAnswered.Later
+	go func() {
+		defer close(ended)
+		select {
+		case end := <-later:
+			if notice := pendingSaveNotice(end, result.Requester); notice != nil {
+				if err := post(ctx, *notice); err != nil {
+					log.Printf("presenter notice: %v", err)
+				}
+			}
+		case <-ctx.Done():
+		}
+	}()
+	return ended
+}
+
+// pendingSaveNotice is the one notice of an Allow's save that ended after
+// its caller left: none when it saved, else the report of its outcome, and
+// the unwritten-permission notice when that report names none.
+func pendingSaveNotice(end grants.PermissionSaveEnd, requester string) *presenterNotice {
+	answered := end.Answered
+	if end.Err == nil && answered.Edit != nil && answered.Edit.Outcome == rightsclient.PolicyEditOutcomeApplied {
+		return nil
+	}
+	ended := presentResult{Outcome: presentAnswered, TypedAnswered: &answered, Err: end.Err, Requester: requester}
+	if report := presenterResultReport(ended); report.Notice != nil {
+		return report.Notice
+	}
+	return permissionUnwrittenNotice(ended).Notice
+}
+
 // permissionNotSavedReport is the one notice after an Allow whose permission
 // its owner could not save and released: the app asks again.
 func permissionNotSavedReport(result presentResult) (presenterReport, bool) {
@@ -1063,4 +1131,31 @@ func permissionNotSavedNotice(app string) presenterReport {
 		app = "The app"
 	}
 	return presenterReport{Notice: &presenterNotice{Title: grants.PermissionNotSavedTitle, Body: grants.PermissionNotSavedBody(app)}}
+}
+
+// popupWindowMessage names the record of a question window's words. The
+// runtime's asks.popup.shown record names the question; this one carries
+// what the window says, as the person reads it.
+const popupWindowMessage = "asks.popup.window"
+
+// popupWindowRecord is the log record of the window shown for record: its
+// title, heading, body and buttons. Details stay out; a credential's shape
+// in any shown text is redacted.
+func popupWindowRecord(record askclient.RecordMetadata, permission *askclient.PermissionRequest, prompt trayQuestionPresentation) map[string]string {
+	buttons := make([]string, 0, len(prompt.Choices))
+	for _, choice := range prompt.Choices {
+		buttons = append(buttons, choice.Label)
+	}
+	attrs := map[string]string{
+		"question.id":   record.ID,
+		"question.key":  record.Key,
+		"popup.title":   redact.Values(prompt.Title),
+		"popup.heading": redact.Values(prompt.Instruction),
+		"popup.body":    redact.Values(prompt.Content),
+		"popup.buttons": strings.Join(buttons, ", "),
+	}
+	if permission != nil && len(permission.Targets) > 0 {
+		attrs["caller.program"] = permission.Targets[0].Program
+	}
+	return attrs
 }

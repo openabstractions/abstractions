@@ -100,7 +100,7 @@ func runNativeAsks() error {
 		readDone <- err
 		stop()
 	}()
-	presenter := &questionPresenter{session: bridge, surface: bridge, operator: defaultPresenterOperator, spend: presenterSpend, providerForms: nativeProviderForm, providerComplete: completeProviderConnection,
+	presenter := &questionPresenter{session: bridge, surface: bridge, operator: defaultPresenterOperator, spend: presenterSpend, questionGrants: questionGrantPages, providerForms: nativeProviderForm, providerComplete: completeProviderConnection,
 		account: probe.Self().Account}
 	observeNativeQuestions(ctx, presenter, bridge, func() {
 		if err := bridge.write(nativeAsksFrame{Kind: "open-panel", Content: "questions"}); err != nil {

@@ -11,7 +11,11 @@ import (
 // The unpublished @3 receiver forwards these through the existing native
 // caller/Program-proof owner. The published @2 dispatcher exposes neither.
 func (r *applicationsReceiver) ReadAgentEnrollment(application string) (applications.AgentEnrollmentResult, error) {
-	return r.host.directory.readAgentEnrollment(r.ctx, r.caller(), application), nil
+	caller := r.caller()
+	if peer, err := r.call.Peer(); err == nil && caller.Program != "" {
+		caller = r.host.directory.presenceSubject(r.ctx, peer, caller, application)
+	}
+	return r.host.directory.readAgentEnrollment(r.ctx, caller, application), nil
 }
 func (r *applicationsReceiver) SetAgentEnrollment(request applications.AgentEnrollmentRequest) (applications.AgentEnrollmentResult, error) {
 	result := r.setAgentEnrollment(request)

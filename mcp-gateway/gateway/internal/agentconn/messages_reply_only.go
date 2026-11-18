@@ -21,8 +21,8 @@ import (
 // S5 architect ruling 2026-11-22 (decisions/RULING-2026-11-22-S5-reply-only.md):
 // a turn OA starts in a chat because another agent's message arrived is a
 // reply-only turn until the person allows more. This connection enforces it
-// on OA's own tools. The Claude Mod and the OpenCode plugin also enforce it
-// on their hosts' tools; for Codex this is the only enforcement in 0.8.1.
+// on OA's own tools. Host pieces that see their hosts' tools also enforce it
+// there; for an agent whose host piece does not, this is the only enforcement.
 //
 // The mark starts when this inbox's wake is reserved for a pointer, when a
 // read confirms a wake key, or, for Codex, when a body read happens while a
@@ -31,17 +31,12 @@ import (
 // it: the turn signal needs the adapter key, and Codex registers none.
 
 // replyOnlyHostTools are the host adapters' lifecycle tools a reply-only turn
-// keeps beside OA's own (gateway.ReplyOnlyKeeps).
-var replyOnlyHostTools = map[string]bool{ToolChatStart: true, ToolChatEnd: true, "oa_claude_session_start": true, "oa_claude_session_end": true, openCodeChatStartTool: true, modBackgroundWatchTool: true}
+// keeps beside OA's own (gateway.ReplyOnlyKeeps), with the earlier start
+// names of the connection's catalogue integration.
+var replyOnlyHostTools = map[string]bool{ToolChatStart: true, ToolChatEnd: true, "oa_claude_session_start": true, "oa_claude_session_end": true, modBackgroundWatchTool: true}
 
 const replyOnlyEarlierMessage = "This turn can't answer that earlier message. Send a new message to a chat whose message this turn has read, or call oa_messages_request_full_tools to ask the person."
 const replyOnlyAsksRefusal = "This chat can't answer questions after a message from another agent. The question stays open for you."
-
-// The connection's agent limits a woken turn's host tools itself.
-func (b *messagesBackend) codexMessages() bool {
-	agent := agentFor(b.application)
-	return agent != nil && agent.HostTools()
-}
 
 // turnBackend is the backend that owns this connection's chat inbox and so
 // its mark: the chat receiver when one is bound.
@@ -266,17 +261,10 @@ func (b *messagesBackend) promptLimit(ctx context.Context, promptID string) (*bo
 	return &allowed, title, gateway.ReplyOnlyReason(title, true)
 }
 
-// PeerFullTools reports the live mark only for Codex body reads. Adapter
-// watches use peerFullTools directly.
-func (b *messagesBackend) PeerFullTools(ctx context.Context) *bool {
-	// A successful body read already checked admission. Keep reporting a
-	// live mark when the authority lookup itself has since become unavailable.
-	t := b.turnBackend()
-	if !t.codexMessages() {
-		return nil
-	}
-	full, _ := t.peerFullTools(ctx, false)
-	return full
+// PeerFullTools reports no live mark on body reads: adapter watches use
+// peerFullTools directly.
+func (b *messagesBackend) PeerFullTools(context.Context) *bool {
+	return nil
 }
 
 // senderTitle names the turn's first sender in the refusal, as the ruling
@@ -342,7 +330,7 @@ func (b *messagesBackend) askFullTools(ctx context.Context, senders []string, ve
 func (b *messagesBackend) replyOnlyRefusal(ctx context.Context, name string, arguments json.RawMessage) string {
 	t := b.turnBackend()
 	senders, version, ok := t.replyOnly.VersionedState()
-	if !ok || gateway.ReplyOnlyKeeps(name) || replyOnlyHostTools[name] {
+	if !ok || gateway.ReplyOnlyKeeps(name) || replyOnlyHostTools[name] || formerStartOf(b.app(), name) {
 		return ""
 	}
 	if slices.Contains(gateway.AsksAnsweringToolNames(), name) {
@@ -380,7 +368,7 @@ func (b *messagesBackend) replyOnlyRefusal(ctx context.Context, name string, arg
 	if t.askFullTools(ctx, senders, version) {
 		return ""
 	}
-	return gateway.ReplyOnlyReason(t.senderTitle(ctx, senders), !t.codexMessages())
+	return gateway.ReplyOnlyReason(t.senderTitle(ctx, senders), !b.hostToolsOpen.Load() && !t.hostToolsOpen.Load())
 }
 
 // replyOnlySendRefusal is the backend's check of the exact chat a send goes
@@ -434,7 +422,7 @@ func (b *messagesBackend) eligibleWakeHeaders(headers []wire.Header) []wire.Head
 	for _, h := range headers {
 		// A delivery report is OA's notice about this chat's own message; it
 		// names no sender of the turn.
-		if h.Delivery != nil || h.To != "app:"+b.application || h.Context != b.contextName || h.Refused || h.ExpiresUnixMs <= now {
+		if h.Delivery != nil || h.To != "app:"+b.app() || h.Context != b.contextName || h.Refused || h.ExpiresUnixMs <= now {
 			continue
 		}
 		wake := h.Kind == wire.KindReply || h.Kind == wire.KindNote || h.Kind == wire.KindQuestion && h.TaskState != nil && *h.TaskState == wire.TaskStateSubmitted && h.AnswerByUnixMs > now
@@ -467,9 +455,16 @@ func (b *messagesBackend) eligibleWakeSenders(headers []wire.Header) []string {
 func (b *messagesBackend) incomingMessages(messages []wire.Message) []wire.Message {
 	var in []wire.Message
 	for _, m := range messages {
-		if m.Header.To == "app:"+b.application {
+		if m.Header.To == "app:"+b.app() {
 			in = append(in, m)
 		}
 	}
 	return in
+}
+
+// formerStartOf reports whether name is an earlier start name of the
+// catalogue integration app.
+func formerStartOf(app, name string) bool {
+	catalogue := integrations.NameOf(app)
+	return catalogue != "" && slices.Contains(gateway.MessagesBoxFormerToolNames(catalogue), name)
 }

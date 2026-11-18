@@ -11,7 +11,7 @@ import (
 
 func TestRuntimeApplicationsLogonUsesDirectoryAndSkipsIsolated(t *testing.T) {
 	ctx := context.Background()
-	d, err := openApplications(t.TempDir(), "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+	d, err := openTestApplications(t.TempDir(), "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

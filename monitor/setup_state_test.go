@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
@@ -43,11 +44,11 @@ func bindTestRuntime(t *testing.T, stateDir string) {
 
 func saveComfyIntent(t *testing.T) *httptest.ResponseRecorder {
 	t.Helper()
-	plan, err := setup.NewCatalog().Plan([]setup.AppID{setup.ComfyUI})
+	plan, err := setup.NewCatalog().Plan([]setup.AppID{setup.SelectionEngine})
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, _ := json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.ComfyUI}, PlanID: plan.ID, Confirm: true})
+	body, _ := json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.SelectionEngine}, PlanID: plan.ID, Confirm: true})
 	req := httptest.NewRequest("POST", "/setup/intent", strings.NewReader(string(body)))
 	req.Host = "127.0.0.1"
 	req.Header.Set("X-Panel-Key", "setup-state-key")
@@ -86,7 +87,7 @@ func TestNamedRuntimeKeepsSetupStateInItsStateFolder(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(state, "setup", "plan.json")); err != nil {
 		t.Fatalf("the plan is not in the runtime's state folder: %v", err)
 	}
-	if _, err := (&servicePanel{}).setupModelForPanel(); err == nil || !strings.Contains(err.Error(), "own state folder") {
+	if _, err := (&servicePanel{}).setupModelForPanel(context.Background()); err == nil || !strings.Contains(err.Error(), "own state folder") {
 		t.Fatalf("the picture-model controller must be refused for an isolated runtime: %v", err)
 	}
 	assertEmptyTree(t, person)

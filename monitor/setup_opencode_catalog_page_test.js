@@ -1,3 +1,4 @@
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const assert = require('assert');
 const h = require('./testdata/setup_page_test_helper.js');
 
@@ -48,7 +49,7 @@ const h = require('./testdata/setup_page_test_helper.js');
   // A saved install from an earlier release that ticked OpenCode runs no
   // installer step: its steps start at the coding model.
   const record = {plan_id: 'stopped-plan', opencode: true, coding_model_plan_id: 'coding-plan'};
-  assert.deepStrictEqual([...p.context.setupInstallSteps(record, {selected: []})], ['coding']);
+  assert.deepStrictEqual([...p.context.setupInstallSteps(record, {plan: {selected: []}})], ['coding']);
   assert.strictEqual(p.requests.some(r => r.path === '/setup/maintenance'), false);
 
   // Change the published identity. The legacy choice remains in the

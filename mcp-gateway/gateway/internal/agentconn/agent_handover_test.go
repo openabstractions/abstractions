@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,7 +25,6 @@ import (
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/handover"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 // chatSendRuntime is the chaos runtime with typed chat sending and native
@@ -37,8 +35,6 @@ type chatSendRuntime struct {
 	mu        sync.Mutex
 	sent      []msg.ChatSendRequest
 	uncertain int
-	// queue records the wakes a Codex composition queues; nil discards them.
-	queue *chaosQueue
 }
 
 func (r *chatSendRuntime) SendChat(_, _ string, request msg.ChatSendRequest) (msg.SendResult, error) {
@@ -100,10 +96,6 @@ func serveFixtureComposition(ctx context.Context, runtime *chatSendRuntime, appl
 	}
 	backend.(*messagesBackend).status = status
 	configureInertChatPresence(backend.(*messagesBackend), runtime.chaosRuntime)
-	queue := runtime.queue
-	if queue == nil {
-		queue = new(chaosQueue)
-	}
 	return serveAgentConnection(ctx, func(ctx context.Context) {
 		superviseAgentPresence(ctx, func(ctx context.Context, ready func(string), readmit bool, stop func()) error {
 			return agentPresenceAttempt(ctx, runtime.chaosRuntime, func(context.Context) nativeMessages { return runtime }, application, contextName, ready, status, readmit, stop)
@@ -113,9 +105,7 @@ func serveFixtureComposition(ctx context.Context, runtime *chatSendRuntime, appl
 		if err != nil {
 			return err
 		}
-		return runNativeMCPServerTransport(ctx, server, b, dir, queue.driver(runtime.chaosRuntime), func(context.Context, func(context.Context, string) ([]byte, error)) (codexReceiverCLI, func() error, error) {
-			return chaosCLI{}, func() error { return nil }, nil
-		}, transport)
+		return runNativeMCPServerTransport(ctx, server, b, dir, transport)
 	})
 }
 
@@ -235,7 +225,7 @@ func startAgentHandoverHostWith(t *testing.T, application string, old, fresh *ch
 			stop()
 		}}, nil
 	}
-	h.stdio = newAgentStdio(fromHost, h.record, nil, launch, application == "oa-codex-integration", h.moved.Load)
+	h.stdio = newAgentStdio(fromHost, h.record, nil, launch, h.moved.Load)
 	served := ctx
 	if routed {
 		served = withAgentStdio(ctx, h.stdio)
@@ -762,7 +752,7 @@ func TestAgentHandoverRefusingSuccessorIsNotRelaunchedOnItsExit(t *testing.T) {
 	}
 	hostIn, host := io.Pipe()
 	defer host.Close()
-	s := newAgentStdio(hostIn, io.Discard, nil, launch, false, nil)
+	s := newAgentStdio(hostIn, io.Discard, nil, launch, nil)
 	// The host's initialize reaches the local server, which the relay
 	// records for the successor.
 	go func() {
@@ -837,45 +827,13 @@ func TestAgentClaudeChatReadmitsAfterRuntimeRestart(t *testing.T) {
 // handoverFixtureMain runs this test binary as a handover fixture:
 //
 //	OA_HANDOVER_ECHO_FIXTURE=1      copies stdin to stdout, a started successor
-//	OA_HANDOVER_OPENCODE_FIXTURE=1  the OpenCode helper composition on stdio
-//	                                with main's handover wiring, against an
-//	                                in-process chaos runtime; its lifecycle
-//	                                record in OA_HANDOVER_STATE
-//	OA_HANDOVER_CODEX_FIXTURE=1     the same for the Codex helper composition
+//	                                with main's handover wiring
 func handoverFixtureMain() bool {
 	if os.Getenv("OA_HANDOVER_ECHO_FIXTURE") == "1" {
 		_, _ = io.Copy(os.Stdout, os.Stdin)
 		os.Exit(0)
 	}
-	application := ""
-	switch {
-	case os.Getenv("OA_HANDOVER_OPENCODE_FIXTURE") == "1":
-		application = "oa-opencode-integration"
-	case os.Getenv("OA_HANDOVER_CODEX_FIXTURE") == "1":
-		application = "oa-codex-integration"
-	default:
-		return false
-	}
-	// As main: a generic box chat start takes the runtime-owned start's
-	// variables; then the arguments and environment before the OpenCode
-	// owner removes its adapter key.
-	boxChat := slices.Contains(os.Args[1:], "--"+boxChatFlag) && adoptBoxChat(os.Getenv, os.Setenv)
-	args, environment := append([]string(nil), os.Args[1:]...), os.Environ()
-	program, err := os.Executable()
-	if err != nil {
-		os.Exit(2)
-	}
-	ctx := context.Background()
-	mode := agentStdioOrdinary
-	if boxChat || slices.Contains(args, "--"+nativecli.RuntimeOwnedOpenCodeFlag) {
-		mode = agentStdioRuntimeOwned
-	}
-	stdio := startAgentStdio(ctx, program, args, environment, testEnrollmentOverride(), mode)
-	if err := serveFixtureComposition(withAgentStdio(ctx, stdio), newChatSendRuntime(), application, os.Getpid(), os.Getenv("OA_HANDOVER_STATE"), stdio.Transport()); err != nil {
-		os.Exit(1)
-	}
-	os.Exit(0)
-	return true
+	return false
 }
 
 // enrolledAt is a runtime that reads the connector enrolled at program.
@@ -905,161 +863,6 @@ func testEnrollmentOverride() agentEnrollmentRead {
 	}
 	return enrolledAt(kept)
 }
-
-// codexOtherChatV7 is a second top-level Codex chat.
-const codexOtherChatV7 = "01a1fdec-0000-7000-8000-000000000003"
-
-// codexHandoverRecords gives the Codex receiving a home whose session records
-// name codexMainThreadV7 and codexOtherChatV7 top-level and
-// codexWorkerThreadV7 the main chat's worker.
-func codexHandoverRecords(t *testing.T) {
-	t.Helper()
-	home := t.TempDir()
-	writeCodexSessionRecord(t, home, codexMainThreadV7, map[string]any{"source": "vscode", "session_id": codexMainThreadV7})
-	writeCodexSessionRecord(t, home, codexOtherChatV7, map[string]any{"source": "vscode", "session_id": codexOtherChatV7})
-	writeCodexSessionRecord(t, home, codexWorkerThreadV7, codexWorkerPayload(codexMainThreadV7))
-	priorHome, priorTop := codexReceivingHome, codexThreadTopLevel
-	codexReceivingHome = func() (string, error) { return home, nil }
-	codexThreadTopLevel = codexProvenTopLevel
-	t.Cleanup(func() { codexReceivingHome, codexThreadTopLevel = priorHome, priorTop })
-}
-
-// bindCodex makes host calls from thread until the helper answers its
-// session start observed.
-func (h *handoverHost) bindCodex(thread string) {
-	h.t.Helper()
-	deadline := time.Now().Add(testBound(h.t))
-	for {
-		out, text := h.callMeta(mcp.Meta{"threadId": thread}, codexSessionStartTool, map[string]any{})
-		if !out.IsError && outcomeOf(out) == "observed" {
-			return
-		}
-		if time.Now().After(deadline) {
-			h.t.Fatal("the Codex chat was not bound", text)
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-}
-
-// successorRow waits for the lifecycle row of the successor from launch n
-// that satisfies want.
-func (h *handoverHost) successorRow(n int, want func(diagnostic.Record) bool) diagnostic.Record {
-	h.t.Helper()
-	dir := filepath.Join(h.base, fmt.Sprintf("state-%d", 1+100*n))
-	deadline := time.Now().Add(testBound(h.t))
-	for {
-		rows := diagnostic.Read(context.Background(), dir)
-		if len(rows) == 1 && want(rows[0]) {
-			return rows[0]
-		}
-		if time.Now().After(deadline) {
-			h.t.Fatalf("successor lifecycle rows: %+v", rows)
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-}
-
-func receivingThread(row diagnostic.Record) string {
-	if row.Receiving == nil {
-		return ""
-	}
-	return row.Receiving.Thread
-}
-
-// Owner's PC, 2026-11-28: after the connector update the Codex successor sat
-// unbound (missing_thread_metadata) while the old helper had been bound to the
-// chat's thread, so an idle chat received no wake until it next called an OA
-// tool. The relay replays oa_codex_session_start with the thread the old
-// helper bound. A later call from its worker thread, or from another top-level
-// chat the old helper refused as foreign, does not change it (security
-// review 2026-11-28). The successor binds the bound thread and wakes it with
-// no further host call.
-func TestAgentHandoverCodexSuccessorBindsTheHostThread(t *testing.T) {
-	for name, later := range map[string]string{"worker": codexWorkerThreadV7, "other_chat": codexOtherChatV7} {
-		t.Run(name, func(t *testing.T) { codexSuccessorBindsTheBoundThread(t, later) })
-	}
-}
-
-func codexSuccessorBindsTheBoundThread(t *testing.T, later string) {
-	shortenAgentTiming(t)
-	codexHandoverRecords(t)
-	old, fresh := newChatSendRuntime(), newChatSendRuntime()
-	fresh.queue = new(chaosQueue)
-	h := startAgentHandoverHost(t, "oa-codex-integration", old, fresh, 1, "2025-06-18")
-	h.adopt()
-	h.bindCodex(codexMainThreadV7)
-	if out, text := h.callMeta(mcp.Meta{"threadId": later}, gateway.ToolMessagesInboxOpen, map[string]any{}); !out.IsError {
-		t.Fatal("another thread was served as the chat", text)
-	}
-	h.moveImage(old)
-	if h.stdio.AwaitSuccessor(testCaller(t)) != nil || !h.stdio.HandedOver() || h.launched() != 1 {
-		t.Fatal("the moved Codex helper did not hand over", h.launched())
-	}
-	h.successorRow(1, func(row diagnostic.Record) bool { return receivingThread(row) == codexMainThreadV7 })
-	fresh.deliver()
-	woken(t, fresh.queue, 1)
-	fresh.queue.mu.Lock()
-	woke := fresh.queue.threads[codexMainThreadV7]
-	fresh.queue.mu.Unlock()
-	if woke != 1 {
-		t.Fatal("the wake did not reach the chat's thread", fresh.queue.threads)
-	}
-	if strings.Contains(h.record.text(), handover.ReplayIDPrefix) {
-		t.Fatal("a replayed answer reached the host")
-	}
-}
-
-// A worker thread never binds a Codex successor (ruling 3, 2026-11-22). The
-// relay replays no thread it cannot prove top-level, and the successor applies
-// its own proof to a thread the relay offers. The unbound successor still
-// serves the host: the main chat binds on its next call.
-func TestAgentHandoverCodexWorkerThreadLeavesSuccessorUnbound(t *testing.T) {
-	for _, relayProves := range []bool{true, false} {
-		t.Run(fmt.Sprintf("relay_proves=%t", relayProves), func(t *testing.T) {
-			shortenAgentTiming(t)
-			codexHandoverRecords(t)
-			old, fresh := newChatSendRuntime(), newChatSendRuntime()
-			fresh.queue = new(chaosQueue)
-			h := startAgentHandoverHost(t, "oa-codex-integration", old, fresh, 1, "2025-06-18")
-			var offered []string
-			if !relayProves {
-				h.stdio.codexTopLevel = func(thread string) bool {
-					offered = append(offered, thread)
-					return true
-				}
-			}
-			h.adopt()
-			if out, text := h.callMeta(mcp.Meta{"threadId": codexWorkerThreadV7}, gateway.ToolMessagesInboxOpen, map[string]any{}); !out.IsError {
-				t.Fatal("a worker thread was served as the chat", text)
-			}
-			h.moveImage(old)
-			if h.stdio.AwaitSuccessor(testCaller(t)) != nil || !h.stdio.HandedOver() {
-				t.Fatal("the moved Codex helper did not hand over")
-			}
-			if !relayProves && (len(offered) != 1 || offered[0] != codexWorkerThreadV7) {
-				t.Fatal("the relay did not offer the worker thread", offered)
-			}
-			h.successorRow(1, func(row diagnostic.Record) bool { return row.Receiving != nil })
-			fresh.deliver()
-			time.Sleep(codexHandoverQuietWindow)
-			if total, _ := fresh.queue.snapshot(); total != 0 {
-				t.Fatal("an unbound successor queued a wake", fresh.queue.threads)
-			}
-			if row := h.successorRow(1, func(diagnostic.Record) bool { return true }); receivingThread(row) != "" {
-				t.Fatal("a worker thread bound the successor", row.Receiving)
-			}
-			h.bindCodex(codexMainThreadV7)
-			h.successorRow(1, func(row diagnostic.Record) bool { return receivingThread(row) == codexMainThreadV7 })
-			woken(t, fresh.queue, 1)
-		})
-	}
-}
-
-// codexHandoverQuietWindow is how long a test watches for a wake that must
-// not come. Under shortenAgentTiming a bound receiver queues a delivered
-// wake within one 150 ms renewal plus the 50 ms wake cooldown; 300 ms leaves
-// one more renewal of margin.
-const codexHandoverQuietWindow = 300 * time.Millisecond
 
 // handoverBindObservation is the caller deadline for a binding a forbidding
 // runtime never observes. The successor answers each start within the

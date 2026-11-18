@@ -5,6 +5,7 @@
 // changes; a failure names its row in one sentence with Try again, the raw
 // error going to the log; an unfinished install shows as stopped when the
 // page opens and continues only on the person's Install (owner, 2026-11-09).
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const assert = require('assert');
 const h = require('./testdata/setup_page_test_helper.js');
 const panelRules = require('./static/panel_rules.js');

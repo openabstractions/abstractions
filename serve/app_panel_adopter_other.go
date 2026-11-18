@@ -16,6 +16,3 @@ func (*applicationDirectory) holdCatalogueBinding(context.Context, string, appli
 	return nil, errApplicationManifestUnsupported
 }
 
-// runtimeUnsigned: only a Windows runtime proves its own signer, and no
-// other platform keeps a compiled preview box.
-func runtimeUnsigned(context.Context) (bool, error) { return false, errApplicationManifestUnsupported }

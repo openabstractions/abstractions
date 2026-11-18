@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -122,7 +124,18 @@ func (g *applicationV3Gateway) connectManifest(ctx context.Context, who rwire.Su
 	if cleared, ok := d.clearRemoval(ctx, request.Application, request.ExpectedRevision); ok {
 		return cleared
 	}
-	return g.applyManifestConnect(ctx, request, authorize, nil)
+	return g.applyManifestConnect(context.WithValue(ctx, connectPersonKey{}, true), request, authorize, nil)
+}
+
+// connectPersonKey marks a Connect the person started: the Panel's Connect
+// or the person's Allow carried out by it. Only that act answers the
+// changed-program question and moves an unsigned program's pin with every
+// permit kept.
+type connectPersonKey struct{}
+
+func connectByPerson(ctx context.Context) bool {
+	person, _ := ctx.Value(connectPersonKey{}).(bool)
+	return person
 }
 
 func (g *applicationV3Gateway) applyManifestConnect(ctx context.Context, request applications.ChangeRequest, authorize func() error, previous *priorConnectRegistration) applications.ConnectResult {
@@ -229,11 +242,39 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 	}
 	program := identity.NormalizeSubjectProgram(applicationV3HeldProgram(held))
 	src := applicationV3Source{Program: program, FileKey: applicationV3HeldKey(held), Code: held.Code, Proof: held.Proof}
+	// Every Connect pins the held image's digest; a signed one also records
+	// who signed it, read from the verification of the same held bytes.
 	native := appConnectProgram{file: held, src: src, pin: rights.ConnectProgram{Path: program}}
-	if !heldSigned(held) {
-		native.pin.SHA256, native.pin.Size, err = d.heldPin(ctx, held)
+	native.pin.SHA256, native.pin.Size, err = d.heldPin(ctx, held)
+	if err != nil {
+		return out(applications.ConnectOutcomeUnavailable, "image")
+	}
+	if heldSigned(held) {
+		native.pin.Code, native.pin.Proof = held.Code, held.Proof
+	} else if previous == nil && deferred == nil {
+		// An unsigned image over a pin that records its maker waits for the
+		// person's answer in the changed-program question, which shows who
+		// made the earlier version. The Connect changes no rights state.
+		// A pin whose record cannot be read now is not taken for one without
+		// a maker: the Connect waits.
+		pin, err := g.policy.policy.ReadPin(ctx, rwire.Subject{Account: d.owner, Program: program}, native.pin.SHA256)
 		if err != nil {
+			slog.Warn("applications: Connect waits until the app's pin can be read", "app", name, "program", program, "error", err)
 			return out(applications.ConnectOutcomeUnavailable, "image")
+		}
+		if pin.Maker != "" && !strings.EqualFold(pin.Digest, native.pin.SHA256) {
+			slog.Info("applications: Connect leaves the changed program's question to its window", "app", name, "program", program)
+			return out(applications.ConnectOutcomeUnavailable, "question")
+		}
+		// While a changed-program question stands for this image, the
+		// person's Connect is that question's Allow.
+		// The Connect edits no rule until the pin names that image, so the
+		// person's permits stay when the pin could not move.
+		if connectByPerson(ctx) && g.asks.allowStandingChangedProgram(ctx, program, native.pin.SHA256, authorize) {
+			if pinned, err := d.programPinImage(ctx, program); err != nil || !strings.EqualFold(pinned, native.pin.SHA256) {
+				slog.Warn("applications: Connect waits until the changed program's pin moves", "app", name, "program", program, "error", err)
+				return out(applications.ConnectOutcomeUnavailable, "image")
+			}
 		}
 	}
 	programs := []appConnectProgram{native}
@@ -248,11 +289,13 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 	if declaredHost != nil && (previous == nil || pathAgentHost(declaredHost)) {
 		host, source, err := holdManifestConnectHost(ctx, declaredHost)
 		if err != nil {
-			slog.Warn("applications: Connect could not hold the declared host", "app", name, "host", declaredHost.Program, "error", err.Error())
-			return out(applications.ConnectOutcomeUnavailable, "declared_host")
+			// The app connects without its host: answering waits under
+			// "Not allowed yet" until the host is there and connects.
+			slog.Warn("applications: Connect could not hold the declared host; the app connects without it", "app", name, "host", declaredHost.Program, "error", err.Error())
+		} else {
+			defer host.Close()
+			programs = append(programs, appConnectProgram{file: host, src: source, pin: rights.ConnectProgram{Path: source.Program}, host: true})
 		}
-		defer host.Close()
-		programs = append(programs, appConnectProgram{file: host, src: source, pin: rights.ConnectProgram{Path: source.Program}, host: true})
 	}
 	if previous != nil {
 		programs = slices.DeleteFunc(programs, func(p appConnectProgram) bool { return !previous.sameProgram(p, declaredHost) })
@@ -283,9 +326,22 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 	}
 	// Policy observers may read the directory, and must run after its lock
 	// releases. The exact registration and native images fence the save only.
-	receipt := revision
-	if previous != nil {
+	// Each act of the person is its own receipt, so its rules replace the
+	// app's earlier ones and its Undo takes back exactly this act. A carry
+	// keeps the receipt it carries; deferred rules join the act that
+	// deferred them.
+	var receipt string
+	switch {
+	case previous != nil:
 		receipt = previous.Receipt
+	case deferred != nil:
+		receipt = deferred.Receipt
+	default:
+		var raw [24]byte
+		if _, err := rand.Read(raw[:]); err != nil {
+			return out(applications.ConnectOutcomeUnavailable, "receipt")
+		}
+		receipt = hex.EncodeToString(raw[:])
 	}
 	// A host rule is pinned to the host's published binding. A host edit
 	// in flight, such as the model host gaining its first model, holds that
@@ -318,7 +374,15 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 		if deferred != nil {
 			added, err = policy.ExtendConnectRules(edit, name, receipt, deferred.Held, rules, pins, g.policy.self(), admit, holdRevision)
 		} else {
-			added, err = policy.WriteConnectRules(edit, name, receipt, rules, pins, g.policy.self(), previous != nil, admit, holdRevision)
+			if answer, ok := ctx.Value(connectAnswerKey{}).(connectAnswer); ok && previous == nil {
+				added, err = policy.WriteAnsweredConnectRules(edit, name, receipt, rules, pins, g.policy.self(), answer.id, answer.retained, admit, holdRevision)
+			} else {
+				if previous == nil && !connectByPerson(ctx) {
+					added, err = policy.WriteAdministratorConnectRules(edit, name, receipt, rules, pins, g.policy.self(), admit, holdRevision)
+				} else {
+					added, err = policy.WriteConnectRules(edit, name, receipt, rules, pins, g.policy.self(), previous != nil, admit, holdRevision)
+				}
+			}
 		}
 		settled = report()
 		if wait == nil || !errors.Is(err, rights.ErrHostBindingUnavailable) || damaged() || !wait.AwaitRightsChange(ctx, first, nil) {
@@ -327,6 +391,9 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 	}
 	if errors.Is(err, errConnectRevision) {
 		return out(applications.ConnectOutcomeConflict, "revision")
+	}
+	if errors.Is(err, rights.ErrAnswerApplied) {
+		return out(applications.ConnectOutcomeConflict, "answered")
 	}
 	if errors.Is(err, rights.ErrConnectWithdrawn) {
 		return out(applications.ConnectOutcomeConflict, "withdrawn")
@@ -355,13 +422,38 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 		}
 		return out(applications.ConnectOutcomeUnavailable, "rights")
 	}
+	if previous == nil && deferred == nil && err == nil && len(added) == 0 {
+		// An act that wrote nothing leaves the standing receipt in place, so
+		// the rules it defers join that receipt and leave with its Undo.
+		if standing, ok := policy.StandingConnectReceipt(ctx, name); ok {
+			receipt = standing
+		}
+	}
+	if previous == nil && deferred == nil {
+		// The run the person started settles the open questions about this
+		// program and image, once the pin names the held image. An
+		// unsigned program's pin moves to the held image also when the act
+		// wrote no rules. A background apply of deferred rules moves
+		// nothing.
+		if !heldSigned(held) && connectByPerson(ctx) {
+			if _, err := policy.PinConnectedImage(ctx, native.pin, authorize); err != nil {
+				if g.report != nil {
+					g.report(fmt.Errorf("applications: pinning the connected image of %s: %w", name, err))
+				}
+				return out(applications.ConnectOutcomeUnavailable, "rights")
+			}
+		}
+		if pinned := policy.PinOf(ctx, rwire.Subject{Account: d.owner, Program: program}); strings.EqualFold(pinned.Digest, native.pin.SHA256) {
+			g.asks.retireChangedProgram(program, native.pin.SHA256)
+		}
+	}
 	if previous == nil {
 		// The person's Connect stands for the chat rules it deferred until
 		// their host is declared (application_manifest_connect_pending.go).
 		// The record changes under the registration hold, while revision is
 		// the app's current registration.
 		err := holdRevision(func() error {
-			return g.notePendingConnect(ctx, name, revision, manifest.Requests, facts, deferred, len(added))
+			return g.notePendingConnect(ctx, name, revision, receipt, manifest.Requests, facts, deferred, len(added))
 		})
 		if err != nil && !errors.Is(err, errConnectRevision) && g.report != nil {
 			g.report(fmt.Errorf("applications: recording the pending Connect of %s: %w", name, err))

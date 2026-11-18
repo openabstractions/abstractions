@@ -30,7 +30,7 @@ function renderMessageActivity(){const out=el('message-events');out.replaceChild
 async function stopWokenTurn(e,button){button.disabled=true;try{const r=await call('/activity/message/stop?id='+encodeURIComponent(e.id),{});
  let message='OpenAbstractions couldn’t confirm that this turn stopped.';
  if(r.outcome==='page')message='This turn stopped. “'+e.from+'” can still wake “'+e.to+'” conversations.';
- else if(r.outcome==='conflict'&&r.reason==='runs_in_codex')message='The Codex app controls this turn. Stop it in Codex.';
+ else if(r.outcome==='conflict'&&(r.reason==='runs_in_app'||r.reason==='runs_in_codex'))message='The Codex app controls this turn. Stop it in Codex.';
  else if(r.outcome==='conflict'&&r.reason==='not_running')message='There is no new stop to perform for this turn.';
  else if(r.outcome==='forbidden'||r.outcome==='not_permitted')message='Permission to stop this turn was refused.';
  oaSetStatus('messages-status','ok',message)}catch(x){oaShowError('messages-status',x.message||String(x))}finally{button.disabled=false}}

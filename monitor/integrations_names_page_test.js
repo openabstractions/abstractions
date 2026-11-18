@@ -5,6 +5,7 @@
 // `node --test monitor/*_page_test.js` runs every page test without
 // arguments; there this file reports itself skipped, because the served reply
 // it reads comes from the Go test's handler.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 if (process.argv.length < 3) {
   require('node:test').test('integration names on Apps and Catalog', {skip: 'run by TestIntegrationWriterNamesShowEachAppOnce (monitor), which serves the reply this test reads'});
   return;

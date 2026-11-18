@@ -1,3 +1,4 @@
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const nativeCandidates=rows=>rows.map(candidate=>JSON.parse(JSON.stringify(require('./panel_record_test_helper.js').codecs.inference.decodeSelectionCandidateV2(new TextEncoder().encode(JSON.stringify(candidate))))));
 // Run with node monitor/inference_page_test.js; no browser or service is started.
 // A GB is 1024³ bytes, as oaBytes and Windows Explorer count it.
@@ -425,7 +426,8 @@ async function modelsPage() {
  // model, an embedding model with no known file, a picture file no engine
  // runs, and a GGUF in OA's model folder not hosted yet (m1).
  const oaFolder = {name: 'OpenAbstractions › models', path: 'C:\\Users\\p\\AppData\\Local\\Programs\\OpenAbstractions\\models'}, comfyFolder = {name: 'ComfyUI › models', path: 'C:\\ComfyUI\\models'};
- const libraryReply = {files_known: true, catalog_known: true, reading: false, models: [
+ // The ComfyUI engine is named by its registered app's title, as the runtime sends it.
+ const libraryReply = {files_known: true, catalog_known: true, reading: false, source_titles: {'comfy-image': 'ComfyUI'}, models: [
   {key: 'qwen3.6-demo', name: 'qwen3.6-demo', names: ['qwen3.6-demo', 'qwen/tiny'], uses: ['chat'], ready: true, running: true, engines: ['modelhost'], size: 21 * GB, places: [oaFolder], objects: [{store: 'store-1', id: 'm2', size: 21 * GB, hosted: true}],
    context: {automatic: {context: 32768, slots: 2}, sizes: [{context: 32768, slots: 2}, {context: 65536, slots: 1}]}},
   {key: 'maximum.gguf', name: 'maximum.gguf', names: ['maximum'], uses: ['chat'], ready: true, running: false, engines: ['native-runtime'], size: 4 * GB, places: [{name: '.lmstudio › models', path: 'C:\\Users\\p\\.lmstudio\\models'}], objects: [{store: 'lms', id: 'o-max', size: 4 * GB}]},
@@ -863,7 +865,7 @@ async function modelsPage() {
  assert.strictEqual(engineRow.children[1].children[0].textContent, 'Set up');
  assert.strictEqual(engineRow.children[1].children[0].hidden, false);
  assert.strictEqual(engineRow.children[1].children[1].href, '/setup?k=test#setup-modelhost', 'the pinned ZIP recovery stays in Setup');
- assert.strictEqual(engineRow.children[1].children[1].textContent, 'Open Catalog');
+ assert.strictEqual(engineRow.children[1].children[1].textContent, 'Set up engines');
  for (const [plan_id, approval_digest] of [['', 'ad'], ['p', '']]) {
   const setupUnknown = load({local: {available: true, plan_id, feature: {installed: true}, engine: {staged: false, bundled: {available: true, approval_digest}}}, view: readinessView});
   await settle();

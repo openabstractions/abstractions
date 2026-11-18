@@ -31,7 +31,7 @@ func TestMessagesNativeWatchSchemaAndDedicatedInventory(t *testing.T) {
 	if err != nil || len(tools.Tools) != 16 {
 		t.Fatal("private admitted inventory", tools, err)
 	}
-	for _, args := range []map[string]any{{"wait_ms": 0, "context": "forged"}, {"wait_ms": 0, "instance": "forged"}, {"wait_ms": 0, "after": "body-cursor"}, {"wait_ms": 25001}, {"wait_ms": -1}, {"wait_ms": 0, "revision": strings.Repeat("x", 257)}, {"wait_ms": 0, "health": "peer text"}, {"wait_ms": 0, "health": map[string]any{"context": "foreign"}}, {"wait_ms": 0, "health": "stopped_protocol", "target": "foreign"}} {
+	for _, args := range []map[string]any{{"wait_ms": 0, "context": "forged"}, {"wait_ms": 0, "instance": "forged"}, {"wait_ms": 0, "after": "body-cursor"}, {"wait_ms": maxWatchWaitMs + 1}, {"wait_ms": -1}, {"wait_ms": 0, "revision": strings.Repeat("x", 257)}, {"wait_ms": 0, "health": "peer text"}, {"wait_ms": 0, "health": map[string]any{"context": "foreign"}}, {"wait_ms": 0, "health": "stopped_protocol", "target": "foreign"}} {
 		out, e := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "oa_messages_watch", Arguments: args})
 		if e == nil && !out.IsError {
 			t.Fatal("invalid observation accepted", args)

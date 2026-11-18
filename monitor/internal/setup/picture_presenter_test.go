@@ -14,7 +14,6 @@ import (
 	cas "github.com/openabstractions/abstraction-cas/go"
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
 )
 
 // The embedded nil editor fails if startup reaches any registry write.
@@ -213,7 +212,7 @@ func TestPresenterPictureStoreRefreshAndReadbackNeverEditRegistry(t *testing.T) 
 				if err := registerPictureStoreAt(ctx, j, home, program, nil); !errors.Is(err, errPictureStoreConfigWrite) || registry.reads != 2 {
 					t.Fatalf("Configure did not diagnose after the refused write: %v, reads %d", err, registry.reads)
 				}
-			} else if loaded, err := localsource.LoadConfig(pictureStoreConfig(home)); err != nil || len(loaded.ExtraRoots) != 1 {
+			} else if loaded, err := loadSetupStoreDocument(pictureStoreConfig(home)); err != nil || len(loaded.ExtraRoots) != 1 {
 				t.Fatalf("startup did not refresh its private catalogue: %+v, %v", loaded, err)
 			}
 			if scenario == "different config path" {

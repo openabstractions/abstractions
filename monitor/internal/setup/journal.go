@@ -620,6 +620,9 @@ func (j Journal) recognizePriorPlan(plan Plan) error {
 	return nil
 }
 
+// leftOutChoices holds the earlier plans' choices already logged as left out.
+var leftOutChoices sync.Map
+
 // recognizePriorIdentity checks the earlier plan's identity, choices and
 // component names against this release, leaving each package pin to its
 // own check.
@@ -644,9 +647,23 @@ func (j Journal) recognizePriorIdentity(plan Plan) error {
 	for _, choice := range catalog.Choices {
 		choices[choice.ID] = true
 	}
+	encoded, _ := json.Marshal(catalog) // Validate guarantees a serializable catalog.
+	current := sha256.Sum256(encoded)
+	otherVersion := plan.CatalogSHA256 != hex.EncodeToString(current[:])
 	for i, id := range selected {
-		if !choices[id] || i > 0 && selected[i-1] == id {
-			return errors.New("prior setup plan has unknown or duplicate choice")
+		if i > 0 && selected[i-1] == id {
+			return errors.New("prior setup plan has a duplicate choice")
+		}
+		if choices[id] {
+			continue
+		}
+		// A plan another version saved may name a choice this version no
+		// longer offers; it reads as history without that choice.
+		if !otherVersion {
+			return errors.New("prior setup plan has an unknown choice")
+		}
+		if _, logged := leftOutChoices.LoadOrStore(id, true); !logged {
+			log.Printf("setup: an earlier plan's choice %q is not offered by this version; it is left out", id)
 		}
 	}
 	key, _ := json.Marshal(struct {

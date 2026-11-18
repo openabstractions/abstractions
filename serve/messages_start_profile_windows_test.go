@@ -59,7 +59,7 @@ func TestMessagesStartProfileRejectsMissingBoundsAndFolder(t *testing.T) {
 			t.Fatal("incomplete recipe")
 		}
 	}
-	p := startprofile.Profile{Name: "codex-v1", Context: "fixture", Folder: filepath.Join(t.TempDir(), "absent"), StateDir: t.TempDir(), CLIFileID: "fixture", Model: "fixture", TimeoutMS: 1000, OutputBytes: 4096, MemoryBytes: 1 << 30, BudgetCents: 1}
+	p := startprofile.Profile{Name: "claude-v1", Context: "fixture", Folder: filepath.Join(t.TempDir(), "absent"), StateDir: t.TempDir(), CLIFileID: "fixture", Model: "fixture", TimeoutMS: 1000, OutputBytes: 4096, MemoryBytes: 1 << 30, BudgetCents: 1}
 	if _, err := resolve(context.Background(), wire.ApplicationDescriptor{Activation: &wire.ApplicationActivationRecipe{Arguments: p.Arguments()}}); err == nil {
 		t.Fatal("missing approved folder")
 	}

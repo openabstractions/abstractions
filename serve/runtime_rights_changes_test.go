@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -340,5 +341,61 @@ func TestUnansweredChangeRequestExpires(t *testing.T) {
 	}
 	if n := len(g.activity(t, 0)); n != 0 {
 		t.Fatalf("an expired request wrote an Activity line: %d", n)
+	}
+}
+
+// A person's repeated answer is written: from the Panel window, through an
+// allowed question and from an elevated command line, the same grant again
+// restamps the rule and changes the rights file.
+func TestPersonRepeatedAnswerIsWritten(t *testing.T) {
+	for _, route := range []string{"panel", "question", "command_line"} {
+		t.Run(route, func(t *testing.T) {
+			g := startChangeGate(t, 0)
+			bin := probeBinary(t)
+			path := filepath.Join(g.options.stateDir, "rights", "decisions.json")
+			grant := func() {
+				t.Helper()
+				switch route {
+				case "panel":
+					g.panel.Store(true)
+					defer g.panel.Store(false)
+				case "command_line":
+					g.elevated.Store(true)
+					defer g.elevated.Store(false)
+				}
+				applied, err := g.rights(t, append(g.grantArgs(bin), "--wait", "0s")...)
+				if route != "question" {
+					if err != nil || applied.Outcome != "applied" {
+						t.Fatalf("the grant: %v %+v", err, applied)
+					}
+					return
+				}
+				if exitCode(err) != exitWaiting || applied.Outcome != "pending" {
+					t.Fatalf("the grant did not ask: %v %+v", err, applied)
+				}
+				if decision := g.asPanel(t, applied.Request, "allow"); decision.Outcome != askclient.OperatorDecisionOutcomeAnswered {
+					t.Fatalf("the person's Allow: %+v", decision)
+				}
+				var follow, diagnostics bytes.Buffer
+				if err := rightsCommand([]string{"requests", "--follow", applied.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint, "--json"}, &follow, &diagnostics); err != nil {
+					t.Fatalf("the allowed request: %v %s", err, follow.String())
+				}
+			}
+			grant()
+			first := g.rule(t, bin)
+			before, err := os.ReadFile(path)
+			if err != nil || first.Outcome != "found" {
+				t.Fatalf("the first grant: %v %+v", err, first)
+			}
+			grant()
+			after, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			again := g.rule(t, bin)
+			if bytes.Equal(before, after) || again.Record == nil || again.Record.SetAt == first.Record.SetAt || !again.Record.Rule.Permit {
+				t.Fatalf("the repeated answer was not written: before %+v after %+v", first.Record, again.Record)
+			}
+		})
 	}
 }

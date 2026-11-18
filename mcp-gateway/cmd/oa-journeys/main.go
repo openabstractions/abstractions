@@ -163,11 +163,14 @@ type options struct {
 	// chatModel is the GGUF the cold chat journeys host on the real model
 	// host; engineBundle the llama.cpp bundle ZIP its engine is staged from.
 	chatModel, engineBundle string
-	// comfyManifest is the ComfyUI connector's application manifest.
-	comfyManifest string
 	// An optional separate volume for J-NAS's disposable archive.
 	nasArchiveParent string
 }
+
+// beforeRun holds the steps a journey file adds that run after the flags
+// are read and before any journey. A step that reports handled ends the
+// driver there.
+var beforeRun []func(*options) (handled bool, err error)
 
 // journeys run in the order they are registered by order; each journey file
 // registers itself in init.
@@ -192,7 +195,6 @@ func main() {
 	flag.StringVar(&o.tools, "tools", "", "folder holding the product programs under test: openabstractions.exe, Abstraction Panel.exe, modelhostd.exe, inventoryd.exe (default: -bin); an installed build's tools folder runs the journeys against that install")
 	flag.StringVar(&o.chatModel, "chat-model", "", "J-COLD-CHAT, J-PIC-COLD: a chat GGUF on this computer the real model host loads cold (hard-linked, never copied or changed)")
 	flag.StringVar(&o.engineBundle, "engine-bundle", "", "J-COLD-CHAT, J-PIC-COLD: the llama.cpp bundle ZIP (default: the one in -tools\\engines)")
-	flag.StringVar(&o.comfyManifest, "comfy-manifest", "", "J-CONNECT: the ComfyUI connector's application-manifest.json")
 	flag.StringVar(&o.nasArchiveParent, "nas-archive-parent", "", "J-NAS: existing volume or share for a disposable archive folder (default: the work volume)")
 	pending := flag.String("unmerged", "", "comma-separated fix branches the checkout under test lacks; checks awaiting them fail as expected")
 	installedMessaging := flag.Bool("installed-messaging", false, "run only the three messaging journeys with the registered runtime and shipped gateway")
@@ -201,7 +203,6 @@ func main() {
 	flag.DurationVar(&o.answerDelay, "answer-delay", 3*time.Second, "how long the person takes to answer a question after it appears")
 	flag.StringVar(&o.pytorch, "pytorch", "", "J-PIC: use this pytorch picture model declaration instead of the test image provider (empty: test provider)")
 	flag.DurationVar(&o.stall, "stall", 14*time.Second, "J-MSG: how long the runtime stops answering while a Send is in flight")
-	connectorImage := flag.String("connector-image", "", "write J-CONNECT's connector program (-bin's stand-in with -comfy-manifest) to this file and exit")
 	list := flag.Bool("list", false, "print the registered journey names, one per line, and exit")
 	flag.Parse()
 	if *list {
@@ -210,19 +211,14 @@ func main() {
 		}
 		return
 	}
-	if *connectorImage != "" {
-		manifest, err := os.ReadFile(o.comfyManifest)
-		if err == nil {
-			var image []byte
-			if image, err = connectorStandIn(o.bin, manifest); err == nil {
-				err = os.WriteFile(*connectorImage, image, 0o600)
+	for _, before := range beforeRun {
+		if handled, err := before(&o); handled || err != nil {
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "oa-journeys:", err)
+				os.Exit(1)
 			}
+			return
 		}
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "oa-journeys:", err)
-			os.Exit(1)
-		}
-		return
 	}
 	if o.bin == "" || o.work == "" {
 		fmt.Fprintln(os.Stderr, "oa-journeys: -bin and -work are required; run release/testing/journeys.py instead")

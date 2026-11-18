@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"path/filepath"
 	"time"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
@@ -15,7 +14,7 @@ import (
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/startprofile"
 )
 
-// The default start recipe an enrolled Claude Code or Codex connection gets,
+// The default start recipe an enrolled Claude Code connection gets,
 // so that a question to one of its closed chats can wake that chat (owner,
 // 2026-10-31 "attach to all sessions"; 2026-11-09 dormant chats must be
 // reachable). The owner declined a model/folder/cost startup form, so the
@@ -27,7 +26,8 @@ const (
 	agentStartRecipeModel       = "default"
 	agentStartRecipeTimeoutMS   = 120000
 	agentStartRecipeOutputBytes = 64 << 10
-	agentStartRecipeMemoryBytes = 2 << 30
+	// Zero is no memory limit: the Panel sets none of its own.
+	agentStartRecipeMemoryBytes = 0
 	agentStartRecipeBudgetCents = 100
 	agentStartRecipeReadinessMS = 30000
 )
@@ -95,6 +95,9 @@ func (o agentStartRecipeOwner) ensure(ctx context.Context) (resultErr error) {
 		profile := *prior
 		profile.CLIFileID = stored.String()
 		activation := *descriptor.Activation
+		if earlierPanelRecipe(profile, activation.ReadinessTimeoutMs) {
+			profile.MemoryBytes = 0
+		}
 		activation.Arguments = profile.Arguments()
 		return o.save(ctx, descriptor, &activation, cli)
 	}
@@ -137,19 +140,6 @@ func (c *claudePanelConnections) ensureStartRecipe(ctx context.Context) error {
 	return agentStartRecipeOwner{profile: "claude-v1", read: c.startupRead, set: c.startupSet, cli: recipeImage(c.cli), state: c.state}.ensure(ctx)
 }
 
-// ensureStartRecipe registers Codex's default start recipe on the saved
-// connection program, the same way.
-func (c *codexPanelConnections) ensureStartRecipe(ctx context.Context, program string) error {
-	application := nativecli.AgentApplicationName(filepath.Base(program))
-	if nativecli.AgentApplicationBase(application) != "oa-codex-integration" || c.cli == nil || c.startupRead == nil || c.startupSet == nil || c.state == nil || !c.startRecipe.TryLock() {
-		return nil
-	}
-	defer c.startRecipe.Unlock()
-	return agentStartRecipeOwner{profile: "codex-v1", read: func(ctx context.Context) (wire.ApplicationDescriptor, applications.AgentEnrollmentResult, error) {
-		return c.startupRead(ctx, application, program)
-	}, set: c.startupSet, cli: recipeImage(c.cli), state: c.state}.ensure(ctx)
-}
-
 // recipeImage reads a saved connection's command as the recipe owner's
 // image; a missing command stays a nil image.
 func recipeImage(lookup func(context.Context) (claudePanelCLI, error)) func(context.Context) (claudePanelImage, error) {
@@ -162,8 +152,8 @@ func recipeImage(lookup func(context.Context) (claudePanelCLI, error)) func(cont
 	}
 }
 
-// ensureSavedAgentStartRecipes keeps each saved Claude Code and Codex
-// connection's start recipe pinned to the agent's current command. The
+// ensureSavedAgentStartRecipes keeps each saved Claude Code connection's
+// start recipe pinned to the agent's current command. The
 // background presenter runs it at sign-in, so a vendor self-update re-pins.
 // It reads the saved connections and writes only a missing or stale recipe.
 func ensureSavedAgentStartRecipes(ctx context.Context, p *servicePanel) error {
@@ -178,15 +168,6 @@ func ensureSavedAgentStartRecipes(ctx context.Context, p *servicePanel) error {
 				break
 			}
 		}
-	}
-	codex := p.codexConnectionsForPanel()
-	if !codex.supported() {
-		return errors.Join(errs...)
-	}
-	if view, err := codex.read(ctx); err != nil {
-		errs = append(errs, err)
-	} else if view.Owned && view.Registration == "saved" {
-		errs = append(errs, codex.ensureStartRecipe(ctx, view.Program))
 	}
 	return errors.Join(errs...)
 }
@@ -228,4 +209,17 @@ func savedCommandCurrent(ctx context.Context, profile, saved string) bool {
 		return false
 	}
 	return profile != "claude-v1" || nativecli.ClaudeCLICurrent(ctx, current.Path())
+}
+
+// earlierPanelMemoryBytes is the memory figure this recipe carried while
+// supervision still held a memory limit on every system. It was OA's
+// figure, never the person's.
+const earlierPanelMemoryBytes = 2 << 30
+
+// earlierPanelRecipe is true for a profile this Panel saved with its whole
+// earlier recipe. The startup settings save readiness 15000, so a limit the
+// person set never matches.
+func earlierPanelRecipe(p startprofile.Profile, readinessMS int64) bool {
+	return p.Model == agentStartRecipeModel && p.TimeoutMS == agentStartRecipeTimeoutMS && p.OutputBytes == agentStartRecipeOutputBytes &&
+		p.MemoryBytes == earlierPanelMemoryBytes && p.BudgetCents == agentStartRecipeBudgetCents && readinessMS == agentStartRecipeReadinessMS
 }

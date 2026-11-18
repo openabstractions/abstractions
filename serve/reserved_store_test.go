@@ -132,7 +132,7 @@ func TestPictureInventoryRefusalBlocksCompletionAndRemoval(t *testing.T) {
 			// Composition designates only the filtered stores, and a declared
 			// store left out keeps path folders unknown.
 			var supplied []string
-			for _, resource := range picture.filterPictureInventory(ctx, slices.Clone(picture.accepted)) {
+			for _, resource := range picture.filterSetupInventory(ctx, slices.Clone(picture.accepted)) {
 				supplied = append(supplied, strings.TrimPrefix(resource, "store:"))
 			}
 			if inventoryStoresComplete(picture.file.Declaration, supplied) {
@@ -200,7 +200,7 @@ func TestPictureInventoryOnlyAcceptsTheInstalledOperatorSource(t *testing.T) {
 			}
 			// A reading obtained before the reservation is not a fresh right
 			// to contribute its reserved store to an inventory composition.
-			if got := supervisor.filterPictureInventory(ctx, slices.Clone(resources)); !slices.Equal(got, test.want) {
+			if got := supervisor.filterSetupInventory(ctx, slices.Clone(resources)); !slices.Equal(got, test.want) {
 				t.Fatalf("current stores %q, want %q", got, test.want)
 			}
 			if !test.deny && !slices.Contains(test.want, ResourceStore(picture)) {
@@ -214,5 +214,59 @@ func TestPictureInventoryOnlyAcceptsTheInstalledOperatorSource(t *testing.T) {
 	allow := func(context.Context, string, string, string) bool { return true }
 	if got := permittedFileStores(ctx, []providerDeclaration{fileBacked}, allow, nil); !slices.Equal(got, []string{unrelated}) {
 		t.Fatalf("file-backed stores %q, want %q", got, unrelated)
+	}
+}
+
+// A chat store of Setup's, oa-chat-<id>, is accepted only from the
+// operator's inventoryd beside the runtime under oa-setup-chat-<id>, the
+// declaration 0.9.0 and 0.9.0.4 Setup register. A foreign provider that
+// names such a store has it refused with one log line, and its folder never
+// counts as Setup's own.
+func TestChatInventoryOnlyAcceptsSetupsOwnSource(t *testing.T) {
+	ctx := t.Context()
+	const id = "0123456789abcdef01234567"
+	chat := "oa-chat-" + id
+	tools := t.TempDir()
+	program := filepath.Join(tools, oaProgramFiles([]string{"inventoryd"})[0])
+	foreign := filepath.Join(t.TempDir(), "foreign.exe")
+	for _, path := range []string{program, foreign} {
+		if err := os.WriteFile(path, []byte("inert inventory fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, test := range []struct {
+		name, declaration, program string
+		want                       []string
+	}{
+		{name: "Setup's own", declaration: "oa-setup-chat-" + id, program: program, want: []string{ResourceStore(chat)}},
+		{name: "foreign provider", declaration: "chat-models", program: foreign},
+		{name: "foreign program under Setup's name", declaration: "oa-setup-chat-" + id, program: foreign},
+		{name: "another store's name", declaration: "oa-setup-chat-ffffffffffffffffffffffff", program: program},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			files := registrationProviderFiles(registration.Registration{Source: registration.SourceOperator, State: registration.StateEnabled,
+				Spec: registration.RegistrationSpec{Program: test.program, Providers: []registration.ProviderFacet{{
+					Name: test.declaration, Services: []string{storageInventorySource}, Resources: []string{ResourceStore(chat)},
+				}}}})
+			var reports []string
+			reservedStoreReported.Delete(test.program + "\x00" + chat)
+			supervisor := &providerSupervisor{file: files[0], p: &runtimeProviders{
+				installation: filepath.Join(tools, installationDeclarationsDir),
+				decide:       func(context.Context, string, string, string) bool { return true },
+				report:       func(err error) { reports = append(reports, err.Error()) },
+			}}
+			if got := supervisor.acceptStores(ctx, []string{chat}); !slices.Equal(got, test.want) {
+				t.Fatalf("accepted %q, want %q", got, test.want)
+			}
+			if got := supervisor.filterSetupInventory(ctx, []string{ResourceStore(chat)}); !slices.Equal(got, test.want) {
+				t.Fatalf("current stores %q, want %q", got, test.want)
+			}
+			if len(test.want) == 0 && (len(reports) != 1 || !strings.Contains(reports[0], chat)) {
+				t.Fatalf("reports %q, want one line naming %s", reports, chat)
+			}
+			if len(test.want) != 0 && len(reports) != 0 {
+				t.Fatalf("reports %q for Setup's own source", reports)
+			}
+		})
 	}
 }

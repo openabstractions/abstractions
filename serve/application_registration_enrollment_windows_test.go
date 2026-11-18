@@ -24,7 +24,8 @@ func TestRegistrationEnrollmentIsWrittenAndAdmits(t *testing.T) {
 	d.mu.Lock()
 	mark := d.unconfirmed["native-agent"]
 	d.mu.Unlock()
-	e, ok := d.readRegistrationEnrollments(r.run.ctx)["native-agent"]
+	enrolled, _ := d.readRegistrationEnrollments(r.run.ctx)
+	e, ok := enrolled["native-agent"]
 	if !ok || e.Identity != mark.agentEnrollmentIdentity() || e.ProgramKey != mark.ProgramKey || e.Question != mark.Question {
 		t.Fatalf("registration enrollment %+v for mark %+v", e, mark)
 	}
@@ -89,5 +90,66 @@ func TestRevokeRefusesWhenTheEnrollmentWriteFails(t *testing.T) {
 	agent1478Set(t, r.run, "native-agent", r.revision, false)
 	if ok, _ := r.admit(t, r.call); ok {
 		t.Fatal("a revoked enrollment admitted after the enrollment write failed")
+	}
+}
+
+// Writing the same registration enrollments again, as each start does,
+// publishes nothing; a change of their content publishes once.
+func TestOnlyAnEnrollmentChangeWakesParkedChats(t *testing.T) {
+	r := agentAdmissionMemoFixture(t, "", time.Hour)
+	d := r.run.d
+	wakes := 0
+	wake := func() { wakes++ }
+	d.enrollmentsChanged.Store(&wake)
+	t.Cleanup(func() { d.enrollmentsChanged.Store(nil) })
+	d.mu.Lock()
+	marks := maps.Clone(d.unconfirmed)
+	d.mu.Unlock()
+	d.writeRegistrationEnrollments(r.run.ctx, marks)
+	d.repairRegistrationEnrollments(r.run.ctx)
+	if wakes != 0 {
+		t.Fatalf("equal enrollments woke parked chats %d times", wakes)
+	}
+	narrowed := maps.Clone(marks)
+	delete(narrowed, "native-agent")
+	d.writeRegistrationEnrollments(r.run.ctx, narrowed)
+	if wakes != 1 {
+		t.Fatalf("a changed enrollment woke parked chats %d times, want 1", wakes)
+	}
+	d.writeRegistrationEnrollments(r.run.ctx, narrowed)
+	if wakes != 1 {
+		t.Fatalf("a repeated write woke parked chats again: %d", wakes)
+	}
+}
+
+// Enrollments that do not read are an error, never none: admission answers
+// with that error and no app reads as not turned on, while a missing record
+// still reads as none.
+func TestUnreadableEnrollmentsAreNeverNone(t *testing.T) {
+	r := agentAdmissionMemoFixture(t, "", time.Hour)
+	d := r.run.d
+	if ok, _ := r.admit(t, r.call); !ok {
+		t.Fatal("the enrolled process was refused")
+	}
+	path := filepath.Join(d.dir, registrationEnrollmentFile)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if enrolled, err := d.readRegistrationEnrollments(r.run.ctx); err != nil || len(enrolled) != 0 {
+		t.Fatalf("a missing record read as %v, %v", enrolled, err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.readRegistrationEnrollments(r.run.ctx); err == nil {
+		t.Fatal("a folder in place of the enrollments read as a record")
+	}
+	d.agentAdmissionChangedElsewhere()
+	p, err := r.call.Peer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := d.captureApplicationAgent(r.run.ctx, p, "native-agent"); ok || err == nil {
+		t.Fatalf("admission answered %v, %v; want an error", ok, err)
 	}
 }

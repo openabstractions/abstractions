@@ -75,7 +75,14 @@ type agentKeptRelease struct {
 }
 
 func (kept *agentKeptRelease) valid() bool {
-	return kept != nil && kept.Question != "" && agentHex(kept.Revision, 24) && kept.FileKey != "" && kept.AnsweredMs > 0 && (reflect.DeepEqual(kept.Current, agentNativeRelease{}) || kept.Current.proven())
+	return kept.validFor(agentBasisQuestion)
+}
+
+// validFor reports whether kept is well formed for an enrollment of basis:
+// a question enrollment's kept release names its question, and a Turn on's
+// or an install's names none.
+func (kept *agentKeptRelease) validFor(basis string) bool {
+	return kept != nil && (kept.Question != "") == (basis == agentBasisQuestion) && agentHex(kept.Revision, 24) && kept.FileKey != "" && kept.AnsweredMs > 0 && (reflect.DeepEqual(kept.Current, agentNativeRelease{}) || kept.Current.proven())
 }
 
 // Retained native person provenance is compared again in the existing update
@@ -89,6 +96,16 @@ type agentMaintenanceCapture struct {
 	Kept                              agentKeptRelease
 	CompanionDigest                   string
 	Legacy, Derived                   bool `json:",omitempty"`
+	// Basis, TurnedOnBy and Install carry a turn_on or install enrollment's
+	// evidence; a question enrollment leaves them empty.
+	Basis      string `json:",omitempty"`
+	TurnedOnBy string `json:",omitempty"`
+	Install    string `json:",omitempty"`
+}
+
+// basis is the captured enrollment's basis, absent read as a question.
+func (c *agentMaintenanceCapture) basis() string {
+	return (&applicationAgentMark{Basis: c.Basis}).basis()
 }
 
 func (d *applicationDirectory) captureAgentMaintenance(ctx context.Context, name string, revision string) (*agentMaintenanceCapture, error) {
@@ -112,7 +129,7 @@ func (d *applicationDirectory) captureAgentMaintenance(ctx context.Context, name
 		}
 		kept := *m.Agent.KeptRelease
 		kept.Current = *cloneAgentRelease(&kept.Current)
-		captured = &agentMaintenanceCapture{Question: m.Question, UpdateProof: m.Agent.UpdateProof, AnsweredBy: m.Agent.AnsweredBy, AnsweredMs: m.Agent.AnsweredMs, Kept: kept, CompanionDigest: companionDeclarationDigest(m.Agent.Companions)}
+		captured = &agentMaintenanceCapture{Question: m.Question, UpdateProof: m.Agent.UpdateProof, AnsweredBy: m.Agent.AnsweredBy, AnsweredMs: m.Agent.AnsweredMs, Kept: kept, CompanionDigest: companionDeclarationDigest(m.Agent.Companions), Basis: m.Agent.Basis, TurnedOnBy: m.Agent.TurnedOnBy, Install: m.Agent.Install}
 		return nil
 	})
 	d.unlock()
@@ -168,6 +185,11 @@ func agentMaintenancePolicy(c *agentMaintenanceCapture, old agentUpdateImage, ne
 	}
 	if next.Proof == identity.ProofInvalid {
 		return false, true
+	}
+	// Standing maintenance acts on a Release only after a known-good
+	// revocation answer for its signer.
+	if next.revocationUnknown {
+		return false, false
 	}
 	if !next.Release.provenFor(pin) || next.Release.Origin == agentReleaseOriginKept {
 		return false, false
@@ -318,13 +340,18 @@ func (d *applicationDirectory) agentMaintenanceProof(ctx context.Context, u *app
 	if read == nil {
 		read = readApplicationAgentImage
 	}
-	sourceNative, err := read(ctx, u.Source.Program, "")
-	if err != nil {
-		return false
-	}
-	sourceRelease := d.agentSourceRelease(ctx, sourceNative, u.Source)
-	if !agentReleaseSameContent(sourceRelease, u.SourceRelease) {
-		return false
+	// A source replaced since prepare is not read again: the release
+	// recorded at prepare, proven for that source, stands for it.
+	sourceRelease := u.SourceRelease
+	if d.agentUpdateSourceInstalled(ctx, u) {
+		sourceNative, err := read(ctx, u.Source.Program, "")
+		if err != nil {
+			return false
+		}
+		sourceRelease = d.agentSourceRelease(ctx, sourceNative, u.Source)
+		if !agentReleaseSameContent(sourceRelease, u.SourceRelease) {
+			return false
+		}
 	}
 	source := applicationAgentImage{Release: sourceRelease}
 	for _, c := range u.Members {
@@ -332,16 +359,19 @@ func (d *applicationDirectory) agentMaintenanceProof(ctx context.Context, u *app
 			return false
 		}
 		proof := c.Maintenance
-		r, found, err := d.agentQuestions.a.book.ApplicationRecord(proof.Question)
-		mark := selfMark{Question: proof.Question, Agent: &applicationAgentMark{AnsweredBy: proof.AnsweredBy, AnsweredMs: proof.AnsweredMs, UpdateProof: proof.UpdateProof}}
-		if err != nil || !found || !agentPersonAnswer(mark, r) {
-			return false
-		}
-		origin, found, err := d.agentQuestions.a.book.ApplicationRecord(proof.Kept.Question)
-		// The first Keep, or a person's answered Update for a Keep recorded
-		// before release facts existed, is the person event updates rest on.
-		keep := origin.Key == asks.AgentEnrollmentKey && origin.Option == "keep" || origin.Key == asks.AgentUpdateKey && origin.Option == "update"
-		if err != nil || !found || origin.Pending() || !origin.Yes || !keep || origin.AnsweredBy != asks.AnsweredByOperator || origin.Answered.UnixMilli() != proof.Kept.AnsweredMs {
+		if proof.Basis == agentBasisTurnOn {
+			// A Turn on is its own evidence: the Panel was checked when it
+			// was written, and the kept release names its time.
+			if proof.Question != "" || proof.TurnedOnBy == "" || proof.AnsweredMs <= 0 || proof.Kept.AnsweredMs != proof.AnsweredMs {
+				return false
+			}
+		} else if proof.Basis == agentBasisInstall {
+			// An install's update or repair keeps its install id in
+			// connect.json beside the staged image.
+			if proof.Question != "" || proof.AnsweredMs <= 0 || proof.Kept.AnsweredMs != proof.AnsweredMs || !installEvidence(c.Staged.Program, proof.Install, d.owner) {
+				return false
+			}
+		} else if !d.agentMaintenanceQuestionHolds(proof) {
 			return false
 		}
 		program := c.Staged.Program
@@ -582,4 +612,19 @@ func agentReleaseSubset(next, kept agentDeclarationSnapshot) bool {
 		}
 	}
 	return true
+}
+
+// agentMaintenanceQuestionHolds reports whether a question enrollment's
+// maintenance proof rests on the person's answered records: the answer the
+// mark names, and the first Keep, or a person's answered Update for a Keep
+// recorded before release facts existed.
+func (d *applicationDirectory) agentMaintenanceQuestionHolds(proof *agentMaintenanceCapture) bool {
+	r, found, err := d.agentQuestions.a.book.ApplicationRecord(proof.Question)
+	mark := selfMark{Question: proof.Question, Agent: &applicationAgentMark{AnsweredBy: proof.AnsweredBy, AnsweredMs: proof.AnsweredMs, UpdateProof: proof.UpdateProof}}
+	if err != nil || !found || !agentPersonAnswer(mark, r) {
+		return false
+	}
+	origin, found, err := d.agentQuestions.a.book.ApplicationRecord(proof.Kept.Question)
+	keep := origin.Key == asks.AgentEnrollmentKey && origin.Option == "keep" || origin.Key == asks.AgentUpdateKey && origin.Option == "update"
+	return err == nil && found && !origin.Pending() && origin.Yes && keep && origin.AnsweredBy == asks.AnsweredByOperator && origin.Answered.UnixMilli() == proof.Kept.AnsweredMs
 }

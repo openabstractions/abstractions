@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -20,13 +19,15 @@ import (
 
 // The agent communication journeys the Sandbox installed check runs against
 // the installed runtime and tools (release/install_check.py). The Sandbox has
-// no network and no signed-in Claude, Codex or OpenCode: each agent is the
-// shipped gateway main under its fixed helper name, as in J-MSG.
+// no network and no signed-in Claude, Codex or Agent Plug: each agent is the
+// shipped gateway main under its fixed helper name, as in J-MSG. The plug
+// stand-in is the reference agent plug's test image under the plug
+// contract's name (plugImages).
 const (
-	openCodeBase = "oa-opencode-integration"
-	claudeBase   = "oa-claude-integration"
-	codexBase    = "oa-codex-integration"
-	// loadHelpers is how many helpers one OpenCode process held on the
+	plugBase   = "contract-plug"
+	claudeBase = "oa-claude-integration"
+	codexBase  = "oa-codex-integration"
+	// loadHelpers is how many helpers one Agent Plug process held on the
 	// owner's PC.
 	loadHelpers = 13
 	// loadWindow is how long J-MSG-LOAD measures the runtime.
@@ -63,8 +64,8 @@ func openChat(ctx context.Context, e *env, r *result, a *agent, title, adapterKe
 		if adapterKey != "" {
 			args["adapter_key"] = adapterKey
 		}
-	case openCodeBase:
-		hostEnv, start = []string{"OA_OPENCODE_HOST_CHAT_ID=" + newUUID()}, "oa_opencode_session_start"
+	case plugBase:
+		start = "oa_chat_start"
 	case codexBase:
 		// Codex names its thread in each call's metadata; its session-start
 		// hook tool takes no arguments.
@@ -87,6 +88,9 @@ func openChat(ctx context.Context, e *env, r *result, a *agent, title, adapterKe
 	s.name = a.title + " (" + title + ")"
 	if codexThread != "" {
 		s.meta = mcp.Meta{"threadId": codexThread}
+	}
+	if a.base == plugBase {
+		s.meta = plugChatMeta(title)
 	}
 	if start != "" {
 		bound, text := false, ""
@@ -234,13 +238,13 @@ func messageID(v any, body string) string {
 	return ""
 }
 
-// J-MSG-TRIO: OpenCode, Claude and Codex pass a message round, each with one
+// J-MSG-TRIO: Agent Plug, Claude and Codex pass a message round, each with one
 // oa_messages_send naming the receiver and body. A program name alone sends
 // nothing, and each send takes two calls: the
 // chat_required answer, then the send with the chosen chat's context.
 func runMessagesTrio(ctx context.Context, e *env, o *options, r *result) {
 	apps := map[string]*agent{}
-	for _, a := range []struct{ base, title string }{{openCodeBase, "OpenCode"}, {claudeBase, "Claude"}, {codexBase, "Codex"}} {
+	for _, a := range []struct{ base, title string }{{plugBase, "Agent Plug"}, {claudeBase, "Claude"}, {codexBase, "Codex"}} {
 		got, err := e.enrollAgent(ctx, a.base, a.title)
 		if !r.check(a.title+" kept", err == nil, "%v", err) {
 			return
@@ -263,15 +267,15 @@ func runMessagesTrio(ctx context.Context, e *env, o *options, r *result) {
 		}
 		return s
 	}
-	opencode := open(openCodeBase, "Journey build")
+	plugChat := open(plugBase, "Journey build")
 	claude := open(claudeBase, "Journey review")
 	claudeOther := open(claudeBase, "Journey docs")
 	codex := open(codexBase, "Journey task")
-	if opencode == nil || claude == nil || claudeOther == nil || codex == nil {
+	if plugChat == nil || claude == nil || claudeOther == nil || codex == nil {
 		return
 	}
-	defer func() { r.Calls = opencode.calls + claude.calls + codex.calls }()
-	if !allowMessages(ctx, e, r, opencode, claudeBase) || !allowMessages(ctx, e, r, claude, codexBase) || !allowMessages(ctx, e, r, codex, openCodeBase) {
+	defer func() { r.Calls = plugChat.calls + claude.calls + codex.calls }()
+	if !allowMessages(ctx, e, r, plugChat, claudeBase) || !allowMessages(ctx, e, r, claude, codexBase) || !allowMessages(ctx, e, r, codex, plugBase) {
 		return
 	}
 	round := newID()[:6]
@@ -280,9 +284,9 @@ func runMessagesTrio(ctx context.Context, e *env, o *options, r *result) {
 		receiver, chooses string
 		calls             int
 	}{
-		{opencode, claude, "Claude", "Journey review", 2},
+		{plugChat, claude, "Claude", "Journey review", 2},
 		{claude, codex, "Codex", "Journey task", 2},
-		{codex, opencode, "OpenCode", "Journey build", 2},
+		{codex, plugChat, "Agent Plug", "Journey build", 2},
 	} {
 		body := fmt.Sprintf("round %s: %s to %s", round, leg.from.name, leg.receiver)
 		outcome, calls, text := sendTo(ctx, leg.from, leg.receiver, "", leg.chooses, body)
@@ -295,17 +299,17 @@ func runMessagesTrio(ctx context.Context, e *env, o *options, r *result) {
 		}
 	}
 	got, _ := receive(ctx, claudeOther, "round "+round, 2*time.Second, nil)
-	r.check("the chat OpenCode did not choose received nothing", got == "", "%s", got)
+	r.check("the chat Agent Plug did not choose received nothing", got == "", "%s", got)
 }
 
-// J-MSG-WAKE: a note from OpenCode wakes Claude's chat. The Mod reserves the
+// J-MSG-WAKE: a note from Agent Plug wakes Claude's chat. The Mod reserves the
 // wake; in that reply-only turn Claude reads the note, acknowledges it with
-// oa_messages_reply and messages OpenCode. OpenCode reads both. S5 lets the
+// oa_messages_reply and messages Agent Plug. Agent Plug reads both. S5 lets the
 // turn message its own sender in the thread (done/WARM-WAKE-TOOL-SCOPE.md), so
 // a refusal fails the journey.
 func runMessagesWake(ctx context.Context, e *env, o *options, r *result) {
-	opencodeApp, err := e.enrollAgent(ctx, openCodeBase, "OpenCode")
-	if !r.check("OpenCode kept", err == nil, "%v", err) {
+	plugApp, err := e.enrollAgent(ctx, plugBase, "Agent Plug")
+	if !r.check("Agent Plug kept", err == nil, "%v", err) {
 		return
 	}
 	claudeApp, err := e.enrollAgent(ctx, claudeBase, "Claude")
@@ -320,21 +324,21 @@ func runMessagesWake(ctx context.Context, e *env, o *options, r *result) {
 	if !ok {
 		return
 	}
-	opencode, ok := openChat(ctx, e, r, opencodeApp, "Journey build", "")
-	if opencode != nil {
-		defer opencode.Close()
+	plugChat, ok := openChat(ctx, e, r, plugApp, "Journey build", "")
+	if plugChat != nil {
+		defer plugChat.Close()
 	}
 	if !ok {
 		return
 	}
-	defer func() { r.Calls = opencode.calls + claude.calls }()
+	defer func() { r.Calls = plugChat.calls + claude.calls }()
 	// Both directions are allowed in turns the person started.
-	if !allowMessages(ctx, e, r, opencode, claudeBase) || !allowMessages(ctx, e, r, claude, openCodeBase) {
+	if !allowMessages(ctx, e, r, plugChat, claudeBase) || !allowMessages(ctx, e, r, claude, plugBase) {
 		return
 	}
 	note := "wake note " + newID()[:6]
-	outcome, calls, text := sendTo(ctx, opencode, "Claude", claude.context, "", note)
-	if !r.check("OpenCode's note sent in one call", outcome == "sent" && calls == 1, "%d calls: %s", calls, clip(text, 400)) {
+	outcome, calls, text := sendTo(ctx, plugChat, "Claude", claude.context, "", note)
+	if !r.check("Agent Plug's note sent in one call", outcome == "sent" && calls == 1, "%d calls: %s", calls, clip(text, 400)) {
 		return
 	}
 	// The Mod watches its chat and reserves the wake the note raised.
@@ -359,28 +363,28 @@ func runMessagesWake(ctx context.Context, e *env, o *options, r *result) {
 	res, t, out, err := claude.call(ctx, "oa_messages_reply", map[string]any{"message_id": id, "body": ack})
 	r.check("the woken turn acknowledges with oa_messages_reply", err == nil && res != nil && !res.IsError && out["outcome"] == "sent", "%s", clip(firstNonEmpty(t, errString(err)), 400))
 	follow := "follow-up to " + note
-	outcome, _, text = sendTo(ctx, claude, "OpenCode", opencode.context, "", follow)
+	outcome, _, text = sendTo(ctx, claude, "Agent Plug", plugChat.context, "", follow)
 	sent := outcome == "sent"
 	r.check("the woken turn messages its sender", sent, "%s", clip(text, 400))
 	// The sender reads both.
-	got, seen := receive(ctx, opencode, ack, 30*time.Second, nil)
-	r.check("OpenCode reads the acknowledgement", got != "", "%s", clip(seen, 400))
+	got, seen := receive(ctx, plugChat, ack, 30*time.Second, nil)
+	r.check("Agent Plug reads the acknowledgement", got != "", "%s", clip(seen, 400))
 	if sent {
-		got, seen = receive(ctx, opencode, follow, 30*time.Second, nil)
-		r.check("OpenCode reads the follow-up", got != "", "%s", clip(seen, 400))
+		got, seen = receive(ctx, plugChat, follow, 30*time.Second, nil)
+		r.check("Agent Plug reads the follow-up", got != "", "%s", clip(seen, 400))
 	}
 	_, t, _, err = claude.call(ctx, "oa_messages_watch", map[string]any{"wait_ms": 0, "adapter_key": adapterKey, "turn": "ended"})
 	r.check("the Mod ends the woken turn", err == nil, "%s", clip(firstNonEmpty(t, errString(err)), 200))
 }
 
-// J-MSG-LOAD: one OpenCode process holds 13 helpers, one per session, as on
+// J-MSG-LOAD: one Agent Plug process holds 13 helpers, one per session, as on
 // the owner's PC. With all of them connected, a send to Claude completes and
 // no call answers reply_cancelled. Over 60 s the runtime uses at most
 // loadCPUBound of CPU time, and inbox opens answer within inboxOpenBound at
 // p95.
 func runMessagesLoad(ctx context.Context, e *env, o *options, r *result) {
-	opencodeApp, err := e.enrollAgent(ctx, openCodeBase, "OpenCode")
-	if !r.check("OpenCode kept", err == nil, "%v", err) {
+	plugApp, err := e.enrollAgent(ctx, plugBase, "Agent Plug")
+	if !r.check("Agent Plug kept", err == nil, "%v", err) {
 		return
 	}
 	claudeApp, err := e.enrollAgent(ctx, claudeBase, "Claude")
@@ -411,7 +415,7 @@ func runMessagesLoad(ctx context.Context, e *env, o *options, r *result) {
 		go func(i int) {
 			defer wg.Done()
 			local := &result{}
-			s, _ := openChat(ctx, e, local, opencodeApp, fmt.Sprintf("Journey load %d", i+1), "")
+			s, _ := openChat(ctx, e, local, plugApp, fmt.Sprintf("Journey load %d", i+1), "")
 			mu.Lock()
 			defer mu.Unlock()
 			helpers[i] = s
@@ -434,7 +438,7 @@ func runMessagesLoad(ctx context.Context, e *env, o *options, r *result) {
 			failed = append(failed, c.Name+": "+clip(c.Detail, 160))
 		}
 	}
-	if !r.check(fmt.Sprintf("%d OpenCode helpers connected at once, each with its chat inbox open", loadHelpers), len(failed) == 0, "%s", strings.Join(failed, "; ")) {
+	if !r.check(fmt.Sprintf("%d Agent Plug helpers connected at once, each with its chat inbox open", loadHelpers), len(failed) == 0, "%s", strings.Join(failed, "; ")) {
 		return
 	}
 	sender := helpers[loadHelpers/2]
@@ -526,7 +530,11 @@ func runMessagesLoad(ctx context.Context, e *env, o *options, r *result) {
 		cancelled = append(cancelled, "send: "+clip(sendText, 160))
 	}
 	// A cancelled reply the helpers logged but no result showed counts too.
-	if raw, err := os.ReadFile(filepath.Join(e.work, openCodeBase+".stderr.log")); err == nil {
+	for _, log := range agentLogs(e, plugBase) {
+		raw, err := os.ReadFile(log)
+		if err != nil {
+			continue
+		}
 		for _, line := range strings.Split(string(raw), "\n") {
 			if strings.Contains(line, "reply_cancelled") {
 				cancelled = append(cancelled, "helper log: "+clip(strings.TrimSpace(line), 160))

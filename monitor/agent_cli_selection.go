@@ -160,20 +160,6 @@ func selectClaudePanelCLI(ctx context.Context, probe func(context.Context, strin
 	return selected, nil
 }
 
-func selectCodexPanelCLI(ctx context.Context, probe func(context.Context, string) ([]byte, error)) (claudePanelCLI, error) {
-	selected, err := setup.SelectCodexCLI(ctx, probe)
-	if err != nil {
-		if selected != nil {
-			err = errors.Join(err, selected.Close())
-		}
-		return nil, err
-	}
-	if selected == nil {
-		return nil, errors.New("Codex selection unavailable")
-	}
-	return selected, nil
-}
-
 func claudeCLISelectionFailure(err error) (string, string) {
 	if errors.Is(err, os.ErrPermission) {
 		return "cli_native_access", "The Claude Code settings command could not be verified. Open OpenAbstractions from the Start menu, then check again."

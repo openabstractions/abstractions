@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"golang.org/x/sys/windows"
@@ -113,7 +115,8 @@ func moveOwnedUpgradePrograms(ctx context.Context, tools *os.File, record *upgra
 			continue
 		}
 		if err := stageUpgradeProgram(tools, name, record, mover, ledger, earlier, current); err != nil {
-			notes = append(notes, fmt.Sprintf("%s stayed in place because program custody could not be established", name))
+			notes = append(notes, fmt.Sprintf("%s stayed in place because program custody could not be established: %s",
+				name, boundedUpgradeCause(err)))
 		}
 	}
 	return notes
@@ -147,7 +150,41 @@ func settleCurrentUpgradePrograms(ctx context.Context, record *upgradeExclusion,
 		return err
 	}
 	defer release()
-	if err := settleUpgradeProgramAside(tools, proof, ledger, rollback, current); err != nil {
+	err = settleUpgradeProgramAside(tools, proof, ledger, rollback, current)
+	if errors.Is(err, errUpgradeProgramsInUse) {
+		// Our own moved programs still run: stop them within half the time
+		// left, then try again to remove the leftovers.
+		if stopCtx, cancel, ok := halfUpgradeBudget(ctx); ok {
+			stopMovedUpgradePrograms(stopCtx, record.Folders, ledger.scope)
+			_, bounded := stopCtx.Deadline()
+			for attempt := 0; errors.Is(err, errUpgradeProgramsInUse) && stopCtx.Err() == nil && (bounded || attempt == 0); attempt++ {
+				again, loadErr := ledger.load(name)
+				if loadErr != nil || again == nil {
+					break
+				}
+				proof = again
+				if err = settleUpgradeProgramAside(tools, proof, ledger, rollback, current); errors.Is(err, errUpgradeProgramsInUse) {
+					// Windows releases an ended process's image a moment after its exit.
+					select {
+					case <-stopCtx.Done():
+					case <-time.After(upgradeWait(stopCtx, 200*time.Millisecond)):
+					}
+				}
+			}
+			cancel()
+		}
+		if err == nil {
+			return checkSettledUpgradeProgramHomes(record, ledger)
+		}
+	}
+	var waiting *upgradeProgramsWaiting
+	if errors.As(err, &waiting) {
+		// The committed record stays for the next update to settle; the
+		// incoming programs must already stand at their installed names.
+		waitForUpgradeLeftovers(ledger.scope, waiting)
+		return checkIncomingUpgradePrograms(tools, proof, ledger.scope)
+	}
+	if err != nil {
 		return err
 	}
 	return checkSettledUpgradeProgramHomes(record, ledger)
@@ -212,4 +249,88 @@ func refuseUnrecordedCurrentProgramAside(tools *os.File, name, scope string) err
 		_ = root.Close()
 	}
 	return errors.New("a current program aside folder has no verified record")
+}
+
+// boundedUpgradeCause keeps a refusal's cause on one short log line.
+func boundedUpgradeCause(err error) string {
+	cause := strings.Join(strings.Fields(err.Error()), " ")
+	if runes := []rune(cause); len(runes) > 300 {
+		cause = string(runes[:300]) + "..."
+	}
+	return cause
+}
+
+// checkIncomingUpgradePrograms proves each program the record moved aside has
+// a different file at its installed name.
+func checkIncomingUpgradePrograms(tools *os.File, proof *upgradeProgramProof, scope string) error {
+	for name, moved := range proof.Programs {
+		installed, current, err := openUpgradeProgramImage(tools, name, scope, false)
+		if err != nil {
+			return fmt.Errorf("the incoming %s is not at its installed name: %w", name, err)
+		}
+		err = installed.Close()
+		if current.Key == moved.Key {
+			return fmt.Errorf("the incoming %s is not at its installed name", name)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// halfUpgradeBudget gives half the time left on ctx; ok is false when none is left.
+func halfUpgradeBudget(ctx context.Context) (context.Context, context.CancelFunc, bool) {
+	deadline, has := ctx.Deadline()
+	if !has {
+		stop, cancel := context.WithCancel(ctx)
+		return stop, cancel, ctx.Err() == nil
+	}
+	left := time.Until(deadline)
+	if left <= 0 {
+		return nil, nil, false
+	}
+	stop, cancel := context.WithTimeout(ctx, left/2)
+	return stop, cancel, true
+}
+
+// movedStoppablePrograms are the moved programs a finish may end: the
+// runtime, the supervisor and the Presenter. A moved chat helper or Panel
+// keeps running and its removal waits.
+var movedStoppablePrograms = []string{windowlessName, upgradeConsoleProgram, presenterImage}
+
+// stopMovedUpgradePrograms asks each moved runtime, supervisor and Presenter
+// to close, waits once for all, then ends those left. A process it cannot stop
+// leaves one log line; the update still finishes.
+var stopMovedUpgradePrograms = func(ctx context.Context, folders []string, scope string) {
+	ops := systemUpgradeCensusOps()
+	ops.classify = movedUpgradeImage
+	processes, err := censusUpgradeProcessesContext(ctx, folders, ops, nil)
+	if err != nil {
+		noteUpgradeLibraryLater(scope, "earlier programs moved aside could not be listed: "+boundedUpgradeCause(err))
+	}
+	for _, process := range processes {
+		_ = process.requestClose()
+	}
+	// A windowless program never sees the close request: the close wait is
+	// short and the rest of the budget stays for the removal.
+	closeWait := upgradeCloseWait
+	if deadline, ok := ctx.Deadline(); ok {
+		closeWait = min(closeWait, time.Until(deadline)/4)
+	}
+	closeWait = upgradeWait(ctx, closeWait)
+	closeBy := time.Now().Add(closeWait)
+	var failure error
+	for _, process := range processes {
+		exited, err := process.wait(upgradeWait(ctx, max(0, time.Until(closeBy))))
+		if err == nil && !exited {
+			if err = process.terminate(); err == nil {
+				_, err = process.wait(upgradeWait(ctx, upgradeExitWait))
+			}
+		}
+		failure = errors.Join(failure, err, process.close())
+	}
+	if failure != nil {
+		noteUpgradeLibraryLater(scope, "earlier programs moved aside could not all be stopped: "+boundedUpgradeCause(failure))
+	}
 }

@@ -52,7 +52,7 @@ func TestInstalledPresenterUsesSelectedSiblingAndGuardedShell(t *testing.T) {
 			case "output-error":
 				output = presenterErrorWriter{io.ErrClosedPipe}
 			}
-			err := activateWindowsPresenter(selected, func() (string, error) { return filepath.Join(root, "openabstractionsw.exe"), nil }, stat,
+			err := activateWindowsPresenter(t.Context(), selected, func() (string, error) { return filepath.Join(root, "openabstractionsw.exe"), nil }, stat,
 				func(image, dir string, args ...string) error {
 					calls = append(calls, append([]string{image, dir}, args...))
 					if mode == "noshell" {

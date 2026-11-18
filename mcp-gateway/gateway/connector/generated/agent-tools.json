@@ -3301,7 +3301,8 @@
             "type": "string"
           },
           "wait_ms": {
-            "maximum": 25000,
+            "description": "Longest wait. Past 25000 the call answers when the page or its Asks keys change, or when the wait ends.",
+            "maximum": 86400000,
             "minimum": 0,
             "type": "integer"
           },

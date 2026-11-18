@@ -34,8 +34,8 @@ func runtimeSetupMilestones(r *runtimeRights, signed func(context.Context, *iden
 		if (message != "setup step accepted" && message != "setup step ended") || boxedPeer(peer) {
 			return false
 		}
-		subject, err := identity.SubjectOf(peer, listen.Program)
-		if err != nil || subject.Account != r.owner || !identity.SamePathName(subject.Program, installed) {
+		subject, admission := identity.AdmitOwner(peer, listen.Program, r.owner)
+		if admission != identity.OwnerAdmitted || !identity.SamePathName(subject.Program, installed) {
 			return false
 		}
 		held, err := openPanelImage(ctx, peer, subject.Program, fileid.RefuseLinks)
@@ -221,7 +221,7 @@ func servingHistory(history func(context.Context, *identity.Peer) error, program
 	}
 	return func(ctx context.Context, peer *identity.Peer) error {
 		if peer != nil {
-			if path, proof := peer.Path.Get(); proof > identity.ProofNone && runtimeImageOf(program, path) && (serving == nil || !serving(peer)) {
+			if path, proof := peer.Path.Get(); proof > identity.ProofNone && runtimeImageOf(ctx, program, path) && (serving == nil || !serving(peer)) {
 				return errNotServing
 			}
 		}

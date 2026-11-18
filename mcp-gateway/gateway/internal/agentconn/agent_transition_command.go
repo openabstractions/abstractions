@@ -11,7 +11,6 @@ import (
 	"io"
 	"path/filepath"
 	"reflect"
-	"strings"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	"github.com/openabstractions/abstraction-identity/fileid"
@@ -26,7 +25,7 @@ type agentTransitionOptions struct {
 }
 
 func agentTransitionCommand(args []string, out, diagnostic io.Writer) int {
-	if len(args) < 2 || args[0] != "update" || (args[1] != "claude" && args[1] != "codex") {
+	if len(args) < 2 || args[0] != "update" || args[1] != "claude" {
 		return 2
 	}
 	o := agentTransitionOptions{product: args[1]}
@@ -59,13 +58,9 @@ func agentTransitionCommand(args []string, out, diagnostic io.Writer) int {
 	if err != nil {
 		return 1
 	}
-	if o.product == "claude" {
-		o.scope, err = claudeUserConfigurationHome()
-	} else {
-		o.scope, err = codexConfigurationHome()
-	}
+	o.scope, err = claudeUserConfigurationHome()
 	if err == nil {
-		err = applyAgentTransition(ctx, o, self, runClaudeSetupCLI, runCodexSetupCLI)
+		err = applyAgentTransition(ctx, o, self, runClaudeSetupCLI)
 	}
 	if err != nil {
 		checkLine(diagnostic, "Connection transition stopped; prior and new images retained; "+err.Error())
@@ -75,8 +70,8 @@ func agentTransitionCommand(args []string, out, diagnostic io.Writer) int {
 	return 0
 }
 
-func applyAgentTransition(ctx context.Context, o agentTransitionOptions, self string, claudeRun claudeSetupRunner, codexRun setupRunner) error {
-	if o.product != "claude" && o.product != "codex" {
+func applyAgentTransition(ctx context.Context, o agentTransitionOptions, self string, claudeRun claudeSetupRunner) error {
+	if o.product != "claude" {
 		return errors.New("unsupported connection product")
 	}
 	if err := privatedir.CheckDir(o.state); err != nil {
@@ -125,7 +120,7 @@ func applyAgentTransition(ctx context.Context, o agentTransitionOptions, self st
 	var oldValue, newValue any
 	var read func() (any, error)
 	var write func(any) error
-	if o.product == "claude" {
+	{
 		key := sha256.Sum256([]byte(claudeSetupKey(scope.FileID().Key(), "OpenAbstractions", "user")))
 		path = filepath.Join(state.FileID().Path(), "claude-setup-"+hex.EncodeToString(key[:])+".json")
 		if err := privatedir.CheckFile(path); err != nil {
@@ -183,74 +178,6 @@ func applyAgentTransition(ctx context.Context, o agentTransitionOptions, self st
 			}
 			_, err := claudeRun(ctx, o.cli, scope.FileID().Path(), args)
 			return err
-		}
-	} else {
-		key := sha256.Sum256([]byte(scope.FileID().Key() + "\x00OpenAbstractions"))
-		path = filepath.Join(state.FileID().Path(), "codex-setup-"+hex.EncodeToString(key[:])+".json")
-		if err := privatedir.CheckFile(path); err != nil {
-			return err
-		}
-		base, err = cas.ReadLimitContext(ctx, path, claudeMarkerLimit)
-		if err != nil {
-			return err
-		}
-		marker, err := decodeCodexSetupMarker(base)
-		if err != nil {
-			return errors.New("unknown prior Codex ownership")
-		}
-		compatible := claudeSetupMarker{Project: marker.Scope, Self: marker.Self, CLI: marker.CLI, State: marker.State, Entry: claudeEntry{Command: marker.Entry.Transport.Command}}
-		if !marker.Active || marker.Name != "OpenAbstractions" || marker.Entry.Transport.Command != o.previous.Program || !claudeMarkerIdentitiesMatch(ctx, compatible, handles, true) {
-			return errors.New("prior Codex connection is not positively owned")
-		}
-		captured, err := fileid.ParseStoredFileID(marker.Self)
-		if err != nil {
-			return err
-		}
-		actual, status, err := fileid.Revalidate(ctx, captured)
-		if err != nil || status != fileid.StateSame || !actual.Equal(oldImage.FileID()) {
-			return errors.New("prior Codex image capture changed")
-		}
-		version, err := codexRun(ctx, o.cli, state.FileID().Path(), []string{"--version"})
-		if err != nil || version.Code != 0 || !strings.HasPrefix(strings.TrimSpace(string(version.Output)), "codex-cli ") {
-			return errors.New("selected Codex CLI unavailable")
-		}
-		// OA's own tool timeout and none compare as the same entry; write
-		// re-adds the timeout after codex mcp add.
-		oldEntry := marker.Entry
-		oldEntry.ToolTimeout = codexOwnedTimeout(oldEntry.ToolTimeout)
-		newEntry := oldEntry
-		newEntry.Transport.Command = newImage.FileID().Path()
-		oldValue, newValue = oldEntry, newEntry
-		marker.Self, marker.CLI, marker.Entry, marker.Previous = newID, cliID, newEntry, &o.previous
-		next, err = json.Marshal(marker)
-		if err != nil {
-			return err
-		}
-		read = func() (any, error) {
-			entry, err := readCodexEntry(ctx, codexRun, o.cli, state.FileID().Path(), "OpenAbstractions")
-			if err != nil || entry == nil {
-				return nil, err
-			}
-			entry.ToolTimeout = codexOwnedTimeout(entry.ToolTimeout)
-			return *entry, nil
-		}
-		write = func(value any) error {
-			args := []string{"mcp", "remove", "OpenAbstractions"}
-			if value != nil {
-				e := value.(codexEntry)
-				if !reflect.DeepEqual(e.Transport.Args, []string{"--state-dir", state.FileID().Path()}) || len(e.Transport.Env) != 0 || len(e.Transport.EnvVars) != 0 {
-					return errors.New("unsupported owned Codex arguments")
-				}
-				args = []string{"mcp", "add", "OpenAbstractions", "--", e.Transport.Command, "--state-dir", e.Transport.Args[1]}
-			}
-			reply, err := codexRun(ctx, o.cli, state.FileID().Path(), args)
-			if err != nil || reply.Code != 0 {
-				return errors.New("Codex mutation reply unavailable")
-			}
-			if value != nil {
-				ensureCodexToolTimeout(scope.FileID().Path(), "OpenAbstractions")
-			}
-			return nil
 		}
 	}
 	return transitionOwnedConfiguration(ctx, path, base, next, oldValue, newValue, read, write, check)

@@ -13,7 +13,7 @@ import (
 // downloads. Data is the base folder installed apps and ComfyUI's local data
 // live under. Pictures is ComfyUI's output folder; empty selects the
 // person's Pictures folder. Isolated marks a runtime started with its own
-// state folder: the Lemonade provider keeps its state in this account's own
+// state folder: the selection provider keeps its state in this account's own
 // folders, so Setup refuses every provider verb there.
 type Home struct {
 	Config   string

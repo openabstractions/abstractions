@@ -166,7 +166,7 @@ func serve(endpoint, chatEndpoint string, delay time.Duration) error {
 				return
 			}
 			time.Sleep(delay)
-			reply, err := probe.ServeEndpoint(call.Frame, "live-probe", "", &probe.VoiceProbeDispatcher{Handler: b})
+			reply, err := probe.ServeEndpointContext(listen.CallContext(call), call.Frame, "live-probe", "", &probe.VoiceProbeDispatcher{Handler: b})
 			if err == nil {
 				_ = call.Reply(reply)
 			} else {

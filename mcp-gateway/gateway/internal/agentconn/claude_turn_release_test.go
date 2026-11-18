@@ -50,7 +50,7 @@ func TestClaudeEachNewMessageGetsOneWake(t *testing.T) {
 	runtime.deliver()
 	first := watch(map[string]any{})
 	held := watch(map[string]any{"reserve_wake": first.Wake, "adapter_key": key})
-	if !validCodexWakeTicket(held.WakeTicket) {
+	if !validWakeTicket(held.WakeTicket) {
 		t.Fatal("first message reserved no pointer", held)
 	}
 	if again := watch(map[string]any{"reserve_wake": first.Wake, "adapter_key": key}); again.WakeTicket != "" || again.Wake != "" {
@@ -59,7 +59,7 @@ func TestClaudeEachNewMessageGetsOneWake(t *testing.T) {
 	runtime.deliver()
 	second := watch(map[string]any{})
 	next := watch(map[string]any{"reserve_wake": second.Wake, "adapter_key": key})
-	if !validCodexWakeTicket(next.WakeTicket) || next.WakeTicket == held.WakeTicket || !validWakePointer(next.WakePointer, next.WakeTicket, true) {
+	if !validWakeTicket(next.WakeTicket) || next.WakeTicket == held.WakeTicket || !validWakePointer(next.WakePointer, next.WakeTicket, true) {
 		t.Fatal("a new message did not get its own pointer while the first turn ran", next)
 	}
 	if again := watch(map[string]any{"reserve_wake": second.Wake, "adapter_key": key}); again.WakeTicket != "" {

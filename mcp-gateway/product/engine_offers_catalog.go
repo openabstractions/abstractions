@@ -18,21 +18,25 @@ import (
 //go:embed engine_offers_catalog.json
 var engineOffersCatalogJSON []byte
 
-var engineOffersCatalog = func() map[string]registration.ModelOffers {
+var engineOffersCatalog = decodeOffersCatalog(engineOffersCatalogJSON, "offers")
+
+// decodeOffersCatalog decodes a generated catalog of models.json documents
+// by engines.tsv id.
+func decodeOffersCatalog(data []byte, kind string) map[string]registration.ModelOffers {
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(engineOffersCatalogJSON, &raw); err != nil {
-		panic(fmt.Errorf("decode the catalog's engine offers: %w", err))
+	if err := json.Unmarshal(data, &raw); err != nil {
+		panic(fmt.Errorf("decode the catalog's engine %s: %w", kind, err))
 	}
 	catalog := make(map[string]registration.ModelOffers, len(raw))
 	for id, doc := range raw {
 		offers, err := registration.DecodeModelOffers(doc)
 		if err != nil {
-			panic(fmt.Errorf("decode the catalog's %s offers: %w", id, err))
+			panic(fmt.Errorf("decode the catalog's %s %s: %w", id, kind, err))
 		}
 		catalog[id] = *offers
 	}
 	return catalog
-}()
+}
 
 // CatalogEngineOffers are the offers the catalog lists for the engine
 // package whose engines.tsv id is id, as the package's own models.json

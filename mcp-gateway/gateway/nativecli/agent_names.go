@@ -10,9 +10,6 @@ import (
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 )
 
-// RuntimeOwnedOpenCodeFlag keeps a boxed helper's stdio in the runtime's
-// original process. The flag grants no OA authority.
-const RuntimeOwnedOpenCodeFlag = "runtime-owned-opencode-helper"
 
 // helperBases are the catalogue integrations' helper bases on platform, in
 // catalogue order.

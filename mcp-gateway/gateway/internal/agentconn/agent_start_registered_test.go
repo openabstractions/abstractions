@@ -431,7 +431,7 @@ func TestAgentStartRegisteredEnvironmentRefusalPrecedesVendorWork(t *testing.T) 
 				called = true
 				return wire.ApplicationDescriptor{}, nil
 			}
-			for _, profile := range []string{"claude-v1", "codex-v1"} {
+			for _, profile := range []string{"claude-v1"} {
 				_, err := resolveRegisteredAgentStart(context.Background(), startprofile.Profile{Name: profile}, "", read, nil, agentStartCustody{})
 				var refusal *agentStartEnvironmentRefusal
 				if !errors.As(err, &refusal) || called || os.Getenv(name) != "private-value" || strings.Contains(err.Error(), "private-value") {

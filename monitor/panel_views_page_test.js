@@ -5,6 +5,7 @@
 // serviceCommonScript back into a page's own script tag, where its source
 // only carries the Go "` + serviceCommonScript + `" glue, the same way
 // service_page_test.js does.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs = require('fs'), vm = require('./panel_record_test_helper.js').vm, assert = require('assert');
 
 function commonScript() {

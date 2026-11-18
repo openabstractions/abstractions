@@ -388,3 +388,46 @@ func TestReplacedOwnerCannotBlockTheChat(t *testing.T) {
 		t.Fatal("the replaced receiver's failure overwrote the new receiver's turn", sent)
 	}
 }
+
+// A chat the person works in has no start in flight: its TurnWake links no
+// woken turn, and a turn end commits nothing, so its page waits for its next
+// Wait. The same TurnWake while the runtime's start of that wake runs links
+// the chat, and the turn's good end reads the page.
+func TestPersonChatKeepsTheNextWaitRule(t *testing.T) {
+	w := turnWakeFixture(t)
+	f := w.f
+	h := f.reader.host
+	// The fixture's host has no life of its own; a running runtime's has.
+	h.ctx = f.run.ctx
+	q, wake := w.question(t, "person-question", nil)
+	if page, err := f.reader.Wait(w.instance, w.chat, msg.ViewBody, "", "", 0); err != nil || page.Outcome != msg.OutcomePage || len(page.Messages) != 1 {
+		t.Fatal(page, err)
+	}
+	acked := func() bool {
+		record, _, err := f.store.readByID(f.run.ctx, q.ID)
+		if err != nil || record == nil {
+			t.Fatal(record, err)
+		}
+		return record.Acked
+	}
+	if got, err := f.reader.TurnWake(w.instance, w.chat, wake); err != nil || got.Outcome != msg.OutcomePage {
+		t.Fatal(got, err)
+	}
+	if _, linked := h.wokenTurnOwners.Load(wake); linked {
+		t.Fatal("a person's TurnWake linked a woken turn")
+	}
+	h.finishWokenTurn(succeeded, wake, q.ExpiresUnixMs)
+	if acked() {
+		t.Fatal("a person's chat page was read without its next Wait")
+	}
+
+	h.wokenTurnOwners.Store(wake, wokenTurnOwner{})
+	defer h.wokenTurnOwners.Delete(wake)
+	if got, err := f.reader.TurnWake(w.instance, w.chat, wake); err != nil || got.Outcome != msg.OutcomePage {
+		t.Fatal(got, err)
+	}
+	h.finishWokenTurn(succeeded, wake, q.ExpiresUnixMs)
+	if !acked() {
+		t.Fatal("the page of a woken turn that ended well stayed unread")
+	}
+}

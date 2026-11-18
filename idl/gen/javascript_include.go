@@ -93,7 +93,7 @@ func emitJSIncluded(b backend, s *Definition) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	body = jsMustReplace(body, "constructor(buf) { this.buf = buf; this.pos = 0; this.depth = 0; }", "constructor(buf) { this.buf = buf; this.pos = 0; this.depth = 0; this.limit = DEPTH_LIMIT; }")
+	body = jsMustReplace(body, "this.depth = 0; this.proven = 0;", "this.depth = 0; this.limit = DEPTH_LIMIT; this.proven = 0;")
 	body = jsMustReplace(body, "if (this.depth > DEPTH_LIMIT) throw", "if (this.depth > this.limit) throw")
 	if len(s.Foreign) > 0 && strings.Contains(body, "function _serviceCheck(") {
 		body = jsMustReplace(body, jsRecordBranch, jsImportedBranch+jsRecordBranch)
@@ -264,9 +264,7 @@ export function encode%[1]sAt(v, depth) {
   check%[1]s(v, depth, DEPTH_LIMIT);
   const out = new Out();
   write%[1]s(out, v, depth);
-  const bytes = out.bytes();
-  decode%[1]sAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encode%[1]s(v) {

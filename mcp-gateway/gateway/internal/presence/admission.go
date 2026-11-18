@@ -258,6 +258,7 @@ var ErrSuspended = errors.New("original agent admission temporarily suspended")
 
 type callerKey struct{}
 
+// Caller is the context of the outermost agent call a nested admission carries, or ctx when none is nested.
 func Caller(ctx context.Context) context.Context {
 	if original, ok := ctx.Value(callerKey{}).(context.Context); ok {
 		return original

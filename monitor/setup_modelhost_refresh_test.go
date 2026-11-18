@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 

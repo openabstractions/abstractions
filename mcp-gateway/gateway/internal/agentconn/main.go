@@ -8,6 +8,7 @@ import (
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/diagnostic"
 	chatpresence "github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/presence"
 	"io"
+	"log"
 	"os"
 	"os/signal"
 	"time"
@@ -16,7 +17,6 @@ import (
 	facade "github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
@@ -33,8 +33,6 @@ func commandFlags(output io.Writer, defaultState string) (*flag.FlagSet, *string
        openabstractions-mcp disconnect claude --state-dir ABS [--claude ABS_EXE] [--project ABS]
        openabstractions-mcp connections claude --state-dir ABS
         openabstractions-mcp plugin claude install|update|remove --project ABS --state-dir ABS --claude ABS_EXE
-       openabstractions-mcp connect codex --state-dir ABS --codex ABS_EXE
-       openabstractions-mcp disconnect codex --state-dir ABS --codex ABS_EXE
        openabstractions-mcp start --profile NAME --context NAME
 
 Local stdio MCP server. It exposes this fixed tool inventory:
@@ -98,14 +96,6 @@ connect/disconnect claude use the installed Claude Code CLI for a user-wide
 OpenAbstractions connection. Explicit --project retains project scope. They do not grant OA rights or assert an active
 MCP connection. Use connect claude --help for setup options.
 
-connect/disconnect codex use the account's shared Codex configuration for
-desktop, CLI and IDE. They grant no OA rights or live-connection proof.
-They also install/remove the owned oa-codex-session-start plugin through Codex.
-The person reviews and trusts it once in /hooks; hook status is separate from
-MCP setup. Startup/resume delivery is best effort. The native Codex composition
-alone adds the internal empty-input hook tool (oa_codex_session_start); it
-observes host _meta.threadId, grants nothing and needs no ordinary model call.
-
 options:`)
 		flags.PrintDefaults()
 	}
@@ -164,9 +154,7 @@ func validateMessagesReceiverOptions(messagesOnly, check bool, inboxContext stri
 var gatewayMachine = facade.Discover
 
 func main() {
-	// A successor after a connector update starts as this process started:
-	// runOpenCodeChatServer later removes the OpenCode adapter key from the
-	// environment (agent_handover.go).
+	// A successor after a connector update starts as this process started.
 	startArgs, startEnvironment := append([]string(nil), os.Args[1:]...), os.Environ()
 	if len(os.Args) > 1 && os.Args[1] == "declare-companions" {
 		os.Exit(declareCompanionsCommand(os.Args[2:], os.Stdout, os.Stderr))
@@ -186,9 +174,6 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "plugin" {
 		os.Exit(claudePluginCommand(os.Args[1:], os.Stdout, os.Stderr))
 	}
-	if len(os.Args) > 2 && os.Args[2] == "codex" && (os.Args[1] == "connect" || os.Args[1] == "disconnect" || os.Args[1] == "connections") {
-		os.Exit(codexSetupCommand(os.Args[1:], os.Stdout, os.Stderr))
-	}
 	if len(os.Args) > 1 && os.Args[1] == "connections" {
 		os.Exit(claudeConnectionsCommand(os.Args[1:], os.Stdout, os.Stderr))
 	}
@@ -203,8 +188,6 @@ func main() {
 	}
 	flags, state, check, messagesOnly := commandFlags(os.Stderr, stateDir)
 	replyOnly := messagesReplyOnlyFlag(flags)
-	runtimeOwned := flags.Bool(nativecli.RuntimeOwnedOpenCodeFlag, false, "use the runtime-owned fixed OpenCode helper process; grants no rights")
-	boxChat := flags.Bool(boxChatFlag, false, "serve one boxed chat the runtime started, named by OA_BOX_CHAT_ID and OA_BOX_HELPER; grants no rights")
 	inboxContext := flags.String("inbox-context", "", "explicit recipe routing context; native inbox admission remains required")
 	claudeResume := flags.String("claude-resume-binding", "", "fixed recorded Claude resume correlation; reply-only startup, grants no authority")
 	claudeResumeCwd := flags.String("claude-resume-cwd-key", "", "recorded native cwd identity for fixed Claude resume correlation")
@@ -238,23 +221,11 @@ func main() {
 		os.Exit(2)
 	}
 	program, programErr := os.Executable()
-	if cold != nil && (programErr != nil || nativecli.AgentApplicationBase(dedicatedAgentApplication(program)) != "oa-claude-integration") {
+	if cold != nil && (programErr != nil || nativecli.AgentApplicationBase(chatHelperBase(program)) != "oa-claude-integration") {
 		fmt.Fprintln(os.Stderr, "openabstractions-mcp: Claude resume requires its native integration")
 		os.Exit(2)
 	}
-	if *boxChat {
-		*runtimeOwned = adoptBoxChat(os.Getenv, os.Setenv)
-	}
 	mode := agentStdioOrdinary
-	if *runtimeOwned {
-		if programErr != nil || dedicatedAgentApplication(program) != integrations.HelperOf("opencode") ||
-			*check || *messagesOnly || *replyOnly || *inboxContext != "" ||
-			!validChatBindingID(os.Getenv(helperChatEnvironment)) || !messagesAdapterKeyPattern.MatchString(os.Getenv(helperAdapterEnvironment)) {
-			fmt.Fprintln(os.Stderr, "openabstractions-mcp: runtime-owned OpenCode mode requires its fixed chat helper")
-			os.Exit(2)
-		}
-		mode = agentStdioRuntimeOwned
-	}
 	if *check {
 		os.Exit(connectionCheck(os.Stdout))
 	}
@@ -283,12 +254,12 @@ func main() {
 	}
 	if programErr != nil {
 		err = programErr
-	} else if application := dedicatedAgentApplication(program); application != "" {
+	} else if application := chatHelperBase(program); application != "" {
 		record := diagnostic.New(ctx, *state, recordProgram(program))
 		record.SetParent(ctx)
 		defer record.Close()
 		ctx = diagnostic.With(ctx, record)
-		recovery := startAgentRuntimeChanges(ctx)
+		recovery := startAgentRuntimeChanges(ctx, nil)
 		ctx = endWithAgentHost(ctx, startAgentStdio(ctx, program, startArgs, startEnvironment, backend.ApplicationsEnrollmentRead, mode, recovery))
 		if nativecli.AgentApplicationBase(application) == "oa-claude-integration" && !*messagesOnly && !*replyOnly && claudeCurrentHelper(ctx, program) {
 			ctx = context.WithValue(ctx, claudeBackgroundHelperKey{}, currentProcessAgentStdio())
@@ -305,9 +276,25 @@ func main() {
 			var messages gateway.Backend
 			messages, err = newMessagesBackendWithStatus(backend, machine, application, "", contextName, status)
 			if err == nil {
+				owned := messages.(*messagesBackend)
 				err = serveAgentConnection(ctx, func(ctx context.Context) {
 					superviseAgentPresence(ctx, func(ctx context.Context, ready func(string), readmit bool, stop func()) error {
-						return runNativeAgentPresenceAttempt(ctx, machine, application, contextName, ready, status, readmit, stop)
+						if ownKindGiven {
+							// The runtime names the chat's app from this
+							// program's own registration; until then the
+							// tools answer that it is connecting.
+							name, err := nativeChatApp(ctx, machine, application, ownManifestName, status.setConnecting)
+							if err != nil {
+								return err
+							}
+							status.setConnecting("")
+							if name != owned.app() {
+								log.Printf("agent chat: its app is %s", name)
+								owned.nameApp(name)
+								hosted.Store(&hostedAgent{application: name, agent: agentsByBase[application]})
+							}
+						}
+						return runNativeAgentPresenceAttempt(ctx, machine, owned.app(), contextName, ready, status, readmit, stop)
 					}, status, time.After, time.Now)
 				}, messages, serve)
 			}

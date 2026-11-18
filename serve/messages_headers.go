@@ -484,7 +484,11 @@ func (o *messageObserver) headerSnapshot() (msg.Page, error) {
 		}
 		headers[view.Header.MessageID] = view.Header
 		timedHeaderChange(view.Header, min(ref.ExpiresUnixMs, record.ExpiresUnixMs))
-		if record.Receiver == o.actor.Program {
+		mine, err := store.inboxProgramCounts(r.ctx, o.actor.Account, o.actor.Program, o.actor.Context, record.Receiver)
+		if err != nil {
+			return msg.Page{}, err
+		}
+		if mine {
 			incoming[view.Header.MessageID] = true
 		}
 	}
@@ -572,7 +576,7 @@ func (o *messageObserver) headerPermitted(key string, record *messageRecord, out
 		return false, errors.New("messages: headers account mismatch")
 	}
 	if outgoing {
-		receiver, e := messageEventReceiverFor(record, o.actor)
+		receiver, e := r.host.messages.messageEventReceiverFor(r.ctx, record, o.actor)
 		if e != nil {
 			return false, e
 		}
@@ -582,10 +586,17 @@ func (o *messageObserver) headerPermitted(key string, record *messageRecord, out
 			return true, nil
 		}
 	} else {
-		if !samePrograms(record.Receiver, o.actor.Program) || request.Context != o.actor.Context {
+		if request.Context != o.actor.Context {
+			return false, errors.New("messages: incoming header scope mismatch")
+		}
+		incoming, err := r.host.messages.inboxProgramCounts(r.ctx, o.actor.Account, o.actor.Program, o.actor.Context, record.Receiver)
+		if err != nil {
+			return false, err
+		}
+		if !incoming {
 			return false, errors.New("messages: incoming header scope mismatch")
 		}
 	}
-	state, permitted, err := r.host.reconcileMessageStateIn(r.ctx, key, record, pass)
+	state, permitted, err := r.host.reconcileForRead(r.ctx, key, record, pass)
 	return permitted && !state.Held && !state.Refused, err
 }

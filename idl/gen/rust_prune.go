@@ -20,7 +20,7 @@ func rsPrune(body string) string {
 	for {
 		next := rsPruneOnce(body)
 		if next == body {
-			return rsPruneImports(body)
+			return rsPruneImports(rsPruneProven(body))
 		}
 		body = next
 	}
@@ -241,4 +241,22 @@ func rsBlankLiterals(src string) string {
 		}
 	}
 	return string(out)
+}
+
+// rsProvenField is the Reader's proven-size field with its comment, and
+// rsProvenInit its value in a Reader literal.
+var (
+	rsProvenField = regexp.MustCompile(`(?m)^    // The max_encoded a check proved[^\n]*\n    proven: ::std::cell::Cell<\(usize, usize\)>,\n`)
+	rsProvenInit  = regexp.MustCompile(`, proven: Default::default\(\)`)
+	rsProvenRead  = regexp.MustCompile(`\.proven\b`)
+)
+
+// rsPruneProven removes the Reader's proven field and its value in every
+// Reader literal from a crate whose code never reads it: only the encoded
+// size check of a definition with max_encoded does.
+func rsPruneProven(body string) string {
+	if rsProvenRead.MatchString(body) {
+		return body
+	}
+	return rsProvenInit.ReplaceAllString(rsProvenField.ReplaceAllString(body, ""), "")
 }

@@ -115,7 +115,7 @@ func TestApplicationsParkedDispatchUsesAdmittedLifetime(t *testing.T) {
 				program  string
 			}
 			reads := make(chan authority, 1)
-			directory, err := openApplications(privatetest.Dir(t), owner, func(ctx context.Context, subject rwire.Subject, action, resource string) (bool, error) {
+			directory, err := openTestApplications(privatetest.Dir(t), owner, func(ctx context.Context, subject rwire.Subject, action, resource string) (bool, error) {
 				if action == ActionApplicationRead && resource == "app:fixture" {
 					deadline, _ := ctx.Deadline()
 					select {

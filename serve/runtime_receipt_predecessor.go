@@ -16,6 +16,7 @@ import (
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	identity "github.com/openabstractions/abstraction-identity"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 func adoptionPathAbsent(ctx context.Context, path string) bool {
@@ -59,18 +60,31 @@ func noPriorProviderState(ctx context.Context, state, registry string) bool {
 		noSavedDirectoryEntries(ctx, registry) && noSavedDirectoryEntries(ctx, setAsideFolder(registry))
 }
 
-// The 0.8.0 and 0.8.1 Windows installers shipped these two declarations.
-// Seeing both in the saved index distinguishes completed adoption of the
-// bundled inputs from an older start that wrote grants before it saved them.
-// Never read the successor installation's declaration folder for this proof.
-var publishedProviderSources = map[string]string{
-	"local-stores":   "inventoryd.exe",
-	"lemonade-image": "lemonaded.exe",
-}
+// The 0.8.0 and 0.8.1 Windows installers shipped the receipt features'
+// declarations, by provider and program. Seeing each in the saved index
+// distinguishes completed adoption of the bundled inputs from an older
+// start that wrote grants before it saved them. Never read the successor
+// installation's declaration folder for this proof.
+var publishedProviderSources = func() map[string]string {
+	out := map[string]string{}
+	for _, f := range product.ReceiptFeatures() {
+		out[f.Provider] = f.Program
+	}
+	return out
+}()
 
 type predecessorProviderRoster struct {
 	tools     string
 	installed map[string]bool
+}
+
+func (r *predecessorProviderRoster) anyInstalled() bool {
+	for _, installed := range r.installed {
+		if installed {
+			return true
+		}
+	}
+	return false
 }
 
 // priorAutomaticPermissionTargets reads a complete supported predecessor
@@ -88,7 +102,7 @@ func (s *applicationV3Registrations) priorAutomaticPermissionTargets(ctx context
 		return nil, false
 	}
 	if first == nil {
-		return nil, roster != nil && !roster.installed["local-stores"] && !roster.installed["lemonade-image"] && noSavedDirectoryEntries(ctx, s.dir)
+		return nil, roster != nil && !roster.anyInstalled() && noSavedDirectoryEntries(ctx, s.dir)
 	}
 	if registrationStrict(first, &index) != nil || index.Version != 1 || len(index.Prepared) != 0 {
 		return nil, false

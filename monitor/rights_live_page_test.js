@@ -2,6 +2,7 @@
 // visible: a click changes the fake server's state, the page's own timer
 // reads the lists again, and the sentence the click wrote and the rows still
 // shown are the same elements as before the reread (the S5 review rule).
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs=require('fs'),vm=require('./panel_record_test_helper.js').vm,assert=require('assert');
 const {assertPanelRules}=require('./static/panel_rules.js');
 const {assertLiveUpdateKeepsRow,allowlistedClasses}=require('./panel_fake_dom_test_helper.js');

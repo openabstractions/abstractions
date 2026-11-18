@@ -26,21 +26,15 @@ func catalogueDeclarationName() string {
 }
 
 type catalogueBindingHold struct {
-	host           catalogueHostRecord
-	vendor         *heldApplicationManifest
-	adopter        activationImageHold
-	snapshot       *panelAdopterSnapshot
-	previewRuntime activationImageHold
+	host     catalogueHostRecord
+	vendor   *heldApplicationManifest
+	adopter  activationImageHold
+	snapshot *panelAdopterSnapshot
 }
 
 func (p catalogueBindingHold) recheckLocked(ctx context.Context, d *applicationDirectory, name string) error {
 	if p.adopter != nil && !d.panelAdopterUnchangedLocked(ctx, name, p.snapshot, p.adopter) {
 		return errors.New("applications: catalogue declaration changed")
-	}
-	if p.previewRuntime != nil {
-		if err := p.previewRuntime.Recheck(ctx); err != nil {
-			return err
-		}
 	}
 	return p.vendor.Recheck(ctx)
 }
@@ -50,14 +44,11 @@ func (p catalogueBindingHold) close() error {
 	if p.adopter != nil {
 		err = errors.Join(err, p.adopter.Close())
 	}
-	if p.previewRuntime != nil {
-		err = errors.Join(err, p.previewRuntime.Close())
-	}
 	return err
 }
 
 func (d *applicationDirectory) prepareCatalogueHost(ctx context.Context, image applicationAgentImage) (catalogueHostRecord, func() error, func(), error) {
-	program, installed, err := catalogueHostProgram(image)
+	program, _, err := catalogueHostProgram(image)
 	if err != nil {
 		return catalogueHostRecord{}, nil, nil, err
 	}
@@ -79,14 +70,8 @@ func (d *applicationDirectory) prepareCatalogueHost(ctx context.Context, image a
 	if err != nil {
 		return fail(err)
 	}
-	// A signed runtime has proven the helper is the kept, OA-signed declaring
-	// image of the registered declaration name (RULING-2026-12-05-batch-2
-	// 7(e)). The compiled preview pin still needs the core gateway's bytes.
-	if proof.adopter == nil && !installed {
-		if err := d.checkInstalledConnectorSource(ctx, program, image, held); err != nil {
-			return fail(errors.Join(err, proof.close()))
-		}
-	}
+	// The runtime has proven the helper is the kept declaring image of the
+	// registered declaration name, with the runtime's own authority.
 	ref, err := applicationToken()
 	if err != nil {
 		return fail(errors.Join(err, proof.close()))
@@ -169,18 +154,4 @@ func (d *applicationDirectory) holdAgentAnswerCatalogueHost(ctx context.Context,
 		return nil, err
 	}
 	return d.holdCatalogueBinding(ctx, catalogueDeclarationName(), image, local, host)
-}
-
-// checkInstalledConnectorSource requires the connector to be a byte copy of
-// the installed core gateway, whose release OA proved.
-func (d *applicationDirectory) checkInstalledConnectorSource(ctx context.Context, program string, image applicationAgentImage, held *heldApplicationManifest) error {
-	source, err := installedApplicationAgentSource(ctx)
-	if err != nil || !d.installedAgentRelease(ctx, source).provenFor(source) {
-		return errors.Join(errors.New("applications: installed connector source is unproven"), err)
-	}
-	copy, err := updateImage(ctx, program)
-	if err != nil || copy.Key != image.Key || copy.Key != applicationV3HeldKey(held) || copy.Hash != source.Hash || copy.Bytes != source.Bytes {
-		return errors.Join(errors.New("applications: connector differs from installed source"), err)
-	}
-	return nil
 }

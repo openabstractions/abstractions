@@ -148,7 +148,7 @@ func (p *helperProcess) closeStdio(t *testing.T) {
 // call with a typed connecting refusal for as long as stdio stays open, and
 // exits cleanly, recording its end, only when the host closes stdio.
 func TestAgentHelperProcessOutlivesAbsentRuntime(t *testing.T) {
-	for _, name := range []string{"oa-claude-integration", "oa-codex-integration"} {
+	for _, name := range []string{"oa-claude-integration"} {
 		t.Run(name, func(t *testing.T) {
 			p := startHelperProcess(t, helperImage(t, name), 0)
 			for round := 0; round < chaosRounds; round++ {
@@ -160,10 +160,10 @@ func TestAgentHelperProcessOutlivesAbsentRuntime(t *testing.T) {
 	}
 }
 
-// Seven helper processes started together, as Codex starts them for one
+// Seven helper processes started together, as an agent program starts them for one
 // desktop session, all stay up.
 func TestAgentHelperProcessesSevenConcurrent(t *testing.T) {
-	image := helperImage(t, "oa-codex-integration")
+	image := helperImage(t, "oa-claude-integration")
 	helpers := make([]*helperProcess, 7)
 	var wg sync.WaitGroup
 	for i := range helpers {

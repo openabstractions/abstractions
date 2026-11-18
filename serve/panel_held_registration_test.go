@@ -60,7 +60,7 @@ func TestPanelRegistrationHeldForNameIsListedToThePanelAfterAllow(t *testing.T) 
 			if err := r.policy.Set(panel, ActionApplicationManage, "account", true); err != nil {
 				t.Fatal(err)
 			}
-			d, err := openApplications(t.TempDir(), r.owner, func(ctx context.Context, subject rwire.Subject, action, resource string) (bool, error) {
+			d, err := openTestApplications(t.TempDir(), r.owner, func(ctx context.Context, subject rwire.Subject, action, resource string) (bool, error) {
 				return r.decide(ctx, subject, action, resource).Outcome == rwire.DecisionOutcomePermitted, nil
 			})
 			if err != nil {

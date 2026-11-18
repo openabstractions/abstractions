@@ -13,7 +13,11 @@
         "claude",
         "Claude Code",
         "claude code"
-      ]
+      ],
+      "former_start_profile": {
+        "name": "claude-v1",
+        "receives_before_chat_named": true
+      }
     },
     {
       "name": "codex",
@@ -26,7 +30,11 @@
       },
       "labels": [
         "codex"
-      ]
+      ],
+      "former_start_profile": {
+        "name": "codex-v1",
+        "chat_settings_wake": true
+      }
     },
     {
       "name": "opencode",

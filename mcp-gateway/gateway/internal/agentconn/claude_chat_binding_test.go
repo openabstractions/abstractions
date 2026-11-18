@@ -151,7 +151,7 @@ func TestClaudeNativeSessionLifecycleBindsOnlyDocumentedChildIdentity(t *testing
 	}
 }
 
-func TestClaudeOpaqueCorrelationPreservesBoundsAndCodexGrammar(t *testing.T) {
+func TestClaudeOpaqueCorrelationPreservesBounds(t *testing.T) {
 	for _, id := range []string{"local_a9343ad9", "vendor-owned-session", codexAttachThread, strings.Repeat("x", 256)} {
 		b := new(messagesBackend)
 		if err := b.bindHostChat(id); err != nil || b.chatID != id || b.chatContext != "" {
@@ -166,9 +166,6 @@ func TestClaudeOpaqueCorrelationPreservesBoundsAndCodexGrammar(t *testing.T) {
 		if err := b.bindHostChat(id); err == nil || b.chatID != "" {
 			t.Fatal("invalid correlation admitted", id, err)
 		}
-	}
-	if err := new(messagesBackend).bindChat("local_a9343ad9"); err == nil {
-		t.Fatal("Claude correction widened Codex grammar")
 	}
 }
 

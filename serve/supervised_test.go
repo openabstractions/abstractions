@@ -275,7 +275,7 @@ func expectLine(t *testing.T, lines <-chan string, want string) {
 		if got != want {
 			t.Fatalf("output %q, want %q", got, want)
 		}
-	case <-time.After(15 * time.Second):
+	case <-time.After(time.Until(testWaitDeadline(t))):
 		t.Fatalf("waiting for %q", want)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"log"
 	"path/filepath"
 	"sort"
@@ -19,7 +20,6 @@ import (
 )
 
 const (
-	messageRosterHelper          = "oa-opencode-integration"
 	messageLauncherRosterProfile = "messages-launcher-roster@1"
 	messageLauncherRosterLimit   = 1 << 20
 	messageLauncherChatLimit     = 512
@@ -135,6 +135,7 @@ func (s *messageStore) verifyMessageStoreOwner(ctx context.Context) error {
 // An unboxed binding can use ordinary addresses, including old ones, but a
 // known boxed key never leaves its original custody.
 func (s *messageStore) checkLauncherBinding(ctx context.Context, account, program, name, box string) error {
+	program = s.launcherProgram(account, program)
 	if account == "" || program == "" || !validLauncherContext(name) || box != "" && !identity.ValidOneBoxSubject(box) {
 		return errMessageRosterConflict
 	}
@@ -168,6 +169,7 @@ func (r messageLauncherRoster) launcherChatName(original string) string {
 }
 
 func (s *messageStore) checkLauncherVendorBinding(ctx context.Context, account, program, vendorChat, box string) error {
+	program = s.launcherProgram(account, program)
 	roster, err := s.launcherRoster(ctx, account, program)
 	if err != nil {
 		return err
@@ -186,6 +188,7 @@ func (s *messageStore) checkLauncherVendorBinding(ctx context.Context, account, 
 // A boxed native binding keeps its observed claim only in memory. The
 // verified launcher roster is the sole durable owner of the boxed chat.
 func (s *messageStore) contextForAdmittedChatScope(ctx context.Context, account, program, chat, box, enrollment string, claims ...*msg.ChatBinding) (string, error) {
+	program = s.launcherProgram(account, program)
 	if account == "" || program == "" || !validLauncherChatID(chat) || !identity.ValidOneBoxSubject(box) ||
 		len(claims) != 1 || claims[0] == nil || claims[0].ChatID != chat || claims[0].Launch != nil {
 		return "", errMessageRosterConflict
@@ -296,6 +299,7 @@ func (s *messageStore) ensureLauncherChatForOpen(ctx context.Context, account, p
 }
 
 func (s *messageStore) ensureAdmittedLauncherChatForOpen(ctx context.Context, account, program, box, vendorChat string, admission messageChatAdmission) (string, error) {
+	program = s.launcherProgram(account, program)
 	enrollment := admission.Identity
 	if account == "" || program == "" || !identity.ValidOneBoxSubject(box) || !validLauncherChatID(vendorChat) {
 		return "", errMessageRosterConflict
@@ -383,6 +387,7 @@ func (s *messageStore) reconcileLauncherRoster(ctx context.Context, account, pro
 }
 
 func (s *messageStore) reconcileAdmittedLauncherRoster(ctx context.Context, account, program, box, enrollment string, chats []messageRetainedChat, complete bool) (int64, int64, error) {
+	program = s.launcherProgram(account, program)
 	if account == "" || program == "" || !identity.ValidOneBoxSubject(box) {
 		return 0, 0, errMessageRosterConflict
 	}
@@ -484,6 +489,7 @@ func (s *messageStore) reconcileAdmittedLauncherRoster(ctx context.Context, acco
 // acceptance checks that durable mark while it holds the same lock used to
 // publish the acceptance. If it already passed, draining sees its record.
 func (s *messageStore) launcherDeliveryTarget(ctx context.Context, account, program, name string) (messageLauncherChat, error) {
+	program = s.launcherProgram(account, program)
 	roster, err := s.launcherRoster(ctx, account, program)
 	if err != nil {
 		return messageLauncherChat{}, err
@@ -505,18 +511,77 @@ func retiredLauncherSendResult(held bool) msg.SendResult {
 	return out
 }
 
-func requestToLauncherChat(request *msg.SendRequest) bool {
-	return request.To == "app:"+messageRosterHelper && validLauncherContext(request.Context)
+// launcherApp reports whether application's chats are launcher chats, with
+// the directory's registered boxes this store was given.
+func (s *messageStore) launcherApp(ctx context.Context, application string) bool {
+	var registered func(string) bool
+	if s != nil && s.registeredBox != nil {
+		registered = func(app string) bool { return s.registeredBox(ctx, app) }
+	}
+	return boxRosterConnector(application, registered)
+}
+
+// launcherMarkerPath is the side file that marks the acceptance key, token
+// as one for a launcher chat. Older runtimes leave the file alone.
+func (s *messageStore) launcherMarkerPath(key, token string) string {
+	return filepath.Join(s.dir, "states", key+"-"+token+messageLauncherMarkerSuffix)
+}
+
+const messageLauncherMarkerSuffix = "-launcher.json"
+
+func (s *messageStore) markLauncherMessage(ctx context.Context, key, token string) error {
+	return cas.ChangeLimitContext(ctx, s.launcherMarkerPath(key, token), messageStateLimit, func([]byte) ([]byte, error) {
+		return []byte("{}"), nil
+	})
+}
+
+// dropLauncherMarker removes the marker of an acceptance that did not commit,
+// while no record with its token exists. A removal that fails is left to
+// retention.
+func (s *messageStore) dropLauncherMarker(ctx context.Context, key, token string) {
+	if record, err := s.readRecord(ctx, key); err != nil || record != nil && record.Token == token {
+		return
+	}
+	path := s.launcherMarkerPath(key, token)
+	if _, err := removeRecordFile(ctx, path, messageStateLimit, func([]byte) bool { return true }); err != nil {
+		log.Printf("messages: the marker of an uncommitted send stays for retention: %v", err)
+	}
+}
+
+// recordToLauncherChat reports whether the stored acceptance key, record
+// was accepted for a launcher chat: its marker, or, for a record stored
+// before markers, the catalogue pairing. The kind never follows a later
+// registration change. A missing or empty marker is absent; one that does
+// not read is an error.
+func (s *messageStore) recordToLauncherChat(ctx context.Context, key string, record *messageRecord, request *msg.SendRequest) (bool, error) {
+	raw, err := cas.ReadLimitContext(ctx, s.launcherMarkerPath(key, record.Token), messageStateLimit)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	if len(raw) != 0 {
+		return true, nil
+	}
+	receiver, ok := strings.CutPrefix(request.To, "app:")
+	return ok && boxRosterConnector(receiver, nil) && validLauncherContext(request.Context), nil
+}
+
+func (s *messageStore) requestToLauncherChat(ctx context.Context, request *msg.SendRequest) bool {
+	receiver, ok := strings.CutPrefix(request.To, "app:")
+	return ok && s.launcherApp(ctx, receiver) && validLauncherContext(request.Context)
 }
 
 // A reader or a progress pass may recover this acceptance after the archive
 // mark was written and before the launcher has retried the queue drain.
 func (s *messageStore) finishRetiringMessage(ctx context.Context, key string, record *messageRecord, request *msg.SendRequest) (*messageRecord, error) {
-	if !requestToLauncherChat(request) || record.Alias || record.Control || record.Forward != nil ||
+	launcher, err := s.recordToLauncherChat(ctx, key, record, request)
+	if err != nil {
+		return nil, err
+	}
+	if !launcher || record.Alias || record.Control || record.Forward != nil ||
 		record.Acked || record.ExpiresUnixMs <= s.now().UnixMilli() {
 		return nil, nil
 	}
-	roster, err := s.launcherRoster(ctx, record.Actor.Account, record.Receiver)
+	roster, err := s.launcherRoster(ctx, record.Actor.Account, s.launcherProgram(record.Actor.Account, record.Receiver))
 	if err != nil {
 		return nil, err
 	}
@@ -543,6 +608,7 @@ func (s *messageStore) finishRetiringMessage(ctx context.Context, key string, re
 // lock until the queue is cleared and the pending mark is removed, so the
 // publisher cannot restore a row while its earlier queue is being retired.
 func (s *messageStore) settleLauncherRetirements(ctx context.Context, account, program, box string) error {
+	program = s.launcherProgram(account, program)
 	if account == "" || program == "" || !identity.ValidOneBoxSubject(box) {
 		return errMessageRosterConflict
 	}
@@ -578,17 +644,25 @@ func (s *messageStore) settleLauncherRetirements(ctx context.Context, account, p
 }
 
 func (s *messageStore) retireLauncherQueue(ctx context.Context, account, program, name string) error {
-	return s.retireChatQueue(ctx, account, program, name, msg.UndeliveredReasonReceiverGone, requestToLauncherChat)
+	return s.retireChatQueue(ctx, account, program, name, msg.UndeliveredReasonReceiverGone, func(key string, record *messageRecord, request *msg.SendRequest) (bool, error) {
+		return s.recordToLauncherChat(ctx, key, record, request)
+	})
 }
 
 // retireChatQueue ends every unexpired message waiting in a retired chat's
 // inbox as undelivered with reason, reported to its sender, and empties the
 // queue. addressed confirms each record still names this kind of inbox.
-func (s *messageStore) retireChatQueue(ctx context.Context, account, program, name string, reason msg.UndeliveredReason, addressed func(*msg.SendRequest) bool) error {
-	s.noteChatRetired(account, program, name)
-	for _, path := range []string{s.queuePath(account, program, name), s.heldQueuePath(account, program, name)} {
-		if err := s.retireQueueFile(ctx, path, account, program, name, reason, addressed); err != nil {
-			return err
+func (s *messageStore) retireChatQueue(ctx context.Context, account, program, name string, reason msg.UndeliveredReason, addressed func(string, *messageRecord, *msg.SendRequest) (bool, error)) error {
+	programs, err := s.inboxPrograms(ctx, account, program, name)
+	if err != nil {
+		return err
+	}
+	for _, p := range programs {
+		s.noteChatRetired(account, p, name)
+		for _, path := range []string{s.queuePath(account, p, name), s.heldQueuePath(account, p, name)} {
+			if err := s.retireQueueFile(ctx, path, account, p, name, reason, addressed); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -605,7 +679,7 @@ func (s *messageStore) noteChatRetired(account, program, name string) {
 	s.chatRetired(account, sender, name)
 }
 
-func (s *messageStore) retireQueueFile(ctx context.Context, path, account, program, name string, reason msg.UndeliveredReason, addressed func(*msg.SendRequest) bool) error {
+func (s *messageStore) retireQueueFile(ctx context.Context, path, account, program, name string, reason msg.UndeliveredReason, addressed func(string, *messageRecord, *msg.SendRequest) (bool, error)) error {
 	return cas.ChangeLimitContext(ctx, path, 64<<10, func(raw []byte) ([]byte, error) {
 		q, err := readMessageQueue(raw)
 		if err != nil || raw == nil {
@@ -618,6 +692,11 @@ func (s *messageStore) retireQueueFile(ctx context.Context, path, account, progr
 			}
 			if record == nil || record.Token != ref.Token {
 				if ref.Pending || ref.ExpiresUnixMs <= s.now().UnixMilli() {
+					if _, running := s.accepting.Load(ref.Token); ref.Pending && running {
+						// The send is still being accepted: it answers that
+						// the chat is gone and leaves nothing here.
+						s.retiredAccepting.Store(ref.Token, struct{}{})
+					}
 					continue
 				}
 				return nil, errors.New("messages: retired inbox lost canonical acceptance")
@@ -629,7 +708,11 @@ func (s *messageStore) retireQueueFile(ctx context.Context, path, account, progr
 			if err != nil {
 				return nil, err
 			}
-			if record.Actor.Account != account || record.Receiver != program || !addressed(request) || request.Context != name {
+			same, err := addressed(ref.Key, record, request)
+			if err != nil {
+				return nil, err
+			}
+			if record.Actor.Account != account || record.Receiver != program || !same || request.Context != name {
 				return nil, errors.New("messages: retired inbox acceptance changed")
 			}
 			if err := s.finishDelivery(ctx, ref.Key, ref.Token, msg.DeliveryUndelivered, reason); err != nil {

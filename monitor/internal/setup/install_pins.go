@@ -38,9 +38,7 @@ func parseInstallPins(data []byte) ([]KnownInstallPin, error) {
 	type folder struct{ component, identity, version string }
 	seen := map[folder]string{}
 	for i, pin := range record.Pins {
-		switch pin.ComponentID {
-		case "comfyui-app", "lemonade-engine", "thenoise-engine", "pytorch-engine":
-		default:
+		if pin.ComponentID != "comfyui-app" && !product.SetupEngineComponent(pin.ComponentID) {
 			return nil, fmt.Errorf("install pin %d names unknown component %q", i, pin.ComponentID)
 		}
 		if err := pin.Artifact.validate(); err != nil {

@@ -1,0 +1,23 @@
+{
+  "description": "chat@4 message lists (INF-V7): encoded is \"[\" + each message encoded at depth 1, joined by \",\", + \"]\"; digest is sha256 of exactly those UTF-8 bytes. part_digests hash the raw UTF-8 field text.",
+  "lists": [
+    {
+      "encoded": "[{\n    \"role\": \"system\",\n    \"parts\": [\n      {\n        \"kind\": \"text\",\n        \"text\": \"You are a careful helper.\"\n      }\n    ]\n  },{\n    \"role\": \"user\",\n    \"parts\": [\n      {\n        \"kind\": \"text\",\n        \"text\": \"Grüße aus Rīga — 日本語 \\\"quoted\\\"\\nline two\\ttab\"\n      }\n    ]\n  }]",
+      "digest": "sha256:49e5fe4e19e5c9a579f17ae9752db9d380667529cc634acfe4300fd38e1a0f2d"
+    },
+    {
+      "encoded": "[{\n    \"role\": \"assistant\",\n    \"parts\": [\n      {\n        \"kind\": \"text\",\n        \"text\": \"Reading the file.\"\n      },\n      {\n        \"kind\": \"tool_call\",\n        \"call_id\": \"call_1\",\n        \"name\": \"read\",\n        \"arguments\": \"{\\\"path\\\":\\\"notes.txt\\\"}\"\n      }\n    ]\n  },{\n    \"role\": \"tool\",\n    \"parts\": [\n      {\n        \"kind\": \"tool_result\",\n        \"text\": \"ok: ünïcödé result\",\n        \"call_id\": \"call_1\"\n      }\n    ]\n  }]",
+      "digest": "sha256:ef266562a2c9fdfef3196a73e2680ebc04b5bf27b1b0014b735382aba708bdc8"
+    }
+  ],
+  "part_digests": [
+    {
+      "text": "ok: ünïcödé result",
+      "digest": "sha256:2cf088caf6582240d417d6c86e58d49480bcc95798f71430bb70691c9d3ab27b"
+    },
+    {
+      "text": "{\"path\":\"notes.txt\"}",
+      "digest": "sha256:327e09780c8ca587a9edeb9d363553cc8b785fea45069b53e00cbf802c0ee078"
+    }
+  ]
+}

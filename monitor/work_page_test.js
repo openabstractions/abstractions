@@ -4,6 +4,7 @@
 // background work, this Panel's work, each empty list one sentence, no
 // Refresh button, and live rereads while the page is visible that keep each
 // row, its status line and its focus.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs = require('fs'), vm = require('./panel_record_test_helper.js').vm, assert = require('assert');
 const { assertPanelRules } = require('./static/panel_rules.js');
 

@@ -158,7 +158,7 @@ func testPyTorchOperatorProgram(t *testing.T, oldBytes []byte, prior registratio
 			if err != nil {
 				t.Fatal(err)
 			}
-			initial := pyTorchPendingReview(t, operator, asks.SelfRegisteredKey)
+			initial := pyTorchPendingReview(t, operator, asks.SelfRegisteredNoRequestsKey)
 			if initial == nil {
 				t.Fatal("operator registration did not ask the person to Keep")
 			}
@@ -258,7 +258,7 @@ func testPyTorchOperatorProgram(t *testing.T, oldBytes []byte, prior registratio
 			}
 			missing := read("missing image", false, programMissingReason)
 			if missing.Revision != kept.Revision || missing.Epoch != kept.Epoch ||
-				pyTorchPendingReview(t, operator, asks.ProgramReviewKey) != nil || pyTorchPendingReview(t, operator, asks.SelfRegisteredKey) != nil {
+				pyTorchPendingReview(t, operator, asks.ProgramReviewKey) != nil || pyTorchPendingReview(t, operator, asks.SelfRegisteredNoRequestsKey) != nil {
 				t.Fatal("a missing image discarded the original Keep or asked for review", missing)
 			}
 			readFileKey(oldFile)

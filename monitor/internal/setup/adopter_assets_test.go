@@ -222,7 +222,7 @@ func TestAdopterArchiveRolesKeepLegacyAndRetainedRowsDistinct(t *testing.T) {
 		if err == nil {
 			t.Fatalf("schema %d accepted the native row with shared archive fields", schema)
 		}
-		if schema == 1 && err.Error() != "ComfyUI requires the native application row" {
+		if schema == 1 && err.Error() != "comfyui requires the native application row" {
 			t.Fatalf("schema 1 refusal changed: %v", err)
 		}
 	}

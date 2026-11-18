@@ -290,8 +290,8 @@ func TestQuestionsPageNamesASignedProgramByItsDescription(t *testing.T) {
 	// signed description only when the signature was trusted (D5).
 	for id, want := range map[string]string{
 		signed:   "Windows PowerShell wants to look up models at Hugging Face.",
-		unsigned: newProgramTitler(nil).name(program) + " wants to look up models at Ollama.",
-		unnamed:  newProgramTitler(nil).name(program) + " wants to look up models at Lmstudio.",
+		unsigned: newProgramTitler(nil).name(program) + " wants to look up models at \u201collama\u201d.",
+		unnamed:  newProgramTitler(nil).name(program) + " wants to look up models at \u201clmstudio\u201d.",
 	} {
 		if got := page.Sentences[id]; got != want {
 			t.Fatalf("sentence %q, want %q", got, want)

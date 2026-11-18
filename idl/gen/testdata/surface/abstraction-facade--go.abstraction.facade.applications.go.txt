@@ -148,6 +148,25 @@ func (OwnRegistrationState) UnmarshalJSON(data []byte) error
 func OwnRegistrationStateValues() []OwnRegistrationState
 func (OwnRegistrationState) IsKnown() bool
 func (OwnRegistrationState) Known() bool
+type ConnectionState string
+const ConnectionStateConnected
+const ConnectionStateNeedsRestart
+const ConnectionStateConnecting
+const ConnectionStateCouldntCheck
+const ConnectionStateFailed
+const ConnectionStateTurnedOff
+const ConnectionStateNotTurnedOn
+const ConnectionStateAppMissing
+func ConnectionStateValues() []ConnectionState
+func (ConnectionState) IsKnown() bool
+func (ConnectionState) Known() bool
+type ConnectedBy string
+const ConnectedByYourInstall
+const ConnectedByInstall
+const ConnectedByTurnOn
+func ConnectedByValues() []ConnectedBy
+func (ConnectedBy) IsKnown() bool
+func (ConnectedBy) Known() bool
 type ServiceErrorCode string
 const ServiceErrorCodeHandlerError
 const ServiceErrorCodeInvalidResult
@@ -445,6 +464,10 @@ type LocalHostObservation struct
   Cursor string
   Host *LocalHost
   Reason string
+type FormerStartProfile struct
+  Name string
+  ChatSettingsWake bool
+  ReceivesBeforeChatNamed bool
 type Integration struct
   Name string
   Title string
@@ -455,6 +478,7 @@ type Integration struct
   CoreMin string
   CoreBelow string
   Labels []string
+  FormerStartProfile *FormerStartProfile
 type Integrations struct
   Integrations []Integration
 type ModelOfferDownloadPlan struct
@@ -469,6 +493,26 @@ type ModelOfferRow struct
   Engine string
   Title string
   TotalSize int64
+type ApplicationConnection struct
+  Application string
+  Title string
+  State ConnectionState
+  Revision string
+  Reason string
+  Running bool
+  Chats int32
+  ConnectedAt string
+  Publisher string
+  InstalledAt string
+  ConnectedBy *ConnectedBy
+  IntegrationVersion string
+  AppVersion string
+type ApplicationConnectionPage struct
+  Outcome Outcome
+  Cursor string
+  Applications []ApplicationConnection
+  Reason string
+  Next string
 type Removal struct
   Application string
   Title string
@@ -480,6 +524,14 @@ type RemovalPage struct
   Outcome Outcome
   Cursor string
   Removals []Removal
+  Reason string
+type QuestionGrantLine struct
+  Words string
+  Purpose string
+type QuestionGrants struct
+  Outcome Outcome
+  Cursor string
+  Lines []QuestionGrantLine
   Reason string
 type ModelOfferPage struct
   Outcome Outcome
@@ -648,6 +700,8 @@ type ApplicationsOperator interface
   Connect(request ChangeRequest) (ConnectResult, error)
   RemoveForPerson(request ChangeRequest) (Change, error)
   RemovalsForPerson(cursor string) (RemovalPage, error)
+  ObserveConnections(cursor string, waitMs int64) (ApplicationConnectionPage, error)
+  ReadQuestionGrants(questionID, cursor string, limit int64) (QuestionGrants, error)
   ReadBox(application string) (ApplicationBox, error)
   SetBox(application string, boxed bool) (ApplicationBox, error)
   ReadPanel(application string) (PanelReading, error)
@@ -669,6 +723,9 @@ func (ApplicationsOperatorClient) ExpectConnect(expectation ConnectExpectation) 
 func (ApplicationsOperatorClient) Connect(request ChangeRequest) (result ConnectResult, err error)
 func (ApplicationsOperatorClient) RemoveForPerson(request ChangeRequest) (result Change, err error)
 func (ApplicationsOperatorClient) RemovalsForPerson(cursor string) (result RemovalPage, err error)
+func (ApplicationsOperatorClient) ObserveConnections(cursor string, waitMs int64) (result ApplicationConnectionPage, err error)
+func (ApplicationsOperatorClient) ObserveConnectionsPages(cursor string, waitMs int64) func(func(ApplicationConnectionPage, error) bool)
+func (ApplicationsOperatorClient) ReadQuestionGrants(questionID, cursor string, limit int64) (result QuestionGrants, err error)
 func (ApplicationsOperatorClient) ReadBox(application string) (result ApplicationBox, err error)
 func (ApplicationsOperatorClient) SetBox(application string, boxed bool) (result ApplicationBox, err error)
 func (ApplicationsOperatorClient) ReadPanel(application string) (result PanelReading, err error)
@@ -866,6 +923,10 @@ func DecodeLocalHostObservationAt(in []byte, depth, limit int) (*LocalHostObserv
 func EncodeLocalHostObservationAt(v *LocalHostObservation, depth int) []byte
 func EncodeLocalHostObservation(v *LocalHostObservation) []byte
 func DecodeLocalHostObservation(in []byte) (*LocalHostObservation, error)
+func DecodeFormerStartProfileAt(in []byte, depth, limit int) (*FormerStartProfile, int, error)
+func EncodeFormerStartProfileAt(v *FormerStartProfile, depth int) []byte
+func EncodeFormerStartProfile(v *FormerStartProfile) []byte
+func DecodeFormerStartProfile(in []byte) (*FormerStartProfile, error)
 func DecodeIntegrationAt(in []byte, depth, limit int) (*Integration, int, error)
 func EncodeIntegrationAt(v *Integration, depth int) []byte
 func EncodeIntegration(v *Integration) []byte
@@ -882,6 +943,14 @@ func DecodeModelOfferRowAt(in []byte, depth, limit int) (*ModelOfferRow, int, er
 func EncodeModelOfferRowAt(v *ModelOfferRow, depth int) []byte
 func EncodeModelOfferRow(v *ModelOfferRow) []byte
 func DecodeModelOfferRow(in []byte) (*ModelOfferRow, error)
+func DecodeApplicationConnectionAt(in []byte, depth, limit int) (*ApplicationConnection, int, error)
+func EncodeApplicationConnectionAt(v *ApplicationConnection, depth int) []byte
+func EncodeApplicationConnection(v *ApplicationConnection) []byte
+func DecodeApplicationConnection(in []byte) (*ApplicationConnection, error)
+func DecodeApplicationConnectionPageAt(in []byte, depth, limit int) (*ApplicationConnectionPage, int, error)
+func EncodeApplicationConnectionPageAt(v *ApplicationConnectionPage, depth int) []byte
+func EncodeApplicationConnectionPage(v *ApplicationConnectionPage) []byte
+func DecodeApplicationConnectionPage(in []byte) (*ApplicationConnectionPage, error)
 func DecodeRemovalAt(in []byte, depth, limit int) (*Removal, int, error)
 func EncodeRemovalAt(v *Removal, depth int) []byte
 func EncodeRemoval(v *Removal) []byte
@@ -890,6 +959,14 @@ func DecodeRemovalPageAt(in []byte, depth, limit int) (*RemovalPage, int, error)
 func EncodeRemovalPageAt(v *RemovalPage, depth int) []byte
 func EncodeRemovalPage(v *RemovalPage) []byte
 func DecodeRemovalPage(in []byte) (*RemovalPage, error)
+func DecodeQuestionGrantLineAt(in []byte, depth, limit int) (*QuestionGrantLine, int, error)
+func EncodeQuestionGrantLineAt(v *QuestionGrantLine, depth int) []byte
+func EncodeQuestionGrantLine(v *QuestionGrantLine) []byte
+func DecodeQuestionGrantLine(in []byte) (*QuestionGrantLine, error)
+func DecodeQuestionGrantsAt(in []byte, depth, limit int) (*QuestionGrants, int, error)
+func EncodeQuestionGrantsAt(v *QuestionGrants, depth int) []byte
+func EncodeQuestionGrants(v *QuestionGrants) []byte
+func DecodeQuestionGrants(in []byte) (*QuestionGrants, error)
 func DecodeModelOfferPageAt(in []byte, depth, limit int) (*ModelOfferPage, int, error)
 func EncodeModelOfferPageAt(v *ModelOfferPage, depth int) []byte
 func EncodeModelOfferPage(v *ModelOfferPage) []byte

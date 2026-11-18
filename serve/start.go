@@ -57,6 +57,22 @@ func withExitWatch(ctx context.Context, exited chan<- error) context.Context {
 	return context.WithValue(ctx, exitWatchKey{}, exited)
 }
 
+// readyProbeKey carries the start's readiness check to a launch that waits
+// on something else, such as the desktop shell.
+type readyProbeKey struct{}
+
+func withReadyProbe(ctx context.Context, ready func(context.Context) (bool, error)) context.Context {
+	return context.WithValue(ctx, readyProbeKey{}, ready)
+}
+
+func readyProbe(ctx context.Context) func(context.Context) (bool, error) {
+	ready, _ := ctx.Value(readyProbeKey{}).(func(context.Context) (bool, error))
+	return ready
+}
+
+// startReadyPace is how long a start lets pass between two readiness checks.
+const startReadyPace = 100 * time.Millisecond
+
 func exitWatch(ctx context.Context) chan<- error {
 	exited, _ := ctx.Value(exitWatchKey{}).(chan<- error)
 	return exited
@@ -114,18 +130,23 @@ func runtimeStart(args []string, output, diagnostics io.Writer) error {
 	defer cancel()
 	exited := make(chan error, 1)
 	ctx = withExitWatch(ctx, exited)
-	hooks := startHooks{guard: startGuard, activate: activateInstalled, exited: exited, ready: func(ctx context.Context) (bool, error) { return startReady(ctx, endpoint) }}
+	ready := func(ctx context.Context) (bool, error) { return startReady(ctx, endpoint) }
+	ctx = withReadyProbe(ctx, ready)
+	hooks := startHooks{guard: startGuard, activate: activateInstalled, exited: exited, ready: ready}
 	if err := startInstalled(ctx, hooks); err != nil {
 		return err
 	}
+	// The runtime is ready now; the optional desktop delivery below waits on
+	// the desktop shell after the person's tools can already see that.
+	if _, err := fmt.Fprintln(output, "runtime ready"); err != nil {
+		return err
+	}
 	if err := activateInstalledPresenter(ctx, output); err != nil {
-		// Runtime readiness succeeds independently of optional desktop delivery.
 		if _, writeErr := fmt.Fprintln(diagnostics, err); writeErr != nil {
 			return writeErr
 		}
 	}
-	_, err = fmt.Fprintln(output, "runtime ready")
-	return err
+	return nil
 }
 func startInstalled(ctx context.Context, h startHooks) error {
 	if err := ctx.Err(); err != nil {
@@ -167,7 +188,7 @@ func startInstalled(ctx context.Context, h startHooks) error {
 		if ready {
 			return nil
 		}
-		timer := time.NewTimer(100 * time.Millisecond)
+		timer := time.NewTimer(startReadyPace)
 		select {
 		case <-ctx.Done():
 			timer.Stop()

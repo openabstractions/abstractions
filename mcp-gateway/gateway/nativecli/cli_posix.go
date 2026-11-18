@@ -98,35 +98,3 @@ func SelectCodexCLI(ctx context.Context, probe func(context.Context, string) ([]
 	}
 	return &CodexCLI{selected}, nil
 }
-
-func SelectCodexSavedCLI(ctx context.Context, stored []string, probe func(context.Context, string) ([]byte, error)) (*CodexCLI, error) {
-	if probe == nil {
-		return nil, errors.New("saved Codex command unavailable")
-	}
-	selected, err := HoldCodexSavedCLI(ctx, stored)
-	if err != nil {
-		return nil, err
-	}
-	if err := hostprogram.CheckVersion(ctx, selected.NativeCLI, "Codex CLI", codexVersionLine, probe); err != nil {
-		return nil, errors.Join(err, selected.Close())
-	}
-	return selected, nil
-}
-
-func HoldCodexSavedCLI(ctx context.Context, stored []string) (*CodexCLI, error) {
-	held, err := hostprogram.HoldSaved(ctx, stored, FollowCodexCLI)
-	if err != nil {
-		return nil, err
-	}
-	return &CodexCLI{held}, nil
-}
-
-// CodexDesktopRunning: Codex Desktop's registered package exists only on
-// Windows.
-func CodexDesktopRunning(context.Context) (bool, error) {
-	return false, errors.New("Codex Desktop detection is unavailable on this system")
-}
-
-// FollowCodexCLI returns the path unchanged: Codex's native command keeps its
-// path across updates here.
-func FollowCodexCLI(_ context.Context, program string) (string, error) { return program, nil }

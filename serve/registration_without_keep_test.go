@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -24,12 +25,49 @@ func keepQuestion(t *testing.T, run *selfRegisteredRun, name, program string) st
 	if err != nil {
 		t.Fatal(err)
 	}
-	record, outcome, err := run.f.a.book.AskApplicationFrom(run.f.a.scope, run.f.a.display, key, asks.SelfRegisteredKey,
+	record, outcome, err := run.f.a.book.AskApplicationFrom(run.f.a.scope, run.f.a.display, key, asks.SelfRegisteredNoRequestsKey,
 		map[string]string{"program": program, "title": name}, listen.Seen{Why: "0.9.0 fixture"}, asks.Publisher{})
 	if err != nil || outcome != "pending" {
-		t.Fatalf("admitting the 0.9.0 Keep question: %s %v", outcome, err)
+		t.Fatalf("admitting the question: %s %v", outcome, err)
 	}
+	asEarlierQuestion(t, run.f.bookPath, record, name)
 	return record.ID
+}
+
+// asEarlierQuestion rewrites the waiting self-registration question record
+// in the Book at path to the form 0.9.0 wrote: its key, its options Keep and
+// Remove, and its text.
+func asEarlierQuestion(t *testing.T, path string, record asks.Record, title string) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := bytes.Index(raw, []byte(`"id":"`+record.ID+`"`))
+	if start < 0 {
+		t.Fatal("the Book does not hold the question")
+	}
+	end := len(raw)
+	if next := bytes.Index(raw[start+1:], []byte(`"id":"`)); next >= 0 {
+		end = start + 1 + next
+	}
+	text, _ := json.Marshal(record.Text)
+	old, _ := json.Marshal("Let " + title + " work with OpenAbstractions?")
+	span := raw[start:end]
+	for _, edit := range [][2]string{
+		{`"key":"` + asks.SelfRegisteredNoRequestsKey + `"`, `"key":"` + asks.SelfRegisteredKey + `"`},
+		{`"text":` + string(text), `"text":` + string(old)},
+		{`"options":["keep","not_now"]`, `"options":["keep","remove"]`},
+	} {
+		if !bytes.Contains(span, []byte(edit[0])) {
+			t.Fatalf("the question lacks %s", edit[0])
+		}
+		span = bytes.Replace(span, []byte(edit[0]), []byte(edit[1]), 1)
+	}
+	raw = append(append(append([]byte{}, raw[:start]...), span...), raw[end:]...)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // openKeepQuestions lists the open self-registration questions.

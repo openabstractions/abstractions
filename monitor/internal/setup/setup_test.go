@@ -159,16 +159,16 @@ func TestInstallPinRecordCarriesEveryEarlierPin(t *testing.T) {
 
 func TestPlanHasClosedChoicesDeduplicatedDependenciesAndConfiguration(t *testing.T) {
 	c := unpinnedAppsCatalog()
-	plan, err := c.Plan([]AppID{Lemonade, ComfyUI, ComfyUI})
+	plan, err := c.Plan([]AppID{SelectionEngine, OpenCode, OpenCode})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(plan.Selected) != 2 || len(plan.Components) != 2 || plan.Preparable || plan.Ready {
 		t.Fatalf("unexpected incomplete plan: %+v", plan)
 	}
-	if plan.Components[0].ID != "comfyui-app" || plan.Components[1].ID != "lemonade-engine" ||
-		len(plan.Blockers) != 1 || !strings.HasPrefix(plan.Blockers[0], "comfyui-app:") {
-		t.Fatalf("ComfyUI app bundle must be one physical download with the image engine: %+v", plan)
+	if plan.Components[0].ID != "lemonade-engine" || plan.Components[1].ID != OpenCodeOfficialComponent ||
+		len(plan.Blockers) != 1 || !strings.HasPrefix(plan.Blockers[0], OpenCodeOfficialComponent+":") {
+		t.Fatalf("each choice must be one physical download: %+v", plan)
 	}
 	if len(plan.Configuration) != 1 || plan.Configuration[0].ID != "lemonade-model" {
 		t.Fatalf("image configuration omitted: %+v", plan.Configuration)
@@ -176,25 +176,25 @@ func TestPlanHasClosedChoicesDeduplicatedDependenciesAndConfiguration(t *testing
 	if _, err := c.Plan([]AppID{"browser-url"}); err == nil {
 		t.Fatal("arbitrary browser selection was accepted")
 	}
-	other, err := c.Plan([]AppID{ComfyUI, Lemonade})
+	other, err := c.Plan([]AppID{OpenCode, SelectionEngine})
 	if err != nil || other.ID != plan.ID {
 		t.Fatalf("selection order changed plan identity: %+v, %v", other, err)
 	}
 }
 
-func TestReviewedLemonadeIsOnePhysicalPackageAndModelStillPending(t *testing.T) {
+func TestReviewedSelectionProviderIsOnePhysicalPackageAndModelStillPending(t *testing.T) {
 	c := unpinnedAppsCatalog()
-	lemonade := mustPlan(t, c, Lemonade)
-	if len(lemonade.Components) != 1 || !lemonade.Preparable || lemonade.Ready ||
-		len(lemonade.Configuration) != 1 || lemonade.Configuration[0].ID != "lemonade-model" {
-		t.Fatalf("Lemonade package or model review state: %+v", lemonade)
+	selection := mustPlan(t, c, SelectionEngine)
+	if len(selection.Components) != 1 || !selection.Preparable || selection.Ready ||
+		len(selection.Configuration) != 1 || selection.Configuration[0].ID != "lemonade-model" {
+		t.Fatalf("Lemonade package or model review state: %+v", selection)
 	}
-	if c.Choices[2].Title != "Lemonade (OA build)" || c.Choices[2].Name() != "Lemonade" ||
-		lemonade.Components[0].Title != "Lemonade (OA build)" ||
-		!strings.Contains(lemonade.Configuration[0].Title, "image model") {
-		t.Fatalf("Lemonade choice must name local image setup: %+v", lemonade)
+	if c.Choices[1].Title != "Lemonade (OA build)" || c.Choices[1].Name() != "Lemonade" ||
+		selection.Components[0].Title != "Lemonade (OA build)" ||
+		!strings.Contains(selection.Configuration[0].Title, "image model") {
+		t.Fatalf("Lemonade choice must name local image setup: %+v", selection)
 	}
-	a := lemonade.Components[0].Artifact
+	a := selection.Components[0].Artifact
 	if a == nil || a.Version != "v2026.39.1+oa.0.9.0" || a.SHA256 != "87c17d68d73bc197c8716d3311d05495d81d9bd6b650d17c0f80a9a14e1fa77e" || a.Bytes != 5370219 ||
 		a.SourceCommit != "6ce82052b69c5ffd9157ed102b739d180cdc24a5" || a.Signature != "unsigned" || a.Publisher != "openabstractions" ||
 		a.Platform != "windows/amd64" || a.SourceURL != "https://github.com/lemonade-sdk/lemonade/commit/"+a.SourceCommit ||
@@ -219,11 +219,11 @@ func TestReviewedLemonadeIsOnePhysicalPackageAndModelStillPending(t *testing.T) 
 	}
 }
 
-func TestLemonadePinUnavailableOnUnqualifiedTargets(t *testing.T) {
-	windows := mustPlan(t, catalogForTarget("windows", "amd64"), Lemonade)
+func TestSelectionProviderPinUnavailableOnUnqualifiedTargets(t *testing.T) {
+	windows := mustPlan(t, catalogForTarget("windows", "amd64"), SelectionEngine)
 	for _, target := range [][2]string{{"windows", "arm64"}, {"linux", "amd64"}, {"darwin", "arm64"}} {
 		catalog := catalogForTarget(target[0], target[1])
-		plan := mustPlan(t, catalog, Lemonade)
+		plan := mustPlan(t, catalog, SelectionEngine)
 		if plan.Preparable || len(plan.Blockers) != 1 || plan.Components[0].Artifact != nil {
 			t.Fatalf("unqualified target %v was preparable: %+v", target, plan)
 		}
@@ -262,7 +262,7 @@ func TestCatalogRefusesUnpinnedOrUntrustedArtifacts(t *testing.T) {
 func TestJournalResumesExactClaimAndNeverRetriesUnknownInstall(t *testing.T) {
 	ctx := context.Background()
 	c := fixtureCatalog()
-	plan, err := c.Plan([]AppID{Lemonade})
+	plan, err := c.Plan([]AppID{SelectionEngine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +312,7 @@ func TestJournalResumesExactClaimAndNeverRetriesUnknownInstall(t *testing.T) {
 func TestJournalRetainsActiveDownloadAndRejectsForgedPlan(t *testing.T) {
 	ctx := context.Background()
 	c := fixtureCatalog()
-	plan := mustPlan(t, c, Lemonade)
+	plan := mustPlan(t, c, SelectionEngine)
 	j := Journal{Path: filepath.Join(t.TempDir(), "plan.json"), catalogOverride: &c}
 	state, err := j.SavePlan(ctx, plan)
 	if err != nil {
@@ -342,7 +342,7 @@ func TestJournalRetainsActiveDownloadAndRejectsForgedPlan(t *testing.T) {
 func TestJournalUpdateCannotSetComponentRootOwnership(t *testing.T) {
 	ctx := context.Background()
 	c := fixtureCatalog()
-	plan := mustPlan(t, c, Lemonade)
+	plan := mustPlan(t, c, SelectionEngine)
 	j := Journal{Path: filepath.Join(t.TempDir(), "plan.json"), catalogOverride: &c}
 	state, err := j.SavePlan(ctx, plan)
 	if err != nil {
@@ -371,7 +371,7 @@ func TestJournalUpdateCannotSetComponentRootOwnership(t *testing.T) {
 func TestInstalledAndConfiguredAreSeparate(t *testing.T) {
 	ctx := context.Background()
 	c := fixtureCatalog()
-	plan := mustPlanOf(t, c, ComfyUI, Lemonade)
+	plan := mustPlanOf(t, c, fixtureApp, SelectionEngine)
 	if len(plan.Configuration) == 0 {
 		t.Fatal("the picture plan lists no configuration step")
 	}
@@ -403,12 +403,12 @@ func TestInstalledAndConfiguredAreSeparate(t *testing.T) {
 	}
 	newCatalog := fixtureCatalog()
 	for i := range newCatalog.Components {
-		if newCatalog.Components[i].ID == "comfyui-app" {
+		if newCatalog.Components[i].ID == fixtureComponent {
 			newCatalog.Components[i].Artifact.Version = "1.2.4"
 			newCatalog.Components[i].Artifact.SHA256 = strings.Repeat("c", 64)
 		}
 	}
-	newPlan := mustPlanOf(t, newCatalog, ComfyUI, Lemonade)
+	newPlan := mustPlanOf(t, newCatalog, fixtureApp, SelectionEngine)
 	j.catalogOverride = &newCatalog
 	changed, err := j.SavePlan(ctx, newPlan)
 	if err != nil {
@@ -432,40 +432,6 @@ func mustPlan(t *testing.T, catalog Catalog, choice AppID) Plan {
 // 2026-11-08): a ComfyUI tick plans the engine that fits this computer,
 // PyTorch on gfx1151 and Lemonade elsewhere, with no engine choice asked
 // for and no engine blocker. A chosen engine stays the person's.
-func TestComfyIncludesTheEngineThatFitsThisComputer(t *testing.T) {
-	c := catalogForTarget("windows", "amd64")
-	old := machineGraphics
-	t.Cleanup(func() { machineGraphics = old })
-	for _, test := range []struct {
-		hardware []string
-		engine   AppID
-	}{
-		{[]string{`PCI\VEN_1002&DEV_1586&SUBSYS_38291043&REV_C1`}, PyTorch},
-		{[]string{`PCI\VEN_10DE&DEV_2684&SUBSYS_0`}, Lemonade},
-	} {
-		machineGraphics = func() ([]string, error) { return test.hardware, nil }
-		comfy := mustPlan(t, c, ComfyUI)
-		if !slices.Equal(comfy.Selected, []AppID{ComfyUI, test.engine}) || c.PictureEngine(ComfyUI) != test.engine {
-			t.Fatalf("%v: ComfyUI plans %v, engine %q", test.hardware, comfy.Selected, c.PictureEngine(ComfyUI))
-		}
-		blockers := strings.Join(comfy.Blockers, " ")
-		if strings.Contains(blockers, "picture engine") {
-			t.Fatalf("%v: ComfyUI still asks for an engine: %v", test.hardware, comfy.Blockers)
-		}
-		if strings.Contains(blockers, "graphics") {
-			t.Fatalf("%v: graphics blocker %v", test.hardware, comfy.Blockers)
-		}
-		auto, err := c.Plan([]AppID{ComfyUI, test.engine})
-		if err != nil || auto.ID != comfy.ID {
-			t.Fatalf("%v: the included engine is not the same plan as choosing it: %v", test.hardware, err)
-		}
-		chosen, err := c.Plan([]AppID{ComfyUI, TheNoise})
-		if err != nil || !slices.Equal(chosen.Selected, []AppID{ComfyUI, TheNoise}) {
-			t.Fatalf("%v: a chosen engine is replaced: %v %v", test.hardware, chosen.Selected, err)
-		}
-	}
-}
-
 // AddedSizes is the plan's own pins without what is installed: equal to the
 // plan's sizes on a fresh computer, nothing for a package installed at its
 // pin, and the whole package for another installed version.

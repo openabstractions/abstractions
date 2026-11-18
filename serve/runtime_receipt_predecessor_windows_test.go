@@ -151,7 +151,7 @@ func TestAutomaticPermissionAdoptionUsesPredecessorOptionalFeatures(t *testing.T
 	if inventory == "" {
 		t.Fatal("the archive has no inventoryd record")
 	}
-	roster := &predecessorProviderRoster{tools: filepath.Dir(inventory), installed: map[string]bool{"local-stores": true, "lemonade-image": false}}
+	roster := &predecessorProviderRoster{tools: filepath.Dir(inventory), installed: fixtureRoster(true, false)}
 	if _, complete := store.priorAutomaticPermissionTargets(ctx, state, roster); complete {
 		t.Fatal("an absent feature with a saved active registration was accepted")
 	}
@@ -178,7 +178,7 @@ func TestAutomaticPermissionAdoptionUsesPredecessorOptionalFeatures(t *testing.T
 func TestAutomaticPermissionAdoptionCanProveAnEmptyPredecessor(t *testing.T) {
 	state := t.TempDir()
 	store := &applicationV3Registrations{dir: nativeRegistrationPath(state)}
-	roster := &predecessorProviderRoster{tools: t.TempDir(), installed: map[string]bool{"local-stores": false, "lemonade-image": false}}
+	roster := &predecessorProviderRoster{tools: t.TempDir(), installed: fixtureRoster(false, false)}
 	if targets, complete := store.priorAutomaticPermissionTargets(t.Context(), state, roster); !complete || len(targets) != 0 {
 		t.Fatalf("no optional features and no saved registrations: %d targets, complete %t", len(targets), complete)
 	}

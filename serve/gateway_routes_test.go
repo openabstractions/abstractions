@@ -54,7 +54,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"go/ast"
@@ -122,6 +124,10 @@ type gwChatFixture struct {
 	// images counts the chat requests whose body carried gwPNG as an
 	// image_url data URL.
 	images atomic.Int64
+	// messages is the messages of the last chat request, and texts their
+	// texts' SHA-256.
+	messages atomic.Int64
+	texts    atomic.Value
 }
 
 func newGwChatFixture(t *testing.T) *gwChatFixture {
@@ -150,6 +156,22 @@ func newGwChatFixture(t *testing.T) *gwChatFixture {
 		if strings.Contains(string(raw), `"url":"data:image/png;base64,`+base64.StdEncoding.EncodeToString(gwPNG)+`"`) {
 			f.images.Add(1)
 		}
+		var chat struct {
+			Messages []struct {
+				Content json.RawMessage `json:"content"`
+			} `json:"messages"`
+		}
+		//unchecked: a body that does not decode counts no messages
+		json.Unmarshal(raw, &chat)
+		sum := sha256.New()
+		for _, m := range chat.Messages {
+			var text string
+			//unchecked: a part list hashes as nothing
+			json.Unmarshal(m.Content, &text)
+			sum.Write([]byte(text + "\x00"))
+		}
+		f.messages.Store(int64(len(chat.Messages)))
+		f.texts.Store(hex.EncodeToString(sum.Sum(nil)))
 		w.Header().Set("Content-Type", "text/event-stream")
 		for _, word := range strings.SplitAfter("Hello from the gateway route test", " ") {
 			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", word)
@@ -392,66 +414,34 @@ func TestGatewayRouteSetEqualsContract(t *testing.T) {
 			want = append(want, strings.Join(words, " "))
 		}
 	}
-	file, err := parser.ParseFile(token.NewFileSet(), windowPath, nil, 0)
+	// serveHTTP dispatches each route itself or hands an /api/ path to the
+	// window's protocol, whose route method holds that protocol's cases.
+	// The public copy (scripts/split.manifest) holds the dispatching files as .go.txt.
+	files, err := filepath.Glob(filepath.Join(filepath.Dir(windowPath), "*"+strings.TrimPrefix(filepath.Base(windowPath), "window")))
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := []string{}
-	for _, decl := range file.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "serveHTTP" {
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		ast.Inspect(fn.Body, func(node ast.Node) bool {
-			clause, ok := node.(*ast.CaseClause)
+		file, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
 			if !ok {
-				return true
+				continue
 			}
-			routes := false
-			for _, stmt := range clause.Body {
-				if assign, ok := stmt.(*ast.AssignStmt); ok && len(assign.Lhs) == 1 {
-					name, ok := assign.Lhs[0].(*ast.Ident)
-					routes = routes || ok && name.Name == "route"
-				}
+			switch {
+			case fn.Name.Name == "serveHTTP":
+				got = append(got, gatewayRouteCases(t, name, fn.Body, false)...)
+			case fn.Name.Name == "route" && fn.Recv != nil:
+				got = append(got, gatewayRouteCases(t, name, fn.Body, true)...)
 			}
-			if !routes {
-				return true
-			}
-			method, path := "", ""
-			methods, paths := 0, 0
-			ast.Inspect(clause, func(node ast.Node) bool {
-				eq, ok := node.(*ast.BinaryExpr)
-				if !ok || eq.Op != token.EQL {
-					return true
-				}
-				field, ok := eq.X.(*ast.SelectorExpr)
-				if !ok {
-					return true
-				}
-				switch field.Sel.Name {
-				case "Method":
-					methods++
-					if value, ok := eq.Y.(*ast.SelectorExpr); ok {
-						method = strings.TrimPrefix(value.Sel.Name, "Method")
-					}
-				case "Path":
-					paths++
-					if value, ok := eq.Y.(*ast.BasicLit); ok && value.Kind == token.STRING {
-						path, err = strconv.Unquote(value.Value)
-						if err != nil {
-							t.Fatal(err)
-						}
-					}
-				}
-				return true
-			})
-			method = strings.ToUpper(method)
-			if methods != 1 || paths != 1 || (method != "GET" && method != "POST") || !strings.HasPrefix(path, "/v1/") && !strings.HasPrefix(path, "/api/") || len(clause.List) != 1 {
-				t.Fatalf("unrecognized gateway route case at %v", clause.Pos())
-			}
-			got = append(got, method+" "+path)
-			return false
-		})
+		}
 	}
 	// The section's prose may name a route again after the list; each route
 	// counts once.
@@ -461,6 +451,78 @@ func TestGatewayRouteSetEqualsContract(t *testing.T) {
 	if len(want) == 0 || !slices.Equal(got, want) {
 		t.Fatalf("gateway dispatch %v differs from contract %v", got, want)
 	}
+}
+
+// gatewayRouteCases reads the switch cases in body that pick one route: in
+// serveHTTP a case assigning route that compares r.Method and r.URL.Path, in
+// a protocol's route method a case returning a handler that compares method
+// and path. A delegating serveHTTP case compares neither and is passed over.
+func gatewayRouteCases(t *testing.T, name string, body *ast.BlockStmt, returns bool) []string {
+	t.Helper()
+	got := []string{}
+	ast.Inspect(body, func(node ast.Node) bool {
+		clause, ok := node.(*ast.CaseClause)
+		if !ok {
+			return true
+		}
+		routes := false
+		for _, stmt := range clause.Body {
+			if assign, ok := stmt.(*ast.AssignStmt); ok && len(assign.Lhs) == 1 {
+				ident, ok := assign.Lhs[0].(*ast.Ident)
+				routes = routes || ok && ident.Name == "route"
+			}
+			if _, ok := stmt.(*ast.ReturnStmt); ok && returns {
+				routes = true
+			}
+		}
+		if !routes {
+			return true
+		}
+		method, path := "", ""
+		methods, paths := 0, 0
+		ast.Inspect(clause, func(node ast.Node) bool {
+			eq, ok := node.(*ast.BinaryExpr)
+			if !ok || eq.Op != token.EQL {
+				return true
+			}
+			field := ""
+			switch x := eq.X.(type) {
+			case *ast.SelectorExpr:
+				field = x.Sel.Name
+			case *ast.Ident:
+				if returns {
+					field = map[string]string{"method": "Method", "path": "Path"}[x.Name]
+				}
+			}
+			switch field {
+			case "Method":
+				methods++
+				if value, ok := eq.Y.(*ast.SelectorExpr); ok {
+					method = strings.TrimPrefix(value.Sel.Name, "Method")
+				}
+			case "Path":
+				paths++
+				if value, ok := eq.Y.(*ast.BasicLit); ok && value.Kind == token.STRING {
+					unquoted, err := strconv.Unquote(value.Value)
+					if err != nil {
+						t.Fatal(err)
+					}
+					path = unquoted
+				}
+			}
+			return true
+		})
+		if !returns && methods == 0 && paths == 0 {
+			return false
+		}
+		method = strings.ToUpper(method)
+		if methods != 1 || paths != 1 || (method != "GET" && method != "POST") || !strings.HasPrefix(path, "/v1/") && !strings.HasPrefix(path, "/api/") || len(clause.List) != 1 {
+			t.Fatalf("unrecognized gateway route case in %s at %v", filepath.Base(name), clause.Pos())
+		}
+		got = append(got, method+" "+path)
+		return false
+	})
+	return got
 }
 
 func TestGatewayRoutes(t *testing.T) {
@@ -562,10 +624,11 @@ func TestGatewayRoutes(t *testing.T) {
 	}
 	key := issued.Key
 
-	client := &http.Client{Timeout: 20 * time.Second}
+	// A request waits as long as its subtest may run.
+	client := &http.Client{}
 	post := func(t *testing.T, path, contentType string, body []byte) (int, string, http.Header) {
 		t.Helper()
-		req, err := http.NewRequest(http.MethodPost, "http://"+options.gateway+path, bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+options.gateway+path, bytes.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -664,6 +727,32 @@ func TestGatewayRoutes(t *testing.T) {
 		}
 	})
 
+	// B6: a chat past the window's former 32 MiB bound is read as it
+	// arrives, its older messages stored as lists in the runtime's text
+	// store, and reaches the model server whole.
+	t.Run("chat_of_any_size", func(t *testing.T) {
+		sum := sha256.New()
+		var body bytes.Buffer
+		body.WriteString(`{"model":"gw-chat-model","messages":[`)
+		const n = 17000
+		for i := range n {
+			text := fmt.Sprintf("%05d %s", i, strings.Repeat("w", 2<<10))
+			sum.Write([]byte(text + "\x00"))
+			if i > 0 {
+				body.WriteByte(',')
+			}
+			fmt.Fprintf(&body, `{"role":"user","content":%q}`, text)
+		}
+		body.WriteString(`]}`)
+		code, reply, _ := post(t, "/v1/chat/completions", "application/json", body.Bytes())
+		if code != http.StatusOK || !strings.Contains(reply, "Hello from the gateway route test") {
+			t.Fatalf("a %d MiB chat: status %d: %.300s", body.Len()>>20, code, reply)
+		}
+		if got, texts := chatFixture.messages.Load(), chatFixture.texts.Load(); got != n || texts != hex.EncodeToString(sum.Sum(nil)) {
+			t.Fatalf("the model server received %d messages hashing %v", got, texts)
+		}
+	})
+
 	t.Run("models", func(t *testing.T) {
 		started := time.Now()
 		readNames := func() []string {
@@ -703,7 +792,7 @@ func TestGatewayRoutes(t *testing.T) {
 	t.Run("ollama", func(t *testing.T) {
 		ollama := func(method, path, body string, keyed bool) (int, string) {
 			t.Helper()
-			req, err := http.NewRequest(method, "http://"+options.gateway+path, strings.NewReader(body))
+			req, err := http.NewRequestWithContext(t.Context(), method, "http://"+options.gateway+path, strings.NewReader(body))
 			if err != nil {
 				t.Fatal(err)
 			}

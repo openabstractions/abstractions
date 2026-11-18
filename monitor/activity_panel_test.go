@@ -23,28 +23,29 @@ func TestActivityWordsEveryCatalogueQuestionWithoutRawValues(t *testing.T) {
 	folder, program := `C:\Users\me\Projects\site`, `C:\Apps\Coder\coder.exe`
 	code, digest := "7f3a9c2e5b1d4e6f8a0b", "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 	about := map[string]string{"content.replace": "output:image/" + digest, "opencode.project.edit": folder, asks.BoxFolderChangeKey: folder, "download.reach": "huggingface.co",
-		asks.FirstUseKey: program, asks.SelfRegisteredKey: program, asks.SystemSecurityLogKey: code, asks.TypedPermissionKey: program,
+		asks.FirstUseKey: program, asks.SelfRegisteredKey: program, asks.SelfRegisteredNoRequestsKey: program, asks.SystemSecurityLogKey: code, asks.TypedPermissionKey: program,
 		asks.ApplicationCommandOnceKey: program, asks.AgentEnrollmentKey: program, asks.AgentUpdateKey: code, asks.SetupModelsKey: code, asks.RightsChangeKey: code, asks.MessagesFullToolsKey: code}
 	title := map[string]string{
-		asks.PairingKey:                "Pair these computers? Check code " + code,
-		asks.PairedRunModelsKey:        "Run models on studio-pc too?",
-		"content.replace":              "coder.exe requests a one-time replacement of output:image/" + digest + " with " + digest + ". Request " + code + " expires 10:00.",
-		"rights.register":              "coder.exe wants to: abstraction.storage/content.write on output:image, abstraction.model/lookup on hf",
-		"opencode.project.edit":        "OpenCode requests permission to read, run, create, edit and delete files throughout " + folder + ", including its subfolders, until this sandbox session exits. Request " + code + " expires 10:00.",
-		asks.BoxFolderChangeKey:        "openabstractions.exe asks to let box:opencode/0123456789abcdef change files in " + folder,
-		"download.reach":               "coder.exe wants to fetch from huggingface.co",
-		asks.FirstUseKey:               program + " wants to abstraction.storage/content.write on output:image",
-		asks.SelfRegisteredKey:         program + " added itself to OpenAbstractions as Coder. Keep it?",
-		asks.SystemSecurityLogKey:      "coder.exe wants to read one page of the Windows Security log. Windows asks for administrator approval next. Request " + code + " expires 10:00.",
-		asks.TypedPermissionKey:        "Read your notes",
-		asks.ApplicationCommandOnceKey: "Read your notes? " + program + " requests this once. Command " + digest + ". Request " + code + " expires 10:00.",
-		asks.AgentEnrollmentKey:        "Connect Coder?",
-		asks.AgentUpdateKey:            "Update the Coder connections? Keep these updated connections as your assistants. Restart Coder to finish. Request " + code + ".",
-		asks.SetupModelsKey:            "Set up models for Coder. " + digest,
-		asks.ProgramReviewKey:          "Review updated programs? " + program + " " + digest,
-		asks.RightsChangeKey:           "Let the command line give coder permission to download files? Program " + program + ". Action abstraction.job/acceptance.submit. Resource job:download. Request " + code + " expires 10:00.",
-		asks.EngineInstallKey:          "Install the Coder engine from Coder Labs? Request " + code + " expires 10:00.",
-		asks.MessagesFullToolsKey:      "Let Codex's messages (chat 'Refactor build') use all of Claude's tools in this conversation (chat 'Release notes')? Request " + code + " expires 10:00.",
+		asks.PairingKey:                  "Pair these computers? Check code " + code,
+		asks.PairedRunModelsKey:          "Run models on studio-pc too?",
+		"content.replace":                "coder.exe requests a one-time replacement of output:image/" + digest + " with " + digest + ". Request " + code + " expires 10:00.",
+		"rights.register":                "coder.exe wants to: abstraction.storage/content.write on output:image, abstraction.model/lookup on hf",
+		"opencode.project.edit":          "OpenCode requests permission to read, run, create, edit and delete files throughout " + folder + ", including its subfolders, until this sandbox session exits. Request " + code + " expires 10:00.",
+		asks.BoxFolderChangeKey:          "openabstractions.exe asks to let box:opencode/0123456789abcdef change files in " + folder,
+		"download.reach":                 "coder.exe wants to fetch from huggingface.co",
+		asks.FirstUseKey:                 program + " wants to abstraction.storage/content.write on output:image",
+		asks.SelfRegisteredKey:           program + " added itself to OpenAbstractions as Coder. Keep it?",
+		asks.SelfRegisteredNoRequestsKey: "Let Coder use OpenAbstractions? You can turn it off on the Apps page in OpenAbstractions.",
+		asks.SystemSecurityLogKey:        "coder.exe wants to read one page of the Windows Security log. Windows asks for administrator approval next. Request " + code + " expires 10:00.",
+		asks.TypedPermissionKey:          "Read your notes",
+		asks.ApplicationCommandOnceKey:   "Read your notes? " + program + " requests this once. Command " + digest + ". Request " + code + " expires 10:00.",
+		asks.AgentEnrollmentKey:          "Connect Coder?",
+		asks.AgentUpdateKey:              "Update the Coder connections? Keep these updated connections as your assistants. Restart Coder to finish. Request " + code + ".",
+		asks.SetupModelsKey:              "Set up models for Coder. " + digest,
+		asks.ProgramReviewKey:            "Review updated programs? " + program + " " + digest,
+		asks.RightsChangeKey:             "Let the command line give coder permission to download files? Program " + program + ". Action abstraction.job/acceptance.submit. Resource job:download. Request " + code + " expires 10:00.",
+		asks.EngineInstallKey:            "Install the Coder engine from Coder Labs? Request " + code + " expires 10:00.",
+		asks.MessagesFullToolsKey:        "Let Codex's messages (chat 'Refactor build') use all of Claude's tools in this conversation (chat 'Release notes')? Request " + code + " expires 10:00.",
 	}
 	keys := []string{asks.TypedPermissionKey, "unknown.question"}
 	for _, q := range asks.Questions {
@@ -154,9 +155,9 @@ func TestActivityCurrentIPCAuditNamesEachAppAndOnlyProvenAnswerers(t *testing.T)
 			t.Fatal(retired, err)
 		}
 	}
-	for _, option := range []string{"keep", "remove"} {
+	for _, option := range []string{"keep", "not_now"} {
 		registration, _, err := book.AskApplicationFrom("runtime-scope", "OpenAbstractions", "self-registration-"+option, asks.SelfRegisteredKey,
-			map[string]string{"program": appB, "title": "Viewer"}, listen.Seen{}, asks.Publisher{})
+			map[string]string{"program": appB, "title": "Viewer", "requests": "Ask you questions", "purposes": "Ask you questions: To check with you"}, listen.Seen{}, asks.Publisher{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -173,7 +174,7 @@ func TestActivityCurrentIPCAuditNamesEachAppAndOnlyProvenAnswerers(t *testing.T)
 	if len(page.Events) != 5 {
 		t.Fatal(page)
 	}
-	want := map[string]int{"Editor|Refused": 1, "Viewer|Refused": 1, "Editor|Helper answered Allow": 1, "Viewer|Kept": 1, "Viewer|Removed": 1}
+	want := map[string]int{"Editor|Refused": 1, "Viewer|Refused": 1, "Editor|Helper answered Allow": 1, "Viewer|Kept": 1, "Viewer|Not now": 1}
 	for _, event := range page.Events {
 		key := event.App + "|" + event.Result
 		if want[key] == 0 || strings.Contains(event.Result, "you") {

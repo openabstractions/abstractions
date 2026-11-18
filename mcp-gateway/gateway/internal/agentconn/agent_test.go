@@ -35,10 +35,16 @@ func TestSharedCodeNamesNoAgent(t *testing.T) {
 	}
 }
 
-// TestAgentForMapsEachIntegration checks that each agent integration has its
-// Agent and a plain app has none.
+// TestAgentForMapsEachIntegration checks that the agent integration the core
+// still serves has its Agent, and that plug-served integrations and a plain
+// app have none.
 func TestAgentForMapsEachIntegration(t *testing.T) {
-	for _, app := range []string{"oa-claude-integration", "oa-codex-integration", "oa-opencode-integration"} {
+	for _, app := range []string{"oa-codex-integration", "oa-opencode-integration"} {
+		if agentFor(app) != nil {
+			t.Errorf("%s is served by its plug, and the core keeps an Agent for it", app)
+		}
+	}
+	for _, app := range []string{"oa-claude-integration"} {
 		if agentFor(app) == nil {
 			t.Errorf("%s has no Agent", app)
 		}

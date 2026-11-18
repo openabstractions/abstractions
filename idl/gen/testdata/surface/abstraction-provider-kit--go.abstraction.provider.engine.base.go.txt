@@ -8,6 +8,7 @@ const EngineService
 const InlineLimit
 const FrameReserve
 const RegionAlignment
+const FlowService
 type DoneReason int32
 const DoneReasonFinished
 const DoneReasonCancelled
@@ -31,6 +32,7 @@ const FrameKindCancel
 const FrameKindEvent
 const FrameKindReply
 const FrameKindFault
+const FrameKindCredit
 func (FrameKind) String() string
 func (FrameKind) Known() bool
 type ServiceReadiness int32
@@ -136,7 +138,7 @@ type Base interface
   UnloadAdapter(ctx context.Context, model string, adapter string) error
   Memory(ctx context.Context) (MemoryUse, error)
 type Channel interface
-  Call(ctx context.Context, service, method string, args, records map[int32][][]byte, in map[int32]io.Reader, out map[int32]io.Writer, event func([]byte) error) ([]byte, error)
+  Call(ctx context.Context, service, method string, args map[int32][][]byte, records map[int32]func() ([]byte, error), in map[int32]io.Reader, out map[int32]io.Writer, event func([]byte) error) ([]byte, error)
 type BaseClient struct
   Channel Channel
 func (BaseClient) Load(ctx context.Context, request *Load, model int64) (*Loaded, error)

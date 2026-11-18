@@ -180,12 +180,12 @@ func configCatalogueRust(b *strings.Builder, s *Definition) {
 	}
 	fmt.Fprintf(b, "\npub const CONFIG_CATALOGUE_JSON: &str = %s;\n", strconv.Quote(s.ConfigCatalogue))
 	fmt.Fprintf(b, "\npub fn validate_config_value(v: &Value) -> ::std::result::Result<(),Refusal> { if !(%s) { return Err(Refusal{word:\"bad_value\",offset:0}); }\n", configValueCondition(s, "rust", "v.", false))
-	b.WriteString("let r=Reader { buf: &[], pos: 0, depth: 0 };\n")
+	b.WriteString("let r=Reader { buf: &[], pos: 0, depth: 0, proven: Default::default() };\n")
 	emitChecks(b, lowerChecks(*s.Struct("Value")), "rust", siteDecode)
 	b.WriteString("Value::from_json(&v.to_json()).map(|_|()) }\n")
 	b.WriteString(strings.ReplaceAll(`
 pub fn config_key_descriptors() -> ::std::vec::Vec<KeyDescriptor> {
- let data=CONFIG_CATALOGUE_JSON.as_bytes();let mut r=Reader { buf: data, pos: 0, depth: 0 };r.skip_ws();let rows=decode_list(&mut r,decode_key_descriptor).expect("validated config catalogue");r.skip_ws();assert_eq!(r.pos,r.buf.len(),"validated catalogue trailing bytes");rows
+ let data=CONFIG_CATALOGUE_JSON.as_bytes();let mut r=Reader { buf: data, pos: 0, depth: 0, proven: Default::default() };r.skip_ws();let rows=decode_list(&mut r,decode_key_descriptor).expect("validated config catalogue");r.skip_ws();assert_eq!(r.pos,r.buf.len(),"validated catalogue trailing bytes");rows
 }
 pub fn overlay_config_process(entries:&[Entry],changes:&[Change])->::std::result::Result<::std::vec::Vec<Entry>,Refusal>{
  let descriptors: ::std::collections::BTreeMap<_,_>=config_key_descriptors().into_iter().map(|d|(d.key.clone(),d)).collect();

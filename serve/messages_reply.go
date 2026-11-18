@@ -261,14 +261,20 @@ func (s *messageStore) awaitedReply(ctx context.Context, owner messageActor, key
 	}
 	question, err := s.readRecord(ctx, reply.TargetKey)
 	if err != nil || question == nil || question.Token != reply.TargetToken || question.ID != replyTo ||
-		question.Actor.Remote != nil || question.Actor.Account != owner.Account || question.Actor.Program != owner.Program ||
+		question.Actor.Remote != nil || question.Actor.Account != owner.Account ||
 		question.Actor.Application != owner.Application || question.Actor.returnContext() != owner.Context ||
 		question.ContextID != reply.ContextID || question.ExpiresUnixMs <= max(observed, reply.AcceptedAt) {
 		return false
 	}
 	original, err := decodeRetainedMessageRequest(question.Spec)
 	if err != nil || original.Kind != msg.KindQuestion || original.AnswerByUnixMs <= max(observed, reply.AcceptedAt) ||
-		question.Receiver != reply.Actor.Program || original.Context != reply.Actor.Context {
+		original.Context != reply.Actor.Context {
+		return false
+	}
+	if asker, err := s.inboxProgramCounts(ctx, owner.Account, owner.Program, owner.Context, question.Actor.Program); err != nil || !asker {
+		return false
+	}
+	if answerer, err := s.inboxProgramCounts(ctx, owner.Account, reply.Actor.Program, reply.Actor.Context, question.Receiver); err != nil || !answerer {
 		return false
 	}
 	state, err := s.currentState(ctx, reply.TargetKey, question)

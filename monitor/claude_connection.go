@@ -105,21 +105,24 @@ type claudePanelConnections struct {
 	projectRequired bool
 	update          agentHelperUpdater
 	// enrolled reads whether the integration at program is still enrolled.
-	enrolled             func(context.Context, string) (bool, error)
-	helperState          func(context.Context, string, string) agentHelperReading
-	userMod              bool
-	startupRead          func(context.Context) (fwire.ApplicationDescriptor, applications.AgentEnrollmentResult, error)
-	startupSet           func(context.Context, applications.ActivationConfiguration) (fwire.ApplicationChange, error)
-	startupImage         func(context.Context) (claudePanelImage, error)
-	startupCLI           func(context.Context) (claudePanelImage, error)
-	startupCapture       *claudeStartupCapture
-	startupFinish        func(context.Context, fwire.ApplicationDescriptor) (fwire.ApplicationChange, error)
-	updateFrom           agentHelperUpdaterFrom
-	retire               func(context.Context, setup.AgentEnrollmentCapture) error
+	enrolled       func(context.Context, string) (bool, error)
+	helperState    func(context.Context, string, string) agentHelperReading
+	userMod        bool
+	startupRead    func(context.Context) (fwire.ApplicationDescriptor, applications.AgentEnrollmentResult, error)
+	startupSet     func(context.Context, applications.ActivationConfiguration) (fwire.ApplicationChange, error)
+	startupImage   func(context.Context) (claudePanelImage, error)
+	startupCLI     func(context.Context) (claudePanelImage, error)
+	startupCapture *claudeStartupCapture
+	startupFinish  func(context.Context, fwire.ApplicationDescriptor) (fwire.ApplicationChange, error)
+	updateFrom     agentHelperUpdaterFrom
+	retire         func(context.Context, setup.AgentEnrollmentCapture) error
 
 	// liveCLI selects the running, authenticated CLI. Only the
 	// person's Connect uses it in place of an unverifiable saved command.
 	liveCLI func(context.Context) (claudePanelCLI, error)
+	// hostPieces is asked before each write into the app's settings, Mod
+	// folder or allow rule; nil writes.
+	hostPieces func(context.Context) error
 }
 
 func (p *servicePanel) claudeConnectionsForPanel() *claudePanelConnections {
@@ -143,7 +146,9 @@ func (p *servicePanel) claudeConnectionsForPanel() *claudePanelConnections {
 			picker: p.directoryPicker,
 		}
 		control := p.claudeConnections
+		party := setup.AgentClaude
 		control.declare = control.declareCompanion
+		control.hostPieces = func(ctx context.Context) error { return p.hostPiecesGate(ctx, party) }
 		control.cli = func(ctx context.Context) (claudePanelCLI, error) {
 			return control.selectManagementCLI(ctx)
 		}
@@ -168,7 +173,7 @@ func (p *servicePanel) claudeConnectionsForPanel() *claudePanelConnections {
 				}
 				control.mu.Unlock()
 				if program != "" {
-					return setup.HoldEnrolledAgentImageFrom(ctx, panelMachine(), setup.AgentClaude, program)
+					return setup.HoldEnrolledAgentImageFrom(ctx, panelMachine(), party, program)
 				}
 			}
 			return prepareClaudePanelImage(ctx)
@@ -176,19 +181,19 @@ func (p *servicePanel) claudeConnectionsForPanel() *claudePanelConnections {
 		control.enroll = p.registerClaudeImage
 		control.enrolled = p.agentEnrolled(claudeIntegrationApplication)
 		control.helperState = func(ctx context.Context, program, key string) agentHelperReading {
-			return panelAgentHelperReading(ctx, setup.AgentClaude, program, key)
+			return panelAgentHelperReading(ctx, party, program, key)
 		}
 		control.update = func(ctx context.Context, verify func(context.Context, string, string) error) (claudePanelImage, bool, string, error) {
-			return p.updateAgentHelper(ctx, setup.AgentClaude, verify)
+			return p.updateAgentHelper(ctx, party, verify)
 		}
 		control.updateFrom = func(ctx context.Context, program string, verify func(context.Context, string, string) error) (claudePanelImage, bool, string, error) {
-			return p.updateAgentHelperFrom(ctx, setup.AgentClaude, program, verify)
+			return p.updateAgentHelperFrom(ctx, party, program, verify)
 		}
 		control.retire = func(ctx context.Context, capture setup.AgentEnrollmentCapture) error {
-			return setup.RemoveAgentEnrollment(ctx, panelMachine(), setup.AgentClaude, capture)
+			return setup.RemoveAgentEnrollment(ctx, panelMachine(), party, capture)
 		}
 		control.admit = func(ctx context.Context, image claudePanelImage) (claudePanelImage, error) {
-			return admitAgentImageForConnection(ctx, image, setup.AgentClaude)
+			return admitAgentImageForConnection(ctx, image, party)
 		}
 		control.register = control.saveProject
 		control.projectRequired = false

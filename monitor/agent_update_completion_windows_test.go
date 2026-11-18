@@ -18,7 +18,7 @@ import (
 func completionFixture() (applications.AgentUpdateResult, askclient.RecordMetadata) {
 	phase := applications.AgentUpdatePhaseReady
 	readyAt := time.Now().UnixMilli()
-	return applications.AgentUpdateResult{Outcome: applications.OutcomeApplied, Reason: "updated", Intent: "retained-intent", Question: "native-question", Phase: &phase, ReadyUnixMs: &readyAt, Enrollments: []applications.AgentEnrollment{{Application: "oa-codex-integration", State: applications.AgentEnrollmentStateEnrolled}, {Application: "oa-claude-integration", State: applications.AgentEnrollmentStateEnrolled}}}, askclient.RecordMetadata{ID: "native-question", Key: asks.AgentUpdateKey, Answered: time.Now().UTC().Format(time.RFC3339Nano)}
+	return applications.AgentUpdateResult{Outcome: applications.OutcomeApplied, Reason: "updated", Intent: "retained-intent", Question: "native-question", Phase: &phase, ReadyUnixMs: &readyAt, Enrollments: []applications.AgentEnrollment{{Application: "oa-claude-integration", State: applications.AgentEnrollmentStateEnrolled}, {Application: "oa-opencode-integration", State: applications.AgentEnrollmentStateEnrolled}}}, askclient.RecordMetadata{ID: "native-question", Key: asks.AgentUpdateKey, Answered: time.Now().UTC().Format(time.RFC3339Nano)}
 }
 
 func TestAgentUpdateCompletionFullNativeIntentFitsNotificationTag(t *testing.T) {
@@ -32,12 +32,11 @@ func TestAgentUpdateCompletionFullNativeIntentFitsNotificationTag(t *testing.T) 
 
 func TestAgentUpdateCompletionOpenCodeUsesCommonBatchNotification(t *testing.T) {
 	result, record := completionFixture()
-	result.Enrollments = append(result.Enrollments, applications.AgentEnrollment{Application: "oa-opencode-integration", State: applications.AgentEnrollmentStateEnrolled})
 	request, err := agentConnectionCompletionRequest(result, record)
-	if err != nil || request.Body != "Restart Codex and Claude and OpenCode to finish." {
+	if err != nil || request.Body != "Restart Claude and OpenCode to finish." {
 		t.Fatal(request, err)
 	}
-	result.Enrollments = result.Enrollments[2:]
+	result.Enrollments = result.Enrollments[1:]
 	request, err = agentConnectionCompletionRequest(result, record)
 	if err != nil || request.Body != "Restart OpenCode to finish." {
 		t.Fatal(request, err)
@@ -193,9 +192,9 @@ func TestAgentUpdateCompletionNamesOnlyEligibleInstalledHosts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := "Restart Codex and Claude to finish."
+		want := "Restart Claude and OpenCode to finish."
 		if single {
-			want = "Restart Claude to finish."
+			want = "Restart OpenCode to finish."
 		}
 		if q.Body != want || len(q.Actions) != 0 || q.Delivery != askclient.NotificationDeliveryNow {
 			t.Fatal(q)

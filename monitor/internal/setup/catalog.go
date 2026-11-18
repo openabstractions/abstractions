@@ -4,6 +4,7 @@
 package setup
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -42,12 +43,74 @@ var (
 )
 
 const (
-	ComfyUI  AppID = "comfyui"
 	OpenCode AppID = "opencode"
-	Lemonade AppID = "lemonade"
 	TheNoise AppID = "thenoise"
 	PyTorch  AppID = "pytorch"
 )
+
+// SelectionEngine is the Setup choice of the engine whose provider holds its
+// package selection and picture models, from its install declaration.
+var SelectionEngine = AppID(product.SetupEngine(selectionProviderID).Install.Feature)
+
+// featureEngine says whether engine is the Setup choice of an engine whose
+// install declaration names an installed engine feature.
+func featureEngine(engine AppID) bool {
+	_, ok := product.SetupFeatureEngine(string(engine))
+	return ok
+}
+
+// PageEngines are the Setup page's engine facts from the compiled
+// catalogue: the choices with an installed engine feature and the picture
+// engines, each in choice order, and the starter picture model's engine.
+func PageEngines() (features, pictures []AppID, starter AppID) {
+	c := compiledCatalog()
+	for _, choice := range c.Choices {
+		if featureEngine(choice.ID) {
+			features = append(features, choice.ID)
+		}
+		if slices.Contains(c.PictureEngines, choice.ID) {
+			pictures = append(pictures, choice.ID)
+		}
+	}
+	return features, pictures, ModelPlan{}.PictureEngine()
+}
+
+// SelectionHeld says whether engine's provider holds its package selection
+// and picture models (product.EngineInstall Selection).
+func SelectionHeld(engine AppID) bool {
+	provider, ok := product.SetupFeatureEngine(string(engine))
+	return ok && product.SetupEngine(provider).Install.Selection == "provider-selection"
+}
+
+// StagedCountsInstalled says whether engine's package installs through its
+// provider after staging (product.EngineInstall StagedInstall), so its
+// component counts as installed once staged or checked on its root.
+func StagedCountsInstalled(engine AppID) bool {
+	in, ok := product.SetupFeatureInstall(string(engine), "")
+	return ok && in.StagedInstall == "provider-runtime"
+}
+
+// StagedComponent says whether the component with id belongs to such an
+// engine.
+func StagedComponent(id string) bool {
+	in, ok := product.SetupFeatureInstall("", id)
+	return ok && in.StagedInstall == "provider-runtime"
+}
+
+// SeparatePictureOffers says whether each of engine's offered picture sets
+// is a toggle of its own whose ready set stands without the starter, with
+// the picture default following the set the engine's registration serves
+// (product.EngineInstall PictureOffers).
+func SeparatePictureOffers(engine AppID) bool {
+	in, ok := product.SetupFeatureInstall(string(engine), "")
+	return ok && in.PictureOffers == "separate-toggles"
+}
+
+// ServedPictureSet is the picture set the registration of the engine with
+// separate picture offers serves, or "" without a recorded registration.
+func ServedPictureSet(ctx context.Context, journal Journal) (string, error) {
+	return PyTorchServedModel(ctx, journal)
+}
 
 // Artifact is a release-owned pin. A web request may select an AppID, never
 // provide any of these fields or an executable command.
@@ -159,7 +222,11 @@ func (c Choice) PictureEngine(engine AppID) AppID {
 // local application data folder, the P-06 publisher key its file must carry,
 // and the vendor's per-user uninstall entry. The Panel verifies the file
 // itself; the declaration grants nothing.
-type OfficialProgram = product.OfficialProgram
+type OfficialProgram struct {
+	LocalAppData string
+	Signer       string
+	UninstallKey string
+}
 
 // WithDeclaredHosts is the catalog with each app's official program as the
 // app declares it in hosts. An app that declares none has none, and Setup
@@ -244,7 +311,7 @@ func ApplicationName(id AppID) string {
 }
 
 var (
-	firstPortableEngine = product.SetupEngine(lemonadeProviderID)
+	firstPortableEngine = product.SetupEngine(selectionProviderID)
 	legacyCPUEngine     = product.SetupEngine(theNoiseProviderID)
 	optimizedEngine     = product.SetupEngine(pyTorchProviderID)
 )
@@ -269,15 +336,11 @@ func compiledCatalog() Catalog {
 	return Catalog{
 		// Pictures run in the optimized engine where it fits (VISION
 		// 2026-10-30, fast engines ship) and in the last one elsewhere.
-		PictureEngines: []AppID{PyTorch, Lemonade},
+		PictureEngines: []AppID{PyTorch, SelectionEngine},
 		Choices: []Choice{
-			// The person installs ComfyUI from its maker; its one component
-			// is the OA build earlier releases installed, which no release
-			// pins and Setup leaves to the app's own installer.
-			{ID: ComfyUI, Title: "ComfyUI", Application: true, Components: []string{retiredBuildComponent}, Engines: []AppID{PyTorch, Lemonade}},
 			{ID: OpenCode, Title: product.AgentConnectionTitle(string(OpenCode)), Application: true, Components: []string{OpenCodeOfficialComponent}},
 			// Titles are identity (the catalog digest); Display is shown.
-			setupEngineChoice(Lemonade, lemonadeProviderID, ""),
+			setupEngineChoice(SelectionEngine, selectionProviderID, ""),
 			setupEngineChoice(TheNoise, theNoiseProviderID, ""),
 			// The PyTorch package's declared target family.
 			setupEngineChoice(PyTorch, pyTorchProviderID, catalogTarget(pyTorchPackage)),
@@ -449,7 +512,7 @@ func (c Catalog) Plan(selected []AppID) (Plan, error) {
 		app                AppID
 		component, caption string
 	}{
-		{Lemonade, firstPortableEngine.Component, firstPortableEngine.ModelRequirement},
+		{SelectionEngine, firstPortableEngine.Component, firstPortableEngine.ModelRequirement},
 		{TheNoise, legacyCPUEngine.Component, legacyCPUEngine.ModelRequirement},
 		{PyTorch, optimizedEngine.Component, optimizedEngine.ModelRequirement},
 	} {
@@ -600,7 +663,7 @@ func (c Catalog) Validate() error {
 	if c.localAssets != nil {
 		return fmt.Errorf("this preview build's package folder is refused: %w", c.localAssets)
 	}
-	fixed := []AppID{ComfyUI, OpenCode, Lemonade, TheNoise, PyTorch}
+	fixed := []AppID{OpenCode, SelectionEngine, TheNoise, PyTorch}
 	if len(c.Choices) < len(fixed) {
 		return errors.New("setup catalog must contain the fixed app and engine choices")
 	}
@@ -799,9 +862,9 @@ func packageRequirements(componentID string, a Artifact) error {
 	switch componentID {
 	case firstPortableEngine.Component:
 		if paired || a.RecordsSHA256 != "" {
-			return errors.New("the upstream Lemonade archive carries no OA source or RECORD pin")
+			return fmt.Errorf("the upstream %s archive carries no OA source or RECORD pin", portableProviderTitle)
 		}
-		return lemonadePairing(a)
+		return selectionProviderPairing(a)
 	case legacyCPUEngine.Component:
 		if a != checkedEngineArtifact() {
 			return errors.New("TheNoise requires the release's exact reviewed upstream archive")
@@ -826,9 +889,9 @@ func reviewedEngineArchive(declaration string) Artifact {
 	return pin
 }
 
-// lemonadePairing refuses a Lemonade package that was not tested with the
+// selectionProviderPairing refuses a selection provider package that was not tested with the
 // release's reviewed image backend and model revision.
-func lemonadePairing(a Artifact) error {
+func selectionProviderPairing(a Artifact) error {
 	plan := ApprovedBF16Plan()
 	backend := ""
 	for _, asset := range plan.Assets {
@@ -837,7 +900,7 @@ func lemonadePairing(a Artifact) error {
 		}
 	}
 	if a.TestedBackendSHA256 == "" || a.TestedBackendSHA256 != backend || a.TestedModelRevision != plan.Revision {
-		return errors.New("this Lemonade package was not tested with the release's image backend and model; refusing an untested pairing")
+		return fmt.Errorf("this %s package was not tested with the release's image backend and model; refusing an untested pairing", portableProviderTitle)
 	}
 	return nil
 }

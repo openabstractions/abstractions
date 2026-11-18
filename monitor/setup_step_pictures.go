@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"time"
 
@@ -56,7 +57,7 @@ type stepPictureModel interface {
 // stepPictureModel is the picture-model controller of engine's reviewed
 // plan: the starter plan for the fallback engine, the engine's own plan for
 // an optimized one.
-func (p *servicePanel) stepPictureModel(engine setup.AppID) (setup.ModelController, error) {
+func (p *servicePanel) stepPictureModel(ctx context.Context, engine setup.AppID) (setup.ModelController, error) {
 	if engine == setup.PyTorch {
 		journal, err := p.setupJournalForPanel()
 		if err != nil {
@@ -64,9 +65,9 @@ func (p *servicePanel) stepPictureModel(engine setup.AppID) (setup.ModelControll
 		}
 		// A prepared full-precision Klein is the engine's model; the step
 		// prepares the compact starter only for an engine with neither.
-		return setup.PyTorchServedController(context.Background(), journal)
+		return setup.PyTorchServedController(ctx, journal)
 	}
-	return setup.DefaultStepBF16Controller()
+	return setup.DefaultStepBF16Controller(ctx)
 }
 
 // stepPictureLive is the runtime's reading of engine's prepared picture
@@ -138,16 +139,16 @@ func stepPictureRouted(ctx context.Context, model string) error {
 // stepRequestedPictures is the picture part of an app's RequestSetup("image"):
 // the engine this computer fits, its package plan and feature through
 // Setup's runner, then the reviewed model in it.
-func (p *servicePanel) stepRequestedPictures() (*setup.StepPictures, error) {
+func (p *servicePanel) stepRequestedPictures(ctx context.Context) (*setup.StepPictures, error) {
 	runner, journal, err := p.setupRunnerForPanel()
 	if err != nil {
 		return nil, err
 	}
-	engine, fallback, err := runner.StepPictureEngine(context.Background(), p.engineFeatureState)
+	engine, fallback, err := runner.StepPictureEngine(ctx, p.engineFeatureState)
 	if err != nil {
 		return nil, err
 	}
-	model, err := p.stepPictureModel(engine)
+	model, err := p.stepPictureModelInTime(ctx, engine)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +167,7 @@ func (p *servicePanel) stepRequestedPictures() (*setup.StepPictures, error) {
 			return offer, err
 		}
 		offer.Fallback = fallback
-		return o.offerModel(ctx, offer)
+		return o.offerModelInTime(ctx, offer)
 	}
 	pictures.Engine = func(ctx context.Context, offer setup.StepPictureOffer) (bool, error) {
 		read := func() (setup.FeatureStatus, error) { return p.engineFeatureState(offer.Engine) }
@@ -241,9 +242,9 @@ func (p *servicePanel) stepPictureDefault(model setup.StepModel) *setup.StepPict
 
 // stepPictures uses a reviewed engine the person already installed. It
 // advances no package plan.
-func (p *servicePanel) stepPictures() (*setup.StepPictures, error) {
+func (p *servicePanel) stepPictures(ctx context.Context) (*setup.StepPictures, error) {
 	var failures []error
-	for _, engine := range []setup.AppID{setup.PyTorch, setup.Lemonade} {
+	for _, engine := range setup.NewCatalog().PictureEngines {
 		feature, err := p.engineFeatureState(engine)
 		if err != nil {
 			failures = append(failures, err)
@@ -257,11 +258,11 @@ func (p *servicePanel) stepPictures() (*setup.StepPictures, error) {
 			if err != nil {
 				return nil, err
 			}
-			if !setup.PyTorchEngineInstalled(context.Background(), journal) {
+			if !setup.PyTorchEngineInstalled(ctx, journal) {
 				continue
 			}
 		}
-		model, err := p.stepPictureModel(engine)
+		model, err := p.stepPictureModelInTime(ctx, engine)
 		if err != nil {
 			failures = append(failures, err)
 			continue
@@ -273,7 +274,7 @@ func (p *servicePanel) stepPictures() (*setup.StepPictures, error) {
 			if err != nil || !feature.Installed {
 				return setup.StepPictureOffer{Reason: "the reviewed picture engine is no longer installed"}, err
 			}
-			return o.offerModel(ctx, setup.StepPictureOffer{Engine: engine, EngineReady: true})
+			return o.offerModelInTime(ctx, setup.StepPictureOffer{Engine: engine, EngineReady: true})
 		}
 		pictures.Configure = o.prepare
 		return pictures, nil
@@ -288,6 +289,52 @@ func (p *servicePanel) engineFeatureState(engine setup.AppID) (setup.FeatureStat
 		return p.setupFeatureCheck()
 	}
 	return setup.EngineFeatureStatus(engine)
+}
+
+// The setup step's reads of the picture provider: its folders while the
+// step opens the model controller, its setup-info while the step reads the
+// offer. The installer's Finish and the sign-in give the step no end, so
+// each read takes these limits from the step's context, a fresh one per
+// call.
+var (
+	stepProviderFoldersWait = 5 * time.Second
+	stepProviderInfoWait    = 10 * time.Second
+)
+
+// errProviderLate is a provider read that ran out of its limit. It says
+// nothing about whether the engine is installed.
+var errProviderLate = errors.New(setup.PictureProviderLate)
+
+// stepOpenPictureModel opens the step's picture-model controller.
+var stepOpenPictureModel = (*servicePanel).stepPictureModel
+
+// stepPictureModelInTime opens the controller within the folders limit. A
+// read that runs out leaves pictures unoffered for this step; the Panel
+// offers them later.
+func (p *servicePanel) stepPictureModelInTime(ctx context.Context, engine setup.AppID) (setup.ModelController, error) {
+	limited, cancel := context.WithTimeout(ctx, stepProviderFoldersWait)
+	defer cancel()
+	model, err := stepOpenPictureModel(p, limited, engine)
+	if err != nil && ctx.Err() == nil && errors.Is(limited.Err(), context.DeadlineExceeded) {
+		return setup.ModelController{}, fmt.Errorf("%w: %w", errProviderLate, err)
+	}
+	return model, err
+}
+
+// stepOfferModel reads the offer; tests replace it.
+var stepOfferModel = stepPictureOwners.offerModel
+
+// offerModelInTime reads the offer within the setup-info limit. A read that
+// runs out offers no pictures in this step, with a log line.
+func (o stepPictureOwners) offerModelInTime(ctx context.Context, offer setup.StepPictureOffer) (setup.StepPictureOffer, error) {
+	limited, cancel := context.WithTimeout(ctx, stepProviderInfoWait)
+	defer cancel()
+	read, err := stepOfferModel(o, limited, offer)
+	if err != nil && ctx.Err() == nil && errors.Is(limited.Err(), context.DeadlineExceeded) {
+		log.Printf("setup step: pictures are not offered: %v: %v", errProviderLate, err)
+		return setup.StepPictureOffer{Reason: errProviderLate.Error()}, nil
+	}
+	return read, err
 }
 
 func (o stepPictureOwners) offerModel(ctx context.Context, offer setup.StepPictureOffer) (setup.StepPictureOffer, error) {

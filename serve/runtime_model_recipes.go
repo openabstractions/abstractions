@@ -6,7 +6,7 @@ import (
 	router "github.com/openabstractions/abstraction-router/go"
 
 	modelservice "github.com/openabstractions/abstraction-model/go/service"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
 )

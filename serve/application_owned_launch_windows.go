@@ -106,6 +106,11 @@ func startOwnedApplication(ctx context.Context, image ownedApplicationImage, bin
 		go func() { _, _ = process.Wait(); launch.drop() }()
 		return nil, errors.Join(errOwnedApplicationUncertain, err)
 	}
+	// The process runs the held file: the hold now lets an update move the
+	// file aside.
+	if image.started != nil {
+		image.started()
+	}
 	guard := func(ctx context.Context, b ownedApplicationBinding) error {
 		if err := pin.check(ctx, b); err != nil {
 			return err

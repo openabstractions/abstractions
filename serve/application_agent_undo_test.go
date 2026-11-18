@@ -126,8 +126,8 @@ func TestAgentMaintenanceUndoRefusesCompetingClaimsAndUnknownAuthority(t *testin
 	}
 }
 
-func TestAgentMaintenanceUndoRefusesExpiredRevokedForeignAndChangedSource(t *testing.T) {
-	for _, mode := range []string{"expired", "revoked", "foreign", "source"} {
+func TestAgentMaintenanceUndoRefusesExpiredRevokedAndForeign(t *testing.T) {
+	for _, mode := range []string{"expired", "revoked", "foreign"} {
 		t.Run(mode, func(t *testing.T) {
 			run, request := agentMaintenanceFixture(t)
 			prepared := run.d.prepareAgentUpdate(run.ctx, run.f.panel, request)
@@ -155,10 +155,6 @@ func TestAgentMaintenanceUndoRefusesExpiredRevokedForeignAndChangedSource(t *tes
 			case "revoked":
 				entry := ready.Enrollments[0]
 				agent1478Set(t, run, entry.Application, entry.Revision, false)
-			case "source":
-				if err := os.WriteFile(request.SourceProgram, []byte("changed source"), 0600); err != nil {
-					t.Fatal(err)
-				}
 			}
 			got := run.d.prepareAgentUpdate(run.ctx, run.f.panel, applications.AgentUpdateRequest{UndoOf: prepared.Intent})
 			if got.Outcome == applications.OutcomeApplied || got.Intent != "" || got.Question != "" || len(got.StagedImages) != 0 {

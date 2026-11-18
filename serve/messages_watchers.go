@@ -8,7 +8,7 @@ import (
 	"time"
 
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 )
 
 type nativeMessageWatch struct {
@@ -30,7 +30,7 @@ func (r *messagesReceiver) watchMessages(actor messageActor) (func(), error) {
 		pin.Close()
 		return nil, errors.New("messages: watch native owner unavailable")
 	}
-	info, allowed, err := r.host.directory.captureApplicationAgent(r.ctx, peer, actor.Application)
+	info, allowed, err := r.host.directory.captureChatHolder(r.ctx, peer, actor.Application)
 	if err != nil || !allowed || !samePrograms(info.Image.Program, actor.Program) {
 		pin.Close()
 		return nil, errors.New("messages: watch current class unavailable")
@@ -103,9 +103,11 @@ func (h *applicationsHost) messageWatchHeld(program, contextName string) bool {
 	return false
 }
 
-// messageCodexReceiver reports whether application is a Codex integration. Its
-// helper wakes a chat only after Codex names the chat's thread, so its open
-// inbox alone does not show a receiver that will see a message.
-func messageCodexReceiver(application string) bool {
-	return nativecli.AgentApplicationBase(application) == "oa-codex-integration"
+// messageReceivesOnlyWhileWatching reports whether application is the helper
+// of an earlier release whose open inbox counts as a receiver only while it
+// watches the addressed context: its catalogue row names a former start
+// profile without receives_before_chat_named.
+func messageReceivesOnlyWhileWatching(application string) bool {
+	profile, ok := integrations.FormerStartProfileOf(application)
+	return ok && !profile.ReceivesBeforeChatNamed
 }

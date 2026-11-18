@@ -17,9 +17,9 @@ import (
 
 // A plan approved under the build before the Lemonade pin recorded its tested
 // pairing: the same bytes, an earlier exact pin carried by install_pins.json.
-func earlierLemonadePlan(t *testing.T) setup.Plan {
+func earlierSelectionProviderPlan(t *testing.T) setup.Plan {
 	t.Helper()
-	plan, err := setup.NewCatalog().Plan([]setup.AppID{setup.Lemonade})
+	plan, err := setup.NewCatalog().Plan([]setup.AppID{setup.SelectionEngine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestSetupPlanReviewNamesTheInstalledVersionItReplaces(t *testing.T) {
 		t.Skip("the recorded Lemonade pins are Windows x64 only")
 	}
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "setup", "plan.json")}
-	plan := earlierLemonadePlan(t)
+	plan := earlierSelectionProviderPlan(t)
 	older := *plan.Components[0].Artifact
 	older.Version, older.SHA256 = "v2026.38.0", strings.Repeat("b", 64)
 	plan.Components[0].Artifact = &older
@@ -80,7 +80,7 @@ func TestSetupPlanReviewNamesTheInstalledVersionItReplaces(t *testing.T) {
 	}
 	// The replacement projection itself still names both exact versions
 	// when an explicitly supplied plan has an artifact.
-	known := earlierLemonadePlan(t)
+	known := earlierSelectionProviderPlan(t)
 	replacements := setupReplacements(known, map[string]setup.Artifact{"lemonade-engine": older})
 	if len(replacements) != 1 || replacements[0].From != "v2026.38.0" || replacements[0].To != "v2026.39.1" {
 		t.Fatalf("the artifact projection lost the replaced version: %+v", replacements)
@@ -96,7 +96,7 @@ func TestSetupRecoverSettlesAnEarlierPlansInterruptedInstall(t *testing.T) {
 	}
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "setup", "plan.json")}
-	plan := earlierLemonadePlan(t)
+	plan := earlierSelectionProviderPlan(t)
 	state := setup.State{Plan: plan, ApprovedPlanID: plan.ID, Configuration: map[string]bool{"lemonade-model": false},
 		Effects: map[string]setup.Effect{"lemonade-engine": {Revision: 3, Phase: setup.Installing, StagedPath: "old.zip"}}}
 	data, err := json.Marshal(state)
@@ -118,7 +118,7 @@ func TestSetupRecoverSettlesAnEarlierPlansInterruptedInstall(t *testing.T) {
 		handler.ServeHTTP(got, req)
 		return got
 	}
-	current, err := setup.NewCatalog().Plan([]setup.AppID{setup.Lemonade})
+	current, err := setup.NewCatalog().Plan([]setup.AppID{setup.SelectionEngine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestInstallStateKeepsAnEarlierCatalogsInterruptedApproval(t *testing.T) {
 	}
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "setup", "plan.json")}
-	plan := earlierLemonadePlan(t)
+	plan := earlierSelectionProviderPlan(t)
 	state := setup.State{Plan: plan, ApprovedPlanID: plan.ID, Configuration: map[string]bool{"lemonade-model": false},
 		Effects: map[string]setup.Effect{"lemonade-engine": {Revision: 3, Phase: setup.Requested}}}
 	data, err := json.Marshal(state)

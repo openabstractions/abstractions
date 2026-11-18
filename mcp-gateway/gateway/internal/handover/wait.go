@@ -139,7 +139,7 @@ func (s *Relay) forwardCall(ctx context.Context, params json.RawMessage) (RPC, e
 	if err != nil {
 		return RPC{}, err
 	}
-	line, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params})
+	line, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": s.carryUnreadPage(params)})
 	if err != nil {
 		return RPC{}, err
 	}

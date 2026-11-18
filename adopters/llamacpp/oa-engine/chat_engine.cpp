@@ -144,8 +144,11 @@ public:
 
     base::MemoryUse memory(const oa::Cancellation&) override { return {}; }
 
+    // kInlineArguments is the most a ToolCall record carries inline.
+    static constexpr std::size_t kInlineArguments = 32 * 1024;
+
     chat::Generated generate(const chat::Generate& request, oa::Records<chat::Message>& messages, std::istream& texts,
-                             const std::vector<oa::View>& media, std::ostream& text, std::ostream& reasoning,
+                             const std::vector<oa::View>& media, std::ostream& text, std::ostream& reasoning, std::ostream& arguments, oa::Records<chat::ToolCall>& calls, oa::RecordWriter<chat::ToolCall>& tool_calls,
                              const std::function<void(const chat::TokenIds&)>&, const oa::Cancellation& cancellation) override {
         if (request.grammar || !request.adapters.empty() || request.draft) throw oa::Unsupported("grammar, adapters and draft");
         if (!media.empty()) throw oa::Unsupported("media");
@@ -170,7 +173,16 @@ public:
             c.content = read_bytes(texts, msg.text_bytes);
             c.reasoning_content = read_bytes(texts, msg.reasoning_bytes);
             c.tool_call_id = msg.tool_call_id;
+            // A host from before the calls stream lists the calls in the
+            // message; a newer one sends call_count records on calls, and
+            // arguments past 32 KiB follow the message's reasoning on texts.
             for (const auto& call : msg.tool_calls) c.tool_calls.push_back({call.name, call.arguments, call.id});
+            for (std::int32_t i = 0; i < msg.call_count.value_or(0); ++i) {
+                chat::ToolCall call;
+                if (!calls.next(call)) throw std::runtime_error("the calls stream ended before a message's calls");
+                if (call.arguments_bytes) call.arguments = read_bytes(texts, *call.arguments_bytes);
+                c.tool_calls.push_back({call.name, call.arguments, call.id});
+            }
             if (!msg.media.empty()) throw oa::Unsupported("media");
             in.messages.push_back(std::move(c));
         }
@@ -246,16 +258,23 @@ public:
         release(pending);
         const common_chat_msg& parsed = session.finish();
         stream(parsed);
+        // Each call leaves as one record of tool_calls; arguments past 32 KiB
+        // follow on the arguments stream.
         int n = 0;
         for (const auto& call : parsed.tool_calls) {
             chat::ToolCall c;
             c.id = call.id.empty() ? "call_" + std::to_string(n) : call.id;
             c.name = call.name;
-            c.arguments = call.arguments;
-            out.tool_calls.push_back(std::move(c));
-            if (++n == 16) break;
+            if (call.arguments.size() <= kInlineArguments) {
+                c.arguments = call.arguments;
+            } else {
+                c.arguments_bytes = static_cast<std::int32_t>(call.arguments.size());
+                arguments << call.arguments << std::flush;
+            }
+            if (!tool_calls.write(c)) throw std::runtime_error("cancelled");
+            ++n;
         }
-        if (!out.tool_calls.empty()) out.finish = chat::Finish::ToolCalls;
+        if (n > 0) out.finish = chat::Finish::ToolCalls;
         out.usage.completion_tokens = output;
         return out;
     }

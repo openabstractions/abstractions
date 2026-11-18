@@ -44,6 +44,7 @@ reason no test holds it yet and names the package that brings its scenario.
 | Q | `status`: readiness |
 | I | the rules the runtime writes at start |
 | P | the provider environment |
+| K | stored chat text: whose program keeps it |
 | U | upgrade and downgrade |
 
 `X` (extension) is reserved and unused here.
@@ -80,6 +81,7 @@ printed` row starts being printed.
 | serve runtime | `--gateway` | `RUN-R5` | printed |
 | serve runtime | `--operator-program` | `RUN-A1` | printed |
 | serve runtime | `--engine-check` | `RUN-A3` | printed |
+| serve runtime | `--integrations-folder` | `RUN-R10` | printed |
 | serve runtime | `--supervised` | `RUN-S1` | printed |
 | serve runtime | exit 0 | `RUN-E1` | printed |
 | serve runtime | exit 1 | `RUN-E1` | printed |
@@ -676,6 +678,15 @@ variable passes through. Held by: `serve/provider_environment_test.go`
 `TestAnXPCRuntimesChildGetsNoEndpointVariables`,
 `TestIsolatedXPCChildUsesOnlyItsRuntimeServices`).
 
+## Stored chat text
+
+**[RUN-K1] Stored chat text belongs to its program.** The runtime keeps chat
+text a program uploads under `input:text` (storage STO-W20) for that program
+and account, and reads it only for a chat request that program starts: one
+program's chats share their stored text, as the program can already read its
+own chats. Held by: `serve/runtime_text_store_test.go`
+(`TestStoredTextOwnProgramOnly`, `TestStoredTextThroughThePublishedWriter`).
+
 ## Upgrade and downgrade
 
 **[RUN-U1] The upgrade exclusion.** While an installer holds the upgrade
@@ -762,6 +773,12 @@ supplier opens no remote socket. An enabled supplier with unavailable pairing,
 TLS or Rights MUST refuse before binding. Outgoing provider registrations supply
 client trust only. The pairing UI/store remains an integration prerequisite.
 **Held by:** `TestRemoteRuntimeOffAndInvalidConfigurationNeverListen`.
+
+**[RUN-R10] An isolated runtime's integrations folder.** `--integrations-folder
+PATH`, accepted only beside `--isolated` and `--state-dir` and refused with
+`--supervised`, makes the absolute local folder PATH the one integrations folder
+the runtime reads in place of the computer's. Held by:
+`serve/integrations_folder_flag_test.go` (`TestIntegrationsFolderOnlyForAnIsolatedRuntime`).
 
 **[RUN-R9] Remote dispatch.** Each handshake checks the live paired key. Every
 policy evaluation maps that key through identity's `SubjectOf` to the receiving

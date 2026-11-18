@@ -3,15 +3,10 @@ package agentconn
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	waitwire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/responderwait"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
-	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstraction-identity/listen"
-	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/handover"
 )
@@ -147,7 +142,7 @@ func claudeBackgroundReply(out gateway.MessagesWatchResult) (*mcp.CallToolResult
 }
 
 func claudeBackgroundOutcome(outcome wire.Outcome) gateway.MessagesWatchResult {
-	return gateway.MessagesWatchResult{Page: wire.Page{Outcome: outcome}, WatchMetadata: gateway.WatchMetadata{HealthSupported: true}}
+	return watchOutcome(outcome)
 }
 
 func (b *messagesBackend) addClaudeBackgroundWatch(server *mcp.Server,
@@ -193,231 +188,19 @@ func (b *messagesBackend) addClaudeBackgroundWatch(server *mcp.Server,
 	})
 }
 
-type claudeHeadersResult struct {
-	page   wire.Page
-	parked bool
-	err    error
-}
-
-func claudeParkedBinding(frame *listen.FrameSession) error {
-	pin, err := frame.RetainParkedServerProcess()
-	if err != nil {
-		return err
-	}
-	return pin.Close()
-}
-
-func (s nativeCodexHeaders) claudeParkedBinding() error {
-	return claudeParkedBinding(s.FrameSession)
-}
-
-func (o *openCodeAsksObserver) claudeParkedBinding() error {
-	if frame, ok := o.session.(*listen.FrameSession); ok {
-		return claudeParkedBinding(frame)
-	}
-	if checked, ok := o.session.(interface{ claudeParkedBinding() error }); ok {
-		return checked.claudeParkedBinding()
-	}
-	return identity.ErrNoBinding
-}
-
 func (b *messagesBackend) observeClaudeBackground(call context.Context, receiver *messagesBackend, in claudeBackgroundWatchInput) gateway.MessagesWatchResult {
-	unavailable := claudeBackgroundOutcome(wire.OutcomeUnavailable)
-	ctx, release, admitted := receiver.status.admission.Begin(call)
-	defer release()
-	if !admitted {
-		return unavailable
-	}
-	setup, cancelSetup := context.WithTimeout(ctx, messagesWatchBudget)
-	defer cancelSetup()
-	current := func() bool {
-		b.chatMu.Lock()
-		same := b.chatReceiver == receiver
-		b.chatMu.Unlock()
-		return same && chatReceivingPresence(ctx, b) == nil && chatReceivingPresence(ctx, receiver) == nil
-	}
-	finite := func() gateway.MessagesWatchResult {
-		if !current() {
-			return unavailable
-		}
-		out, err := b.MessagesWatch(setup, gateway.MessagesWatchInput{Revision: in.Revision, WaitMs: codexHeadersLegacyWaitMs})
-		if err != nil || !current() {
-			return unavailable
-		}
-		return out
-	}
-	failure := func(err error) gateway.MessagesWatchResult {
-		if !current() {
-			return unavailable
-		}
-		outcome, _ := wire.ParseOutcome(messagesWatchFailure(err, "unavailable"))
-		return claudeBackgroundOutcome(outcome)
-	}
-	if b.codexHeaders == nil {
-		return finite()
-	}
-	instance := receiver.inboxInstance()
-	session, err := b.codexHeaders(setup, ctx)
-	if err != nil {
-		var hello *codexHeadersHelloError
-		if errors.As(err, &hello) && messagesWatchFailure(err, "unavailable") == "unavailable" && setup.Err() == nil {
-			return finite()
-		}
-		return failure(err)
-	}
-	defer session.Close()
-	checked, ok := session.(interface{ claudeParkedBinding() error })
-	if !ok {
-		return finite()
-	}
-	if err := checked.claudeParkedBinding(); err != nil {
-		if err == identity.ErrNoBinding {
-			return finite()
-		}
-		return failure(err)
-	}
-	finish := func(page wire.Page, meta gateway.WatchMetadata) gateway.MessagesWatchResult {
-		if !current() || instance == "" || instance != receiver.inboxInstance() {
-			return unavailable
-		}
-		if page.Outcome != wire.OutcomePage || !validMessagesWatchPage(page) {
-			if page.Outcome == wire.OutcomePage {
-				page.Outcome = wire.OutcomeInvalid
-			}
-			return claudeBackgroundOutcome(page.Outcome)
-		}
-		observe, cancel := context.WithTimeout(ctx, messagesWatchBudget)
-		defer cancel()
-		if (meta.AsksWake != "" || meta.WaitingAsksWake != "") && b.asksEnrollment(observe) != rights.DecisionOutcomePermitted.String() {
-			copyAsksWake(&meta, &gateway.WatchMetadata{})
-		}
-		meta.Context, meta.HealthSupported = receiver.contextName, true
-		meta.PeerFullTools, meta.ReplyOnlySender = receiver.peerFullTools(observe, true)
-		if page.Wake != "" {
-			meta.WakeSender = receiver.wakeSender(observe, page.Headers)
-		}
-		if observe.Err() != nil || !current() || instance != receiver.inboxInstance() {
-			return unavailable
-		}
-		return gateway.MessagesWatchResult{Page: page, WatchMetadata: meta}
-	}
-	work, stop := context.WithCancel(ctx)
-	defer stop()
-	var asks *openCodeAsksObserver
-	var meta gateway.WatchMetadata
-	var observeAsks bool
-	if b.asksAnswering {
-		switch b.asksEnrollment(setup) {
-		case rights.DecisionOutcomePermitted.String():
-			observeAsks = true
-		case rights.DecisionOutcomeDenied.String(), rights.DecisionOutcomeNotGranted.String(), rights.DecisionOutcomeForbidden.String():
-			// The independent Messages watch can park without Asks authority.
-		default:
-			// An unreadable Asks grant keeps the earlier bounded combined path.
-			return finite()
-		}
-	}
-	if observeAsks {
-		if b.openResponderObserve == nil {
-			return finite()
-		}
-		asks, err = b.openResponderObserve(setup, work)
-		if errors.Is(err, errOpenCodeAsksObserveLegacy) {
-			return finite()
-		}
-		if err != nil {
-			return failure(err)
-		}
-		defer asks.Close()
-		err := asks.claudeParkedBinding()
-		if err == identity.ErrNoBinding {
-			return finite()
-		}
-		if err != nil {
-			return failure(err)
-		}
-		// Seed Observe before reading eligibility. A change between the Mod's
-		// page and this seed is picked up by the confirmed wake snapshot.
-		b.readAsksWake(setup, &meta)
-	}
-	page, err := session.wait(setup, receiver.contextName, "", 0)
-	if err != nil {
-		return failure(err)
-	}
-	changedAsks := func(meta gateway.WatchMetadata) bool {
-		return meta.AsksWake != in.AsksWake || meta.WaitingAsksWake != in.WaitingAsksWake
-	}
-	if page.Outcome != wire.OutcomePage || !validMessagesWatchPage(page) || page.Revision == "" || page.Revision != in.Revision || changedAsks(meta) {
-		return finish(page, meta)
-	}
-	cancelSetup()
-	changes := make(chan gateway.WatchMetadata, 1)
-	var asksDone <-chan error
-	if asks != nil {
-		done := make(chan error, 1)
-		asksDone = done
-		go func() {
-			done <- asks.follow(func(observe context.Context, waiting *waitwire.WaitingPage) {
-				var next gateway.WatchMetadata
-				b.readAsksWakeFrom(observe, &next, waiting)
-				if !changedAsks(next) || observe.Err() != nil {
-					return
-				}
-				select {
-				case changes <- next:
-				default:
-				}
-			})
-		}()
-		defer func() {
-			stop()
-			if asksDone != nil {
-				<-asksDone
-			}
-		}()
-	}
-	result := make(chan claudeHeadersResult, 1)
-	go func() {
-		next, parked, err := session.waitHeaders(work, receiver.contextName, page, 0)
-		result <- claudeHeadersResult{page: next, parked: parked, err: err}
-	}()
-	defer func() {
-		stop()
-		if result != nil {
-			<-result
-		}
-	}()
-	select {
-	case next := <-result:
-		result = nil
-		if next.err != nil {
-			return failure(next.err)
-		}
-		if !next.parked {
-			return unavailable
-		}
-		if next.page.Outcome == wire.OutcomeGap {
-			observe, cancel := context.WithTimeout(ctx, messagesWatchBudget)
-			next.page, err = session.wait(observe, receiver.contextName, "", 0)
-			cancel()
+	return b.observeParked(call, receiver, parkedWatch{
+		same: func(page wire.Page, meta gateway.WatchMetadata) bool {
+			return page.Revision == in.Revision && meta.AsksWake == in.AsksWake && meta.WaitingAsksWake == in.WaitingAsksWake
+		},
+		finite: func() gateway.MessagesWatchResult {
+			setup, cancel := context.WithTimeout(call, messagesWatchBudget)
+			defer cancel()
+			out, err := b.MessagesWatch(setup, gateway.MessagesWatchInput{Revision: in.Revision, WaitMs: headersLegacyWaitMs})
 			if err != nil {
-				return failure(err)
+				return claudeBackgroundOutcome(wire.OutcomeUnavailable)
 			}
-		} else if next.page.Outcome == wire.OutcomePage && next.page.Revision == page.Revision {
-			return unavailable
-		}
-		if asks != nil {
-			observe, cancel := context.WithTimeout(ctx, messagesWatchBudget)
-			b.readAsksWake(observe, &meta)
-			cancel()
-		}
-		return finish(next.page, meta)
-	case meta := <-changes:
-		return finish(page, meta)
-	case err := <-asksDone:
-		asksDone = nil
-		return failure(err)
-	case <-ctx.Done():
-		return unavailable
-	}
+			return out
+		},
+	})
 }

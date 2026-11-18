@@ -438,6 +438,7 @@ type PanelSection struct
   Pane *PanelPane
   Inputs []PanelInput
   Commands []string
+  Description string
 type PanelDeclaration struct
   Sections []PanelSection
 type TestedVersions struct
@@ -450,6 +451,7 @@ type AgentHost struct
   Tested *TestedVersions
   PackageFamily string
   BundleID string
+  Programs []string
 type BoxWidening struct
   Kind string
   Reason string

@@ -2,6 +2,7 @@
 // Windows Smart App Control blocked OpenCode's own installer, the OpenCode
 // row says so in one plain sentence, offers Retry, and keeps the Windows
 // records under Technical details. Retry reads the Catalog again.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const assert = require('assert');
 const h = require('./testdata/setup_page_test_helper.js');
 

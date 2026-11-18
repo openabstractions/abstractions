@@ -1,3 +1,4 @@
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const {join} = require('node:path');

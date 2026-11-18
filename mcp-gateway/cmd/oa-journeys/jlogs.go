@@ -20,7 +20,7 @@ import (
 	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
 )
 
-// J-LOGS (experience-matrix "Ask OpenCode about a system error" and scene 5
+// J-LOGS (experience-matrix "Ask Agent Plug about a system error" and scene 5
 // "Tell me why this request failed", E6/E7; backlog/A-F19.md): a registered
 // app and the driver write unrelated records. A kept agent follows records
 // about its own refused inference request under its existing permission.
@@ -102,11 +102,11 @@ func runLogs(ctx context.Context, e *env, o *options, r *result) {
 		return
 	}
 
-	a, err := e.enrollAgent(ctx, "oa-opencode-integration", "OpenCode")
+	a, err := e.enrollAgent(ctx, plugBase, "Agent Plug")
 	if !r.check("agent app kept", err == nil, "%v", err) {
 		return
 	}
-	s, err := e.connect(ctx, a, []string{"OA_OPENCODE_HOST_CHAT_ID=" + newUUID()})
+	s, err := e.connectChat(ctx, a)
 	if !r.check("agent connected", err == nil, "%v", err) {
 		return
 	}

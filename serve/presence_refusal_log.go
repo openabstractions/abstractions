@@ -2,6 +2,7 @@ package main
 
 import (
 	"log/slog"
+	"sync"
 
 	credservice "github.com/openabstractions/abstraction-credentials/go/service"
 	identity "github.com/openabstractions/abstraction-identity"
@@ -26,4 +27,18 @@ func presenceRefusalAttrs(call, target, account, program, outcome, rule string, 
 		attrs = append(attrs, "cause", cause.Error())
 	}
 	return attrs
+}
+
+// notTurnedOnLogged holds the app and program pairs whose refusal for a
+// missing enrollment is already in the log.
+var notTurnedOnLogged sync.Map
+
+// logNotTurnedOn writes one warning per app and program whose inbox open
+// finds no enrollment: the app is not turned on in this account. A chat
+// retries; the log names the cause once.
+func logNotTurnedOn(application, program string) {
+	if _, seen := notTurnedOnLogged.LoadOrStore(application+"\x00"+program, struct{}{}); seen {
+		return
+	}
+	slog.Warn("presence: a chat's inbox stays closed: its app is not turned on in this account", "app", application, "program", program)
 }

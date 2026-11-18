@@ -17,10 +17,10 @@ import (
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-identity/listen"
 	router "github.com/openabstractions/abstraction-router/go"
-	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
 	storage "github.com/openabstractions/abstraction-storage/go"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
+	"github.com/openabstractions/abstraction-storage/go/storeconfig"
 	watch "github.com/openabstractions/abstraction-watch/go"
 )
 
@@ -48,7 +48,7 @@ func (s *providerSupervisor) acceptedInventoryStores() []string {
 }
 
 func (s *providerSupervisor) designatedInventorySource(ctx context.Context, accepted []string) (storageservice.DesignatedSource, bool) {
-	accepted = s.filterPictureInventory(ctx, accepted)
+	accepted = s.filterSetupInventory(ctx, accepted)
 	d := s.file.Declaration
 	child := s.childServer.Load()
 	if len(accepted) == 0 || s.attachedImageReason(ctx) != "" {
@@ -506,7 +506,7 @@ func (w *digestRecordWatch) arm(wanted bool) <-chan struct{} {
 		return w.source.Changes()
 	}
 	home, _ := layout.ProcessHome()
-	record := localsource.Env{GOOS: runtime.GOOS, Getenv: os.Getenv, Home: home}.DigestRecordPath()
+	record := storeconfig.DigestRecordPath(runtime.GOOS, home, os.Getenv)
 	source, err := watch.NewDirSource([]string{filepath.Dir(record)}, []string{record}, digestRecordSettle)
 	if err != nil {
 		return nil

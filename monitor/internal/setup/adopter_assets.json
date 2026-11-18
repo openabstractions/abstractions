@@ -8,21 +8,24 @@
       "app": "comfyui",
       "version": "0.8.0",
       "min_core": "0.8.0",
-      "core_below": "0.9.1"
+      "core_below": "0.9.1",
+      "title": "ComfyUI"
     },
     {
       "upgrade_code": "{E850FD30-7D24-59C1-8625-AD2F515808B9}",
       "app": "comfyui",
       "version": "0.8.1",
       "min_core": "0.8.1",
-      "core_below": "0.9.1"
+      "core_below": "0.9.1",
+      "title": "ComfyUI"
     },
     {
       "upgrade_code": "{8E0B8005-0E00-5720-9556-E5B984F15A96}",
       "app": "opencode",
       "version": "0.9.0",
       "min_core": "0.9.0",
-      "core_below": "0.9.1"
+      "core_below": "0.9.1",
+      "title": "OpenCode"
     }
   ],
   "release_admission": {

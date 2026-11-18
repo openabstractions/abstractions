@@ -8,12 +8,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
 	askswire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
-	"github.com/openabstractions/abstraction-identity/placetest"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	"github.com/openabstractions/abstractions/mcp-gateway/internal/personfolders"
 )
@@ -155,50 +153,5 @@ func TestJourneyModelCacheRequiresSelectedFileIdentity(t *testing.T) {
 	}
 	if err := linkJourneyChatModel(foreign, link); err == nil {
 		t.Fatal("aliased cache name supplied identity to a foreign model")
-	}
-}
-
-func TestComfyProcessesUseTheFileIdentityOfTheExactImage(t *testing.T) {
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(comfyProcesses(program), os.Getpid()) {
-		t.Fatal("the current process image was not found")
-	}
-	foreign := filepath.Join(t.TempDir(), filepath.Base(program))
-	if err := os.WriteFile(foreign, []byte("different file with the same image name"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if slices.Contains(comfyProcesses(foreign), os.Getpid()) {
-		t.Fatal("the same name in another directory matched the current image")
-	}
-}
-
-func TestConnectFixtureFolderIdentityAndContainment(t *testing.T) {
-	ctx := context.Background()
-	parent := t.TempDir()
-	person := filepath.Join(parent, "home")
-	local := filepath.Join(person, "Local")
-	roaming := filepath.Join(person, "Roaming")
-	foreign := filepath.Join(parent, "home-other", "Local")
-	for _, dir := range []string{local, roaming, foreign} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if !connectFixtureFolders(ctx, person, local, roaming) || connectFixtureFolders(ctx, person, foreign, roaming) {
-		t.Fatal("fixture containment accepted the wrong folder")
-	}
-	alias := filepath.Join(person, "Link")
-	if err := placetest.Junction(alias, foreign); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Remove(alias) })
-	if connectFixtureFolders(ctx, person, alias, roaming) {
-		t.Fatal("fixture containment followed a link out of the fixture home")
-	}
-	if !sameConnectFolder(ctx, alias, foreign) || sameConnectFolder(ctx, alias, local) {
-		t.Fatal("Catalog folder comparison lost the identity of the link target")
 	}
 }

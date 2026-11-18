@@ -65,6 +65,8 @@ type chaosRuntime struct {
 	instances            map[string]time.Time
 	holder               map[string]string
 	chatBindings         map[string]msg.ChatBinding
+	// onChatBinding, when set, sees each chat binding the runtime keeps.
+	onChatBinding func(msg.ChatBinding)
 	retired              map[string]bool
 	next                 int
 	revision             int
@@ -82,6 +84,8 @@ type chaosRuntime struct {
 	epoch int
 	// forbid answers InboxOpen forbidden, as a revoked enrollment does.
 	forbid bool
+	// opens counts every InboxOpen and InboxOpenChat call.
+	opens atomic.Int64
 	// actions counts every message call a model's tool could cause: Send,
 	// body Wait, InboxesList, Prepare and Reply, faulted or not.
 	actions   atomic.Int64
@@ -89,6 +93,11 @@ type chaosRuntime struct {
 	// turnWakes records each TurnWake key the gateway stated, empty for a
 	// turn signal.
 	turnWakes []string
+	// bodies are the messages a body read answers.
+	bodies []msg.Message
+	// hostToolsOpen is the stand-in plug's word that its program's own
+	// tools stay open in a woken turn.
+	hostToolsOpen bool
 }
 
 type chaosAllocationCall struct {
@@ -214,6 +223,7 @@ func (r *chaosRuntime) Withdraw(_ context.Context, _ string, instance string) (f
 }
 
 func (r *chaosRuntime) InboxOpen(instance, contextName, _ string) (msg.InboxChange, error) {
+	r.opens.Add(1)
 	if err := r.fault(); err != nil {
 		return msg.InboxChange{}, err
 	}
@@ -308,10 +318,10 @@ func (r *chaosRuntime) Wait(_, contextName string, view msg.View, _, revision st
 	if view == msg.ViewHeaders && waitMs > 0 {
 		r.lastHeaderWait = revision
 	}
-	current, changed := r.headerRevision(), r.changed
+	current, changed, bodies := r.headerRevision(), r.changed, append([]msg.Message(nil), r.bodies...)
 	r.mu.Unlock()
 	if view != msg.ViewHeaders {
-		return msg.Page{Outcome: msg.OutcomePage, Revision: current}, nil
+		return msg.Page{Outcome: msg.OutcomePage, Revision: current, Messages: bodies}, nil
 	}
 	if revision == current && waitMs > 0 {
 		select {
@@ -331,7 +341,7 @@ func (r *chaosRuntime) Wait(_, contextName string, view msg.View, _, revision st
 	if wake <= r.woken[contextName] {
 		wake = ""
 	}
-	return msg.Page{Outcome: msg.OutcomePage, Revision: r.headerRevision(), Wake: wake, PendingUntilUnixMs: pending, Headers: r.incoming("oa-codex-integration", contextName)}, nil
+	return msg.Page{Outcome: msg.OutcomePage, Revision: r.headerRevision(), Wake: wake, PendingUntilUnixMs: pending, Headers: r.incoming(chaosApplication, contextName)}, nil
 }
 
 func TestChaosHeaderWaitReturnsFreshWakeWithNewRevision(t *testing.T) {
@@ -363,12 +373,6 @@ func (r *chaosRuntime) Send(string, string, msg.SendRequest) (msg.SendResult, er
 	return msg.SendResult{Outcome: msg.OutcomeSent, MessageID: "chaos-message"}, nil
 }
 
-// chaosCLI is the selected Codex CLI; the receiver only checks and names it.
-type chaosCLI struct{}
-
-func (chaosCLI) Program() string             { return `C:\chaos\codex.exe` }
-func (chaosCLI) Check(context.Context) error { return nil }
-
 // chaosQueue records each wake the receiver queues and fails on request.
 type chaosQueue struct {
 	mu        sync.Mutex
@@ -377,37 +381,6 @@ type chaosQueue struct {
 	revisions []string
 	fail      int
 	attempts  int
-}
-
-func (q *chaosQueue) driver(runtime *chaosRuntime) setupRunner {
-	return func(_ context.Context, _ string, _ string, args []string) (cliResult, error) {
-		if len(args) == 0 || args[0] != "queue" {
-			return cliResult{}, nil
-		}
-		q.mu.Lock()
-		defer q.mu.Unlock()
-		q.attempts++
-		if q.tickets == nil {
-			q.tickets = map[string]string{}
-		}
-		for n, arg := range args {
-			if arg == "--message" && n+1 < len(args) {
-				q.tickets[args[2]] = wakeTicketInPrompt(args[n+1])
-			}
-		}
-		if q.fail > 0 {
-			q.fail--
-			return cliResult{}, errors.New("codex queue failed")
-		}
-		if q.threads == nil {
-			q.threads = map[string]int{}
-		}
-		q.threads[args[2]]++
-		runtime.mu.Lock()
-		q.revisions = append(q.revisions, strconv.Itoa(runtime.revision))
-		runtime.mu.Unlock()
-		return cliResult{}, nil
-	}
 }
 
 func (q *chaosQueue) snapshot() (int, int) {
@@ -471,20 +444,20 @@ type chaosHelper struct {
 // shortenAgentTiming runs the production cadences on a short clock.
 func shortenAgentTiming(t *testing.T) {
 	t.Helper()
-	saved := []time.Duration{agentToolAdmissionWait, agentPresenceLease, agentPresenceRenewal, agentPresenceRetryDelay, agentReadmitFirstDelay, agentReadmitMaxDelay, agentPresenceRefusedRetry, codexObservationRecovery, codexReceiverResumeFirst, codexReceiverResumeMax, receiverPauseDivisor, agentRuntimeAbsentMaxDelay}
+	saved := []time.Duration{agentToolAdmissionWait, agentPresenceLease, agentPresenceRenewal, agentPresenceRetryDelay, agentReadmitFirstDelay, agentReadmitMaxDelay, agentPresenceRefusedRetry, observationRecovery, receiverPauseDivisor, agentRuntimeAbsentMaxDelay}
 	agentRuntimeAbsentMaxDelay = 600 * time.Millisecond
 	agentToolAdmissionWait = 300 * time.Millisecond
 	agentPresenceLease, agentPresenceRenewal, agentPresenceRetryDelay = 600*time.Millisecond, 150*time.Millisecond, 150*time.Millisecond
 	agentReadmitFirstDelay, agentReadmitMaxDelay, agentPresenceRefusedRetry = 20*time.Millisecond, 300*time.Millisecond, 600*time.Millisecond
-	codexObservationRecovery = 2 * time.Second
-	codexReceiverResumeFirst, codexReceiverResumeMax, receiverPauseDivisor = 20*time.Millisecond, 300*time.Millisecond, 20
+	observationRecovery = 2 * time.Second
+	receiverPauseDivisor = 20
 	t.Cleanup(func() {
 		agentToolAdmissionWait, saved = saved[0], saved[1:]
 		agentPresenceLease, agentPresenceRenewal, agentPresenceRetryDelay = saved[0], saved[1], saved[2]
 		agentReadmitFirstDelay, agentReadmitMaxDelay, agentPresenceRefusedRetry = saved[3], saved[4], saved[5]
-		codexObservationRecovery = saved[6]
-		codexReceiverResumeFirst, codexReceiverResumeMax, receiverPauseDivisor = saved[7], saved[8], saved[9]
-		agentRuntimeAbsentMaxDelay = saved[10]
+		observationRecovery = saved[6]
+		receiverPauseDivisor = saved[7]
+		agentRuntimeAbsentMaxDelay = saved[8]
 	})
 }
 
@@ -494,7 +467,7 @@ func startChaosHelper(t *testing.T, runtime *chaosRuntime, queue *chaosQueue, in
 
 func startChaosHelperConfigured(t *testing.T, runtime *chaosRuntime, queue *chaosQueue, index int, configure func(context.Context) context.Context, replyOnly bool, applications ...string) *chaosHelper {
 	t.Helper()
-	application := "oa-codex-integration"
+	application := chaosApplication
 	hostID := ""
 	if len(applications) != 0 {
 		application = applications[0]
@@ -529,6 +502,9 @@ func startChaosHelperConfigured(t *testing.T, runtime *chaosRuntime, queue *chao
 	}
 	backend.(*messagesBackend).status = status
 	configureInertChatPresence(backend.(*messagesBackend), runtime)
+	if application == chaosApplication {
+		hostChaosApplication(t, application, chaosHost{queue: queue, runtime: runtime})
+	}
 	fromHost, toServer := io.Pipe()
 	fromServer, toHost := io.Pipe()
 	h := &chaosHelper{t: t, thread: fmt.Sprintf("%08x-0000-4000-8000-%012x", index+1, index+1), done: make(chan error, 1), status: status, dir: dir, diagCtx: ctx, backend: base, toServer: toServer}
@@ -543,11 +519,9 @@ func startChaosHelperConfigured(t *testing.T, runtime *chaosRuntime, queue *chao
 				return err
 			}
 			if application == "oa-opencode-integration" {
-				return runOpenCodeChatServerID(ctx, server, b.(*messagesBackend), handover.Guarded(fromHost, toHost, nil), hostID)
+				return hostChatServe(startedChatHost{hostID}, nil)(ctx, server, b.(*messagesBackend), agentServe{transport: handover.Guarded(fromHost, toHost, nil)})
 			}
-			return runNativeMCPServerTransport(ctx, server, b, dir, queue.driver(runtime), func(context.Context, func(context.Context, string) ([]byte, error)) (codexReceiverCLI, func() error, error) {
-				return chaosCLI{}, func() error { return nil }, nil
-			}, handover.Guarded(fromHost, toHost, nil))
+			return runNativeMCPServerTransport(ctx, server, b, dir, handover.Guarded(fromHost, toHost, nil))
 		})
 		_ = toHost.Close()
 	}()
@@ -589,7 +563,7 @@ func (h *chaosHelper) consumePointer(queue *chaosQueue) {
 	queue.mu.Lock()
 	ticket := queue.tickets[h.thread]
 	queue.mu.Unlock()
-	if !validCodexWakeTicket(ticket) {
+	if !validWakeTicket(ticket) {
 		h.t.Fatal("owned pointer omitted ticket", ticket)
 	}
 	if out := h.call(gateway.ToolMessagesWait, map[string]any{"wait_ms": 0, "wake_ticket": ticket}); out.IsError {
@@ -610,12 +584,12 @@ func (h *chaosHelper) consumePointerReceipt(queue *chaosQueue) time.Time {
 		total, attempts := queue.snapshot()
 		h.t.Fatalf("pointer receipt phase=%s outcome=%s old_held=%t total=%d attempts=%d cause=%.200s", phase, outcome, oldHeld, total, attempts, fmt.Sprint(err))
 	}
-	if !validCodexWakeTicket(ticket) {
+	if !validWakeTicket(ticket) {
 		fail("ticket", errors.New("owned pointer omitted ticket"))
 	}
 	d := diagnostic.From(h.diagCtx)
 	path := filepath.Join(d.Root().FileID().Path(), "wake-tickets.json")
-	slotKey := fmt.Sprintf("%x", sha256.Sum256([]byte("oa-codex-integration\x00"+h.thread)))
+	slotKey := fmt.Sprintf("%x", sha256.Sum256([]byte(chaosApplication+"\x00"+h.thread)))
 	read := func(ctx context.Context) (wakeTicket, bool, error) {
 		var book wakeTicketBook
 		raw, err := cas.ReadLimitContext(ctx, path, 64<<10)
@@ -943,7 +917,7 @@ func TestChaosRuntimeForgetsBinding(t *testing.T) {
 	}
 }
 
-func TestChaosCodexQueueFails(t *testing.T) {
+func TestChaosTurnStartFails(t *testing.T) {
 	shortenAgentTiming(t)
 	for round := 1; round <= chaosRounds; round++ {
 		runtime, queue := newChaosRuntime(), new(chaosQueue)
@@ -1159,20 +1133,19 @@ func TestChaosRawStdioLines(t *testing.T) {
 	shortenAgentTiming(t)
 	runtime, queue := newChaosRuntime(), new(chaosQueue)
 	status := &messagesInboxStatus{admission: newAgentToolAdmission()}
-	backend, err := bindMessagesBackendStatus(new(chaosBackend), "oa-codex-integration", "", "native-00000000000000000000000000000077", func(context.Context) (nativeMessages, error) { return runtime, nil }, true)
+	backend, err := bindMessagesBackendStatus(new(chaosBackend), chaosApplication, "", "native-00000000000000000000000000000077", func(context.Context) (nativeMessages, error) { return runtime, nil }, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	backend.(*messagesBackend).status = status
+	hostChaosApplication(t, chaosApplication, chaosHost{queue: queue, runtime: runtime})
 	fromHost, toServer := net.Pipe()
 	t.Cleanup(func() { _ = fromHost.Close(); _ = toServer.Close() })
 	fromServer, toHost := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
 		server, _ := newGatewayServer(backend, false)
-		done <- runNativeMCPServerTransport(context.Background(), server, backend, t.TempDir(), queue.driver(runtime), func(context.Context, func(context.Context, string) ([]byte, error)) (codexReceiverCLI, func() error, error) {
-			return chaosCLI{}, func() error { return nil }, nil
-		}, handover.Guarded(fromHost, toHost, nil))
+		done <- runNativeMCPServerTransport(context.Background(), server, backend, t.TempDir(), handover.Guarded(fromHost, toHost, nil))
 		_ = toHost.Close()
 	}()
 	// The host reads its stdout while it writes, as a host does: the guard
@@ -1260,11 +1233,6 @@ func TestChaosRawStdioLines(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("server did not end on EOF")
 	}
-	// The transport returns after its thread lock is released, so the state
-	// folder can be removed at once.
-	if _, held := codexHeldThreads.Load("00000000-0000-4000-8000-000000000077"); held {
-		t.Fatal("thread lock held after the transport returned")
-	}
 }
 
 // typedAnswer decodes a tool refusal's outcome and state.
@@ -1295,18 +1263,18 @@ func TestChaosUnadmittedAndRefusedConnectionsDispatchNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	catalogue, _ := agentToolCatalogue(t)
-	expected := map[string]bool{codexSessionStartTool: true}
+	expected := map[string]bool{ToolChatStart: true, ToolChatEnd: true}
 	for _, tool := range catalogue {
 		expected[tool.Name] = true
 	}
 	for _, tool := range all {
 		if !expected[tool.Name] {
-			t.Fatalf("unexpected or duplicate Codex tool %q", tool.Name)
+			t.Fatalf("unexpected or duplicate plug tool %q", tool.Name)
 		}
 		delete(expected, tool.Name)
 	}
 	if len(expected) != 0 {
-		t.Fatalf("the dedicated Codex composition omitted tools: %v", expected)
+		t.Fatalf("the plug composition omitted tools: %v", expected)
 	}
 	callAll := func(wantState string) {
 		t.Helper()
@@ -1458,6 +1426,9 @@ func TestChaosCallDuringShortOutageWaitsAndSucceeds(t *testing.T) {
 }
 
 func (p *chaosRuntime) InboxOpenChat(i, c, s string, claim msg.ChatBinding) (msg.ChatInboxChange, error) {
+	if claim.ChatID != "" {
+		p.opens.Add(1)
+	}
 	if claim.ChatID == "" {
 		p.mu.Lock()
 		retired := p.retired[i]
@@ -1527,6 +1498,9 @@ func (p *chaosRuntime) InboxOpenChat(i, c, s string, claim msg.ChatBinding) (msg
 	}
 	p.chatBindings[canonical] = claim
 	p.holder[canonical] = i
+	if p.onChatBinding != nil {
+		p.onChatBinding(claim)
+	}
 	if p.lostChatStatus != "" && s == p.lostChatStatus {
 		p.lostChatStatus = ""
 		return msg.ChatInboxChange{}, io.EOF

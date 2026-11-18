@@ -220,7 +220,7 @@ func (b *apiOutcomeFixture) APIRead(context.Context, APIReadInput) (APIReadResul
 }
 
 // A native read whose value answers invalid or invalid_request reaches the
-// agent as a tool error.
+// agent as a tool error, for either word.
 func TestAPIReadAnInvalidOutcomeReachesTheAgentAsAnError(t *testing.T) {
 	backend := new(apiOutcomeFixture)
 	_, session := connected(t, backend, "invalid-outcome-fixture", "2026-07-28")

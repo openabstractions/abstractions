@@ -4,21 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
 
-	cas "github.com/openabstractions/abstraction-cas/go"
 	"github.com/openabstractions/abstraction-identity/fileid"
 )
 
 // ObserveCompanionDeclaration observes the retained recipe version. It never
 // compares an older receipt with today's compiled template and makes no write.
 func ObserveCompanionDeclaration(ctx context.Context, raw []byte) (CopyReading, error) {
-	return observeCompanionDeclaration(ctx, raw, RunClaude, RunCodex)
+	return observeCompanionDeclaration(ctx, raw, RunClaude)
 }
-func observeCompanionDeclaration(ctx context.Context, raw []byte, claudeRun ClaudeRunner, codexRun CodexRunner) (CopyReading, error) {
+func observeCompanionDeclaration(ctx context.Context, raw []byte, claudeRun ClaudeRunner) (CopyReading, error) {
 	d, err := parseCompanion(raw)
 	if err != nil {
 		return CopyReading{State: CopyUnknown}, err
@@ -60,12 +58,7 @@ func observeCompanionDeclaration(ctx context.Context, raw []byte, claudeRun Clau
 		if m.Requirement == "none" {
 			continue
 		}
-		if m.Owner == ClaudeProducer {
-			err = observeDeclaredClaude(ctx, d, m, claudeRun)
-		} else {
-			err = observeDeclaredCodex(ctx, d, m, codexRun)
-		}
-		if err != nil {
+		if err = observeDeclaredClaude(ctx, d, m, claudeRun); err != nil {
 			return CopyReading{State: CopyUnknown, Reason: err.Error()}, err
 		}
 	}
@@ -224,105 +217,6 @@ func observeDeclaredClaudeSnapshot(ctx context.Context, d companionDeclaration, 
 	}
 	if found != 1 {
 		return errors.New("Claude native plugin missing or ambiguous")
-	}
-	return nil
-}
-func observeDeclaredCodex(ctx context.Context, d companionDeclaration, m companionMember, run CodexRunner) error {
-	return observeDeclaredCodexSnapshot(ctx, d, m, run, nil)
-}
-func observeDeclaredCodexSnapshot(ctx context.Context, d companionDeclaration, m companionMember, run CodexRunner, snapshot *companionNative) error {
-	state, project, cli, err := declaredContext(ctx, m)
-	if err != nil {
-		return err
-	}
-	raw, err := cas.ReadLimitContext(ctx, m.Root+".json", claudeMarkerLimit)
-	if err != nil {
-		return err
-	}
-	var receipt codexHookOwnership
-	if json.Unmarshal(raw, &receipt) != nil || receipt.Program != d.Program || receipt.FileKey != d.FileKey || receipt.Version != m.Version || receipt.Scope != project.Key() || receipt.State != state.Key() || receipt.Name != m.Name || receipt.Cache == "" || !reflect.DeepEqual(receipt.Files, m.Files) {
-		return errors.New("required Codex receipt differs from declaration")
-	}
-	if err = verifyDeclaredFiles(ctx, m.Root, m.Files, ""); err != nil {
-		return err
-	}
-	if len(receipt.CacheFiles) == 0 {
-		return errors.New("Codex cache has no recorded digests")
-	}
-	key := PluginHash([]byte(project.Key() + "\x00" + m.Name))[:2*codexSourceKeyBytes]
-	market := "oa-session-" + key
-	cache := filepath.Join(project.Path(), "plugins", "cache", market, codexHookPlugin, m.Version)
-	_, cacheStored, err := setupIdentityClosed(ctx, cache, true)
-	if err != nil || cacheStored != receipt.Cache {
-		return errors.New("Codex cache identity differs")
-	}
-	if err = verifyDeclaredFiles(ctx, cache, receipt.CacheFiles, ""); err != nil {
-		return err
-	}
-	invoke := func(args ...string) ([]byte, error) {
-		if _, _, _, err := declaredContext(ctx, m); err != nil {
-			return nil, err
-		}
-		result, err := run(ctx, cli.Path(), state.Path(), args)
-		if err != nil || result.Code != 0 {
-			return nil, errors.New("Codex native readback unavailable")
-		}
-		if _, _, _, err := declaredContext(ctx, m); err != nil {
-			return nil, err
-		}
-		return result.Output, nil
-	}
-	marketRaw, err := invoke("plugin", "marketplace", "list", "--json")
-	if err != nil {
-		return err
-	}
-	var markets struct {
-		Marketplaces []json.RawMessage `json:"marketplaces"`
-	}
-	if json.Unmarshal(marketRaw, &markets) != nil {
-		return errors.New("Codex native marketplace reply invalid")
-	}
-	found := 0
-	for _, row := range markets.Marketplaces {
-		same, err := canonicalEqual(json.RawMessage(row), receipt.Market)
-		if err != nil {
-			return fmt.Errorf("Codex native marketplace: %w", err)
-		}
-		if same {
-			found++
-			if snapshot != nil {
-				snapshot.Market = append([]byte(nil), row...)
-			}
-		}
-	}
-	if found != 1 {
-		return errors.New("Codex native marketplace differs")
-	}
-	pluginRaw, err := invoke("plugin", "list", "--marketplace", market, "--json")
-	if err != nil {
-		return err
-	}
-	var plugins struct {
-		Installed []json.RawMessage `json:"installed"`
-	}
-	if json.Unmarshal(pluginRaw, &plugins) != nil {
-		return errors.New("Codex native plugin reply invalid")
-	}
-	found = 0
-	for _, row := range plugins.Installed {
-		same, err := canonicalEqual(row, receipt.Plugin)
-		if err != nil {
-			return fmt.Errorf("Codex native plugin: %w", err)
-		}
-		if same {
-			found++
-			if snapshot != nil {
-				snapshot.Plugin = append([]byte(nil), row...)
-			}
-		}
-	}
-	if found != 1 {
-		return errors.New("Codex native plugin differs")
 	}
 	return nil
 }

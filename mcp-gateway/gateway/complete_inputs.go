@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -26,10 +25,6 @@ import (
 // a reasoning choice or an image, so its resume reads chat@3 too.
 const chat3Handle = "c3."
 
-// maxCompleteImageBytes bounds an image oa_inference_complete shows the
-// model: the inference service's own per-image ceiling.
-const maxCompleteImageBytes = 20 << 20
-
 // chatImageTypes are the media types a chat@3 image part takes, as the
 // inference service sniffs them.
 var chatImageTypes = map[string]bool{"image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true}
@@ -40,33 +35,29 @@ func completesOnChat3(in CompleteInput) bool {
 	return in.ReasoningEffort != "" || in.ReasoningBudget != 0 || in.Image != "" || in.ImagePath != "" || strings.HasPrefix(in.OperationID, chat3Handle)
 }
 
-// chat3Reasoning is the call's reasoning choice as chat@3 options: a budget
-// alone caps high effort. chat@3 has four effort words; max travels as high
-// and on as medium.
-func chat3Reasoning(in CompleteInput) (*wire.ChatReasoning, error) {
+// chat3Reasoning is the call's reasoning choice as chat@4 options: a budget
+// alone caps high. Every level word travels as it is.
+func chat3Reasoning(in CompleteInput) (*wire.ChatReasoningV4, error) {
 	if in.ReasoningEffort == "" && in.ReasoningBudget == 0 {
 		return nil, nil
 	}
 	if in.ReasoningBudget < 0 || in.ReasoningBudget > 1<<20 {
 		return nil, errors.New("gateway: reasoning_budget is 1 to 1048576 tokens")
 	}
-	effort := wire.ChatReasoningEffortHigh
+	level := wire.ChatReasoningLevelHigh
 	if in.ReasoningEffort != "" {
-		parsed, ok := wire.ParseChatReasoningEffort(chat3Words[in.ReasoningEffort])
-		if !ok {
+		level = wire.ChatReasoningLevel(in.ReasoningEffort)
+		if !level.Known() {
 			return nil, errors.New("gateway: reasoning_effort is none, low, medium, high, max or on")
 		}
-		effort = parsed
 	}
-	r := &wire.ChatReasoning{Effort: effort}
+	r := &wire.ChatReasoningV4{Level: level}
 	if in.ReasoningBudget > 0 {
 		budget := in.ReasoningBudget
 		r.Budget = &budget
 	}
 	return r, nil
 }
-
-var chat3Words = map[string]string{"none": "none", "low": "low", "medium": "medium", "high": "high", "max": "high", "on": "medium"}
 
 // appliedReasoning is the terminal's reasoning_applied as the tool reports it.
 func appliedReasoning(a *wire.ChatReasoningApplied) *CompleteReasoningApplied {
@@ -109,12 +100,12 @@ func (o *OA) imagePart(ctx context.Context, in CompleteInput) (*wire.ChatInputPa
 		}
 		return &wire.ChatInputPart{Kind: wire.PartKindImage, Digest: in.Image, MediaType: media}, nil
 	case in.ImagePath != "":
-		data, media, err := readChatImage(in.ImagePath)
+		file, size, digest, media, err := openChatImage(in.ImagePath)
 		if err != nil {
 			return nil, err
 		}
-		sum := sha256.Sum256(data)
-		digest := "sha256:" + hex.EncodeToString(sum[:])
+		//unchecked: a read-only file; the store's write already answered
+		defer file.Close()
 		writer, err := o.chatImageWriter(ctx)
 		if err != nil {
 			return nil, reportImageStagingError("resolve", err)
@@ -123,7 +114,7 @@ func (o *OA) imagePart(ctx context.Context, in CompleteInput) (*wire.ChatInputPa
 		if _, err := rand.Read(key); err != nil {
 			return nil, err
 		}
-		if _, err := writer.Write(ctx, "chat-image-"+base64.RawURLEncoding.EncodeToString(key), digest, bytes.NewReader(data), int64(len(data))); err != nil {
+		if _, err := writer.Write(ctx, "chat-image-"+base64.RawURLEncoding.EncodeToString(key), digest, file, size); err != nil {
 			return nil, reportImageStagingError("write", err)
 		}
 		return &wire.ChatInputPart{Kind: wire.PartKindImage, Digest: digest, MediaType: media}, nil
@@ -166,45 +157,60 @@ func (o *OA) chatImageWriter(ctx context.Context) (contentWriter, error) {
 	return o.machine.ResolveStorageWriter(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 }
 
-// readChatImage reads a PNG, JPEG, GIF or WebP file the caller names by its
-// absolute path. This helper runs as the calling agent's own process, so it
-// reads only what that agent may read. A device or pipe name is refused
-// before it is opened, and the path and the opened handle must both be a
-// regular file.
-func readChatImage(path string) ([]byte, string, error) {
+// openChatImage opens a PNG, JPEG, GIF or WebP file the caller names by
+// its absolute path, and answers its size, its digest and its media type,
+// read through once in steps. The store writes the file from the open
+// handle and checks the digest again, so a file that changes meanwhile is
+// refused. This helper runs as the calling agent's own process, so it reads
+// only what that agent may read. A device or pipe name is refused before it
+// is opened, and the path and the opened handle must both be a regular
+// file. The host and the caller's share decide how large a picture may be.
+func openChatImage(path string) (*os.File, int64, string, string, error) {
 	if !filepath.IsAbs(path) {
-		return nil, "", errors.New("gateway: image_path must be an absolute path")
+		return nil, 0, "", "", errors.New("gateway: image_path must be an absolute path")
 	}
 	if devicePath(path) {
-		return nil, "", errors.New("gateway: image_path must name a file")
+		return nil, 0, "", "", errors.New("gateway: image_path must name a file")
 	}
 	named, err := os.Stat(path)
 	if err != nil {
-		return nil, "", fmt.Errorf("gateway: image_path: %w", err)
+		return nil, 0, "", "", fmt.Errorf("gateway: image_path: %w", err)
 	}
 	if !named.Mode().IsRegular() {
-		return nil, "", errors.New("gateway: image_path must name a file")
+		return nil, 0, "", "", errors.New("gateway: image_path must name a file")
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, "", fmt.Errorf("gateway: image_path: %w", err)
+		return nil, 0, "", "", fmt.Errorf("gateway: image_path: %w", err)
 	}
-	defer f.Close()
-	if opened, err := f.Stat(); err != nil || !opened.Mode().IsRegular() {
-		return nil, "", errors.New("gateway: image_path changed while it was opened")
+	opened, err := f.Stat()
+	if err != nil || !opened.Mode().IsRegular() {
+		//unchecked: a read-only file being given up
+		f.Close()
+		return nil, 0, "", "", errors.New("gateway: image_path changed while it was opened")
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxCompleteImageBytes+1))
+	head := make([]byte, 512)
+	n, err := io.ReadFull(f, head)
+	if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
+		//unchecked: a read-only file being given up
+		f.Close()
+		return nil, 0, "", "", fmt.Errorf("gateway: image_path: %w", err)
+	}
+	media := http.DetectContentType(head[:n])
+	if n == 0 || !chatImageTypes[media] {
+		//unchecked: a read-only file being given up
+		f.Close()
+		return nil, 0, "", "", errors.New("gateway: image_path must name a PNG, JPEG, GIF or WebP image")
+	}
+	sum := sha256.New()
+	sum.Write(head[:n])
+	rest, err := io.Copy(sum, f)
 	if err != nil {
-		return nil, "", fmt.Errorf("gateway: image_path: %w", err)
+		//unchecked: a read-only file being given up
+		f.Close()
+		return nil, 0, "", "", fmt.Errorf("gateway: image_path: %w", err)
 	}
-	if len(data) == 0 || len(data) > maxCompleteImageBytes {
-		return nil, "", errors.New("gateway: image_path must name an image of at most 20 MiB")
-	}
-	media := http.DetectContentType(data)
-	if !chatImageTypes[media] {
-		return nil, "", errors.New("gateway: image_path must name a PNG, JPEG, GIF or WebP image")
-	}
-	return data, media, nil
+	return f, int64(n) + rest, "sha256:" + hex.EncodeToString(sum.Sum(nil)), media, nil
 }
 
 // devicePath reports a Windows device or raw namespace name, such as a

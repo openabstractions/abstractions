@@ -1,7 +1,7 @@
 {
   "name": "codex",
   "panel": {"sections": [
-    {"id": "assistant", "title": "Assistant", "kind": "agent"}
+    {"id": "assistant", "title": "Assistant", "kind": "agent", "description": "This account across desktop, CLI and IDE."}
   ]},
   "agent_host": {
     "program": "app/resources/codex.exe",

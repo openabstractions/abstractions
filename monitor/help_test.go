@@ -13,7 +13,6 @@ import (
 // help.go "page" key names.
 var pageFragments = map[string]string{
 	"claude-connections":   claudeConnectionsPage,
-	"codex-connections":    codexConnectionsPage,
 	"opencode-connections": installedConnection().page(),
 	"status":               servicePage,
 	"work":                 workPage,

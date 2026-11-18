@@ -3,7 +3,6 @@ package agentconn
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -154,15 +153,7 @@ func nativeHostToolMetadata(t *testing.T, application string) ([]*mcp.Tool, stri
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	done := make(chan error, 1)
 	go func() {
-		done <- runNativeMCPServerTransport(ctx, gateway.NewServer(b), b, t.TempDir(),
-			func(context.Context, string, string, []string) (cliResult, error) {
-				t.Error("tool inventory attempted a vendor CLI effect")
-				return cliResult{}, errors.New("inert roster")
-			},
-			func(context.Context, func(context.Context, string) ([]byte, error)) (codexReceiverCLI, func() error, error) {
-				t.Error("tool inventory attempted vendor CLI selection")
-				return nil, nil, errors.New("inert roster")
-			}, serverTransport)
+		done <- runNativeMCPServerTransport(ctx, gateway.NewServer(b), b, t.TempDir(), serverTransport)
 	}()
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "inert-roster", Version: "test"}, nil).Connect(ctx, clientTransport, nil)
 	if err != nil {
@@ -210,7 +201,7 @@ func TestAgentCatalogueMatchesActualNativeHelperPublicSurface(t *testing.T) {
 		result := map[string]string{}
 		for _, tool := range tools {
 			switch tool.Name {
-			case codexSessionStartTool, claudeSessionStartTool, claudeSessionEndTool, openCodeChatStartTool:
+			case claudeSessionStartTool, claudeSessionEndTool:
 				continue // Owned host lifecycle calls are never model-projected.
 			}
 			body, err := json.Marshal(tool)
@@ -265,10 +256,5 @@ func TestClaudePluginActualHelperToolRosterIsCanonicalAndUnique(t *testing.T) {
 		t.Fatal("companion duplicates the MCP owner", companion, err)
 	}
 	actual := nativeHostToolRoster(t, application)
-	assertCanonicalToolRoster(t, actual, generatedRosterNames(t, "../../connector/claude-plugin/hooks/messages-tools.json"), generatedRosterNames(t, "../../connector/generated/asks-tools.json"))
-}
-
-func TestCodexProductionToolRosterIsCanonicalAndUnique(t *testing.T) {
-	actual := nativeHostToolRoster(t, "oa-codex-integration")
-	assertCanonicalToolRoster(t, actual, generatedRosterNames(t, "../../connector/generated/messages-tools.json"), generatedRosterNames(t, "../../connector/generated/asks-tools.json"))
+	assertCanonicalToolRoster(t, actual, generatedRosterNames(t, "../../catalogue/messages-tools.json"), generatedRosterNames(t, "../../connector/generated/asks-tools.json"))
 }

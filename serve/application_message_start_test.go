@@ -36,7 +36,7 @@ func TestApplicationMessageStartSchemaMissingDataRestartRefuses(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := openApplications(filepath.Dir(d.dir), d.owner, d.decide); err == nil {
+			if _, err := openTestApplications(filepath.Dir(d.dir), d.owner, d.decide); err == nil {
 				t.Fatal("recreated established quota")
 			}
 		})
@@ -53,7 +53,7 @@ func TestApplicationMessageStartSchemaInterruptedInitPreservesReservations(t *te
 		t.Fatal(err)
 	}
 	// A crash after the durable data write leaves the same on-disk shape.
-	reopened, err := openApplications(filepath.Dir(d.dir), d.owner, d.decide)
+	reopened, err := openTestApplications(filepath.Dir(d.dir), d.owner, d.decide)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestApplicationMessageStartSchemaRejectsCorruptFutureAndMissingMarker(t *te
 			if err := os.WriteFile(filepath.Join(d.dir, applicationMessageStartsSchemaFile), []byte(raw), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := openApplications(filepath.Dir(d.dir), d.owner, d.decide); err == nil {
+			if _, err := openTestApplications(filepath.Dir(d.dir), d.owner, d.decide); err == nil {
 				t.Fatal("accepted invalid schema")
 			}
 		})
@@ -91,7 +91,7 @@ func TestApplicationMessageStartSchemaFactoryResetClearsBoth(t *testing.T) {
 	roots, paths := resetFixture(t)
 	state := filepath.Join(roots.Local, "openabstractions", "runtime-v1")
 	decide := func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil }
-	d, err := openApplications(state, "account", decide)
+	d, err := openTestApplications(state, "account", decide)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestApplicationMessageStartSchemaFactoryResetClearsBoth(t *testing.T) {
 			t.Fatal("reset retained", name, err)
 		}
 	}
-	reopened, err := openApplications(state, "account", decide)
+	reopened, err := openTestApplications(state, "account", decide)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestApplicationMessageStartReservationSurvivesRestartAndHour(t *testing.T) 
 		t.Fatalf("first %v %v", ok, err)
 	}
 	state := filepath.Dir(d.dir)
-	reopened, err := openApplications(state, d.owner, d.decide)
+	reopened, err := openTestApplications(state, d.owner, d.decide)
 	if err != nil {
 		t.Fatal(err)
 	}

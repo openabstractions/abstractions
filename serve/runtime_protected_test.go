@@ -290,7 +290,7 @@ func restartedRuntime(t *testing.T, path string) (*runtimeProtected, *asks.Book,
 // live runtime's pending system-access question alone (ASK-S1).
 func TestRuntimeWithoutItsEndpointsWithdrawsNothing(t *testing.T) {
 	options := gatedRuntime(t)
-	book, err := asks.LoadApplicationBook(filepath.Join(options.stateDir, "asks", "application.json"))
+	book, err := asks.LoadApplicationBook(filepath.Join(options.stateDir, "asks", asks.BookFileName))
 	if err != nil {
 		t.Fatal(err)
 	}

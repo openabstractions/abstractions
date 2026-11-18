@@ -79,37 +79,37 @@ func TestCatalogPictureRegistryObservation(t *testing.T) {
 func TestCatalogPicturePortableRegistrationUsesInstallationCustody(t *testing.T) {
 	tools := t.TempDir()
 	engine := fwire.DeclarationWithExtensions{Declaration: fwire.Declaration{
-		Name: lemonadeProviderID, Program: filepath.Join(tools, engineProgram(Lemonade)),
+		Name: selectionProviderID, Program: filepath.Join(tools, engineProgram(SelectionEngine)),
 	}}
 	state := State{PictureStore: &pictureStoreRecord{Confirmed: true}}
 	var page fwire.DeclarationListV2
-	if got := catalogPictureRegistrations(Lemonade, state, page, tools); got.State != "registration_missing" {
+	if got := catalogPictureRegistrations(SelectionEngine, state, page, tools); got.State != "registration_missing" {
 		t.Fatalf("missing installation registration: %+v", got)
 	}
 	page.Declarations = []fwire.DeclarationStateV2{presenterPictureRow(engine, filepath.Join(tools, "other.exe"))}
-	if got := catalogPictureRegistrations(Lemonade, state, page, tools); got.State != "could_not_check" {
+	if got := catalogPictureRegistrations(SelectionEngine, state, page, tools); got.State != "could_not_check" {
 		t.Fatalf("registration from another declarer: %+v", got)
 	}
 	page.Declarations[0].State.DeclaredBy = "installation"
-	if got := catalogPictureRegistrations(Lemonade, state, page, tools); got.State != "" {
+	if got := catalogPictureRegistrations(SelectionEngine, state, page, tools); got.State != "" {
 		t.Fatalf("installation registration should not require the shared store: %+v", got)
 	}
 	page.Declarations[0].State.Readiness = fwire.DeclarationReadinessDisabled
 	page.Declarations[0].State.Why = "program:changed"
-	if got := catalogPictureRegistrations(Lemonade, state, page, tools); got.State != "program_question" || got.Reason != "Waiting for your answer" {
+	if got := catalogPictureRegistrations(SelectionEngine, state, page, tools); got.State != "program_question" || got.Reason != "Waiting for your answer" {
 		t.Fatalf("changed installation image should show review: %+v", got)
 	}
 	page.Declarations[0].State.Why = "operator"
-	if got := catalogPictureRegistrations(Lemonade, state, page, tools); got.State != "turned_off" || got.Reason != "Turned off" {
+	if got := catalogPictureRegistrations(SelectionEngine, state, page, tools); got.State != "turned_off" || got.Reason != "Turned off" {
 		t.Fatalf("explicit installation Off should stay Off: %+v", got)
 	}
 	page.Declarations[0].State.Declaration.Program = ""
-	if got := catalogPictureRegistrations(Lemonade, state, page, tools); got.State != "turned_off" {
+	if got := catalogPictureRegistrations(SelectionEngine, state, page, tools); got.State != "turned_off" {
 		t.Fatalf("off-list status row should stay Off before discovery: %+v", got)
 	}
 	page.Declarations[0].State.Readiness = fwire.DeclarationReadinessNotReady
 	page.Declarations[0].State.Why = "registration:preparing"
-	if got := catalogPictureRegistrations(Lemonade, state, page, tools); got.State != "preparing" || got.Reason != "Preparing" {
+	if got := catalogPictureRegistrations(SelectionEngine, state, page, tools); got.State != "preparing" || got.Reason != "Preparing" {
 		t.Fatalf("status row should read Preparing before discovery: %+v", got)
 	}
 }
@@ -150,7 +150,7 @@ func TestCatalogPictureNormalRouteDecision(t *testing.T) {
 		{name: "would load", decision: routerwire.Decision{Asked: model, Model: model, Host: host, Verdict: "would-load"}, want: true},
 		{name: "sibling alias", decision: routerwire.Decision{Asked: model, Model: PyTorchFullModelPlan().Model, Host: host, Verdict: "would-load"}},
 		{name: "different request", decision: routerwire.Decision{Asked: "other", Model: model, Host: host, Verdict: "resident"}},
-		{name: "different host", decision: routerwire.Decision{Asked: model, Model: model, Host: PictureHost(Lemonade), Verdict: "resident"}},
+		{name: "different host", decision: routerwire.Decision{Asked: model, Model: model, Host: PictureHost(SelectionEngine), Verdict: "resident"}},
 		{name: "hosted", decision: routerwire.Decision{Asked: model, Model: model, Host: host, Verdict: "hosted"}},
 		{name: "refused", decision: routerwire.Decision{Asked: model, Host: host, Verdict: "unauthorised"}},
 		{name: "unavailable", pickErr: errors.New("router unavailable")},

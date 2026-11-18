@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
@@ -194,4 +195,17 @@ func (r *runtimeRights) writeActivityLine(level logstore.Level, event, msg strin
 		return false
 	}
 	return true
+}
+
+// noteAllowNotApplied writes the Activity line for an Allow whose image pin
+// could not be saved: the person sees that the yes did not apply and why, and
+// the answer stays for Retry. Other errors are reported where they arise.
+func (r *runtimeRights) noteAllowNotApplied(program, question string, err error) {
+	if r == nil || !errors.Is(err, rights.ErrAllowPinUnsaved) {
+		return
+	}
+	name := strings.TrimSuffix(filepath.Base(program), filepath.Ext(program))
+	r.writeActivityLine(logstore.LevelWarn, "rights.allow.not_applied",
+		"Your Allow for "+name+" was not applied: OpenAbstractions could not record which version of the program you allowed. Retry it from the question.",
+		map[string]string{"program": program, "question": question, "error": err.Error()})
 }

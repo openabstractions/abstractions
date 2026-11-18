@@ -55,7 +55,7 @@ PACKAGE_VERSION = "b13171-oa.3"
 # The Linux x64 CPU server: one ZIP is both its build archive and its bundle.
 LINUX_ZIP = "llama-b13171-oa.1-linux-cpu-x64.zip"
 LINUX_REVIEW = "research/security-reviews/llama.cpp-b13171-linux-cpu-x64.md"
-MANIFEST = HERE.parent.parent / "openabstractions-flat" / "abstraction-provider-modelhost" / "go" / "host" / "packages" / "llama.cpp-vulkan" / "oa-engine.json"
+MANIFEST = HERE.parent.parent / "openabstractions-flat" / "abstraction-provider-modelhost" / "go" / "reviewed" / "packages" / "llama.cpp-vulkan" / "oa-engine.json"
 
 sys.path.insert(0, str(HERE))
 import posix_native  # noqa: E402

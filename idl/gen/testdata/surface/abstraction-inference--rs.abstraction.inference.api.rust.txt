@@ -151,7 +151,9 @@ pub mod chat_reasoning_level
 pub mod seal_omission
   pub const ENCODED_SIZE: &str
   pub const INCOMPATIBLE_ORIGIN: &str
-  pub const ALL: [&str; 2]
+  pub const REASONING_OFF: &str
+  pub const INCOMPLETE_HISTORY: &str
+  pub const ALL: [&str; 4]
 pub mod served_place
   pub const LOCAL: &str
   pub const HOSTED: &str
@@ -550,6 +552,17 @@ pub struct ChatOptions
   tool_choice: ::std::option::Option<ChatToolChoice>
   parallel_tools: ::std::option::Option<bool>
   reasoning: ::std::option::Option<ChatReasoning>
+pub struct ChatReasoningV4
+  level: ::std::string::String
+  budget: ::std::option::Option<i64>
+pub struct ChatOptionsV4
+  max_output: i64
+  temperature: ::std::option::Option<Temperature>
+  stop: ::std::vec::Vec<::std::string::String>
+  json_schema: ::std::string::String
+  tool_choice: ::std::option::Option<ChatToolChoice>
+  parallel_tools: ::std::option::Option<bool>
+  reasoning: ::std::option::Option<ChatReasoningV4>
 pub struct ChatPart
   block: i64
   kind: ChatPartKind
@@ -601,6 +614,23 @@ pub struct RequestV3
   identity: OAImported0
   target: ChatTarget
   content: ChatContent
+  model_ref: ::std::string::String
+  conversation: ::std::string::String
+  chat_use: ::std::option::Option<ChatUse>
+pub struct ChatContentV4
+  messages: ::std::vec::Vec<ChatMessage>
+  tools: ::std::vec::Vec<ChatTool>
+  options: ::std::option::Option<ChatOptionsV4>
+  extensions: ::std::collections::BTreeMap<::std::string::String, ::std::string::String>
+  required_extensions: ::std::vec::Vec<::std::string::String>
+  guarantees: ::std::vec::Vec<::std::string::String>
+  credential: ::std::string::String
+  message_lists: ::std::vec::Vec<::std::string::String>
+  tool_lists: ::std::vec::Vec<::std::string::String>
+pub struct RequestV4
+  identity: OAImported0
+  target: ChatTarget
+  content: ChatContentV4
   model_ref: ::std::string::String
   conversation: ::std::string::String
   chat_use: ::std::option::Option<ChatUse>
@@ -1034,6 +1064,15 @@ pub trait ChatV3
 pub struct ChatV3Client<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
+pub trait ChatV4
+  type Error
+  fn get_history_window(&self) -> ::std::result::Result<ChatHistoryRead, Self::Error>
+  fn start(&self, request: RequestV4) -> ::std::result::Result<ChatAdmission, Self::Error>
+  fn observe(&self, request: ::std::string::String, cursor: i64, max_deltas: i64, max_bytes: i64, wait_ms: i64) -> ::std::result::Result<ChatPage, Self::Error>
+  fn cancel(&self, request: ::std::string::String) -> ::std::result::Result<ChatCancellation, Self::Error>
+pub struct ChatV4Client<T>
+  pub fn new(transport: T) -> Self
+  pub fn transport(&self) -> &T
 pub trait Preloader
   type Error
   fn preload(&self, request: Request) -> ::std::result::Result<PreloadReply, Self::Error>
@@ -1179,6 +1218,10 @@ pub fn encode_chat_reasoning_document(v: &ChatReasoning) -> ::std::result::Resul
 pub fn decode_chat_reasoning_document(data: &[u8]) -> ::std::result::Result<ChatReasoning, Refusal>
 pub fn encode_chat_options_document(v: &ChatOptions) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_chat_options_document(data: &[u8]) -> ::std::result::Result<ChatOptions, Refusal>
+pub fn encode_chat_reasoning_v4_document(v: &ChatReasoningV4) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_chat_reasoning_v4_document(data: &[u8]) -> ::std::result::Result<ChatReasoningV4, Refusal>
+pub fn encode_chat_options_v4_document(v: &ChatOptionsV4) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_chat_options_v4_document(data: &[u8]) -> ::std::result::Result<ChatOptionsV4, Refusal>
 pub fn encode_chat_part_document(v: &ChatPart) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_chat_part_document(data: &[u8]) -> ::std::result::Result<ChatPart, Refusal>
 pub fn encode_chat_block_end_document(v: &ChatBlockEnd) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -1199,6 +1242,10 @@ pub fn encode_chat_content_document(v: &ChatContent) -> ::std::result::Result<::
 pub fn decode_chat_content_document(data: &[u8]) -> ::std::result::Result<ChatContent, Refusal>
 pub fn encode_request_v3_document(v: &RequestV3) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_request_v3_document(data: &[u8]) -> ::std::result::Result<RequestV3, Refusal>
+pub fn encode_chat_content_v4_document(v: &ChatContentV4) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_chat_content_v4_document(data: &[u8]) -> ::std::result::Result<ChatContentV4, Refusal>
+pub fn encode_request_v4_document(v: &RequestV4) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_request_v4_document(data: &[u8]) -> ::std::result::Result<RequestV4, Refusal>
 pub fn encode_chat_timing_document(v: &ChatTiming) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_chat_timing_document(data: &[u8]) -> ::std::result::Result<ChatTiming, Refusal>
 pub fn encode_chat_reasoning_applied_document(v: &ChatReasoningApplied) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -1387,6 +1434,12 @@ pub mod internal
   pub fn decode_chat_options_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ChatOptions, usize), super::Refusal>
   pub fn check_chat_options(v: &super::ChatOptions, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_chat_options_at(v: &super::ChatOptions, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_chat_reasoning_v4_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ChatReasoningV4, usize), super::Refusal>
+  pub fn check_chat_reasoning_v4(v: &super::ChatReasoningV4, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_chat_reasoning_v4_at(v: &super::ChatReasoningV4, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_chat_options_v4_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ChatOptionsV4, usize), super::Refusal>
+  pub fn check_chat_options_v4(v: &super::ChatOptionsV4, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_chat_options_v4_at(v: &super::ChatOptionsV4, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_chat_part_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ChatPart, usize), super::Refusal>
   pub fn check_chat_part(v: &super::ChatPart, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_chat_part_at(v: &super::ChatPart, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
@@ -1417,6 +1470,12 @@ pub mod internal
   pub fn decode_request_v3_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::RequestV3, usize), super::Refusal>
   pub fn check_request_v3(v: &super::RequestV3, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_request_v3_at(v: &super::RequestV3, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_chat_content_v4_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ChatContentV4, usize), super::Refusal>
+  pub fn check_chat_content_v4(v: &super::ChatContentV4, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_chat_content_v4_at(v: &super::ChatContentV4, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_request_v4_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::RequestV4, usize), super::Refusal>
+  pub fn check_request_v4(v: &super::RequestV4, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_request_v4_at(v: &super::RequestV4, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_chat_timing_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ChatTiming, usize), super::Refusal>
   pub fn check_chat_timing(v: &super::ChatTiming, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_chat_timing_at(v: &super::ChatTiming, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

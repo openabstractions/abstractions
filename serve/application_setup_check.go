@@ -13,7 +13,7 @@ import (
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	modelwire "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
 	modelservice "github.com/openabstractions/abstraction-model/go/service"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"

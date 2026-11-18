@@ -72,7 +72,7 @@ func validateJSServices(s *Definition) error {
 	}
 	reserved := "Out Reader Refusal DispatchError ServiceError ENC HEX _serviceRecords _serviceCheck _serviceDecode _serviceEncode _serviceRequest _serviceExchange _serviceResponse"
 	if hasBinary(s) {
-		reserved += " binaryPresent encodeBinary readBinary"
+		reserved += " binaryPresent encodeBinary readBinary BASE64 BASE64_DIGIT ASCII"
 	}
 	used := map[string]bool{}
 	for _, n := range strings.Fields(reserved) {
@@ -171,14 +171,16 @@ function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
 `)
 	if hasReplies(s) {
 		b.WriteString(`
-function _serviceExchange(transport, frame, service, method, argumentsBytes) {
+// The frame is encoded once. Its arguments were checked before encoding;
+// the receiver decodes them.
+function _serviceExchange(transport, service, method, argumentsBytes) {
+  const frame = _serviceRequest(service, method, argumentsBytes);
   const timedExchange = transport.exchangeFrameTimed;
   if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
   const timed = _serviceRequest(service, method, argumentsBytes, 0n);
-  const decoded = _serviceDecode(readOAServiceFrame, timed, 0);
   // The generated depth-zero writer ends its last member with 0, LF, and }.
   const at = timed.length - 3;
-  if (decoded.timeoutMs !== 0n || timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
+  if (timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
     throw new Refusal("malformed", Math.max(0,at));
   }
   return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
@@ -243,11 +245,11 @@ function _sessionDescriptionArguments(description, contract) {
 					fmt.Fprintf(b, "    _args.%s = %s;\n", name, name)
 				}
 			}
-			fmt.Fprintf(b, "    _serviceCheck(%q, _args);\n    const _payload = _serviceEncode(write%s, _args, %s);\n    _serviceDecode(read%s, _payload, 1);\n    const _request = _serviceRequest(%q, %q, _payload);\n", argsName(svc, m), args, "1", args, svc.WireName, m.Name)
+			fmt.Fprintf(b, "    _serviceCheck(%q, _args);\n    const _payload = _serviceEncode(write%s, _args, %s);\n", argsName(svc, m), args, "1")
 			if m.Oneway {
-				b.WriteString("    await this._transport.writeFrame(_request);\n")
+				fmt.Fprintf(b, "    await this._transport.writeFrame(_serviceRequest(%q, %q, _payload));\n", svc.WireName, m.Name)
 			} else {
-				fmt.Fprintf(b, "    const _frame = await _serviceExchange(%s, _request, %q, %q, _payload);\n    const _reply = _serviceResponse(_frame, %q, %q);\n    const _result = _serviceDecode(read%s, _reply, 1);\n", transport, svc.WireName, m.Name, svc.WireName, m.Name, jsStem(resultName(svc, m)))
+				fmt.Fprintf(b, "    const _frame = await _serviceExchange(%s, %q, %q, _payload);\n    const _reply = _serviceResponse(_frame, %q, %q);\n    const _result = _serviceDecode(read%s, _reply, 1);\n", transport, svc.WireName, m.Name, svc.WireName, m.Name, jsStem(resultName(svc, m)))
 				if m.Result.Type != "void" {
 					emitClientResultPostcondition(b, m, "javascript", "_result.value")
 					b.WriteString("    return _result.value;\n")
@@ -297,7 +299,9 @@ function _serviceCheck(kind, value, depth = 0) {
   let valid = false;
   if (kind === "string") {
     valid = typeof value === "string";
-    if (valid) for (const ch of value) {
+    if (valid && typeof value.isWellFormed === "function") {
+      if (!value.isWellFormed()) throw new Refusal("bad_string", 0);
+    } else if (valid) for (const ch of value) {
       const cp = ch.codePointAt(0);
       if (cp >= 0xd800 && cp <= 0xdfff) throw new Refusal("bad_string", 0);
     }

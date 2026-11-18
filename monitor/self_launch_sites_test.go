@@ -19,17 +19,19 @@ import (
 // only inside a mode that never binds an explicit runtime (--setup and
 // --finish, main.go). A new site needs its own line here.
 var selfProgramSites = map[string]string{
-	"installedSetupTransport":                  "runs only when panelExplicit is nil and verifies the Panel beside the registered runtime before binding it",
-	"siblingProgram":                           "names an OA program beside this one; panelProgramPath and presenterExecutable carry its callers' rules",
-	"panelProgramPath":                         "the Panel for launchActivityPanel, launchQuestionPanel and launchProgramRepairPanel (questionPanelCommand passes -runtime-endpoint, -runtime-program and -runtime-state-dir), and for launchSetupStep and launchSetupStepFor, which run only where panelExplicit is nil (the presenter's resume and request watch, setupStepState's POST)",
-	"presenterExecutable":                      "the presenter for launchPresenter and presentThroughPresenter, which pass explicitRuntimeArgs(panelExplicit)",
-	"openAbstractionsCommand":                  "launches openabstractions; modelHostOpenAbstractions appends --endpoint and --runtime-program",
-	"servicePanel.modelHostExecutable":         "locates the installed modelhostd and inventoryd; launches none",
-	"exploreSelfProgram":                       "names this Panel's program; launches none",
-	"oaOwnPrograms":                            "titles this Panel and its runtime programs; launches none",
-	"loadPanelNativeModel":                     "loads the app-model library beside the Panel; launches none",
-	"main":                                     "validates review examples against this Panel's program; launches none",
-	"guardLoopbackPage":                        "checks whether this Panel is the installed one to guard its developer page; launches none",
+	"programTitler.hostDeclarer":       "names who set up a host in a title; launches none",
+	"installedSetupTransport":          "runs only when panelExplicit is nil and verifies the Panel beside the registered runtime before binding it",
+	"siblingProgram":                   "names an OA program beside this one; panelProgramPath and presenterExecutable carry its callers' rules",
+	"panelProgramPath":                 "the Panel for launchActivityPanel, launchQuestionPanel and launchProgramRepairPanel (questionPanelCommand passes -runtime-endpoint, -runtime-program and -runtime-state-dir), and for launchSetupStep and launchSetupStepFor, which run only where panelExplicit is nil (the presenter's resume and request watch, setupStepState's POST)",
+	"presenterExecutable":              "the presenter for launchPresenter and presentThroughPresenter, which pass explicitRuntimeArgs(panelExplicit)",
+	"openAbstractionsCommand":          "launches openabstractions; modelHostOpenAbstractions appends --endpoint and --runtime-program",
+	"servicePanel.modelHostExecutable": "locates the installed modelhostd and inventoryd; launches none",
+	"exploreSelfProgram":               "names this Panel's program; launches none",
+	"oaOwnPrograms":                    "titles this Panel and its runtime programs; launches none",
+	"loadPanelNativeModel":             "loads the app-model library beside the Panel; launches none",
+	"main":                             "validates review examples against this Panel's program; launches none",
+	"earlierPresenterProcesses":        "finds the earlier question programs of this account that run the same image, to wait for them; launches none",
+	"guardLoopbackPage":                "checks whether this Panel is the installed one to guard its developer page; launches none",
 }
 
 func TestEverySelfProgramSiteIsListed(t *testing.T) {

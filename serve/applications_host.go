@@ -28,10 +28,31 @@ import (
 type applicationsHost struct {
 	// integrations reaches integrations' runtime-owned instances; nil uses
 	// the applications@3 gateway.
-	integrations       integrationInstances
-	listener           listen.Listener
-	directory          *applicationDirectory
-	v3                 *applicationV3Gateway
+	integrations integrationInstances
+	listener     listen.Listener
+	directory    *applicationDirectory
+	v3           *applicationV3Gateway
+	// connectionChecked is the registration revision of each integration
+	// the start check has seen in this runtime.
+	connectionChecks  sync.Mutex
+	connectionLocks   sync.Map
+	connectionChecked map[string]string
+	// connectionUnanswered names the apps whose last check got no answer;
+	// connectionRetried is the helper file each was checked again for.
+	// connectionUnanswered is true while an opening of the Apps page may ask
+	// again for that app; a page's ask sets it false until a real event.
+	connectionUnanswered map[string]bool
+	connectionRetried    map[string]string
+	// connectionPageAsked is the helper file each page ask was made for.
+	connectionPageAsked map[string]string
+	// helperPath replaces the registered program's path in tests.
+	helperPath func(name string) string
+	// integrationCalls replaces the integration instance in tests.
+	integrationCalls   integrationCalls
+	// removals holds the apps whose entry removal after Turn off runs.
+	removals connectionRemovals
+	// connectionRemove replaces the installed image's removal run in tests.
+	connectionRemove func(ctx context.Context, name string) error
 	registrationRights *runtimeRights
 	messages           *messageStore
 	messageRights      *runtimeRights
@@ -52,8 +73,29 @@ type applicationsHost struct {
 	unreadCaller callerUnreadLog
 	// messageStarts counts claimed receiver starts running as their own
 	// tasks, so a caller that must observe their outcome can wait for them.
-	messageStarts  messageStartTasks
-	messageNotices *runtimeAsks
+	messageStarts messageStartTasks
+	// messageStartsInFlight holds the attempts whose start task still runs
+	// in this process; an unsettled attempt among them is never started again.
+	messageStartsInFlight sync.Map
+	// wokenTurnOwners holds, per wake key of an integration wake whose start
+	// task still runs, the inbox owner that declared TurnWake with that key
+	// (a wokenTurnOwner; empty until one did).
+	wokenTurnOwners sync.Map
+	// messageChatWakes holds, per closed chat, the message whose woken turn
+	// is starting.
+	messageChatWakes sync.Map
+	// chatWaiters holds, per chat, the messages waiting behind its turn.
+	chatWaitersMu sync.Mutex
+	chatWaiters   map[string]map[messageExpiryIdentity]struct{}
+	// chatTurns holds the launched process of each closed chat's latest
+	// start, read once from the retained records and noted as starts launch.
+	chatTurns        map[string]*chatTurn
+	chatTurnsScan    sync.Once
+	chatTurnsScanErr error
+	// messageStartAdmission replaces the admission part of a start's time
+	// limit when set; zero keeps messageStartAdmissionBound.
+	messageStartAdmission time.Duration
+	messageNotices        *runtimeAsks
 	// Close seals personStops through personStopMu after cancelling ctx.
 	personStopMu sync.Mutex
 	personStops  sync.WaitGroup
@@ -466,7 +508,10 @@ func (r *applicationsReceiver) Announce(v wire.ApplicationPresence) (wire.Applic
 	if proc, proof := peer.Process.Get(); proof >= identity.ProofKernel && proc.PID > 0 && !proc.Recycled {
 		process = &proc
 	}
-	return r.host.directory.announceFromProcess(r.ctx, caller, session, process, v), nil
+	caller = r.host.directory.presenceSubject(r.ctx, peer, caller, v.Application)
+	change := r.host.directory.announceFromProcess(r.ctx, caller, session, process, v)
+	r.host.connectionEvent()
+	return change, nil
 }
 func (r *applicationsReceiver) Withdraw(name, instance string) (wire.ApplicationChange, error) {
 	peer, err := r.call.Peer()
@@ -477,6 +522,9 @@ func (r *applicationsReceiver) Withdraw(name, instance string) (wire.Application
 			return appChange(wire.ApplicationOutcomeUnavailable, ""), nil
 		}
 		caller, session = rights.Subject{}, ""
+	}
+	if session != "" {
+		caller = r.host.directory.presenceSubject(r.ctx, peer, caller, name)
 	}
 	return r.host.directory.withdrawInSession(r.ctx, caller, session, name, instance), nil
 }

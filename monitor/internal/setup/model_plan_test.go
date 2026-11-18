@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
-
-	imageprovider "github.com/openabstractions/abstraction-provider-lemonade/go/server"
 )
 
 func TestCodingPlanBindsRetainedArtifactAndLicense(t *testing.T) {
@@ -38,7 +36,7 @@ func TestCodingPlanBindsRetainedArtifactAndLicense(t *testing.T) {
 
 // lemonadePackagingManifest is the Lemonade provider's reviewed packaging
 // manifest in the private workspace.
-func lemonadePackagingManifest(t *testing.T) string {
+func selectionProviderPackagingManifest(t *testing.T) string {
 	t.Helper()
 	return privateInput(t, "..", "..", "..", "openabstractions-flat", "abstraction-provider-lemonade", "packaging", "windows-amd64.json")
 }
@@ -49,7 +47,7 @@ func lemonadePackagingManifest(t *testing.T) string {
 // the provider's repository outside its Go module, so this is a check across
 // the two repositories that the private workspace runs.
 func TestApprovedImagePlanMatchesProviderPackagingManifest(t *testing.T) {
-	raw, err := os.ReadFile(lemonadePackagingManifest(t))
+	raw, err := os.ReadFile(selectionProviderPackagingManifest(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +188,7 @@ func TestOfferedPlansReserveOneCopyAtPeak(t *testing.T) {
 // Setup offers the provider's other declared picture models with their
 // pinned files, sizes and licences, each from the reviewed packaging manifest.
 func TestPictureModelChoicesMatchProviderPackagingManifest(t *testing.T) {
-	raw, err := os.ReadFile(lemonadePackagingManifest(t))
+	raw, err := os.ReadFile(selectionProviderPackagingManifest(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,21 +257,19 @@ func TestProviderOwnedPictureFactsPreserveApprovedPlanIDs(t *testing.T) {
 }
 
 func TestPictureOfferBindsTheModelDeclarationLicense(t *testing.T) {
-	declaration, ok := imageprovider.FindImageModel(zImageOffer.id)
+	declaration, ok := catalogOffer(string(SelectionEngine), zImageOffer.id)
 	if !ok {
 		t.Fatal("reviewed offer has no model declaration")
 	}
 	before := PictureModelChoices()[0]
-	declaration.License = imageprovider.ModelLicense{
-		Name: "LicenseRef-ReviewedFixture", URL: "https://licences.example.invalid/reviewed", Text: "Reviewed fixture terms.",
-	}
+	declaration.License = "LicenseRef-ReviewedFixture"
 	model, ok := declaredPictureModel(zImageOffer, declaration)
 	if !ok {
 		t.Fatal("declaration was refused")
 	}
 	after := pictureOfferPlan(model)
-	if after.ID == before.ID || after.Model != before.Model || after.LicenseText != declaration.License.Text ||
-		len(after.Licenses) != 1 || after.Licenses[0] != declaration.License.Name {
+	if after.ID == before.ID || after.Model != before.Model || after.LicenseText != zImageOffer.licenseText ||
+		len(after.Licenses) != 1 || after.Licenses[0] != declaration.License {
 		t.Fatalf("plan did not bind the changed terms while preserving the model: %+v", after)
 	}
 	if len(after.Assets) != len(before.Assets) {
@@ -281,7 +277,7 @@ func TestPictureOfferBindsTheModelDeclarationLicense(t *testing.T) {
 	}
 	for i, asset := range after.Assets {
 		if asset.ID != before.Assets[i].ID || asset.Path != before.Assets[i].Path || asset.Download != before.Assets[i].Download ||
-			asset.License != declaration.License.Name || asset.LicenseURL != declaration.License.URL {
+			asset.License != declaration.License {
 			t.Fatalf("asset %d did not preserve its reviewed file and adopt the declared terms: %+v", i, asset)
 		}
 	}

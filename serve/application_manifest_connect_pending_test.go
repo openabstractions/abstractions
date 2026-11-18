@@ -40,7 +40,7 @@ func TestPendingConnectHoldsTheSlotsItsConnectWrote(t *testing.T) {
 		starterRequest(grants.CompleteAction, `"host:modelhost"`),
 	}
 	facts := grants.TierFacts{LocalServer: func(string) bool { return false }}
-	if err := g.notePendingConnect(context.Background(), "chat-check", revision, requests, facts, nil, 1); err != nil {
+	if err := g.notePendingConnect(context.Background(), "chat-check", revision, revision, requests, facts, nil, 1); err != nil {
 		t.Fatal(err)
 	}
 	e, ok := pendingEntry(g, "chat-check")
@@ -63,17 +63,17 @@ func TestPendingApplyNeverRestoresAClearedRecord(t *testing.T) {
 	facts := grants.TierFacts{LocalServer: func(name string) bool { return name == "modelhost" }}
 	applied := &pendingConnect{Revision: old, Rules: waiting, Held: 1}
 
-	g.pending.note("chat-check", old, waiting, 1, false)
+	g.pending.note("chat-check", old, old, waiting, 1, false)
 	g.pending.forget("chat-check")
-	if err := g.notePendingConnect(context.Background(), "chat-check", old, requests, facts, applied, 1); err != nil {
+	if err := g.notePendingConnect(context.Background(), "chat-check", old, old, requests, facts, applied, 1); err != nil {
 		t.Fatal(err)
 	}
 	if e, ok := pendingEntry(g, "chat-check"); ok {
 		t.Fatalf("an apply after the app's removal restored %+v", e)
 	}
 
-	g.pending.note("chat-check", current, waiting, 0, false)
-	if err := g.notePendingConnect(context.Background(), "chat-check", old, requests, facts, applied, 1); err != nil {
+	g.pending.note("chat-check", current, current, waiting, 0, false)
+	if err := g.notePendingConnect(context.Background(), "chat-check", old, old, requests, facts, applied, 1); err != nil {
 		t.Fatal(err)
 	}
 	if e, ok := pendingEntry(g, "chat-check"); !ok || e.Revision != current || e.Held != 0 || len(e.Rules) != 2 {

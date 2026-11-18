@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -42,7 +43,20 @@ import (
 const (
 	// integrationWakeVerb is the activation verb the runtime calls.
 	integrationWakeVerb = "wake"
+	// integrationWakeEndVerb is the verb the runtime calls for the end of
+	// the turn its wake started.
+	integrationWakeEndVerb = "wake_end"
 )
+
+// integrationRuntimeVerbs are the verbs only the runtime calls on an
+// integration that declares wake; public Call and Activate refuse them.
+var integrationRuntimeVerbs = []string{integrationWakeVerb, integrationWakeEndVerb}
+
+// isIntegrationRuntimeVerb reports whether verb is one of
+// integrationRuntimeVerbs.
+func isIntegrationRuntimeVerb(verb string) bool {
+	return slices.Contains(integrationRuntimeVerbs, verb)
+}
 
 // integrationWakeDeclaration is what the kept documents of one app say
 // about wake. proven is current OA release signer proof of its image, which
@@ -55,6 +69,9 @@ type integrationWakeDeclaration struct {
 	// digest binds a start permit to the kept Panel manifest it was given
 	// under; a changed declaration asks again.
 	digest string
+	// offersWakeEnd: the kept application manifest offers wake_end, which
+	// answers how the turn a wake started ended.
+	offersWakeEnd bool
 	// fullHostTools is the wake decision's answer for this start, set by
 	// decideIntegrationWake. A declaration the decision never saw limits the
 	// host's tools.
@@ -84,7 +101,8 @@ func (d *applicationDirectory) keptIntegrationWake(ctx context.Context, name str
 		log.Printf("applications: %s declares wake and offers no wake verb, so it has no wake", name)
 		return integrationWakeDeclaration{}, false
 	}
-	return integrationWakeDeclaration{manifest: kept, panel: v, proven: d.currentPanelAdopterProof(ctx, name, snapshot), digest: panelManifestDigest(v)}, true
+	_, offersWakeEnd := applicationOffersVerb(raw, integrationWakeEndVerb)
+	return integrationWakeDeclaration{manifest: kept, panel: v, proven: d.currentPanelAdopterProof(ctx, name, snapshot), digest: panelManifestDigest(v), offersWakeEnd: offersWakeEnd}, true
 }
 
 // declaresIntegrationWake reports whether the app's wake verb is the
@@ -135,6 +153,13 @@ func applicationOffersVerb(raw []byte, verb string) (*registrationwire.Manifest,
 // helper image its HostRecipe starts. The applications@3 gateway serves it.
 type integrationInstances interface {
 	wake(ctx context.Context, account, desktop, name string, payload []byte, authority func(context.Context) error) applicationMessageStartResult
+}
+
+// integrationTurnEnds is what integrationInstances serve wake_end with: it
+// reports whether the turn the wake with payload started ended with
+// success. Any other answer, a failed call or an ended wait reports false.
+type integrationTurnEnds interface {
+	wakeEnd(ctx context.Context, account, desktop, name string, payload []byte) bool
 }
 
 func (h *applicationsHost) integrationInstances() integrationInstances {
@@ -188,11 +213,17 @@ func (s *integrationWakeStates) last(name, sender string) (integrationWakeState,
 // paired computer's sender has no such rule.
 func (h *applicationsHost) decideIntegrationWake(ctx context.Context, r *messageRecord, name, desktop string, target applicationMessageStartRequest) (bool, error) {
 	declared := target.Integration
+	if h.messageRights != nil && !h.messageRights.fullToolsReady(ctx) {
+		return false, errors.New("the full-tools rules are being checked after a lost record")
+	}
 	if h.integrationInstances() == nil {
 		return false, errors.New("applications@3 unavailable")
 	}
 	allTools := r.Actor.Remote == nil && r.Actor.Application != "" && h.messageRights != nil &&
 		h.messageRights.decide(ctx, rights.Subject{Account: h.directory.owner, Program: target.Descriptor.Program}, grants.ApplicationMessageFullToolsAction, "app:"+r.Actor.Application).Outcome == rights.DecisionOutcomePermitted
+	if !allTools && h.chatSettingsWake(ctx, r, target) {
+		allTools = true
+	}
 	decision := manifest.DecideWake(manifest.WakeFacts{Panel: declared.panel, Proven: declared.proven, AllTools: allTools})
 	declared.fullHostTools = !decision.LimitHostTools
 	h.directory.integrationWakes.record(name, r.Actor.Application, integrationWakeState{on: decision.On, state: decision.State, limitHostTools: decision.LimitHostTools})
@@ -200,10 +231,59 @@ func (h *applicationsHost) decideIntegrationWake(ctx context.Context, r *message
 	return decision.On, nil
 }
 
+// chatSettingsWake reports whether this wake runs with the host's tools
+// unlimited because the rule that permits r's sender to start target is the
+// start rule the update carried from a 0.9.0 recipe permit whose woken turns
+// kept each chat's own settings, unchanged since. It needs the receiver's
+// integration to declare that it cannot limit the host's tools, and no
+// full-tools rule of the sender for the receiver. Only this wake decision
+// reads it; the turn's OA tools stay reply-only. While the integration's
+// proven declaration says that it limits the host's tools, its entries are
+// deleted.
+func (h *applicationsHost) chatSettingsWake(ctx context.Context, r *messageRecord, target applicationMessageStartRequest) bool {
+	if h.messageRights == nil || h.messageRights.policy == nil || h.messageRights.kept() == nil || target.Integration == nil || !target.Integration.proven {
+		return false
+	}
+	panel := target.Integration.panel
+	if panel == nil || panel.Wake == nil {
+		return false
+	}
+	if panel.Wake.LimitsHostTools {
+		h.messageRights.keptWakes.dropFamily(messageStartFamily(target.Application))
+		return false
+	}
+	consent, err := h.captureMessageStartConsent(ctx, r, target)
+	if err != nil {
+		return false
+	}
+	if r.Actor.Application != "" {
+		receiver := rights.Subject{Account: h.directory.owner, Program: target.Descriptor.Program}
+		switch h.messageRights.policy.ReadRule(receiver, grants.ApplicationMessageFullToolsAction, "app:"+r.Actor.Application).Outcome {
+		case rights.RuleReadOutcomeUnknown, rights.RuleReadOutcomeExpired:
+		case rights.RuleReadOutcomeFound:
+			// A full-tools answer for this sender ends the kept wake.
+			h.messageRights.keptWakes.drop(consent.subject, grants.ApplicationMessageStartAction, consent.resource)
+			return false
+		default:
+			return false
+		}
+	}
+	if h.messageRights.decide(ctx, consent.subject, grants.ApplicationMessageStartAction, consent.resource).Outcome != rights.DecisionOutcomePermitted {
+		return false
+	}
+	return h.messageRights.keptWakes.holds(ctx, h.messageRights.policy, consent.subject, grants.ApplicationMessageStartAction, consent.resource, target.Descriptor.Program)
+}
+
 // integrationSession is the integration's runtime-owned instance, started
 // through its HostRecipe when none runs. The start lasts as long as the wake's
 // caller allows.
 func (g *applicationV3Gateway) integrationSession(ctx context.Context, account, desktop, name string) (*applicationV3Kept, *ownedApplicationSession, func(context.Context) error, error) {
+	return g.integrationSessionWithin(ctx, account, desktop, name, true)
+}
+
+// integrationSessionWithin is integrationSession; with readiness false the
+// start lasts as long as the caller's own deadline allows.
+func (g *applicationV3Gateway) integrationSessionWithin(ctx context.Context, account, desktop, name string, readiness bool) (*applicationV3Kept, *ownedApplicationSession, func(context.Context) error, error) {
 	k, err := g.load(ctx, nil, name)
 	if err != nil {
 		return nil, nil, nil, err
@@ -214,8 +294,11 @@ func (g *applicationV3Gateway) integrationSession(ctx context.Context, account, 
 	// Starting and initializing the helper last at most its declared
 	// readiness deadline, as an activation's do; a progress pass carries
 	// no deadline of its own.
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(k.manifest.Host.ReadinessDeadlineMs)*time.Millisecond)
-	defer cancel()
+	if readiness {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(k.manifest.Host.ReadinessDeadlineMs)*time.Millisecond)
+		defer cancel()
+	}
 	authorize := func(ctx context.Context) error {
 		held, err := g.directory.revalidateApplicationV3(ctx, fileid.Self, name, k.revision)
 		if err != nil {
@@ -280,9 +363,13 @@ func (g *applicationV3Gateway) wake(ctx context.Context, account, desktop, name 
 // integrationSessionFailed is a wake whose helper OA could not start or
 // reach. It says why, unless the caller's own end stopped it.
 func integrationSessionFailed(ctx context.Context, err error) applicationMessageStartResult {
+	// The wake request was not written yet: no turn can have started. A
+	// helper that did not get ready in time is tried again soon; one that
+	// is off, fails to load or ends at its start keeps the woken turn's gap.
 	out := applicationMessageStartResult{State: "unknown", Reason: "owned_host"}
 	if ctx.Err() == nil {
 		out.Blocked = wakeBlockedBy(err)
+		out.Unreached = errors.Is(err, context.DeadlineExceeded)
 	}
 	return out
 }
@@ -307,6 +394,14 @@ func integrationWakeResult(text []byte, instance string) applicationMessageStart
 		outcome = msg.WakeOutcomeUnavailable
 	}
 	_, reason, _ := strings.Cut(result.Reason, ":")
+	if outcome == msg.WakeOutcomeUnavailable && reason == "busy" {
+		// The program is open or runs a turn: a wait, never a try.
+		return applicationMessageStartResult{State: "refused", Reason: "wake:" + outcome.String(), Busy: true}
+	}
+	if outcome == msg.WakeOutcomeUnavailable && reason == "not_started" {
+		// No turn began: never a try, tried again after a time.
+		return applicationMessageStartResult{State: "refused", Reason: "wake:" + outcome.String(), NoStart: true}
+	}
 	return applicationMessageStartResult{State: "refused", Reason: "wake:" + outcome.String(), Unsupported: outcome == msg.WakeOutcomeUnsupported,
 		ChatGone: result.Outcome == applications.HostActivationOutcomeRefused && outcome == msg.WakeOutcomeNotFound && reason == "chat"}
 }
@@ -396,7 +491,43 @@ func (h *applicationsHost) wakeMessageReceiver(ctx context.Context, r applicatio
 	if result.ChatGone {
 		result.GoneChat = chat.ChatID
 	}
+	if ends, ok := instances.(integrationTurnEnds); ok && result.State == "ready" && r.Integration.offersWakeEnd {
+		result.TurnEnd = func(ctx context.Context) bool {
+			return ends.wakeEnd(ctx, r.Account, r.Session, r.Application, payload)
+		}
+	}
 	return result
+}
+
+// wakeEnd calls the integration's wake_end verb with the WakeRequest its
+// wake took, beside the session's other calls, and reports whether the
+// answer is applied: the turn that wake started ended with success. The
+// call waits until that turn ends or ctx ends.
+func (g *applicationV3Gateway) wakeEnd(ctx context.Context, account, desktop, name string, payload []byte) bool {
+	_, s, authorize, err := g.integrationSession(ctx, account, desktop, name)
+	if err != nil {
+		log.Printf("applications: %s wake_end not asked, its helper session is not reachable: %v; the woken turn's page is offered again", name, err)
+		return false
+	}
+	text, err := s.sideCall(ctx, integrationWakeEndVerb, payload, authorize)
+	if err != nil {
+		if ctx.Err() != nil {
+			log.Printf("applications: %s wake_end wait ended before the turn did (%v); the woken turn's page is offered again", name, context.Cause(ctx))
+		} else {
+			log.Printf("applications: %s wake_end failed: %v", name, err)
+		}
+		return false
+	}
+	answer, err := appservice.ParseHostActivationResult(text)
+	if err != nil {
+		log.Printf("applications: %s wake_end answer unreadable: %v", name, err)
+		return false
+	}
+	if answer.Outcome != applications.HostActivationOutcomeApplied || answer.Reason != "" {
+		log.Printf("applications: %s woken turn ended %s %s", name, answer.Outcome, answer.Reason)
+		return false
+	}
+	return true
 }
 
 // encodeWakeRequest encodes v and checks it with the generated reader.

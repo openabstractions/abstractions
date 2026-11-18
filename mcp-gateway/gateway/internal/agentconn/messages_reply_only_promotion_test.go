@@ -26,7 +26,7 @@ const promotionFixtureLifetime = 24 * time.Hour
 
 func TestReplyOnlyPromotionAllowsOneThreadFor24Hours(t *testing.T) {
 	_, ctx, _ := mainDiagnosticFixture(t)
-	binding := codexReceiverTestBinding(t)
+	binding := receiverTestBinding(t)
 	chat := "chat-" + strings.Repeat("a", 48)
 	state, err := openTurnWakeReceipt(ctx, "oa-codex-integration", chat, binding.thread)
 	if err != nil {
@@ -39,6 +39,7 @@ func TestReplyOnlyPromotionAllowsOneThreadFor24Hours(t *testing.T) {
 		decideFullTools: func(context.Context, string) (rightswire.Decision, error) {
 			return rightswire.Decision{Outcome: rightswire.DecisionOutcomeNotGranted}, nil
 		}}
+	declareHostLikeCodex(b)
 	b.useWakeState(state)
 	client := replyOnlyServer(t, ctx, b)
 	call := func(name string, args map[string]any) *mcp.CallToolResult {

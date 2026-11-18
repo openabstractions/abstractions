@@ -122,10 +122,10 @@ func TestAssistantIdentityOnlyOnAgentApps(t *testing.T) {
 	if strings.Contains(doc, "Assistant identity") || strings.Contains(doc, "app-agent-identity") {
 		t.Fatal("a non-assistant app shows Assistant identity")
 	}
-	// An app the person kept as an assistant shows the group with its state.
+	// The app page shows no Assistant identity, also for a kept assistant.
 	p.setupApps = &sectionsEnrollment{appPageDirectory: apps, state: applications.AgentEnrollmentStateEnrolled}
 	doc = appPageGet(t, p, "/app/example?k="+appPageKey).Body.String()
-	if !strings.Contains(doc, `<section id="app-agent-identity" class="oa-group"><h2>Assistant identity</h2>`) || !strings.Contains(doc, "You kept this exact program as an assistant.") {
-		t.Fatal("an enrolled app shows no Assistant identity")
+	if strings.Contains(doc, "Assistant identity") {
+		t.Fatal("an enrolled app shows Assistant identity on its page")
 	}
 }

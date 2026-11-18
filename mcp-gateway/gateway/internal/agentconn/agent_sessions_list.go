@@ -65,22 +65,6 @@ func listAgentSessions(ctx context.Context, p startprofile.Profile, selected age
 			sessions = append(sessions, claudeReceiverSession(s))
 		}
 		return sessions, nil
-	case "codex-v1":
-		if err := codexSubscriptionSignIn(ctx, p, selected, environment); err != nil {
-			return nil, err
-		}
-		// The caller's deadline bounds the listing.
-		threads, err := codexAttachThreads(ctx, func(ctx context.Context, input *os.File, out io.Writer) error {
-			return runOwnedAgentStartInput(ctx, selected.Program(), p.Folder, []string{"app-server"}, environment, input, out, io.Discard, p.MemoryBytes, nil)
-		})
-		if err != nil {
-			return nil, err
-		}
-		sessions := make([]receiverSession, 0, len(threads))
-		for _, s := range threads {
-			sessions = append(sessions, receiverSession{Chat: s.Session, Cwd: s.cwd, Title: s.Title, Updated: s.Updated})
-		}
-		return sessions, nil
 	}
 	return nil, errors.New("supported_budget_profile_unavailable")
 }

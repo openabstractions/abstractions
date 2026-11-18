@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/startprofile"
@@ -26,20 +25,12 @@ func messageColdRevision(row messageChatBindingRecord) string {
 	return messageDigest(string(raw))
 }
 
-// messageChatSelection selects a retained chat's own conversation: a Claude
-// chat by its recorded launch facts, a Codex chat, which records none, by its
-// thread ID alone. The registered recipe decides which form it accepts.
+// messageChatSelection selects a retained chat's own conversation by its
+// recorded launch facts. A chat without them has no recipe start.
 func messageChatSelection(row messageChatBindingRecord) (*startprofile.Resume, error) {
 	// A boxed chat opens only inside its box, through its own launcher.
 	if row.Archived || row.LauncherBox != "" {
 		return nil, errMessageStartIneligible
-	}
-	if row.Launch == nil && row.CwdKey == "" {
-		c := &startprofile.Resume{Context: row.Context, Binding: string(msg.EncodeChatBinding(&msg.ChatBinding{ChatID: row.Chat})), Revision: messageColdRevision(row)}
-		if _, err := startprofile.Thread(c); err != nil {
-			return nil, err
-		}
-		return c, nil
 	}
 	launch, err := row.currentLaunch()
 	if err != nil {
@@ -87,9 +78,8 @@ func (s *messageStore) checkColdResume(ctx context.Context, account, program str
 // the selected retained chat now, and the chat's folder label for Activity.
 // Claude answers from the chat's recorded launch facts: its launcher
 // resumes the original in place while no Claude process runs and answers in a
-// copy otherwise. Codex queues the turn into the chat's thread through the
-// running Codex app only.
-func messageChatStart(profile string, cold *startprofile.Resume, running messageAppsRunning) (string, bool) {
+// copy otherwise. Integrations wake their chats through their own wake verb.
+func messageChatStart(profile string, cold *startprofile.Resume) (string, bool) {
 	switch profile {
 	case "claude-v1":
 		launch, err := startprofile.Launch(cold)
@@ -97,34 +87,14 @@ func messageChatStart(profile string, cold *startprofile.Resume, running message
 			return "", false
 		}
 		return filepath.Base(launch.Cwd), true
-	case "codex-v1":
-		if _, err := startprofile.Thread(cold); err != nil {
-			return "", false
-		}
-		return "", running.codex()
 	}
 	return "", false
-}
-
-// messageAppsRunning answers, once per pass, whether each agent app runs.
-type messageAppsRunning struct{ codex func() bool }
-
-func (d *applicationDirectory) appsRunning(ctx context.Context) messageAppsRunning {
-	return messageAppsRunning{codex: sync.OnceValue(func() bool { return d.codexRunning(ctx) })}
-}
-
-func (d *applicationDirectory) codexRunning(ctx context.Context) bool {
-	if d.messageCodexRunning == nil {
-		return false
-	}
-	running, err := d.messageCodexRunning(ctx)
-	return err == nil && running
 }
 
 // retainedChatInbox lists a retained chat. A question starts it when the
 // receiver's registered recipe can wake it now; otherwise the chat is closed
 // and a message waits there until the person opens it.
-func retainedChatInbox(application string, chat messageChatBindingRecord, profile applicationMessageStartRequest, profileErr error, running messageAppsRunning) msg.Inbox {
+func retainedChatInbox(application string, chat messageChatBindingRecord, profile applicationMessageStartRequest, profileErr error) msg.Inbox {
 	inbox := msg.Inbox{Program: "app:" + application, Context: chat.Context, ChatTitle: chat.Title, Status: "Retained conversation", LastSeenUnixMs: chat.LastSeenUnixMs, Revision: messageDigest(chat.Context + "\x00" + chat.Title), Watching: true, Reach: new(msg.InboxReachQueued)}
 	if chat.Archived {
 		inbox.Status = "Archived conversation"
@@ -144,7 +114,7 @@ func retainedChatInbox(application string, chat messageChatBindingRecord, profil
 	if err != nil {
 		return inbox
 	}
-	if _, startable := messageChatStart(p.Name, cold, running); startable {
+	if _, startable := messageChatStart(p.Name, cold); startable {
 		inbox.Reach = new(msg.InboxReachStartsOnQuestion)
 	}
 	return inbox

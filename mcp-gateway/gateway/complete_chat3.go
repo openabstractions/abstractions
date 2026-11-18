@@ -25,7 +25,7 @@ import (
 
 type chat3CompletionPort interface {
 	GetHistoryWindow(context.Context) (wire.ChatHistoryRead, error)
-	Start(context.Context, wire.RequestV3) (wire.ChatAdmission, error)
+	StartV4(context.Context, wire.RequestV4) (wire.ChatAdmission, error)
 	Observe(context.Context, string, int64, int64, int64, int64) (wire.ChatPage, error)
 	Cancel(context.Context, string) (wire.ChatCancellation, error)
 }
@@ -33,11 +33,11 @@ type chat3CompletionPort interface {
 type completionCallKey struct{}
 
 type completionCall struct {
-	request *wire.RequestV3
+	request *wire.RequestV4
 	client  chat3CompletionPort
 }
 
-func startChat3Completion(ctx context.Context, c chat3CompletionPort, request wire.RequestV3) (context.Context, wire.ChatAdmission, error) {
+func startChat3Completion(ctx context.Context, c chat3CompletionPort, request wire.RequestV4) (context.Context, wire.ChatAdmission, error) {
 	failure, _ := ctx.Value(permissionFailureKey{}).(*permissionFailure)
 	if failure != nil {
 		failure.chat3 = true
@@ -55,7 +55,7 @@ func startChat3Completion(ctx context.Context, c chat3CompletionPort, request wi
 	if err := ctx.Err(); err != nil {
 		return ctx, wire.ChatAdmission{}, err
 	}
-	a, err := c.Start(ctx, request)
+	a, err := c.StartV4(ctx, request)
 	if err != nil || a.Outcome != wire.ChatStartOutcomeAccepted {
 		r := a.Refusal
 		if failure != nil && err == nil && a.Outcome == wire.ChatStartOutcomeNotPermitted && r != nil && r.Source == rights.RefusalSourceRights &&
@@ -152,7 +152,7 @@ func (o *OA) completeWithChat3(ctx context.Context, c chat3CompletionPort, in Co
 		}
 		parts = append(parts, *image)
 	}
-	content := wire.ChatContent{Messages: []wire.ChatMessage{{Role: wire.RoleUser, Parts: parts}}, Options: &wire.ChatOptions{MaxOutput: in.MaxOutput, Reasoning: reasoning}}
+	content := wire.ChatContentV4{Messages: []wire.ChatMessage{{Role: wire.RoleUser, Parts: parts}}, Options: &wire.ChatOptionsV4{MaxOutput: in.MaxOutput, Reasoning: reasoning}}
 	if in.Hosting == "hosted" {
 		content.Guarantees = []wire.ChatGuarantee{wire.ChatGuaranteeHostedAllowed}
 		content.Credential = in.Credential
@@ -218,7 +218,7 @@ func (o *OA) completeWithChat3(ctx context.Context, c chat3CompletionPort, in Co
 	if err := o.state.WriteContext(ctx, path, base, claimed); err != nil {
 		return CompleteOutput{State: "unknown", Outcome: "unknown", Reason: "start:contended"}, nil
 	}
-	request := wire.RequestV3{Identity: record.Identity, Target: wire.ChatTarget{Model: in.Model}, Conversation: in.Conversation, Content: content}
+	request := wire.RequestV4{Identity: record.Identity, Target: wire.ChatTarget{Model: in.Model}, Conversation: in.Conversation, Content: content}
 	follow, a, err := startChat3Completion(ctx, c, request)
 	if err != nil {
 		return CompleteOutput{State: "unknown", Outcome: "unknown", Reason: "start:uncertain", Message: "The original Start outcome is unknown. It was not submitted again."}, nil
@@ -259,7 +259,7 @@ func (o *OA) completeWithChat3(ctx context.Context, c chat3CompletionPort, in Co
 
 // completeEphemeralChat3 starts one chat@3 request under a fresh identity
 // and follows it; its handle carries chat3Handle so a resume reads chat@3.
-func (o *OA) completeEphemeralChat3(ctx context.Context, c chat3CompletionPort, model, conversation string, content wire.ChatContent) (CompleteOutput, error) {
+func (o *OA) completeEphemeralChat3(ctx context.Context, c chat3CompletionPort, model, conversation string, content wire.ChatContentV4) (CompleteOutput, error) {
 	call, _ := ctx.Value(completionCallKey{}).(*completionCall)
 	if call != nil && call.request != nil {
 		return o.followEphemeralChat3(ctx, call.client, *call.request)
@@ -275,14 +275,14 @@ func (o *OA) completeEphemeralChat3(ctx context.Context, c chat3CompletionPort, 
 	if _, err := rand.Read(key); err != nil {
 		return CompleteOutput{}, err
 	}
-	request := wire.RequestV3{Identity: acceptance.RequestIdentity{Key: "complete-" + base64.RawURLEncoding.EncodeToString(key), HistoryEpoch: window.Window.HistoryEpoch}, Target: wire.ChatTarget{Model: model}, Conversation: conversation, Content: content}
+	request := wire.RequestV4{Identity: acceptance.RequestIdentity{Key: "complete-" + base64.RawURLEncoding.EncodeToString(key), HistoryEpoch: window.Window.HistoryEpoch}, Target: wire.ChatTarget{Model: model}, Conversation: conversation, Content: content}
 	if call != nil {
 		call.request, call.client = &request, c
 	}
 	return o.followEphemeralChat3(ctx, c, request)
 }
 
-func (o *OA) followEphemeralChat3(ctx context.Context, c chat3CompletionPort, request wire.RequestV3) (CompleteOutput, error) {
+func (o *OA) followEphemeralChat3(ctx context.Context, c chat3CompletionPort, request wire.RequestV4) (CompleteOutput, error) {
 	follow, a, err := startChat3Completion(ctx, c, request)
 	if err != nil {
 		return CompleteOutput{State: "unknown", Outcome: "unknown", Reason: "start:uncertain", Message: "The original Start outcome is unknown. It was not submitted again."}, nil
@@ -401,7 +401,7 @@ func waitCompletionChat3(ctx context.Context, c chat3CompletionPort, id string, 
 				}
 			}
 			if end := event.End; end != nil {
-				out.State, out.Outcome, out.Reason, out.Message = "ended", end.Outcome.String(), end.Cause, revokedCredentialSentence(end.Cause)
+				out.State, out.Outcome, out.Reason, out.Message = "ended", end.Outcome.String(), end.Cause, endedSentence(end.Cause, out.Model)
 				if refusal := end.Refusal; refusal != nil {
 					out.refused = true
 					if out.Message == "" {

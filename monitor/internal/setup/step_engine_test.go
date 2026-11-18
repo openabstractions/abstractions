@@ -45,10 +45,10 @@ func TestStepPictureEngineFitsTheComputer(t *testing.T) {
 		fallback string
 	}{
 		{"strix with the reviewed package", strix, true, added, PyTorch, ""},
-		{"another card", other, true, added, Lemonade, ""},
-		{"no card read", nil, true, added, Lemonade, ""},
-		{"package still pending", strix, false, added, Lemonade, fallbackNoPackage},
-		{"core without the feature", strix, true, missing, Lemonade, fallbackNoFeature},
+		{"another card", other, true, added, SelectionEngine, ""},
+		{"no card read", nil, true, added, SelectionEngine, ""},
+		{"package still pending", strix, false, added, SelectionEngine, fallbackNoPackage},
+		{"core without the feature", strix, true, missing, SelectionEngine, fallbackNoFeature},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hardware := tc.hardware
@@ -71,16 +71,16 @@ func TestStepPictureEngineFitsTheComputer(t *testing.T) {
 			}
 		})
 	}
-	if !slices.Equal(NewCatalog().PictureEngines, []AppID{PyTorch, Lemonade}) {
+	if !slices.Equal(NewCatalog().PictureEngines, []AppID{PyTorch, SelectionEngine}) {
 		t.Fatalf("picture engines = %v", NewCatalog().PictureEngines)
 	}
-	if ApprovedBF16Plan().PictureEngine() != Lemonade || PyTorchModelPlan().PictureEngine() != PyTorch {
+	if ApprovedBF16Plan().PictureEngine() != SelectionEngine || PyTorchModelPlan().PictureEngine() != PyTorch {
 		t.Fatal("a reviewed picture plan runs in another engine than Setup's")
 	}
 	if regexp.MustCompile(`(?i)comfy|open[ _-]?code|lemonade`).MatchString(fallbackNoPackage + fallbackNoFeature) {
 		t.Fatal("a fallback sentence names an engine product")
 	}
-	if PictureHost(PyTorch) != "pytorch-image" || PictureHost(Lemonade) != "lemonade-image" || PictureHost(ComfyUI) != "" {
+	if PictureHost(PyTorch) != "pytorch-image" || PictureHost(SelectionEngine) != "lemonade-image" || PictureHost(ComfyUI) != "" {
 		t.Fatal("picture hosts differ from the providers' declaration names")
 	}
 }
@@ -125,8 +125,8 @@ func TestStepEngineInstallsThroughTheRunner(t *testing.T) {
 	ctx := context.Background()
 	r, f := engineWorld(t)
 	feature := FeatureStatus{Available: true}
-	offer, err := r.StepEngineOffer(ctx, feature, Lemonade)
-	if err != nil || offer.Reason != "" || offer.EngineReady || offer.PackageBytes == 0 || len(offer.Packages) != 1 || offer.Packages[0] != Lemonade {
+	offer, err := r.StepEngineOffer(ctx, feature, SelectionEngine)
+	if err != nil || offer.Reason != "" || offer.EngineReady || offer.PackageBytes == 0 || len(offer.Packages) != 1 || offer.Packages[0] != SelectionEngine {
 		t.Fatalf("offer = %+v, %v", offer, err)
 	}
 	adds := 0
@@ -150,14 +150,14 @@ func TestStepEngineInstallsThroughTheRunner(t *testing.T) {
 	if state.Plan.ID != offer.PlanID || state.Effects["lemonade-engine"].Phase != Installed {
 		t.Fatalf("journal = %+v", state)
 	}
-	again, err := r.StepEngineOffer(ctx, feature, Lemonade)
+	again, err := r.StepEngineOffer(ctx, feature, SelectionEngine)
 	if err != nil || !again.EngineReady || again.PackageBytes != 0 || again.PlanID != offer.PlanID {
 		t.Fatalf("offer after install = %+v, %v", again, err)
 	}
 	// A package plan other than the answered one is refused.
 	changed := offer
 	changed.PlanID = "another-plan"
-	changed.Packages = []AppID{Lemonade, TheNoise}
+	changed.Packages = []AppID{SelectionEngine, TheNoise}
 	if _, err := r.StepEngine(ctx, changed, read, add); err == nil {
 		t.Fatal("a changed engine plan was accepted")
 	}
@@ -174,11 +174,11 @@ func TestStepEngineKeepsTheEarlierChoices(t *testing.T) {
 	if _, err := r.Start(ctx, []AppID{fixtureApp}); err != nil {
 		t.Fatal(err)
 	}
-	offer, err := r.StepEngineOffer(ctx, FeatureStatus{Available: true}, Lemonade)
+	offer, err := r.StepEngineOffer(ctx, FeatureStatus{Available: true}, SelectionEngine)
 	if err != nil || offer.Reason != "" {
 		t.Fatalf("offer = %+v, %v", offer, err)
 	}
-	if len(offer.Packages) != 2 || !slices.Contains(offer.Packages, fixtureApp) || !slices.Contains(offer.Packages, Lemonade) {
+	if len(offer.Packages) != 2 || !slices.Contains(offer.Packages, fixtureApp) || !slices.Contains(offer.Packages, SelectionEngine) {
 		t.Fatalf("packages = %v", offer.Packages)
 	}
 }
@@ -190,14 +190,14 @@ func TestStepEngineOfferNamesWhyNot(t *testing.T) {
 	r := NewRunner(Journal{Path: filepath.Join(t.TempDir(), "plan.json")}, &fakeTransfer{})
 	c := NewCatalog()
 	r.Journal.catalogOverride = &c
-	if plan, err := c.Plan([]AppID{Lemonade}); err == nil && !plan.Preparable {
-		offer, err := r.StepEngineOffer(ctx, FeatureStatus{Available: true}, Lemonade)
+	if plan, err := c.Plan([]AppID{SelectionEngine}); err == nil && !plan.Preparable {
+		offer, err := r.StepEngineOffer(ctx, FeatureStatus{Available: true}, SelectionEngine)
 		if err != nil || offer.Reason == "" {
 			t.Fatalf("unpinned engine offer = %+v, %v", offer, err)
 		}
 	}
 	r, _ = engineWorld(t)
-	offer, err := r.StepEngineOffer(ctx, FeatureStatus{Reason: "Windows Installer cannot add the feature"}, Lemonade)
+	offer, err := r.StepEngineOffer(ctx, FeatureStatus{Reason: "Windows Installer cannot add the feature"}, SelectionEngine)
 	if err != nil || offer.Reason != "Windows Installer cannot add the feature" {
 		t.Fatalf("feature offer = %+v, %v", offer, err)
 	}

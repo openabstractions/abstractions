@@ -1,6 +1,7 @@
 // Run with node monitor/panel_rules_page_test.js. Covers static/panel_rules.js,
 // the Panel rules page tests apply to the DOM their script rendered: each
 // rule on a fake DOM and on a browser-shaped one, and what it leaves alone.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const assert = require('assert');
 const { assertPanelRules, panelRuleViolations, rawValues, RULES } = require('./static/panel_rules.js');
 

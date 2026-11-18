@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -206,7 +207,7 @@ func TestAVenvHomeThatIsNotAbsoluteOrLocalIsRefused(t *testing.T) {
 }
 
 // The manifest the ComfyUI extension's Connect action writes beside itself
-// (adopters/comfyui/node/oa_connect.py) names its helper copy, which lies in
+// names its helper copy, which lies in
 // {app}: the Panel reads it with no change. OA_CONNECT_MANIFEST names one
 // such file written by a real Connect run; without it, the test writes the
 // same shape itself.
@@ -225,7 +226,7 @@ func TestAConnectManifestNamingItsHelperCopyIsRead(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	d, err := readApplicationManifest(path)
+	d, err := readApplicationManifest(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}

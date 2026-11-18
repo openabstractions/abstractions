@@ -62,6 +62,40 @@ func MessagesBoxToolNames() []string {
 		"oa_messages_request_access", ToolMessagesRequestFullTools, ToolMessagesSend, ToolMessagesWait, ToolMessagesRead, ToolMessagesWatch}
 }
 
+// formerToolForm is an earlier spelling of a box tool, with one %s for the
+// app's name.
+type formerToolForm struct {
+	Form string
+	// Readers are the parts that still answer the form.
+	Readers []string
+	// Senders are the installs whose host pieces call it.
+	Senders []string
+	// Until is the release the form leaves in, and Why the reason it stays
+	// until then.
+	Until, Why string
+}
+
+// formerBoxToolForms are the earlier spellings of box tools. A box relay and
+// a plug still admit them while updates from installs that used them are
+// supported.
+var formerBoxToolForms = []formerToolForm{{
+	Form:    "oa_%s_session_start",
+	Readers: []string{"serve's box relay", "plug"},
+	Senders: []string{"0.9.0", "0.9.1 preview 4"},
+	Until:   "1.1.0",
+	Why:     "updates from 0.9.0 are supported until then",
+}}
+
+// MessagesBoxFormerToolNames are the earlier box tool names of the app whose
+// name is name.
+func MessagesBoxFormerToolNames(name string) []string {
+	names := make([]string, 0, len(formerBoxToolForms))
+	for _, form := range formerBoxToolForms {
+		names = append(names, fmt.Sprintf(form.Form, name))
+	}
+	return names
+}
+
 // MessagesReplyToolNames is the fixed cold-resume view, independent of the
 // ordinary connection's broader backend capabilities and tool catalogue.
 func MessagesReplyToolNames() []string {
@@ -338,6 +372,15 @@ func addMessageToolsMode(s *mcp.Server, b MessagesBackend, bounded func(context.
 			out, e := b.MessagesInboxOpen(ctx, in)
 			if e == nil {
 				r = messageEncodedContent(wire.EncodeInboxChange(&out))
+				if out.Outcome == wire.OutcomeUnavailable {
+					text := "OpenAbstractions is starting or reconnecting this chat. It opens the inbox by itself when it is ready. Continue your work."
+					if named, ok := b.(interface{ NativeToolUnavailable() (string, string) }); ok {
+						if state, detail := named.NativeToolUnavailable(); state == "not_turned_on" && detail != "" {
+							text = detail
+						}
+					}
+					r.Content = append(r.Content, assistantText(text))
+				}
 			}
 			return e
 		})

@@ -6,12 +6,14 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	legacy "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	registrationwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-identity/fileid"
+	"github.com/openabstractions/abstraction-provider-kit/go/box"
 )
 
 // TestOpenCodeDeclarationRegistersThroughTheRegistry: OpenCode's two
@@ -38,6 +40,7 @@ func TestOpenCodeDeclarationRegistersThroughTheRegistry(t *testing.T) {
 	for _, doc := range []*[]byte{&app, &panel} {
 		named := bytes.Replace(*doc, []byte(`"name": "opencode"`), []byte(`"name": "`+openCodeFixtureApp+`"`), 1)
 		named = bytes.Replace(named, []byte(`"name":"opencode"`), []byte(`"name":"`+openCodeFixtureApp+`"`), 1)
+		named = bytes.Replace(named, []byte(`"opencode"]`), []byte(`"declaration-fixture"]`), 1)
 		*doc = bytes.Replace(named, []byte(`"title":"OpenCode"`), []byte(`"title":"Declaration fixture"`), 1)
 		if bytes.Contains(*doc, []byte(`"opencode"`)) {
 			t.Fatalf("the fixture still names opencode: %s", *doc)
@@ -68,14 +71,8 @@ func TestOpenCodeDeclarationRegistersThroughTheRegistry(t *testing.T) {
 		t.Fatalf("the kept agent_host %+v", h)
 	}
 	checkOpenCodeBoxProgramPin(t, kept.Box)
-	preview := previewBoxes[openCodeBoxApplication]
-	if kept.Box == nil || len(kept.Box.Widenings) != len(preview) {
-		t.Fatalf("the kept box %+v differs from the preview widenings %+v", kept.Box, preview)
-	}
-	for i, w := range kept.Box.Widenings {
-		if w.Kind != preview[i].Kind || w.Reason != preview[i].Reason {
-			t.Fatalf("declared widening %d is %+v, the preview's is %+v", i, w, preview[i])
-		}
+	if kept.Box == nil || !slices.ContainsFunc(kept.Box.Widenings, func(w registrationwire.BoxWidening) bool { return w.Kind == box.AncestorAttributes }) {
+		t.Fatalf("the kept box %+v lacks the ancestor-attributes widening", kept.Box)
 	}
 
 	got := run.d.readPanel(run.ctx, openCodeFixtureApp)

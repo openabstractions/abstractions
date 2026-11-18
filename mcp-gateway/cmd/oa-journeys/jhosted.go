@@ -449,11 +449,11 @@ func (a *hostedAgent) listedAlias(ctx context.Context, model string) (string, []
 }
 
 func (e *env) hostedAgentSession(ctx context.Context, r *result) (*agent, *hostedAgent, bool) {
-	ag, err := e.enrollAgent(ctx, "oa-opencode-integration", "OpenCode")
+	ag, err := e.enrollAgent(ctx, plugBase, "Agent Plug")
 	if !r.check("agent app kept", err == nil, "%v", err) {
 		return nil, nil, false
 	}
-	s, err := e.connect(ctx, ag, []string{"OA_OPENCODE_HOST_CHAT_ID=" + newUUID()})
+	s, err := e.connectChat(ctx, ag)
 	if !r.check("agent connected", err == nil, "%v", err) {
 		return nil, nil, false
 	}
@@ -593,7 +593,7 @@ func runHostedKey(ctx context.Context, e *env, o *options, r *result) {
 		}
 	}
 	r.check("the key appears in no agent result", inResults == 0, "%d of %d results", inResults, len(agent.texts))
-	agentFiles := filesHolding(secret, filepath.Join(e.work, "gateway-state"), filepath.Join(e.work, "agents"), filepath.Join(e.work, "oa-opencode-integration.stderr.log"))
+	agentFiles := filesHolding(secret, filepath.Join(e.work, "gateway-state"), filepath.Join(e.work, "agents"), filepath.Join(e.work, plugBase+".stderr.log"))
 	r.check("the key appears in no file of the agent's helper", len(agentFiles) == 0, "%v", agentFiles)
 	runtimeFiles := filesHolding(secret, e.state, filepath.Join(e.work, "runtime.stderr.log"), filepath.Join(e.work, "runtime.stdout.log"),
 		filepath.Join(e.work, "panel.stderr.log"), filepath.Join(e.work, "panel.stdout.log"), filepath.Join(e.work, "journeys.log"))

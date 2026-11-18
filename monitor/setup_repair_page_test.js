@@ -2,6 +2,7 @@
 // adopter fix-up is gone (OPENCODE-WATCHER-PIN ruling 1) says so on its row
 // with one Repair button and never reads Installed. Repair runs as a Setup
 // step; a refusal shows its sentence on the row.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const assert = require('assert');
 const h = require('./testdata/setup_page_test_helper.js');
 

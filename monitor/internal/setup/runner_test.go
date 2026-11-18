@@ -50,7 +50,7 @@ func (f *fakeTransfer) Observe(_ context.Context, _ WorkIdentity) (TransferObser
 func TestPriorCatalogKeepsRequestedWorkPausedAndBlocksPlanReplacement(t *testing.T) {
 	ctx := context.Background()
 	oldCatalog := fixtureCatalog()
-	oldPlan := mustPlan(t, oldCatalog, Lemonade)
+	oldPlan := mustPlan(t, oldCatalog, SelectionEngine)
 	journal := Journal{Path: filepath.Join(t.TempDir(), "plan.json"), catalogOverride: &oldCatalog}
 	state, err := journal.SavePlan(ctx, oldPlan)
 	if err != nil {
@@ -85,7 +85,7 @@ func TestPriorCatalogKeepsRequestedWorkPausedAndBlocksPlanReplacement(t *testing
 	if _, err := runner.Advance(ctx, "lemonade-engine"); err == nil || transfer.submit != 0 {
 		t.Fatal("old requested download resumed under a new catalog")
 	}
-	if _, err := journal.SavePlan(ctx, mustPlan(t, newCatalog, Lemonade)); err == nil {
+	if _, err := journal.SavePlan(ctx, mustPlan(t, newCatalog, SelectionEngine)); err == nil {
 		t.Fatal("new plan replaced an active old public job")
 	}
 }
@@ -111,7 +111,7 @@ func TestTransferResumesExactPublicJobAfterLostReply(t *testing.T) {
 	j := Journal{Path: filepath.Join(t.TempDir(), "plan.json"), catalogOverride: &c}
 	f := &fakeTransfer{failFirstSubmit: true, state: "running", bytes: data}
 	r := NewRunner(j, f)
-	status, err := r.Start(ctx, []AppID{Lemonade})
+	status, err := r.Start(ctx, []AppID{SelectionEngine})
 	if err != nil || status.Ready || !status.Plan.Preparable {
 		t.Fatalf("bad start: %+v, %v", status, err)
 	}
@@ -136,7 +136,7 @@ func TestTransferResumesExactPublicJobAfterLostReply(t *testing.T) {
 	}
 }
 
-func TestLemonadeFeatureGatePreventsTransferBeforeCoreProvider(t *testing.T) {
+func TestSelectionProviderFeatureGatePreventsTransferBeforeCoreProvider(t *testing.T) {
 	ctx := context.Background()
 	c := fixtureCatalog()
 	for i := range c.Components {
@@ -150,7 +150,7 @@ func TestLemonadeFeatureGatePreventsTransferBeforeCoreProvider(t *testing.T) {
 	r.featureCheck = func() (FeatureStatus, error) {
 		return FeatureStatus{Available: true, Reason: "Add the optional Lemonade Image feature"}, nil
 	}
-	if _, err := r.Start(ctx, []AppID{Lemonade}); err != nil {
+	if _, err := r.Start(ctx, []AppID{SelectionEngine}); err != nil {
 		t.Fatal(err)
 	}
 	status, err := r.Advance(ctx, "lemonade-engine")
@@ -165,7 +165,7 @@ func TestRetryRequiresObservedTerminalFailure(t *testing.T) {
 	j := Journal{Path: filepath.Join(t.TempDir(), "plan.json"), catalogOverride: &c}
 	f := &fakeTransfer{state: "failed"}
 	r := NewRunner(j, f)
-	if _, err := r.Start(ctx, []AppID{Lemonade}); err != nil {
+	if _, err := r.Start(ctx, []AppID{SelectionEngine}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.Advance(ctx, "lemonade-engine"); err != nil {
@@ -208,7 +208,7 @@ func TestRetryRefusesUnpreparableChangedPlan(t *testing.T) {
 	j := Journal{Path: filepath.Join(t.TempDir(), "plan.json"), catalogOverride: &c}
 	f := &fakeTransfer{state: "failed"}
 	r := NewRunner(j, f)
-	if _, err := r.Start(ctx, []AppID{Lemonade}); err != nil {
+	if _, err := r.Start(ctx, []AppID{SelectionEngine}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.Advance(ctx, "lemonade-engine"); err != nil {
@@ -218,11 +218,12 @@ func TestRetryRefusesUnpreparableChangedPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	changed := fixtureCatalog()
-	changed.Components[0].Artifact = nil
-	changed.Components[0].Pending = "Comfy build not reviewed"
+	last := len(changed.Components) - 1
+	changed.Components[last].Artifact = nil
+	changed.Components[last].Pending = "Fixture build not reviewed"
 	j.catalogOverride = &changed
 	r.Journal = j
-	newPlan := mustPlan(t, changed, ComfyUI)
+	newPlan := mustPlan(t, changed, fixtureApp)
 	if _, err := j.SavePlan(ctx, newPlan); err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +242,7 @@ func TestStageRejectsOversizeBeforeWritingExcess(t *testing.T) {
 	j := Journal{Path: filepath.Join(t.TempDir(), "plan.json"), catalogOverride: &c}
 	f := &fakeTransfer{state: "complete", bytes: []byte("too much")}
 	r := NewRunner(j, f)
-	if _, err := r.Start(ctx, []AppID{Lemonade}); err != nil {
+	if _, err := r.Start(ctx, []AppID{SelectionEngine}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.Advance(ctx, "lemonade-engine"); err != nil {
@@ -288,7 +289,7 @@ func TestPortablePackageCompletesThroughPublicTransferAndArchive(t *testing.T) {
 		return nil
 	}
 	ctx := context.Background()
-	if _, err := r.Start(ctx, []AppID{Lemonade}); err != nil {
+	if _, err := r.Start(ctx, []AppID{SelectionEngine}); err != nil {
 		t.Fatal(err)
 	}
 	for step := 0; step < 5; step++ {

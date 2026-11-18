@@ -9,6 +9,7 @@ const (
 	parkedInventoryContract = "abstraction.storage/inventory-source@1"
 	parkedLeasesContract    = "abstraction.resource/leases@1"
 	parkedConfigObserver    = "abstraction.config/observer@2"
+	parkedModelsContract    = "abstraction.inference/models@1"
 )
 
 // goParkedObservation is one cohort method. valid and invalid are the
@@ -23,6 +24,7 @@ var goParkedObservations = map[string]goParkedObservation{
 		"||args.MaxChanges<1||args.MaxChanges>256||len(args.Cursor)>256", goParkedInventoryUnchanged},
 	parkedLeasesContract: {"Observe", "", "", goParkedLeasesUnchanged},
 	parkedConfigObserver: {"ObserveKeys", "", "", goParkedConfigUnchanged},
+	parkedModelsContract: {"Observe", "", "", goParkedModelsUnchanged},
 }
 
 func goParkedInventory(s *Definition) bool {
@@ -84,5 +86,7 @@ func exchangeParkedWait(t interface{},frame []byte,v OAServiceFrame)([]byte,bool
 const goParkedInventoryUnchanged = `SourcePage{Outcome:SourcePageOutcomePage,Stores:[]Store{},Manifests:[]ManifestHolders{},Objects:[]ObjectHolders{},Dangling:[]Dangling{},Changes:[]SourceChange{},Complete:true,Cursor:args.Cursor}`
 
 const goParkedConfigUnchanged = `ConfigObservationV2{Outcome:ObservationOutcomeV2Unchanged,Cursor:args.Cursor}`
+
+const goParkedModelsUnchanged = `ModelListObservation{Outcome:ModelListObservationOutcomeUnchanged,Version:args.Version}`
 
 const goParkedLeasesUnchanged = `ObserveResult{Outcome:ResourceCallOutcomeOk,Page:&YieldPage{Requests:[]YieldRequest{},Next:args.Cursor}}`

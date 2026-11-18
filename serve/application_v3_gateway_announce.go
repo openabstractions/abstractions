@@ -62,6 +62,7 @@ func (g *applicationV3Gateway) announce(ctx context.Context, c applicationV3Call
 	}
 	k, err := g.load(ctx, c.peer, presence.Application)
 	if err != nil {
+		slog.Warn("applications: an announcement's kept manifest unreadable", "app", presence.Application, "program", c.subject.Program, "error", err)
 		return appChange(legacy.ApplicationOutcomeUnavailable, "manifest")
 	}
 	defer k.close()

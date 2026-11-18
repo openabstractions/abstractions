@@ -131,7 +131,7 @@ func TestClaudeRenameReachesTheListedChat(t *testing.T) {
 			g.start(t, ctx, "oa_claude_session_start", map[string]any{"chat_title": g.title,
 				"launch": map[string]any{"cwd": project, "origin": "desktop", "mode": "default"}})
 		} else {
-			g.start(t, ctx, "oa_codex_session_start", map[string]any{})
+			g.start(t, ctx, "oa_chat_start", map[string]any{})
 		}
 		for deadline := testWaitDeadline(t); g.context == ""; {
 			run.d.mu.Lock()

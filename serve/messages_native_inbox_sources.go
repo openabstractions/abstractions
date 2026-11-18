@@ -102,6 +102,7 @@ func (b *nativeInboxBook) enrollmentFilesLocked() (map[string][]string, bool) {
 	add(filepath.Join(d.dir, "descriptors.json"))
 	add(filepath.Join(d.dir, selfRegisteredFile))
 	add(filepath.Join(d.dir, registrationEnrollmentFile))
+	add(filepath.Join(d.dir, connectionsFile))
 	v3 := nativeRegistrationPath(filepath.Dir(d.dir))
 	if d.v3 != nil {
 		v3 = d.v3.dir

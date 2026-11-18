@@ -4,6 +4,7 @@
 // order sits behind an expander, and the group reads as one sentence when
 // the registered apps cannot be read or none are registered. The choosers'
 // reads and writes are driven in inference_page_test.js.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs = require('fs'), vm = require('./panel_record_test_helper.js').vm, assert = require('assert');
 const go = fs.readFileSync(__dirname + '/selection_page.go', 'utf8');
 const inference = fs.readFileSync(__dirname + '/inference_page.go', 'utf8');

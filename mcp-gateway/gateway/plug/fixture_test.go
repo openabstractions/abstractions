@@ -2,8 +2,10 @@ package plug
 
 import (
 	"context"
+
 	"encoding/json"
 	"fmt"
+	"github.com/openabstractions/abstraction-facade/go/bootstrap"
 	"os"
 	"testing"
 
@@ -45,7 +47,9 @@ func TestPlugChatFixture(t *testing.T) {
 	if json.Unmarshal([]byte(raw), &cfg) != nil || cfg.Endpoint == "" || cfg.State == "" || cfg.Application == "" {
 		fixtureFatal(t, "fixture configuration")
 	}
-	if err := serveChatOn(t.Context(), &metaHost{}, cfg.Application, facade.NewVerified(cfg.Endpoint, cfg.Server), cfg.State); err != nil && t.Context().Err() == nil {
+	if err := serveChatOn(t.Context(), hostChat{host: &metaHost{}, limitsHostTools: true}, cfg.Application, facade.NewVerified(cfg.Endpoint, cfg.Server), func(context.Context) (bootstrap.Selection, error) {
+		return bootstrap.Selection{Endpoint: cfg.Endpoint, Server: cfg.Server, EndpointFromEnvironment: true}, nil
+	}, cfg.State); err != nil && t.Context().Err() == nil {
 		fixtureFatal(t, err)
 	}
 }

@@ -28,6 +28,7 @@ func (r *applicationV3Receiver) Hold(application, instance string, waitMs int64)
 		}
 		return appChange(wire.ApplicationOutcomeForbidden, presenceCallerReason(err)), nil
 	}
+	subject = r.host.directory.presenceSubject(r.ctx, peer, subject, application)
 	policy := r.host.v3.policy
 	if policy == nil || policy.policy == nil {
 		return appChange(wire.ApplicationOutcomeUnavailable, "rights"), nil

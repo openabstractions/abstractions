@@ -1,5 +1,6 @@
 // Native watch is exercised in rights_observe_test.go. This VM drives the real
 // browser script through automatic refresh, drafts, conflicts and cancellation.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs=require('fs'),vm=require('./panel_record_test_helper.js').vm,assert=require('assert');
 const {panelRuleViolations}=require('./static/panel_rules.js');
 const fields=new Map(),events=new Map(),timers=new Map();let timerID=0;

@@ -45,7 +45,7 @@ def build(output, go):
         rc, cvtres = shutil.which('rc.exe'), shutil.which('cvtres.exe')
         if not rc or not cvtres:
             raise ValueError('existing Windows resource toolchain required')
-        for name in ('pretend-lemonade', 'logging-quickstart'):
+        for name in ('pretend-engine', 'logging-quickstart'):
             module = ROOT/'examples'/name
             resource = work/(name+'.res')
             syso = module/'oa_application_windows_amd64.syso'

@@ -86,6 +86,19 @@ with ExitStack() as stack:
             run([exe, "--help"])
             env["OA_CPP_INFERENCE_PROBE"] = str(exe.resolve())
             consumers.append("cpp")
+            # The C++ chat store: its own checks, then the shared cut file and
+            # tools past one frame against it. A skip here is a failure.
+            store = build/"cpp"/("Release/inference_chat_store_test.exe" if os.name == "nt" else "inference_chat_store_test")
+            if not store.is_file():
+                store = build/"cpp"/("inference_chat_store_test.exe" if os.name == "nt" else "inference_chat_store_test")
+            run([store])
+            run([store, "--store-failures", layer("abstraction-inference")/"testdata"/"store-failures.json"])
+            store_env = dict(env, OA_CPP_CHAT_STORE_PROBE=str(store.resolve()))
+            out = subprocess.run(["go", "test", "-count=1", "-v", "-timeout", "10m", "-run", "TestCpp|TestToolsPastOneFrameTravelAsLists",
+                                  "cut_file_test.go", "tool_lists_test.go", "fixture_test.go"], cwd=HERE, env=store_env, capture_output=True, text=True, encoding="utf-8", timeout=900)
+            print(out.stdout[-4000:], out.stderr[-2000:])
+            if out.returncode != 0 or "--- SKIP" in out.stdout or "--- PASS: TestCppCutMatchesTheSharedFile" not in out.stdout or "--- PASS: TestToolsPastOneFrameTravelAsLists" not in out.stdout:
+                raise SystemExit("FAIL C++ chat store cut and tool lists")
         if a.node:
             env["OA_JS_INFERENCE_NODE"] = a.node
             consumers.append("javascript")

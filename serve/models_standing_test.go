@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstraction-identity/go/trustedpath/trustedpathtest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,7 +13,6 @@ import (
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )
 
 // A fresh installation with one GGUF in a store the inventory reads: the
@@ -123,7 +123,7 @@ func TestTypedRegistryRemovalKeepsTheStandingModelHostOut(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(stage, "declarations"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	machine := plugtest.PlaceTree(t, stage)
+	machine := trustedpathtest.PlaceTree(t, stage)
 	savedFolder, savedFolders, savedEngine, savedInstallation := standingInstallFolder, standingInstallFolders, standingEngine, p.installation
 	t.Cleanup(func() {
 		standingInstallFolder, standingInstallFolders, standingEngine, p.installation = savedFolder, savedFolders, savedEngine, savedInstallation

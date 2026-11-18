@@ -11,7 +11,7 @@ import (
 
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-provider-kit/go/abstraction/provider/engine"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 )
 
 // enginePackageByPathReason is the typed reason a runtime refuses an engine
@@ -207,18 +207,33 @@ const resourceNPU0 = "npu:0"
 // (facade CONTRACT.md FAC-R3, architect ruling 48.1): the package's manifest
 // declares device cpu, and its program holds memory, which a launch leases at
 // the manifest's estimate; it declares npu, and its program holds npu:0. A
-// gpu package names its card in the declaration. A runtime that refuses
-// packages by path writes no rule for one; a manifest that cannot be read
-// gives none and says why.
+// gpu package names its card in the declaration. A package the engine
+// installer admitted holds on every runtime; any other package by path
+// holds only on a runtime that serves packages by path. A manifest that
+// cannot be read gives none and says why.
 func (p *runtimeProviders) enginePackageHolds(d providerDeclaration) []string {
-	if !p.packagesByPath || !d.servesPackageByPath() || d.Program == "" {
+	if !d.servesPackageByPath() || d.Program == "" {
 		return nil
 	}
 	dir := d.packageFolder()
 	if dir == "" {
 		return nil
 	}
-	m, err := modelhost.ReadEnginePackage(dir)
+	var m *engine.EngineManifest
+	var err error
+	if _, checked, admitted := admittedEngineManifest(dir); admitted {
+		if !p.packagesByPath && !identity.SamePathName(filepath.Clean(d.Program), filepath.Clean(engineInstallHost())) {
+			if p.report != nil {
+				p.report(fmt.Errorf("provider %s: its engine package holds nothing: %s is not the installed model host", d.Name, d.Program))
+			}
+			return nil
+		}
+		m, err = modelhost.DecodeEnginePackage(checked, filepath.Join(dir, enginePackageManifest))
+	} else if p.packagesByPath {
+		m, err = modelhost.ReadEnginePackage(dir)
+	} else {
+		return nil
+	}
 	if err != nil {
 		if p.report != nil {
 			p.report(fmt.Errorf("provider %s: its engine package holds nothing: %w", d.Name, err))

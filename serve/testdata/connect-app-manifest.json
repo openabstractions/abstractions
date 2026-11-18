@@ -1,0 +1,42 @@
+{
+  "version": "applications@3",
+  "name": "oa-example-integration",
+  "title": "Example integration",
+  "description": "The example agent integration: the agent contract with no host behind it.",
+  "offers": {
+    "version": "appmodel@1",
+    "commands": [
+      {
+        "name": "connection.update",
+        "class": "edit"
+      },
+      {
+        "name": "connection.remove",
+        "class": "destroy"
+      }
+    ]
+  },
+  "host": {
+    "arguments": [
+      "serve"
+    ],
+    "readiness_deadline_ms": 1000
+  },
+  "script_host": false,
+  "requests": [],
+  "network": {
+    "hosts": []
+  },
+  "needs": {
+    "files": [],
+    "models": []
+  },
+  "purpose": "",
+  "verbs": [
+    {
+      "name": "wake",
+      "class": "send",
+      "input_schema": {"type":"object","properties":{"context":{"type":"string"},"pointer":{"type":"string"},"chat":{"type":"object"}},"required":["context","pointer"],"additionalProperties":false}
+    }
+  ]
+}

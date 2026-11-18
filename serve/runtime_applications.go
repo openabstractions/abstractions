@@ -4,13 +4,17 @@ import (
 	"context"
 	"errors"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
+	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
+	"log/slog"
+	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 // runtimeApplicationsEndpoint is the one name of the applications listener.
@@ -30,13 +34,14 @@ func composeApplications(ctx context.Context, options runtimeFlags, policy *runt
 	if err != nil {
 		return nil, "", err
 	}
-	directory, err := openApplications(state, policy.owner, func(ctx context.Context, s rwire.Subject, action, resource string) (bool, error) {
+	signerRevocationChecks.keepIn(filepath.Join(state, "revoked-signers"))
+	directory, err := openApplications(ctx, state, policy.owner, func(ctx context.Context, s rwire.Subject, action, resource string) (bool, error) {
 		decision := policy.decide(ctx, s, action, resource)
 		if decision.Outcome == rwire.DecisionOutcomeUnavailable {
 			return false, errors.New("applications: policy unavailable")
 		}
 		return decision.Outcome == rwire.DecisionOutcomePermitted, nil
-	})
+	}, options.applications...)
 	if err != nil {
 		return nil, "", err
 	}
@@ -73,8 +78,8 @@ func composeApplications(ctx context.Context, options runtimeFlags, policy *runt
 	// standing message permission grant no start: the person's per-direction
 	// start permit, the Agent starts settings and the hourly limit decide.
 	directory.messageStartProfile = messageStartProfileResolver(approveMessageStartProfile)
+	directory.messageStartForm = messageStartRecipeForm(directory.nativeStartSession)
 	directory.messageStartChatsOnly = true
-	directory.messageCodexRunning = nativecli.CodexDesktopRunning
 	if err := policy.configureMessagePermits(directory); err != nil {
 		return nil, "", err
 	}
@@ -82,24 +87,57 @@ func composeApplications(ctx context.Context, options runtimeFlags, policy *runt
 	directory.receiveGrant = policy.receiveGrant
 	directory.receiveReleased = policy.releaseReceiveName
 	policy.fullToolsSenderRegistered = directory.registeredName
-	policy.fullToolsProgramRegistered = func(program string) bool { return directory.applicationNameForProgram(program, false) != "" }
+	policy.fullToolsProgramRegistered = func(ctx context.Context, program string) (bool, error) {
+		name, err := directory.applicationNameForProgram(ctx, program, false)
+		return name != "", err
+	}
 	// A lost removals record is made good once every registration is read:
 	// before that, a registered app would look unregistered.
-	directory.v3Attached = func() {
+	sweepLost := func(ctx context.Context) {
 		if policy.fullTools.recordLost() {
-			policy.sweepUnregisteredFullTools()
+			policy.sweepUnregisteredFullTools(ctx)
 		}
+	}
+	var attached atomic.Bool
+	directory.v3Attached = func(ctx context.Context) {
+		attached.Store(true)
+		sweepLost(ctx)
+	}
+	// A sweep that could not read a registration finishes on the next
+	// registration change once every registration is read.
+	directory.registrationsChanged = func(ctx context.Context) {
+		if attached.Load() {
+			sweepLost(ctx)
+		}
+	}
+	var unattachedLogged sync.Once
+	policy.fullToolsSweep = func(ctx context.Context) {
+		if !attached.Load() {
+			unattachedLogged.Do(func() {
+				slog.Warn("applications: the registrations were not read; full-tools requests stay unavailable until OpenAbstractions starts again")
+			})
+			return
+		}
+		sweepLost(ctx)
 	}
 	directory.receiveAwait = policy.awaitReceiveName
 	directory.receiveGrantAsked = policy.receiveGrantAsked
 	directory.takeOverName = policy.takeOverName
+	policy.startCarries = func(ctx context.Context, name string) ([]rights.RuleCarry, error) {
+		return directory.startCarries(ctx, policy, name)
+	}
+	directory.nameHeldBy = policy.nameHeldBy
 	directory.nameRefused = policy.nameRefused
 	directory.heldPanelRegistered = policy.heldPanelRegistered(report)
 	directory.activity = policy.writeActivity
+	policy.turnedOff = directory.turnedOffProgram
+	directory.agentHostCarried = policy.agentHostCarried
+	directory.legacyProgramForgotten = policy.forgetLegacyProgram
 	listener, err := openApplicationsListener(endpoint, directory, policy.owner, report)
 	if err == nil {
 		listener.registrationRights = policy
 		directory.pendingLife = listener.ctx
+		signerRevocationChecks.runUnder(listener.ctx)
 		listener.stopProviderConfig = directory.followProviderConfig(listener.ctx)
 	}
 	// Engine check's own runtime serves no messaging: no message store, no
@@ -115,12 +153,23 @@ func composeApplications(ctx context.Context, options runtimeFlags, policy *runt
 		}
 		listener.messages.loopLimit = listener.messages.configuredMessageLoopLimit
 		listener.messages.chatRetired = policy.forgetFullToolsChat
+		directory.chatCarry = listener.messages.carryChats
+		directory.chatKeepCarry = listener.messages.carryChatsByKeep
+		directory.chatKeepNote = listener.messages.noteLauncherKeep
+		listener.messages.registeredBox = directory.registersOwnBox
 		followBoxRemovals(listener.ctx, listener.messages)
 		listener.stopMessageRecheck = listener.followMessageChanges(listener.ctx)
 		composeMessageDiscovery(listener.ctx, directory, listener.messages, func(ctx context.Context, application string) bool {
 			settings, err := listener.readMessageStartSettings(ctx, application)
 			return err == nil && settings.Receiver
 		})
+		directory.integrationChats = func(ctx context.Context, account, desktop, name, cursor string) (*msg.ChatsResult, error) {
+			lister, ok := listener.integrationInstances().(integrationChatLister)
+			if !ok {
+				return nil, errIntegrationChatsUnknown
+			}
+			return lister.chats(ctx, account, desktop, name, cursor)
+		}
 	}
 	return listener, endpoint, err
 }

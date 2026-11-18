@@ -3,6 +3,7 @@
 // the unit the preset's replies carry (tokens for DeepSeek, money for
 // OpenRouter), a budget is chosen and never typed, Connect sends the key once
 // and clears it, and the gateway's address is shown as text.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs = require('fs'), vm = require('vm'), assert = require('assert');
 const go = fs.readFileSync(__dirname + '/connect_page.go', 'utf8');
 const script = go.split('<script>')[1].split('</script>')[0];

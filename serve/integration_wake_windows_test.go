@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -36,13 +37,20 @@ const exampleIntegrationApp = "example-integration"
 // and answer deadline: message data, well inside the send's seven-day bound.
 const (
 	exampleMessageLifetime = time.Hour
-	exampleAnswerBy        = time.Minute
+	exampleAnswerBy        = time.Hour
 )
 
 // exampleIntegrationDocuments are the example integration's two documents
 // from the facade's oatest/agent/testdata/oa-example-integration, under the
 // fixture's name.
 func exampleIntegrationDocuments(t *testing.T) ([]byte, []byte) {
+	t.Helper()
+	return exampleIntegrationDocumentsNamed(t, exampleIntegrationApp)
+}
+
+// exampleIntegrationDocumentsNamed are the example integration's two
+// documents under app.
+func exampleIntegrationDocumentsNamed(t *testing.T, app string) ([]byte, []byte) {
 	t.Helper()
 	folder := privateInput(t, "..", "openabstractions-flat", "abstraction-facade", "go", "oatest", "agent", "testdata", "oa-example-integration")
 	var documents [2][]byte
@@ -51,7 +59,7 @@ func exampleIntegrationDocuments(t *testing.T) ([]byte, []byte) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		documents[i] = bytes.ReplaceAll(raw, []byte(`"oa-example-integration"`), []byte(`"`+exampleIntegrationApp+`"`))
+		documents[i] = bytes.ReplaceAll(raw, []byte(`"oa-example-integration"`), []byte(`"`+app+`"`))
 	}
 	return documents[0], documents[1]
 }
@@ -63,17 +71,26 @@ func exampleIntegrationDocuments(t *testing.T) ([]byte, []byte) {
 type exampleIntegrationHelper struct {
 	mu      sync.Mutex
 	version string
+	// app is the integration's name; empty is exampleIntegrationApp.
+	app string
 	// answer is the refusal reason the helper answers, <outcome>:<reason>;
 	// empty answers applied.
 	answer string
 	// sessionErr, when set, is why the helper could not be started or
 	// reached; the wake answers as the gateway does.
 	sessionErr error
-	wakes      []*msg.WakeRequest
+	// late, when set, records the wake and answers as a wake call that
+	// ended before the helper's answer arrived.
+	late  bool
+	wakes []*msg.WakeRequest
 }
 
 func (e *exampleIntegrationHelper) wake(ctx context.Context, _, _, name string, payload []byte, authority func(context.Context) error) applicationMessageStartResult {
-	if name != exampleIntegrationApp || authority(ctx) != nil {
+	app := e.app
+	if app == "" {
+		app = exampleIntegrationApp
+	}
+	if name != app || authority(ctx) != nil {
 		return applicationMessageStartResult{State: "refused", Reason: "authority"}
 	}
 	e.mu.Lock()
@@ -92,10 +109,17 @@ func (e *exampleIntegrationHelper) wake(ctx context.Context, _, _, name string, 
 	if call.LimitHostTools && !manifest.InTested(&registrationwire.TestedVersions{Lowest: "1.0", Highest: "1.4"}, e.version) {
 		answer = "unsupported:untested"
 	}
+	late := e.late
 	e.mu.Unlock()
+	if late {
+		return applicationMessageStartResult{State: "unknown", Reason: "wake", Blocked: msg.WakeBlockedWakeFailed}
+	}
 	result := &applications.HostActivationResult{Outcome: applications.HostActivationOutcomeApplied}
 	if answer != "" {
 		result = &applications.HostActivationResult{Outcome: applications.HostActivationOutcomeRefused, Reason: answer}
+		if strings.HasPrefix(answer, "unavailable") {
+			result.Outcome = applications.HostActivationOutcomeUnavailable
+		}
 	}
 	return integrationWakeResult(applications.EncodeHostActivationResult(result), "helper-instance")
 }
@@ -151,21 +175,43 @@ func wakeChatLaunch(t *testing.T, call *msg.WakeRequest) *msg.ChatLaunch {
 	return call.Chat.Launch
 }
 
-// exampleIntegrationWakeFlow registers, enrolls and wakes the example
-// integration. With folder set, the chat is bound with a launch in folder,
-// and the flow checks the launch the wake carries before and after the
-// folder is replaced.
-func exampleIntegrationWakeFlow(t *testing.T, folder string) {
+// exampleWakeFlow is the example integration registered and enrolled, a
+// sending agent, and a retained chat of the integration to send to.
+type exampleWakeFlow struct {
+	run     *selfRegisteredRun
+	h       *applicationsHost
+	store   *messageStore
+	helper  *exampleIntegrationHelper
+	policy  *runtimeRights
+	actor   messageActor
+	program string
+	chat    string
+	later   *atomic.Int64
+	send    func(int) (string, *messageRecord, *msg.SendRequest)
+}
+
+func newExampleWakeFlow(t *testing.T, folder string) *exampleWakeFlow {
+	app, panel := exampleIntegrationDocuments(t)
+	return newExampleWakeFlowOf(t, folder, app, panel)
+}
+
+// exampleHostUnlimitedDocuments are the example integration's documents
+// with a wake whose turns cannot limit the host's tools.
+func exampleHostUnlimitedDocuments(t *testing.T) ([]byte, []byte) {
+	app, panel := exampleIntegrationDocuments(t)
+	return app, bytes.ReplaceAll(panel, []byte(`"limits_host_tools": true`), []byte(`"limits_host_tools": false`))
+}
+
+func newExampleWakeFlowOf(t *testing.T, folder string, app, panel []byte) *exampleWakeFlow {
 	run, subject, program := newPanelRun(t)
 	// later moves the directory's clock on, so a later wake falls outside the
 	// hourly start budget of the earlier ones.
-	var later atomic.Int64
+	later := new(atomic.Int64)
 	clock := run.d.now
 	run.d.now = func() time.Time { return clock().Add(time.Duration(later.Load())) }
 	agent1478Attach(t, run)
 	panelProgram := run.f.panel.Program
 	run.d.connectPanel = func(program string) bool { return identity.SameSubjectProgram(program, panelProgram) }
-	app, panel := exampleIntegrationDocuments(t)
 	if err := os.WriteFile(program, namedResourcesPE(true, []string{applicationManifestResourceName, applicationPanelResourceName}, [][]byte{app, panel}), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -251,6 +297,16 @@ func exampleIntegrationWakeFlow(t *testing.T, folder string) {
 		}
 		return key, r, &request
 	}
+	return &exampleWakeFlow{run: run, h: h, store: store, helper: helper, policy: policy, actor: actor, program: program, chat: chat, later: later, send: send}
+}
+
+// exampleIntegrationWakeFlow registers, enrolls and wakes the example
+// integration. With folder set, the chat is bound with a launch in folder,
+// and the flow checks the launch the wake carries before and after the
+// folder is replaced.
+func exampleIntegrationWakeFlow(t *testing.T, folder string) {
+	f := newExampleWakeFlow(t, folder)
+	run, h, store, helper, policy, actor, program, chat, later, send := f.run, f.h, f.store, f.helper, f.policy, f.actor, f.program, f.chat, f.later, f.send
 
 	// Receive. The image carries no OA release proof, so wake starts off:
 	// nobody is asked, nothing is woken, and the send says receiver_closed.
@@ -388,6 +444,34 @@ func exampleIntegrationWakeFlow(t *testing.T, folder string) {
 		t.Fatalf("a chat its helper woke again stays blocked: %v", *blocked)
 	}
 
+	// The program is open or runs a turn, or could not prepare the turn:
+	// no turn began, so the start counts no try and holds no hourly start.
+	for i, answer := range []string{"unavailable:busy", "unavailable:not_started"} {
+		later.Add(int64(time.Hour))
+		helper.mu.Lock()
+		helper.answer = answer
+		helper.mu.Unlock()
+		key, r, _ := send(30 + i)
+		if err := h.progressMessageStartSettled(run.ctx, key, r); err != nil {
+			t.Fatal(err)
+		}
+		current, err := store.readRecord(run.ctx, key)
+		if err != nil || current.Start == nil || current.Start.State != "unknown" || current.Start.Tries != 0 {
+			t.Fatalf("the start after %s: %+v %v", answer, current.Start, err)
+		}
+		raw, _ := os.ReadFile(filepath.Join(run.d.dir, applicationMessageStartsFile))
+		if starts, err := decodeApplicationMessageStarts(raw); err == nil {
+			for _, held := range starts.Reservations {
+				if held.Attempt == current.Start.Attempt || strings.HasPrefix(held.Message, key) {
+					t.Fatalf("%s left an hourly start: %+v", answer, held)
+				}
+			}
+		}
+		if blocked := store.chatWakeBlocked(run.ctx, r.Actor.Account, r.Receiver, chat); blocked != nil && *blocked == msg.WakeBlockedWakeUnsupported {
+			t.Fatalf("%s marked the chat wake_unsupported", answer)
+		}
+	}
+
 	// An answer about another chat at the same address leaves this chat's
 	// retained record in place.
 	if err := store.endRetainedChat(run.ctx, r.Actor.Account, r.Receiver, chat, "chat-2"); err != nil {
@@ -406,8 +490,8 @@ func exampleIntegrationWakeFlow(t *testing.T, folder string) {
 	if err := h.progressMessageStartSettled(run.ctx, key, r); err != nil {
 		t.Fatal(err)
 	}
-	if got := helper.calls(); len(got) != 4 {
-		t.Fatalf("the fourth wake: %v", got)
+	if got := helper.calls(); len(got) != 6 {
+		t.Fatalf("the sixth wake: %v", got)
 	}
 	if _, err := store.wakeChat(run.ctx, r.Actor.Account, r.Receiver, chat); err == nil {
 		t.Fatal("a chat its program no longer has keeps its retained record")

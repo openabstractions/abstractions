@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"testing"
@@ -53,10 +54,10 @@ func TestSetupStepFinishOpensThePanelWhileTheStepIsHeld(t *testing.T) {
 	held := setupStepClaim
 	defer func() { setupStepClaim = held }()
 	setupStepClaim = func() (func(), bool, error) { return nil, false, nil }
-	if open, err := runSetupStep(nil, nil, true); err != nil || !open {
+	if open, err := runSetupStep(context.Background(), nil, nil, true); err != nil || !open {
 		t.Fatalf("Finish while held = %v, %v", open, err)
 	}
-	if open, err := runSetupStep(nil, nil, false); err != nil || open {
+	if open, err := runSetupStep(context.Background(), nil, nil, false); err != nil || open {
 		t.Fatalf("--setup while held = %v, %v", open, err)
 	}
 }

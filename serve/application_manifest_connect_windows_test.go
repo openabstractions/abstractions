@@ -96,10 +96,10 @@ func TestConnectIsOperatorOnlyAndRevisionGuarded(t *testing.T) {
 	check(grants.NotificationPostAction, "account", rwire.RuleReadOutcomeFound)
 	check(grants.JobSubmitAction, "job:download", rwire.RuleReadOutcomeUnknown)
 	check("abstraction.asks/question.answer", "apps", rwire.RuleReadOutcomeUnknown)
-	if result := gateway.connectManifest(run.ctx, run.f.panel, request, admit); result.Outcome != applications.ConnectOutcomeUnchanged {
+	if result := gateway.connectManifest(run.ctx, run.f.panel, request, admit); result.Outcome != applications.ConnectOutcomeApplied {
 		t.Fatalf("Connect retry: %+v", result)
 	}
-	removed, err := r.policy.RemoveConnectRules(run.ctx, app, entry.Revision, r.self(), admit)
+	removed, err := r.policy.RemoveConnectRules(run.ctx, app, standingReceipt(t, r, app), r.self(), admit)
 	if err != nil || len(removed) != 1 || removed[0].Action != grants.NotificationPostAction {
 		t.Fatalf("undo: %+v, %v", removed, err)
 	}
@@ -412,4 +412,14 @@ func TestInstalledIntegrationRegistrationWritesNoHolds(t *testing.T) {
 			}
 		})
 	}
+}
+
+// standingReceipt is the id of app's standing Connect receipt.
+func standingReceipt(t *testing.T, r *runtimeRights, app string) string {
+	t.Helper()
+	id, ok := r.policy.StandingConnectReceipt(t.Context(), app)
+	if !ok {
+		t.Fatalf("%s holds no Connect receipt", app)
+	}
+	return id
 }

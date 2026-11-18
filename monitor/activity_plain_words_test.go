@@ -17,16 +17,16 @@ import (
 // Agent-ux 2026-11-22, Activity: a failed Connect leaves one Activity line
 // naming the app and the reason, and the Catalog row reads Needs attention.
 func TestFailedConnectAppearsInActivity(t *testing.T) {
-	t.Cleanup(func() { noteAgentAttention("codex", "") })
+	t.Cleanup(func() { noteAgentAttention("claude", "") })
 	old := agentHomeIsolated
 	agentHomeIsolated = func() bool { return false }
 	t.Cleanup(func() { agentHomeIsolated = old })
-	controller := codexPanelFixture(t)
-	controller.prepare = func(context.Context) (claudePanelImage, error) { return nil, errors.New("inert prepare failure") }
-	panel := &servicePanel{codexConnections: controller, appActivity: applicationActivityLog{path: filepath.Join(t.TempDir(), "application-activity.json")}}
+	controller := &claudePanelConnections{title: claudeConnectionTitle,
+		cli: func(context.Context) (claudePanelCLI, error) { return nil, errors.New("inert selection failure") }}
+	panel := &servicePanel{claudeConnections: controller, appActivity: applicationActivityLog{path: filepath.Join(t.TempDir(), "application-activity.json")}}
 	mux := http.NewServeMux()
-	panel.codexConnectionRoutes(mux, "fixture")
-	request := httptest.NewRequest(http.MethodPost, "/connections/codex/add", strings.NewReader(`{"revision":"1"}`))
+	panel.claudeConnectionRoutes(mux, "fixture")
+	request := httptest.NewRequest(http.MethodPost, "/connections/claude/connect", strings.NewReader(`{"selection":""}`))
 	request.Header.Set("X-Panel-Key", "fixture")
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, request)
@@ -34,25 +34,24 @@ func TestFailedConnectAppearsInActivity(t *testing.T) {
 		t.Fatalf("the failing Connect answered %d %s", response.Code, response.Body)
 	}
 	lines := panel.appActivity.lines()
-	if len(lines) != 1 || lines[0].App != "Codex" || lines[0].What != "Connect stopped. OpenAbstractions couldn't connect Codex." || lines[0].Outcome != "Not connected" {
+	if len(lines) != 1 || lines[0].App != "Claude" || lines[0].What != "Connect stopped. OpenAbstractions couldn't connect Claude." || lines[0].Outcome != "Not connected" {
 		t.Fatalf("Activity lines: %+v", lines)
 	}
-	if got := agentAttentionFor("codex"); got == "" {
+	if got := agentAttentionFor("claude"); got == "" {
 		t.Fatal("the Catalog row does not learn of the failure")
 	}
 	recorder := httptest.NewRecorder()
 	panel.activityAppRequests(recorder, httptest.NewRequest(http.MethodGet, "/activity/app-requests", nil))
-	if !strings.Contains(recorder.Body.String(), `"what":"Connect stopped. OpenAbstractions couldn't connect Codex."`) {
+	if !strings.Contains(recorder.Body.String(), `"what":"Connect stopped. OpenAbstractions couldn't connect Claude."`) {
 		t.Fatalf("the timeline read lacks the line: %s", recorder.Body)
 	}
-	remove := httptest.NewRequest(http.MethodPost, "/connections/codex/remove", strings.NewReader(`{"revision":"1"}`))
+	remove := httptest.NewRequest(http.MethodPost, "/connections/claude/disconnect", strings.NewReader(`{"revision":"1"}`))
 	remove.Header.Set("X-Panel-Key", "fixture")
 	mux.ServeHTTP(httptest.NewRecorder(), remove)
 	lines = panel.appActivity.lines()
-	if len(lines) != 2 || lines[1].What != "Disconnect stopped. Codex is still connected to OpenAbstractions." {
+	if len(lines) != 2 || lines[1].What != "Disconnect stopped. Claude is still connected to OpenAbstractions." {
 		t.Fatalf("a Disconnect press reads as a Connect: %+v", lines)
 	}
-	controller.close()
 }
 
 // The Messages and Background agent runs groups speak plainly; the

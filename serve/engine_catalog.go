@@ -19,7 +19,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-provider-kit/go/abstraction/provider/engine"
 	"github.com/openabstractions/abstraction-provider-kit/go/enginebuild"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 )
 
@@ -93,6 +93,13 @@ func admittedEnginePackage(dir string) bool {
 	return ok
 }
 
+// admittedEngineEntry is admittedEnginePackage with the Catalog entry it
+// admitted.
+func admittedEngineEntry(dir string) (engineCatalogEntry, bool) {
+	entry, _, ok := admittedEngineManifest(dir)
+	return entry, ok
+}
+
 // engineCatalogPublisher is the publisher of OA's own engine packages. A
 // Catalog package of any other publisher asks the person before it is
 // declared (engine.install, ruling 46.4).
@@ -108,43 +115,46 @@ func thirdPartyEngineInstall(d providerDeclaration) (engineCatalogEntry, bool) {
 	return entry, ok && entry.Publisher != engineCatalogPublisher
 }
 
-// admittedEngineEntry is admittedEnginePackage with the Catalog entry it
-// admitted.
-func admittedEngineEntry(dir string) (engineCatalogEntry, bool) {
+// admittedEngineManifest is admittedEngineEntry with the manifest bytes
+// whose digest matched the entry.
+func admittedEngineManifest(dir string) (engineCatalogEntry, []byte, bool) {
 	none := engineCatalogEntry{}
 	root, err := enginePackagesRoot()
 	if err != nil || dir == "" || !filepath.IsAbs(dir) {
-		return none, false
+		return none, nil, false
 	}
 	dir = filepath.Clean(dir)
 	rel, err := filepath.Rel(root, dir)
 	if err != nil {
-		return none, false
+		return none, nil, false
 	}
 	name, version, ok := strings.Cut(filepath.ToSlash(rel), "/")
 	if !ok || strings.Contains(version, "/") || name == ".." {
-		return none, false
+		return none, nil, false
 	}
 	entry, ok := catalogEntry(name, version)
 	if !ok {
-		return none, false
+		return none, nil, false
 	}
 	// A link or junction on the way leads elsewhere: the folder the file
 	// system resolves must be the one under the resolved root.
 	realDir, err := resolvePath(dir)
 	if err != nil {
-		return none, false
+		return none, nil, false
 	}
 	realRoot, err := resolvePath(root)
 	if err != nil || !identity.SamePathName(filepath.Clean(realDir), filepath.Join(filepath.Clean(realRoot), name, version)) {
-		return none, false
+		return none, nil, false
 	}
 	data, err := os.ReadFile(filepath.Join(dir, enginePackageManifest))
 	if err != nil {
-		return none, false
+		return none, nil, false
 	}
 	sum := sha256.Sum256(data)
-	return entry, hex.EncodeToString(sum[:]) == entry.ManifestSHA256
+	if hex.EncodeToString(sum[:]) != entry.ManifestSHA256 {
+		return none, nil, false
+	}
+	return entry, data, true
 }
 
 // engineFiles installs and proves engine package build folders. Tests give

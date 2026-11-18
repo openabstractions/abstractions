@@ -22,7 +22,7 @@ func init() {
 // feature check and its install folder with no code change: Setup reads the
 // declaration by the package's install identity.
 func TestFixtureEnginePackageInstallsByItsDeclaration(t *testing.T) {
-	a := lemonadeArtifact(t)
+	a := selectionProviderArtifact(t)
 	a.InstallIdentity = fixtureEngineIdentity
 	home, err := CurrentHome()
 	if err != nil {
@@ -60,13 +60,13 @@ func TestFixtureEnginePackageInstallsByItsDeclaration(t *testing.T) {
 // The release's engine packages declare their features, folders and install
 // handlers beside their Catalog entries.
 func TestReleaseEngineInstallDeclarations(t *testing.T) {
-	for _, engine := range []string{lemonadeProviderID, theNoiseProviderID, pyTorchProviderID} {
+	for _, engine := range []string{selectionProviderID, theNoiseProviderID, pyTorchProviderID} {
 		spec := product.SetupEngine(engine)
 		declared, ok := product.SetupEngineInstall(spec.Install.Identity)
 		if !ok || declared != spec.Install || declared.Feature == "" {
 			t.Fatalf("%s declares %+v", engine, declared)
 		}
-		if !slices.Contains([]AppID{Lemonade, TheNoise, PyTorch}, AppID(declared.Feature)) {
+		if !slices.Contains([]AppID{SelectionEngine, TheNoise, PyTorch}, AppID(declared.Feature)) {
 			t.Fatalf("%s names the unknown feature %q", engine, declared.Feature)
 		}
 		if declared.Root != "" && !strings.Contains(declared.Root, "{version}") {

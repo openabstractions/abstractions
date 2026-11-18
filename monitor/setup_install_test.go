@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	lemonade "github.com/openabstractions/abstraction-provider-lemonade/go/setup"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
@@ -61,7 +60,7 @@ func TestReviewAddsTheStarterModelOnlyWhileTheEngineHasNone(t *testing.T) {
 	call := installHandler(t, &journal)
 	review := func() setupPlanReview {
 		t.Helper()
-		got := call("POST", "/setup/plan", `{"selected":["comfyui","pytorch"]}`)
+		got := call("POST", "/setup/plan", `{"selected":["pytorch"]}`)
 		var r setupPlanReview
 		if got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &r) != nil {
 			t.Fatalf("review: %d %s", got.Code, got.Body.String())
@@ -188,7 +187,7 @@ func TestInstallStartsOnlyItsExplicitCodingChoiceAndReopensWork(t *testing.T) {
 	if got := call(reopened, "/setup/modelhost/coding", request); got.Code != 409 || transfer.submits != before {
 		t.Fatal("missing coding approval submitted work")
 	}
-	combined := setupChoiceRequest{Selected: []setup.AppID{setup.Lemonade}, CodingModelPlanID: model.ID, Confirm: true}
+	combined := setupChoiceRequest{Selected: []setup.AppID{setup.SelectionEngine}, CodingModelPlanID: model.ID, Confirm: true}
 	review = call(reopened, "/setup/plan", combined)
 	if review.Code != 200 || json.Unmarshal(review.Body.Bytes(), &plan) != nil || plan.CodingModel == nil {
 		t.Fatalf("combined review: %d %s", review.Code, review.Body.String())
@@ -247,7 +246,7 @@ func TestModelOnlyInstallUsesNoAppPlanAndRequiresCurrentReview(t *testing.T) {
 func TestOneInstallRecordsTheWholeApprovalAndResumes(t *testing.T) {
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "setup", "plan.json")}
 	call := installHandler(t, &journal)
-	review := call("POST", "/setup/plan", `{"selected":["comfyui","lemonade"]}`)
+	review := call("POST", "/setup/plan", `{"selected":["pytorch"]}`)
 	var plan setupPlanReview
 	if review.Code != 200 || json.Unmarshal(review.Body.Bytes(), &plan) != nil {
 		t.Fatalf("review: %d %s", review.Code, review.Body.String())
@@ -255,9 +254,9 @@ func TestOneInstallRecordsTheWholeApprovalAndResumes(t *testing.T) {
 	if plan.PictureModel == nil {
 		t.Fatalf("the screen lacks the model: %+v", plan)
 	}
-	modelID := setup.ApprovedBF16Plan().ID
+	modelID := setup.PyTorchModelPlan().ID
 	body := func(model string, confirm bool) string {
-		raw, _ := json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.ComfyUI, setup.Lemonade}, PlanID: plan.ID, ModelPlanID: model, Confirm: confirm})
+		raw, _ := json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.PyTorch}, PlanID: plan.ID, ModelPlanID: model, Confirm: confirm})
 		return string(raw)
 	}
 	if got := call("POST", "/setup/install", body(modelID, false)); got.Code != http.StatusBadRequest {
@@ -288,15 +287,15 @@ func TestOneInstallRecordsTheWholeApprovalAndResumes(t *testing.T) {
 func TestOneInstallWithoutPicturesApprovesNoModel(t *testing.T) {
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "setup", "plan.json")}
 	call := installHandler(t, &journal)
-	plan, err := setup.NewCatalog().Plan([]setup.AppID{setup.Lemonade})
+	plan, err := setup.NewCatalog().Plan([]setup.AppID{setup.SelectionEngine})
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, _ := json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.Lemonade}, PlanID: plan.ID, ModelPlanID: setup.ApprovedBF16Plan().ID, Confirm: true})
+	raw, _ := json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.SelectionEngine}, PlanID: plan.ID, ModelPlanID: setup.ApprovedBF16Plan().ID, Confirm: true})
 	if got := call("POST", "/setup/install", string(raw)); got.Code != http.StatusConflict {
 		t.Fatalf("an engine-only plan approved a picture model: %d %s", got.Code, got.Body.String())
 	}
-	raw, _ = json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.Lemonade}, PlanID: plan.ID, Confirm: true})
+	raw, _ = json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.SelectionEngine}, PlanID: plan.ID, Confirm: true})
 	got := call("POST", "/setup/install", string(raw))
 	var reply setupInstallReply
 	if got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &reply) != nil || reply.Install.ModelPlanID != "" || len(reply.Install.Rules) != 0 {
@@ -311,15 +310,6 @@ func TestOneInstallRetiredRecipeActionIsFinite(t *testing.T) {
 	p.setupInstallOpen(w, httptest.NewRequest(http.MethodPost, "/setup/install/open", strings.NewReader(`{}`)))
 	if w.Code != http.StatusGone {
 		t.Fatalf("retired open: %d %s", w.Code, w.Body.String())
-	}
-}
-
-// The engine host ComfyUI's permission names is the Lemonade provider's own
-// provider ID, read from the provider module this module requires, so the
-// published Panel checks it too.
-func TestPictureEngineHostIsTheLemonadeProviderID(t *testing.T) {
-	if lemonade.ProviderID != pictureEngineHost {
-		t.Fatalf("the Lemonade provider's ProviderID is %q, the Panel names %q", lemonade.ProviderID, pictureEngineHost)
 	}
 }
 

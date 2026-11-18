@@ -15,7 +15,7 @@ import (
 // from images: each program path reads as the pin images[path] holds now.
 func identityDirectory(t *testing.T, state string, images map[string]applicationLegacyPin) *applicationDirectory {
 	t.Helper()
-	d, err := openApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+	d, err := openTestApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

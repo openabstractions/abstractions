@@ -62,6 +62,8 @@ type packBed struct {
 	files    map[string][]byte
 	packing  *runtimePacking
 	stop     func()
+	// hold, while set, keeps every source request waiting until it closes.
+	hold atomic.Pointer[chan struct{}]
 }
 
 type packResult struct {
@@ -92,6 +94,13 @@ func newPackBed(t *testing.T, edit func(*packingSetup)) *packBed {
 	t.Helper()
 	b := &packBed{t: t, state: t.TempDir(), results: make(chan packResult, 16), logs: &lockedLog{}, files: map[string][]byte{}}
 	b.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h := b.hold.Load(); h != nil {
+			select {
+			case <-*h:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		body, ok := b.files[strings.TrimPrefix(r.URL.Path, "/")]
 		if !ok {
 			http.NotFound(w, r)
@@ -227,7 +236,7 @@ func (b *packBed) packed(digest string) packResult {
 func (b *packBed) catalogue() (*modelpack.Catalogue, *modelfiles.SpanRecords) {
 	b.t.Helper()
 	folders := packFolders(b.state)
-	c, err := modelpack.OpenCatalogue(modelpack.CatalogueOptions{Dir: folders.catalogue, Logf: b.logs.logf})
+	c, err := modelpack.OpenCatalogue(modelpack.CatalogueOptions{Context: b.t.Context(), Dir: folders.catalogue, Logf: b.logs.logf})
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -596,7 +605,7 @@ func TestRuntimeSettlesAProviderProvenFill(t *testing.T) {
 			// path readers; under load it removed the file before this
 			// case's runtime read it. The case's runtime alone settles.
 			b.stop()
-			loader, err := modelpack.OpenLoader(modelplace.ModelStoreIn(b.state), modelpack.LoaderOptions{Name: "provider", Conditions: mainsCores{}, Logf: b.logs.logf})
+			loader, err := modelpack.OpenLoader(modelplace.ModelStoreIn(b.state), modelpack.LoaderOptions{Context: t.Context(), Name: "provider", Conditions: mainsCores{}, Logf: b.logs.logf})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -614,7 +623,7 @@ func TestRuntimeSettlesAProviderProvenFill(t *testing.T) {
 			if _, err := os.Stat(r.file.Path); err != nil {
 				t.Fatalf("the provider removed the plain file: %v", err)
 			}
-			setup := packingSetup{state: b.state, policy: &policy}
+			setup := packingSetup{ctx: t.Context(), state: b.state, policy: &policy}
 			if c.readers != nil {
 				setup.readers = c.readers(t, r.file.Path)
 			}

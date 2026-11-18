@@ -160,7 +160,7 @@ func stepWriteTitle(ctx context.Context, main string, read iclient.SelectionRead
 	return nil
 }
 
-func (p *servicePanel) setupStep(ask func(context.Context, setup.StepQuestion) (bool, error), requester *setup.StepRequester) (setup.SetupStep, error) {
+func (p *servicePanel) setupStep(ctx context.Context, ask func(context.Context, setup.StepQuestion) (bool, error), requester *setup.StepRequester) (setup.SetupStep, error) {
 	account := requester != nil
 	var journal string
 	var err error
@@ -184,20 +184,32 @@ func (p *servicePanel) setupStep(ask func(context.Context, setup.StepQuestion) (
 	if account {
 		policy = accountChatPolicy
 	}
+	// The installed-record backfill runs the provider's setup-info. The
+	// installer's Finish and the sign-in give the step no end, so the
+	// backfill runs beside the step and never holds it.
 	if !account {
-		if err := setup.ReconcileInstalledPictureProviderRecords(context.Background()); err != nil {
-			log.Printf("setup step: %v", err)
-		}
+		go func() {
+			if err := setupReconcileProviderRecords(ctx); err != nil {
+				log.Printf("setup step: %v", err)
+			}
+		}()
 	}
 	switch {
 	case !account:
-		pictures, err = p.stepPictures()
+		pictures, err = p.stepPictures(ctx)
 	case requester.Use == setup.UseImage:
-		pictures, err = p.stepRequestedPictures()
+		pictures, err = p.stepRequestedPictures(ctx)
 	}
 	if err != nil {
 		log.Printf("setup step: pictures are not offered: %v", err)
 		pictures = nil
+		// An app that asked for pictures hears that the provider was
+		// late, never that no engine is installed.
+		if errors.Is(err, errProviderLate) {
+			pictures = &setup.StepPictures{Offer: func(context.Context) (setup.StepPictureOffer, error) {
+				return setup.StepPictureOffer{Reason: setup.PictureProviderLate}, nil
+			}}
+		}
 	}
 	return setup.SetupStep{JournalPath: journal, Requester: requester, AccountDefaults: account, Owners: setup.StepOwners{
 		Pictures: pictures,
@@ -1090,7 +1102,7 @@ var setupStepClaim = claimSetupStep
 // runSetupStep runs one step. The core installer's Finish leaves setup
 // choices for an explicit action. Its caller opens the Panel even when an
 // earlier step stopped, failed to start, or already runs in another process.
-func runSetupStep(question *setupQuestionSession, requester *setup.StepRequester, finish bool, update ...bool) (open bool, err error) {
+func runSetupStep(ctx context.Context, question *setupQuestionSession, requester *setup.StepRequester, finish bool, update ...bool) (open bool, err error) {
 	release, acquired, err := setupStepClaim()
 	if err != nil {
 		return false, err
@@ -1100,7 +1112,7 @@ func runSetupStep(question *setupQuestionSession, requester *setup.StepRequester
 	}
 	defer release()
 	p := new(servicePanel)
-	step, err := p.setupStep(question.ask, requester)
+	step, err := p.setupStep(ctx, question.ask, requester)
 	step.Finish = finish
 	step.Update = finish && len(update) != 0 && update[0]
 	if err != nil {

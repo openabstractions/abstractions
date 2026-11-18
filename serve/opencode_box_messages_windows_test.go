@@ -726,7 +726,7 @@ func sendToBoxRetainedChat(t *testing.T, ctx context.Context, sender *mcp.Client
 		t.Fatal(err)
 	}
 	receipt, err := msg.DecodeSendResult(raw)
-	if err != nil || receipt.Outcome != msg.OutcomeSent || !receipt.ReceiverWatching || receipt.Reason != "opencode_closed" ||
+	if err != nil || receipt.Outcome != msg.OutcomeSent || !receipt.ReceiverWatching || receipt.Reason != "receiver_closed" ||
 		receipt.ChatTitle != boxRetainedChatTitle || receipt.MessageID == "" {
 		t.Fatalf("the closed chat did not queue the message: %s, %v", raw, err)
 	}

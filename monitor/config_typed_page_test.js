@@ -1,4 +1,5 @@
 // Inert DOM/HTTP fixture for the actual generic typed settings script.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const source=fs.readFileSync(__dirname+'/config_typed_page.go','utf8');
 const script=process.env.OA_TYPED_SETTINGS_SCRIPT||source.split('const typedSettingsBody = `')[1].split('`')[0];

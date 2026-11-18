@@ -31,7 +31,7 @@ import (
 func TestReviewExamplesRequireExactPrivateRuntimeAndSource(t *testing.T) {
 	root := t.TempDir()
 	panel := filepath.Join(root, "Abstraction Panel.exe")
-	program := filepath.Join(root, "pretend-lemonade.exe")
+	program := filepath.Join(root, "pretend-engine.exe")
 	runtime := filepath.Join(root, "openabstractions.exe")
 	for _, path := range []string{panel, program, runtime} {
 		if err := os.WriteFile(path, []byte("stand-in"), 0700); err != nil {

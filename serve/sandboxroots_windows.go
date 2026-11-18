@@ -1,10 +1,10 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"slices"
-	"sort"
 	"time"
 
 	"github.com/openabstractions/abstraction-facade/go/supervision"
@@ -27,7 +27,8 @@ const sandboxRootsUsage = `Usage: openabstractions host sandbox-roots grant|revo
           system drive's root and the profiles folder, letting it read
           their attributes and nothing they hold. Entries of apps that no
           longer declare it, and the entry every OA sandbox carried before
-          0.9.0, are taken back first.
+          0.9.0, are taken back first. An app whose declaration does not
+          read keeps the entry it has.
   revoke  remove every such entry from both folders, by SID, rights and
           flags.
   show    print whether each folder holds each entry.
@@ -44,16 +45,24 @@ returned as the command's failure, and is also appended to
 // receives each note grant or revoke returns, such as an entry of the
 // accounts folder that stays.
 type sandboxRootOps struct {
-	grant, revoke func([]string) ([]sandbox.RootEntry, []string, error)
+	// grant writes the entries of its first list and keeps those of its
+	// second where they are.
+	grant         func(sids, kept []string) ([]sandbox.RootEntry, []string, error)
+	revoke        func([]string) ([]sandbox.RootEntry, []string, error)
 	show          func([]string) ([]sandbox.RootEntry, error)
 	capability    func(app string) (string, error)
 	recordFailure func(command string, err error)
 	recordNote    func(command, line string)
+	// apps lists the apps whose declaration proves the widening and the
+	// apps whose declaration did not read.
+	apps func() (proven, unreadable, notes []string)
 }
 
 func systemSandboxRootOps() sandboxRootOps {
-	return sandboxRootOps{grant: sandbox.GrantRootAttributes, revoke: sandbox.RevokeRootAttributes, show: sandbox.RootAttributesPresent,
-		capability: supervision.AppCapabilitySID, recordFailure: func(command string, err error) {
+	return sandboxRootOps{grant: sandbox.GrantRootAttributesKeeping, revoke: sandbox.RevokeRootAttributes, show: sandbox.RootAttributesPresent,
+		capability: supervision.AppCapabilitySID,
+		apps:       func() ([]string, []string, []string) { return machineRootWideningApps(context.Background()) },
+		recordFailure: func(command string, err error) {
 			// An unelevated run would create %ProgramData%\abstraction owned by
 			// this account, which the machine log then refuses for good.
 			if windows.GetCurrentProcessToken().IsElevated() {
@@ -66,19 +75,34 @@ func systemSandboxRootOps() sandboxRootOps {
 		}}
 }
 
-// machineRootWideningApps are the apps whose box carries the
-// ancestor-attributes widening and whose capability gets an entry on the two
-// root folders. The machine side keeps the signed core's compiled list: it
-// never reads a per-account declaration (ruling 2026-11-30
-// proofs-and-sources 4.4), until the ruling on who writes the entry once the
-// app's installer owns it. An adopter launcher's own file adds its app.
-var machineRootWideningApps []string
-
-// rootWideningApps is machineRootWideningApps, sorted.
-func rootWideningApps() []string {
-	apps := slices.Clone(machineRootWideningApps)
-	sort.Strings(apps)
-	return apps
+// keptRootEntries are the capabilities of unreadable apps that already hold
+// an entry on a root folder. The grant keeps each where it is and writes it
+// nowhere else.
+func keptRootEntries(ops sandboxRootOps, unreadable []string, names map[string]string, note func(string)) ([]string, error) {
+	var candidates []string
+	for _, app := range unreadable {
+		sid, err := ops.capability(app)
+		if err != nil {
+			note(fmt.Sprintf("host sandbox-roots: the capability of %s did not read, so its entry is not looked for: %v", app, err))
+			continue
+		}
+		names[sid] = app
+		candidates = append(candidates, sid)
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	entries, err := ops.show(candidates)
+	if err != nil {
+		return nil, fmt.Errorf("the entries of apps whose declaration did not read: %w", err)
+	}
+	var kept []string
+	for _, e := range entries {
+		if e.Present && !slices.Contains(kept, e.SID) {
+			kept = append(kept, e.SID)
+		}
+	}
+	return kept, nil
 }
 
 func sandboxRootsCommand(args []string, output, diagnostics io.Writer, ops sandboxRootOps) error {
@@ -91,23 +115,44 @@ func sandboxRootsCommand(args []string, output, diagnostics io.Writer, ops sandb
 	}
 	names := map[string]string{}
 	var sids []string
-	for _, app := range rootWideningApps() {
+	proven, unreadable, readNotes := ops.apps()
+	note := func(line string) {
+		fmt.Fprintln(diagnostics, line)
+		if ops.recordNote != nil && args[0] != "show" {
+			ops.recordNote("host sandbox-roots "+args[0], line)
+		}
+	}
+	for _, line := range readNotes {
+		note(line)
+	}
+	for _, app := range proven {
 		sid, err := ops.capability(app)
 		if err != nil {
-			if args[0] != "show" {
-				ops.recordFailure("host sandbox-roots "+args[0], err)
-			}
-			return fmt.Errorf("the capability of %s: %w", app, err)
+			// One app's bad name leaves the other apps' entries as they are.
+			note(fmt.Sprintf("host sandbox-roots: the capability of %s did not read, so its entry is taken back: %v", app, err))
+			unreadable = append(unreadable, app)
+			continue
 		}
 		names[sid] = app
 		sids = append(sids, sid)
+	}
+	// An entry is taken back only on proof: an app whose declaration did not
+	// read keeps the entry it already has.
+	var kept []string
+	if len(unreadable) > 0 && args[0] == "grant" {
+		var err error
+		kept, err = keptRootEntries(ops, unreadable, names, note)
+		if err != nil {
+			ops.recordFailure("host sandbox-roots "+args[0], err)
+			return err
+		}
 	}
 	var entries []sandbox.RootEntry
 	var notes []string
 	var err error
 	switch args[0] {
 	case "grant":
-		entries, notes, err = ops.grant(sids)
+		entries, notes, err = ops.grant(sids, kept)
 	case "revoke":
 		entries, notes, err = ops.revoke(sids)
 	default:

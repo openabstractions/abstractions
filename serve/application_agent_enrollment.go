@@ -44,8 +44,11 @@ type applicationAgentMark struct {
 	UpdateReservation  string                           `json:"update_reservation,omitempty"`
 	ReleasePending     *agentNativeRelease              `json:"release_pending,omitempty"`
 	KeptRelease        *agentKeptRelease                `json:"kept_release,omitempty"`
-	CompanionPending   json.RawMessage                  `json:"companion_pending,omitempty"`
-	Companions         json.RawMessage                  `json:"companions,omitempty"`
+	// CompanionPending and Companions are kept byte for byte as earlier
+	// releases wrote them, so their marks stay readable; only the members
+	// still served are acted on.
+	CompanionPending json.RawMessage `json:"companion_pending,omitempty"`
+	Companions       json.RawMessage `json:"companions,omitempty"`
 	// MovedKey is the file key of the image this application ran before its
 	// latest committed update: the image the person kept. A helper still
 	// running it after Setup moved it aside may read this application's
@@ -57,6 +60,104 @@ type applicationAgentMark struct {
 	// in-place write keeps the file key; admission compares these bytes
 	// whenever the image's stamp changes (p-1 ruling, 2026-12-05).
 	ImageHash string `json:"image_hash,omitempty"`
+	// Basis names the person's act the enrollment rests on. Absent is
+	// agentBasisQuestion.
+	Basis string `json:"basis,omitempty"`
+	// TurnedOnBy is the Panel program whose Turn on a turn_on enrollment
+	// rests on.
+	TurnedOnBy string `json:"turned_on_by,omitempty"`
+	// TurnedOnRevision is the registration revision a turn_on enrollment
+	// turned on. A mark whose revision has moved on rests on no Turn on.
+	TurnedOnRevision string `json:"turned_on_revision,omitempty"`
+	// Install is the install id of connect.json an install enrollment rests
+	// on.
+	Install string `json:"install,omitempty"`
+}
+
+// The acts an enrollment rests on. A mark whose basis is none of these is
+// refused.
+const (
+	agentBasisQuestion = "question"
+	agentBasisTurnOn   = "turn_on"
+	agentBasisInstall  = "install"
+)
+
+// basis is the mark's basis, absent read as a question.
+func (a *applicationAgentMark) basis() string {
+	if a == nil || a.Basis == "" {
+		return agentBasisQuestion
+	}
+	return a.Basis
+}
+
+// agentBasisKnown reports whether basis is one this runtime checks.
+func agentBasisKnown(basis string) bool {
+	return basis == agentBasisQuestion || basis == agentBasisTurnOn || basis == agentBasisInstall
+}
+
+// agentEvidence reports whether the act m's enrollment rests on still
+// holds: for a question, the person's answered Asks record it names. err is
+// a failure to read the evidence.
+func (d *applicationDirectory) agentEvidence(m selfMark) (bool, error) {
+	if m.Agent == nil {
+		return false, nil
+	}
+	switch m.Agent.basis() {
+	case agentBasisQuestion:
+		if d.agentQuestions == nil || m.Question == "" {
+			return false, nil
+		}
+		record, found, err := d.agentQuestions.a.book.ApplicationRecord(m.Question)
+		if err != nil {
+			return false, err
+		}
+		return found && record.ID == m.Question && agentPersonAnswer(m, record), nil
+	case agentBasisTurnOn:
+		// The Panel was proven when the mark was written; an update or a
+		// reinstall of the Panel leaves the mark valid.
+		return m.Question == "" && m.Agent.AnsweredMs > 0 && m.Agent.TurnedOnBy != "" && m.Agent.turnedOnCurrent(m.RegistrationRevision), nil
+	case agentBasisInstall:
+		return m.Question == "" && m.Agent.AnsweredMs > 0 && installEvidence(m.Program, m.Agent.Install, m.Agent.Account), nil
+	}
+	return false, nil
+}
+
+// turnedOnCurrent reports whether a turn_on enrollment turned on revision,
+// the mark's current registration revision.
+func (a *applicationAgentMark) turnedOnCurrent(revision string) bool {
+	return a != nil && a.TurnedOnRevision != "" && a.TurnedOnRevision == revision
+}
+
+// agentAct is the person's act an enrollment write records in place of a
+// question: Turn on by the Panel program by, or the install install.
+type agentAct struct {
+	basis, by, install string
+}
+
+// agentActOf is the act request's write records, read from ctx and checked
+// at the write: the Panel program for Turn on, connect.json for an install.
+// An empty basis asks the question.
+func (d *applicationDirectory) agentActOf(ctx context.Context, request applications.AgentEnrollmentRequest, image applicationAgentImage) agentAct {
+	if !request.Enabled {
+		return agentAct{}
+	}
+	if by, _ := ctx.Value(agentTurnOnKey{}).(string); by != "" && d.operator != nil && d.operator(by) {
+		return agentAct{basis: agentBasisTurnOn, by: by}
+	}
+	if act, ok := ctx.Value(agentInstallKey{}).(agentInstallAct); ok && act.application == request.Application && installEvidence(image.Program, act.install, d.owner) {
+		return agentAct{basis: agentBasisInstall, install: act.install}
+	}
+	return agentAct{}
+}
+
+// agentTurnOnKey marks a context whose enrollment is Turn on's own write:
+// the Panel's press is the person's yes, and no question is asked.
+type agentTurnOnKey struct{}
+
+// enrollByTurnOn enrolls application's agent for the Panel subject s whose
+// Turn on press passed authorize, with the turn_on basis.
+func (d *applicationDirectory) enrollByTurnOn(ctx context.Context, s rights.Subject, application, revision string, authorize func() error) applications.AgentEnrollmentResult {
+	return d.setAgentEnrollmentChecked(context.WithValue(ctx, agentTurnOnKey{}, s.Program), s, applications.AgentEnrollmentRequest{Application: application, ExpectedRevision: revision, Enabled: true}, authorize)
 }
 
 // agentImageBytesMatch reports whether image carries the bytes m enrolled.
@@ -158,7 +259,7 @@ func (m selfMark) validAgent() bool {
 			return false
 		}
 	}
-	if a.ReleasePending != nil && !a.ReleasePending.valid() || a.KeptRelease != nil && !a.KeptRelease.valid() {
+	if a.ReleasePending != nil && !a.ReleasePending.valid() || a.KeptRelease != nil && !a.KeptRelease.validFor(a.basis()) {
 		return false
 	}
 	if len(a.CompanionPending) > 0 && !companionDeclarationBounded(a.CompanionPending) || len(a.Companions) > 0 && !companionDeclarationBounded(a.Companions) {
@@ -179,13 +280,22 @@ func (m selfMark) validAgent() bool {
 			return false
 		}
 	}
+	if !agentBasisKnown(a.basis()) {
+		return false
+	}
 	switch a.State {
 	case "none":
 		return m.Question == "" && a.AnsweredBy == "" && a.AnsweredMs == 0
 	case "pending":
 		return a.AnsweredBy == "" && a.AnsweredMs == 0
 	case "enrolled":
-		return m.Question != "" && a.AnsweredBy == asks.AnsweredByOperator && a.AnsweredMs > 0
+		if a.basis() == agentBasisTurnOn {
+			return m.Question == "" && a.AnsweredBy == "" && a.AnsweredMs > 0 && a.TurnedOnBy != "" && a.TurnedOnRevision != "" && a.Install == ""
+		}
+		if a.basis() == agentBasisInstall {
+			return m.Question == "" && a.AnsweredBy == "" && a.AnsweredMs > 0 && a.Install != "" && len(a.Install) <= 256 && utf8.ValidString(a.Install) && a.TurnedOnBy == "" && a.TurnedOnRevision == ""
+		}
+		return m.Question != "" && a.AnsweredBy == asks.AnsweredByOperator && a.AnsweredMs > 0 && a.TurnedOnBy == "" && a.TurnedOnRevision == "" && a.Install == ""
 	}
 	return false
 }
@@ -236,6 +346,11 @@ func (d *applicationDirectory) agentOperatorWhy(ctx context.Context, s rights.Su
 	if s.Account != d.owner {
 		return wire.ApplicationOutcomeForbidden, "account"
 	}
+	if act, ok := ctx.Value(agentInstallKey{}).(agentInstallAct); ok && s.Program == "" && act.install != "" {
+		// The runtime's own discovery pass writes an install enrollment;
+		// the write itself checks connect.json again.
+		return wire.ApplicationOutcomeApplied, ""
+	}
 	if d.operator == nil || !d.operator(s.Program) {
 		return wire.ApplicationOutcomeForbidden, "operator_program"
 	}
@@ -247,13 +362,34 @@ func (d *applicationDirectory) agentOperatorWhy(ctx context.Context, s rights.Su
 }
 
 // enrollmentImageContinues asks the rights owner's AppContinues when the
-// image at an enrolled app's place changed key.
-func (d *applicationDirectory) enrollmentImageContinues(ctx context.Context, name string, m selfMark, image applicationAgentImage) bool {
+// image at an enrolled app's place changed key. An answer Rights could not
+// give now is its error.
+func (d *applicationDirectory) enrollmentImageContinues(ctx context.Context, name string, m selfMark, image applicationAgentImage) (bool, error) {
 	if m.Agent == nil || m.Agent.Account != d.owner || m.Agent.Binding != image.Binding || !samePrograms(m.Program, image.Program) {
-		return false
+		return false, nil
 	}
-	accepted, err := d.appImageContinues(ctx, name, m.Program, image.Key, image.Hash)
-	return err == nil && accepted
+	return d.appImageContinues(ctx, name, m.Program, image.Key, image.Hash)
+}
+
+// appImageFollows is appImageContinues for an update the runtime carries:
+// Rights also moves the app's image pin to the accepted image.
+func (d *applicationDirectory) appImageFollows(ctx context.Context, name, program, key, hash string) (bool, error) {
+	subject := rights.Subject{Account: d.owner, Program: program}
+	if d.imageContinues != nil {
+		return d.imageContinues(ctx, subject, name, key, hash)
+	}
+	if d.connectRules == nil || d.connectRules.policy == nil {
+		return false, nil
+	}
+	return d.connectRules.policy.FollowProgramImage(ctx, subject, name, key, hash)
+}
+
+// programPinImage is the image Rights has pinned at program, "" for none.
+func (d *applicationDirectory) programPinImage(ctx context.Context, program string) (string, error) {
+	if d.connectRules == nil || d.connectRules.policy == nil {
+		return "", nil
+	}
+	return d.connectRules.policy.ProgramPinImage(ctx, rights.Subject{Account: d.owner, Program: program})
 }
 
 // appImageContinues reports whether Rights accepts the image now at program as
@@ -358,6 +494,7 @@ func (d *applicationDirectory) currentAgentEnrollmentChecked(ctx context.Context
 	registrationBinding := ""
 	var captured applicationAgentImage
 	var expectedMark selfMark
+	var registered map[string]bool
 	var err error
 	func() {
 		defer d.unlock()
@@ -373,6 +510,9 @@ func (d *applicationDirectory) currentAgentEnrollmentChecked(ctx context.Context
 			d.unconfirmed, d.selfBase = marks, base
 			m := marks[name]
 			expectedMark = m
+			if d.chatKeepCarryDue(name, v.Program, m.agentEnrollmentIdentity()) {
+				registered = d.registeredProgramsLocked(legacy)
+			}
 			expectedKey = m.ProgramKey
 			registrationBinding = binding
 			view := agentEnrollmentView(name, v.Program, binding, d.owner, m)
@@ -397,15 +537,31 @@ func (d *applicationDirectory) currentAgentEnrollmentChecked(ctx context.Context
 				out.Enrollment.State = applications.AgentEnrollmentStateNone
 				return out
 			}
-			slog.Warn("agent enrollment: the enrolled program's image could not be verified", "program", out.Enrollment.Program, "error", err)
+			slog.Warn("agent enrollment: the enrolled helper's image could not be verified", "application", name, "program", out.Enrollment.Program, "error", err)
 			return agentEnrollmentResult(applications.OutcomeUnavailable, "native_identity")
 		}
 		if image.Key != expectedKey {
-			if out.Enrollment.State != applications.AgentEnrollmentStateEnrolled || !d.enrollmentImageContinues(ctx, name, expectedMark, image) {
+			continues := false
+			if out.Enrollment.State == applications.AgentEnrollmentStateEnrolled {
+				var err error
+				if continues, err = d.enrollmentImageContinues(ctx, name, expectedMark, image); err != nil {
+					slog.Warn("agent enrollment: the enrolled helper's changed image could not be checked now", "application", name, "program", out.Enrollment.Program, "error", err)
+					return agentEnrollmentResult(applications.OutcomeUnavailable, "rights")
+				}
+			}
+			if !continues {
 				out.Enrollment.State = applications.AgentEnrollmentStateNone
 			}
 		} else if out.Enrollment.State == applications.AgentEnrollmentStateEnrolled && !agentImageBytesMatch(expectedMark, image) {
 			out.Enrollment.State = applications.AgentEnrollmentStateNone
+		}
+		// A protected name's helper binds only while its image is trusted.
+		if out.Enrollment.State != applications.AgentEnrollmentStateNone {
+			if err := d.enrolledProtectedNameBinds(ctx, name, image, expectedMark); errors.Is(err, errStoredNameUntrusted) {
+				out.Enrollment.State = applications.AgentEnrollmentStateNone
+			} else if err != nil {
+				return agentEnrollmentResult(applications.OutcomeUnavailable, err.Error())
+			}
 		}
 		captured = image
 	}
@@ -413,12 +569,20 @@ func (d *applicationDirectory) currentAgentEnrollmentChecked(ctx context.Context
 		if d.agentQuestions == nil {
 			return agentEnrollmentResult(applications.OutcomeUnavailable, "person_answer")
 		}
-		r, found, err := d.agentQuestions.a.book.ApplicationRecord(expectedMark.Question)
+		held, err := d.agentEvidence(expectedMark)
 		if err != nil {
 			return agentEnrollmentResult(applications.OutcomeUnavailable, "person_answer")
 		}
-		if !found || !agentPersonAnswer(expectedMark, r) {
+		if !held {
 			out.Enrollment.State = applications.AgentEnrollmentStateNone
+		}
+	}
+	if d.chatKeepNote != nil && out.Enrollment != nil && out.Enrollment.State == applications.AgentEnrollmentStateEnrolled {
+		d.chatKeepNote(d.owner, out.Enrollment.Program, expectedMark.agentEnrollmentIdentity())
+	}
+	if registered != nil && out.Enrollment != nil && out.Enrollment.State == applications.AgentEnrollmentStateEnrolled {
+		if err := d.carryKeptChats(ctx, name, out.Enrollment.Program, expectedMark.agentEnrollmentIdentity(), registered); err != nil {
+			return agentEnrollmentResult(applications.OutcomeUnavailable, "chats")
 		}
 	}
 	if capture != nil && out.Enrollment != nil && out.Enrollment.State == applications.AgentEnrollmentStateEnrolled {
@@ -450,7 +614,9 @@ func (d *applicationDirectory) setAgentEnrollmentAtImage(ctx context.Context, s 
 	}
 	out := agentEnrollmentResult(applications.OutcomeUnavailable, "state")
 	ask := false
+	superseded := ""
 	err = d.withRegistrationStorageLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
+		superseded = ""
 		v, binding, ok := d.agentEntryLocked(legacy, request.Application)
 		if !ok {
 			out = agentEnrollmentResult(applications.OutcomeUnknown, "")
@@ -513,6 +679,22 @@ func (d *applicationDirectory) setAgentEnrollmentAtImage(ctx context.Context, s 
 			state = "pending"
 		}
 		renew := renewRevision != "" && m.RegistrationRevision == renewRevision && m.Question == renewQuestion
+		act := d.agentActOf(ctx, request, image)
+		if _, installing := ctx.Value(agentInstallKey{}).(agentInstallAct); installing && act.basis == "" {
+			// Discovery writes only what connect.json proves, and asks nothing.
+			out = agentEnrollmentResult(applications.OutcomeConflict, "install")
+			return nil
+		}
+		if act.basis != "" && m.Kind == "agent" && m.Agent.State == "pending" {
+			// Turn on or the install is the yes a pending question waits
+			// for; the mark is written anew below, and the question closes.
+			renew = true
+			superseded = m.Question
+		}
+		if act.basis == agentBasisInstall && m.Kind == "agent" && m.Agent.State == "enrolled" && m.Agent.basis() == agentBasisInstall && m.Agent.Install != act.install {
+			// A reinstall's new install id replaces the old one.
+			renew = true
+		}
 		if !renew && m.Kind == "agent" && m.Agent.Binding == binding && m.Agent.Account == d.owner && (!request.Enabled && m.Agent.State == "none" || request.Enabled && m.ProgramKey == image.Key && (m.Agent.State == "pending" && pendingFactsMatch || m.Agent.State == "enrolled" && agentImageBytesMatch(m, image) && (image.catalogueHost.Reference == "" || companion.matches(request.Application, m) && sameHost))) {
 			// An idempotent Keep preserves its original member declaration.
 			// Changed membership needs a new native person-mediated update.
@@ -572,15 +754,46 @@ func (d *applicationDirectory) setAgentEnrollmentAtImage(ctx context.Context, s 
 		if err = d.persistUnconfirmedAtDescriptorLocked(ctx, next, legacy); err != nil {
 			return err
 		}
+		if act.basis != "" {
+			now := time.Now().UnixMilli()
+			m.Agent.State, m.Agent.Basis, m.Agent.AnsweredMs = "enrolled", act.basis, now
+			if act.basis == agentBasisTurnOn {
+				m.Agent.TurnedOnBy, m.Agent.TurnedOnRevision = act.by, revision
+			} else {
+				m.Agent.Install = act.install
+			}
+			m.Agent.KeptRelease = &agentKeptRelease{Revision: revision, FileKey: image.Key, AnsweredMs: now}
+			if m.Agent.ReleasePending != nil {
+				m.Agent.KeptRelease.Current = *m.Agent.ReleasePending
+				m.Agent.ReleasePending = nil
+			}
+			m.Agent.Companions, m.Agent.CompanionPending = m.Agent.CompanionPending, nil
+			place, err := d.rememberEnrollmentPlaceLocked(ctx, request.Application, d.owner, image.Program, revision, now)
+			if err != nil {
+				return err
+			}
+			m.Agent.EnrollmentIdentity = place.Identity
+			next[request.Application] = m
+			if err := d.persistUnconfirmedAtDescriptorLocked(ctx, next, legacy); err != nil {
+				return err
+			}
+		}
 		view := agentEnrollmentView(request.Application, v.Program, binding, d.owner, m)
 		out = agentEnrollmentResult(applications.OutcomeApplied, "")
 		out.Enrollment = &view
-		ask = request.Enabled
+		ask = request.Enabled && m.Agent.State == "pending"
 		return nil
 	})
 	d.unlock()
 	if err != nil {
 		return agentEnrollmentResult(applications.OutcomeUnavailable, "state")
+	}
+	if superseded != "" && out.Enrollment != nil && out.Enrollment.State == applications.AgentEnrollmentStateEnrolled {
+		// The question the enrollment waited for closes unanswered: no
+		// popup stays, and a late answer finds no pending mark.
+		if _, _, err := d.agentQuestions.a.book.RetirePendingApplicationAuthorized(superseded, func() error { return nil }); err != nil {
+			slog.Warn("applications: the enrollment question stays open after the app was connected", "app", request.Application, "question", superseded, "error", err)
+		}
 	}
 	if ask {
 		if err := d.agentQuestions.ask(request.Application); err != nil {
@@ -708,6 +921,17 @@ type applicationAgentImage struct {
 	Release    *agentNativeRelease
 	Proof      identity.Proof
 	Companions json.RawMessage
+	// trust is the protected-name trust check's answer for this image,
+	// read when it was verified.
+	trust error
+	// heldTrust is the platform's trust answer the reader took through the
+	// hold that verified the image; trustRead reports that it took one.
+	heldTrust error
+	trustRead bool
+	// revocationUnknown is set when no revocation answer for the image's
+	// signer was cached: it connects by its signature, and standing
+	// maintenance waits for a known-good answer.
+	revocationUnknown bool
 }
 
 func (d *applicationDirectory) agentSnapshot(ctx context.Context, name string) (wire.ApplicationDescriptor, string, error) {
@@ -723,10 +947,13 @@ func (d *applicationDirectory) agentSnapshot(ctx context.Context, name string) (
 		return nil
 	})
 	if err == nil && !found {
-		err = errors.New("agent enrollment: current registration unavailable")
+		err = errAgentRegistrationGone
 	}
 	return v, binding, err
 }
+
+// errAgentRegistrationGone reports a name with no current registration.
+var errAgentRegistrationGone = errors.New("agent enrollment: current registration unavailable")
 
 func (d *applicationDirectory) currentAgentImage(ctx context.Context, name string) (applicationAgentImage, error) {
 	v, binding, err := d.agentSnapshot(ctx, name)
@@ -782,7 +1009,7 @@ func (d *applicationDirectory) setAgentEnrollmentChecked(ctx context.Context, s 
 			if errors.Is(err, errApplicationAgentSharedGateway) {
 				return agentEnrollmentResult(applications.OutcomeForbidden, "shared_gateway")
 			}
-			slog.Warn("agent enrollment: the program's image could not be verified", "application", request.Application, "error", err)
+			slog.Warn("agent enrollment: the helper's registered image could not be verified", "application", request.Application, "error", err)
 			return agentEnrollmentResult(applications.OutcomeUnavailable, "native_identity")
 		}
 		if bindHost {
@@ -885,6 +1112,15 @@ func (d *applicationDirectory) withApplicationAgentAdmissionLock(ctx context.Con
 	// FileID of the caller's mapped image. Windows identity documents that
 	// ceiling in the identity owner's Authenticode contract. An older image at the
 	// same proven path may match when the current registered/kept image agrees.
+	if application != "" && movedHelperPresenceCall(ctx) {
+		moved, ok, err := d.movedHelperSubjectLock(ctx, peer, rights.Subject{Account: subject.Account, Program: subject.Program}, application, lock)
+		if err != nil {
+			return false, err
+		}
+		if ok {
+			subject.Program = moved.Program
+		}
+	}
 	peerKey := identity.ProgramKey(subject.Program)
 	key, keyed := agentAdmissionKey{}, false
 	if reuse && len(related) == 0 && !sharedPublication {
@@ -913,7 +1149,9 @@ func (d *applicationDirectory) withApplicationAgentAdmissionLock(ctx context.Con
 		if err != nil {
 			return err
 		}
-		marks = d.admissionMarks(ctx, marks)
+		if marks, err = d.admissionMarks(ctx, marks); err != nil {
+			return err
+		}
 		for name, m := range marks {
 			if application != "" && name != application {
 				continue
@@ -933,6 +1171,14 @@ func (d *applicationDirectory) withApplicationAgentAdmissionLock(ctx context.Con
 		return false, err
 	}
 	for _, c := range candidates {
+		// An install enrollment whose connect.json moved on, as a reinstall
+		// moves it, takes one discovery of its app before it is refused.
+		refuse := func() (bool, error) {
+			if c.m.Agent.basis() != agentBasisInstall || ctx.Value(agentInstallRecheckKey{}) != nil || !d.enrollReinstalled(ctx, c.name) {
+				return false, nil
+			}
+			return d.withApplicationAgentAdmissionLock(context.WithValue(ctx, agentInstallRecheckKey{}, true), peer, application, related, capture, consume, sharedPublication, lock, false)
+		}
 		// The candidate's mark matched its registered program and binding under
 		// the read above; the final read below fences both before admission.
 		image, verdict, err := d.admittedAgentImageVerdict(ctx, c.m.Program, c.m.Agent.Binding)
@@ -943,18 +1189,22 @@ func (d *applicationDirectory) withApplicationAgentAdmissionLock(ctx context.Con
 			return false, err
 		}
 		if image.Key != c.m.ProgramKey {
-			if !d.enrollmentImageContinues(ctx, c.name, c.m, image) {
-				return false, nil
+			continues, err := d.enrollmentImageContinues(ctx, c.name, c.m, image)
+			if err != nil {
+				return false, err
+			}
+			if !continues {
+				return refuse()
 			}
 		} else if !agentImageBytesMatch(c.m, image) {
-			return false, nil
+			return refuse()
 		}
-		record, found, err := d.agentQuestions.a.book.ApplicationRecord(c.m.Question)
+		evidence, err := d.agentEvidence(c.m)
 		if err != nil {
 			return false, err
 		}
-		if !found || !agentPersonAnswer(c.m, record) {
-			return false, nil
+		if !evidence {
+			return refuse()
 		}
 		d.admissions.mu.Lock()
 		hook := d.admissions.answerRead
@@ -974,14 +1224,18 @@ func (d *applicationDirectory) withApplicationAgentAdmissionLock(ctx context.Con
 			if err != nil {
 				return err
 			}
-			marks = d.admissionMarks(ctx, marks)
+			if marks, err = d.admissionMarks(ctx, marks); err != nil {
+				return err
+			}
 			m := marks[c.name]
 			entry, binding, ok := d.agentEntryLocked(legacy, c.name)
 			keyContinues := ok && m.ProgramKey == image.Key && agentImageBytesMatch(m, image)
 			if ok && m.ProgramKey != image.Key && m.Kind == "agent" && m.Agent.State == "enrolled" && m.Agent.Activation == nil {
-				keyContinues = d.enrollmentImageContinues(ctx, c.name, m, image)
+				if keyContinues, err = d.enrollmentImageContinues(ctx, c.name, m, image); err != nil {
+					return err
+				}
 			}
-			current = ok && m.Kind == "agent" && m.Agent.State == "enrolled" && m.Agent.Activation == nil && m.RegistrationRevision == c.m.RegistrationRevision && m.Agent.Binding == binding && binding == image.Binding && keyContinues && m.Question == record.ID && m.Program == c.m.Program && entry.Program == c.m.Program
+			current = ok && m.Kind == "agent" && m.Agent.State == "enrolled" && m.Agent.Activation == nil && m.RegistrationRevision == c.m.RegistrationRevision && m.Agent.Binding == binding && binding == image.Binding && keyContinues && m.Question == c.m.Question && m.Agent.basis() == c.m.Agent.basis() && (m.Agent.basis() != agentBasisTurnOn || m.Agent.turnedOnCurrent(m.RegistrationRevision)) && m.Program == c.m.Program && entry.Program == c.m.Program
 			if current {
 				for _, expected := range related {
 					entry, entryBinding, exists := d.agentEntryLocked(legacy, expected.Application)
@@ -1087,7 +1341,7 @@ func (d *applicationDirectory) captureMessagePublication(ctx context.Context, se
 			facts.manifests = append(facts.manifests, struct{ path, hash string }{d.v3.filePath(entry.FileRevision), entry.FileHash})
 		}
 	}
-	return nil
+	return d.fenceConnections(ctx, facts)
 }
 
 func (f *messagePublicationFacts) publish(ctx context.Context, consume func() error) (bool, error) {
@@ -1161,6 +1415,10 @@ func (d *applicationDirectory) endProgramLocked(ctx context.Context, program str
 		if m.Kind != "agent" || m.Agent == nil || m.Agent.Account != d.owner || m.Agent.State == "none" || m.Removing || !samePrograms(m.Program, program) {
 			continue
 		}
+		if integrationNameCarried(ctx, name) {
+			// The takeover note holds this mark for the installed program.
+			continue
+		}
 		revision, err := applicationToken()
 		if err != nil {
 			return err
@@ -1172,6 +1430,14 @@ func (d *applicationDirectory) endProgramLocked(ctx context.Context, program str
 		none.RegistrationRevision = revision
 		none.Agent = &applicationAgentMark{Account: d.owner, Binding: m.Agent.Binding, State: "none", BaseRevision: m.RegistrationRevision}
 		next[name] = none
+	}
+	// A mark the view hides behind a newer removal still stands in
+	// self-registered.json, where an earlier runtime reads it; it goes.
+	onDisk, _, _ := d.decodeSelfFile(base.Data)
+	for name, m := range onDisk {
+		if _, shown := marks[name]; !shown && m.Kind == "agent" && m.Agent != nil && m.Agent.State != "none" && samePrograms(m.Program, program) {
+			ended = true
+		}
 	}
 	if !ended {
 		return d.dropPlacesLocked(ctx, "", program)
@@ -1234,4 +1500,33 @@ func (d *applicationDirectory) applyDecidedAgentAnswer(ctx context.Context, name
 	if err := d.applyAgentAnswer(ctx, name, mark.RegistrationRevision, record); err != nil && !errors.Is(err, errStaleAgentAnswer) {
 		d.agentQuestions.a.report(err)
 	}
+}
+
+// agentAwaitsConnect reports whether name's registration stands, is not
+// being removed or turned off, and keeps an agent connection the person
+// has not taken back, while its current image is not admitted: the app
+// waits for the person's Connect. ok is false when the state could not be
+// read.
+func (d *applicationDirectory) agentAwaitsConnect(ctx context.Context, name string) (waits, ok bool) {
+	if !d.lock(ctx) {
+		return false, false
+	}
+	defer d.unlock()
+	err := d.withRegistrationReadLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
+		if d.v3 == nil {
+			return nil
+		}
+		e, found := d.v3.entries[name]
+		if !found || !e.servesApplication(name) || e.State != "enabled" && e.State != "pending" {
+			return nil
+		}
+		marks, _, err := d.readSelfMarksAtDescriptorLocked(ctx)
+		if err != nil {
+			return err
+		}
+		m, found := marks[name]
+		waits = found && !m.Removing && (m.Agent.State == "enrolled" || m.Agent.State == "pending")
+		return nil
+	})
+	return waits, err == nil
 }

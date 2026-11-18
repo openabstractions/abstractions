@@ -13,7 +13,6 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	identityapi "github.com/openabstractions/abstraction-identity/go/abstraction/identity/api"
 	"github.com/openabstractions/abstraction-identity/listen"
-	torch "github.com/openabstractions/abstraction-provider-pytorch/go/torch"
 	router "github.com/openabstractions/abstraction-router/go"
 	rwire "github.com/openabstractions/abstraction-router/go/abstraction/router"
 	routerclient "github.com/openabstractions/abstraction-router/go/client"
@@ -32,7 +31,7 @@ func fixtureDigest(parts ...any) string {
 // multi-entry snapshot and plain files with digests, plus OA's picture store
 // holding all three picture sets.
 func largeHeldInventory(stores, models int) storageservice.ComposedInventory {
-	composed := pictureStoreWith(torch.Flux2Klein4BTorch, torch.Flux2Klein4BCompactTorch, torch.ZImageTurboTorch)
+	composed := pictureStoreWith(flux2Klein4BSet, flux2Klein4BCompactSet, zImageTurboSet)
 	for s := range stores {
 		store := fmt.Sprintf("store-%02d-%s", s, "a-local-model-store-name")
 		composed.Stores = append(composed.Stores, content.Store{Name: store, Present: true})

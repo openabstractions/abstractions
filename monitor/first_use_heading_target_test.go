@@ -31,7 +31,7 @@ var firstUseHeadingSamples = map[string]struct{ resource, target string }{
 	"abstraction.router/resident.unload":                {"llama-cpp", ""},
 	"abstraction.storage/content.remove":                {grants.ContentRemoveAccount, ""},
 	"abstraction.storage/content.write":                 {"output:image", ""},
-	"abstraction.storage/lend":                          {"engine:llama-cpp", "in Llama cpp"},
+	"abstraction.storage/lend":                          {"engine:llama-cpp", "in \u201cllama-cpp\u201d"},
 }
 
 // A first-use question's heading names the target its words name, so a

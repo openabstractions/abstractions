@@ -19,7 +19,7 @@ func isEngineChoice(engine setup.AppID, id string) bool {
 
 // choiceControllerFor is the controller of one offered picture model plan
 // (engineChoices). An ID no offered plan has is refused.
-func (p *servicePanel) choiceControllerFor(planID string) (setup.ModelPlan, setupModelController, error) {
+func (p *servicePanel) choiceControllerFor(ctx context.Context, planID string) (setup.ModelPlan, setupModelController, error) {
 	plan, engine, ok := setup.FindPictureChoice(planID)
 	if !ok {
 		return setup.ModelPlan{}, nil, errors.New("unknown picture model plan")
@@ -29,7 +29,7 @@ func (p *servicePanel) choiceControllerFor(planID string) (setup.ModelPlan, setu
 	if controller, ok := p.choiceControllers[plan.ID]; ok {
 		return plan, controller, nil
 	}
-	controller, err := setup.OpenPictureChoiceController(engine, plan, p.setupJournalForPanel)
+	controller, err := setup.OpenPictureChoiceController(ctx, engine, plan, p.setupJournalForPanel)
 	if err != nil {
 		return setup.ModelPlan{}, nil, err
 	}
@@ -45,7 +45,7 @@ func (p *servicePanel) choiceControllerFor(planID string) (setup.ModelPlan, setu
 func (p *servicePanel) choiceStatuses(ctx context.Context, engine setup.AppID, fixed string) map[string]setup.ModelStatus {
 	statuses := map[string]setup.ModelStatus{}
 	for _, plan := range engineChoices(engine, fixed) {
-		_, controller, err := p.choiceControllerFor(plan.ID)
+		_, controller, err := p.choiceControllerFor(ctx, plan.ID)
 		if err != nil {
 			continue
 		}

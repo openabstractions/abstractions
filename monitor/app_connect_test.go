@@ -82,8 +82,11 @@ func (appConnectUnavailableOperator) Connect(applications.ChangeRequest) (applic
 	return applications.ConnectResult{Outcome: applications.ConnectOutcomeUnavailable, Reason: "declared_host"}, nil
 }
 
+// A failed Connect logs its cause and writes one Activity line naming the
+// app by the title in its record.
 func TestAppConnectFailureLogsItsCause(t *testing.T) {
 	_, p := appPagePanel(t, true)
+	p.appActivity = applicationActivityLog{path: filepath.Join(t.TempDir(), "application-activity.json")}
 	program := filepath.Join(t.TempDir(), "notes.exe")
 	const name, revision = "app-notes", "revision-fixture"
 	manifest := registration.Manifest{Version: "applications@3", Name: name, Title: "Notes",
@@ -120,6 +123,10 @@ func TestAppConnectFailureLogsItsCause(t *testing.T) {
 		if !strings.Contains(line, want) {
 			t.Fatalf("log lacks %q: %s", want, line)
 		}
+	}
+	lines := p.appActivity.lines()
+	if len(lines) != 1 || lines[0].App != "Notes" || lines[0].What != "Connect stopped. OpenAbstractions couldn't connect Notes." || lines[0].Outcome != "Not connected" {
+		t.Fatalf("Activity lines after the failed Connect: %+v", lines)
 	}
 }
 

@@ -247,11 +247,8 @@ func (d *applicationDirectory) agentAdmissionBookCurrent(m agentAdmissionMemo) b
 		}
 		return true
 	}
-	if d.agentQuestions == nil || m.mark.Question == "" {
-		return false
-	}
-	record, found, err := d.agentQuestions.a.book.ApplicationRecord(m.mark.Question)
-	return err == nil && found && record.ID == m.mark.Question && agentPersonAnswer(m.mark, record)
+	held, err := d.agentEvidence(m.mark)
+	return err == nil && held
 }
 
 const agentAdmissionBookScan = 64

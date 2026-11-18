@@ -144,7 +144,9 @@ func parseTestRuntime(t *testing.T, args []string, _ io.Writer) (runtimeFlags, e
 		args = append(args, "--endpoint", fullEndpoint(t, fixtureNameForRuntime()))
 	}
 	args = append(args, "--fixture-provider-anchor", mustProviderEndpoint(t, "provider-v1"))
-	return parseFixtureRuntime(args)
+	options, err := parseFixtureRuntime(args)
+	options.applications = append(options.applications, admitEveryImage)
+	return options, err
 }
 
 func fixtureNameForRuntime() string {
@@ -162,6 +164,7 @@ func bindFixtureRuntime(t *testing.T, options *runtimeFlags) {
 		return anchor + "-" + service, nil
 	}
 	options.installedEndpointFor = func(service string) (string, error) { return anchor + "-installed-" + service, nil }
+	options.applications = append(options.applications, admitEveryImage)
 }
 
 func openFixtureRuntimeProviders(t *testing.T, options runtimeFlags, state string, config inferenceHosts, report func(error)) (*runtimeProviders, error) {

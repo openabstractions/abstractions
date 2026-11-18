@@ -173,7 +173,7 @@ func seedPriorRuntimeApplication(t *testing.T, options runtimeFlags) (string, []
 	if err := policy.policy.RegisterActions([]string{ActionApplicationRead}); err != nil {
 		t.Fatal(err)
 	}
-	d, err := openApplications(options.stateDir, policy.owner, func(context.Context, rightswire.Subject, string, string) (bool, error) { return false, nil })
+	d, err := openTestApplications(options.stateDir, policy.owner, func(context.Context, rightswire.Subject, string, string) (bool, error) { return false, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

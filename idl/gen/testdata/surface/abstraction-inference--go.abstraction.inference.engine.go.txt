@@ -39,6 +39,7 @@ type ToolCall struct
   ID string
   Name string
   Arguments string
+  ArgumentsBytes *int32
 func (ToolCall) AppendCompact(out []byte) []byte
 func (ToolCall) UnmarshalCompact(data []byte) error
 func (ToolCall) DecodeCompactPrefix(data []byte, depth int) (int, error)
@@ -49,6 +50,7 @@ type Message struct
   ToolCalls []ToolCall
   ToolCallID string
   ReasoningBytes int32
+  CallCount *int32
 func (Message) AppendCompact(out []byte) []byte
 func (Message) UnmarshalCompact(data []byte) error
 func (Message) DecodeCompactPrefix(data []byte, depth int) (int, error)
@@ -130,13 +132,13 @@ func (Generated) AppendCompact(out []byte) []byte
 func (Generated) UnmarshalCompact(data []byte) error
 func (Generated) DecodeCompactPrefix(data []byte, depth int) (int, error)
 type ChatEngine interface
-  Generate(ctx context.Context, request *Generate, messages func() (*Message, error), texts io.Reader, media [][]byte, text io.Writer, reasoning io.Writer, emit func(*TokenIDs) error) (Generated, error)
+  Generate(ctx context.Context, request *Generate, messages func() (*Message, error), texts io.Reader, media [][]byte, text io.Writer, reasoning io.Writer, arguments io.Writer, calls func() (*ToolCall, error), toolCalls func(*ToolCall) error, emit func(*TokenIDs) error) (Generated, error)
   SaveCache(ctx context.Context, cache *CacheKey, saved io.Writer) error
   RestoreCache(ctx context.Context, cache *CacheKey, saved []byte) error
 type Channel interface
-  Call(ctx context.Context, service, method string, args, records map[int32][][]byte, in map[int32]io.Reader, out map[int32]io.Writer, event func([]byte) error) ([]byte, error)
+  Call(ctx context.Context, service, method string, args map[int32][][]byte, records map[int32]func() ([]byte, error), in map[int32]io.Reader, out map[int32]io.Writer, event func([]byte) error) ([]byte, error)
 type ChatEngineClient struct
   Channel Channel
-func (ChatEngineClient) Generate(ctx context.Context, request *Generate, messages []*Message, texts io.Reader, media [][]byte, text io.Writer, reasoning io.Writer, emit func(*TokenIDs) error) (*Generated, error)
+func (ChatEngineClient) Generate(ctx context.Context, request *Generate, messages func() (*Message, error), texts io.Reader, media [][]byte, text io.Writer, reasoning io.Writer, arguments io.Writer, calls func() (*ToolCall, error), toolCalls func(*ToolCall) error, emit func(*TokenIDs) error) (*Generated, error)
 func (ChatEngineClient) SaveCache(ctx context.Context, cache *CacheKey, saved io.Writer) error
 func (ChatEngineClient) RestoreCache(ctx context.Context, cache *CacheKey, saved []byte) error

@@ -6,11 +6,28 @@ const HEX = "0123456789abcdef";
 const ENC = new TextEncoder();
 const SHORT = { 0x22: '\\"', 0x5c: "\\\\", 0x08: "\\b", 0x0c: "\\f", 0x0a: "\\n", 0x0d: "\\r", 0x09: "\\t" };
 
+// Out writes into one growing byte buffer; b is a view of the bytes written.
 class Out {
-  constructor() { this.b = []; }
-  byte(c) { this.b.push(c); }
-  ascii(s) { for (let i = 0; i < s.length; i++) this.b.push(s.charCodeAt(i)); }
-  bytes() { return Uint8Array.from(this.b); }
+  constructor() { this.buf = new Uint8Array(256); this.n = 0; }
+  get b() { return this.buf.subarray(0, this.n); }
+  room(k) {
+    if (this.n + k <= this.buf.length) return;
+    let size = this.buf.length * 2;
+    while (size < this.n + k) size *= 2;
+    const grown = new Uint8Array(size);
+    grown.set(this.buf.subarray(0, this.n));
+    this.buf = grown;
+  }
+  byte(c) { this.room(1); this.buf[this.n++] = c; }
+  ascii(s) { this.room(s.length); for (let i = 0; i < s.length; i++) this.buf[this.n++] = s.charCodeAt(i); }
+  // utf8 writes s as UTF-8 and returns the offset where it starts.
+  utf8(s) {
+    this.room(s.length * 3);
+    const at = this.n;
+    this.n += ENC.encodeInto(s, this.buf.subarray(at)).written;
+    return at;
+  }
+  bytes() { return this.buf.slice(0, this.n); }
 }
 
 function escByte(out, c) {
@@ -79,7 +96,14 @@ function rawmap(out, m, depth) {
 
 function esc(out, s) {
   out.byte(0x22);
-  for (const c of ENC.encode(s)) escByte(out, c);
+  const at = out.utf8(s), end = out.n;
+  let i = at;
+  while (i < end) { const c = out.buf[i]; if (c < 0x20 || c === 0x22 || c === 0x5c) break; i++; }
+  if (i < end) {
+    const rest = out.buf.slice(i, end);
+    out.n = i;
+    for (const c of rest) escByte(out, c);
+  }
   out.byte(0x22);
 }
 
@@ -1330,6 +1354,8 @@ export function encode(v) {
 
 // A BOM inside a JSON string is data, not a stream signature.
 const DEC = new TextDecoder("utf-8", {ignoreBOM: true});
+// STRICT refuses every byte sequence that is not well-formed UTF-8.
+const STRICT = new TextDecoder("utf-8", {ignoreBOM: true, fatal: true});
 const DEPTH_LIMIT = 64;
 const I64_DIGITS = 19;
 const UNESCAPE = { 0x22: 0x22, 0x5c: 0x5c, 0x2f: 0x2f, 0x62: 0x08, 0x66: 0x0c, 0x6e: 0x0a, 0x72: 0x0d, 0x74: 0x09 };
@@ -1374,7 +1400,7 @@ function validUtf8(b) {
 }
 
 class Reader {
-  constructor(buf) { this.buf = buf; this.pos = 0; this.depth = 0; this.limit = DEPTH_LIMIT; }
+  constructor(buf) { this.buf = buf; this.pos = 0; this.depth = 0; this.limit = DEPTH_LIMIT; this.proven = 0; this.provenEnd = 0; }
 
   refuse(word) { return new Refusal(word, this.pos); }
 
@@ -1392,7 +1418,22 @@ class Reader {
   string() {
     if (this.at() !== 0x22) throw this.refuse("wrong_type");
     this.pos++;
-    const out = [];
+    // A run without escapes or control bytes decodes in place.
+    const start = this.pos;
+    let end = start;
+    while (end < this.buf.length) {
+      const c = this.buf[end];
+      if (c === 0x22 || c === 0x5c || c < 0x20) break;
+      end++;
+    }
+    if (end < this.buf.length && this.buf[end] === 0x22) {
+      let text;
+      try { text = STRICT.decode(this.buf.subarray(start, end)); } catch { this.pos = end + 1; throw this.refuse("bad_string"); }
+      this.pos = end + 1;
+      return text;
+    }
+    const out = Array.from(this.buf.subarray(start, end));
+    this.pos = end;
     for (;;) {
       if (this.pos >= this.buf.length) throw this.refuse("malformed");
       const c = this.buf[this.pos];
@@ -4249,7 +4290,9 @@ function _serviceCheck(kind, value, depth = 0) {
   let valid = false;
   if (kind === "string") {
     valid = typeof value === "string";
-    if (valid) for (const ch of value) {
+    if (valid && typeof value.isWellFormed === "function") {
+      if (!value.isWellFormed()) throw new Refusal("bad_string", 0);
+    } else if (valid) for (const ch of value) {
       const cp = ch.codePointAt(0);
       if (cp >= 0xd800 && cp <= 0xdfff) throw new Refusal("bad_string", 0);
     }
@@ -4345,14 +4388,16 @@ function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   },0);
 }
 
-function _serviceExchange(transport, frame, service, method, argumentsBytes) {
+// The frame is encoded once. Its arguments were checked before encoding;
+// the receiver decodes them.
+function _serviceExchange(transport, service, method, argumentsBytes) {
+  const frame = _serviceRequest(service, method, argumentsBytes);
   const timedExchange = transport.exchangeFrameTimed;
   if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
   const timed = _serviceRequest(service, method, argumentsBytes, 0n);
-  const decoded = _serviceDecode(readOAServiceFrame, timed, 0);
   // The generated depth-zero writer ends its last member with 0, LF, and }.
   const at = timed.length - 3;
-  if (decoded.timeoutMs !== 0n || timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
+  if (timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
     throw new Refusal("malformed", Math.max(0,at));
   }
   return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
@@ -4377,9 +4422,7 @@ export class TableClient {
     const _args = newOATableResourcesArguments();
     _serviceCheck("OATableResourcesArguments", _args);
     const _payload = _serviceEncode(writeOATableResourcesArguments, _args, 1);
-    _serviceDecode(readOATableResourcesArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.resource/table@1", "Resources", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/table@1", "Resources", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.resource/table@1", "Resources", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.resource/table@1", "Resources");
     const _result = _serviceDecode(readOATableResourcesResult, _reply, 1);
     if ((_result.value.outcome === "ok") !== (_result.value.list !== undefined && _result.value.list !== null)) throw new ServiceError("invalid_result", "");
@@ -4392,9 +4435,7 @@ export class TableClient {
     _args.fresh = fresh;
     _serviceCheck("OATableHoldersArguments", _args);
     const _payload = _serviceEncode(writeOATableHoldersArguments, _args, 1);
-    _serviceDecode(readOATableHoldersArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.resource/table@1", "Holders", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/table@1", "Holders", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.resource/table@1", "Holders", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.resource/table@1", "Holders");
     const _result = _serviceDecode(readOATableHoldersResult, _reply, 1);
     if ((_result.value.outcome === "ok") !== (_result.value.state !== undefined && _result.value.state !== null)) throw new ServiceError("invalid_result", "");
@@ -4414,9 +4455,7 @@ export class LeasesClient {
     _args.waitMs = waitMs;
     _serviceCheck("OALeasesAcquireForArguments", _args);
     const _payload = _serviceEncode(writeOALeasesAcquireForArguments, _args, 1);
-    _serviceDecode(readOALeasesAcquireForArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.resource/leases@1", "AcquireFor", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "AcquireFor", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.resource/leases@1", "AcquireFor", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "AcquireFor");
     const _result = _serviceDecode(readOALeasesAcquireForResult, _reply, 1);
     if ((_result.value.outcome === "acquired") !== (_result.value.lease !== undefined && _result.value.lease !== null)) throw new ServiceError("invalid_result", "");
@@ -4430,9 +4469,7 @@ export class LeasesClient {
     _args.waitMs = waitMs;
     _serviceCheck("OALeasesAcquireArguments", _args);
     const _payload = _serviceEncode(writeOALeasesAcquireArguments, _args, 1);
-    _serviceDecode(readOALeasesAcquireArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.resource/leases@1", "Acquire", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "Acquire", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.resource/leases@1", "Acquire", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "Acquire");
     const _result = _serviceDecode(readOALeasesAcquireResult, _reply, 1);
     if ((_result.value.outcome === "acquired") !== (_result.value.lease !== undefined && _result.value.lease !== null)) throw new ServiceError("invalid_result", "");
@@ -4447,9 +4484,7 @@ export class LeasesClient {
     _args.waitMs = waitMs;
     _serviceCheck("OALeasesAcquireRequestArguments", _args);
     const _payload = _serviceEncode(writeOALeasesAcquireRequestArguments, _args, 1);
-    _serviceDecode(readOALeasesAcquireRequestArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.resource/leases@1", "AcquireRequest", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "AcquireRequest", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.resource/leases@1", "AcquireRequest", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "AcquireRequest");
     const _result = _serviceDecode(readOALeasesAcquireRequestResult, _reply, 1);
     if ((_result.value.outcome === "acquired") !== (_result.value.lease !== undefined && _result.value.lease !== null)) throw new ServiceError("invalid_result", "");
@@ -4463,9 +4498,7 @@ export class LeasesClient {
     _args.waitMs = waitMs;
     _serviceCheck("OALeasesObservePendingArguments", _args);
     const _payload = _serviceEncode(writeOALeasesObservePendingArguments, _args, 1);
-    _serviceDecode(readOALeasesObservePendingArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.resource/leases@1", "ObservePending", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "ObservePending", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.resource/leases@1", "ObservePending", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "ObservePending");
     const _result = _serviceDecode(readOALeasesObservePendingResult, _reply, 1);
     return _result.value;
@@ -4477,9 +4510,7 @@ export class LeasesClient {
     _args.amount = amount;
     _serviceCheck("OALeasesAcquireFreeArguments", _args);
     const _payload = _serviceEncode(writeOALeasesAcquireFreeArguments, _args, 1);
-    _serviceDecode(readOALeasesAcquireFreeArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.resource/leases@1", "AcquireFree", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "AcquireFree", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.resource/leases@1", "AcquireFree", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "AcquireFree");
     const _result = _serviceDecode(readOALeasesAcquireFreeResult, _reply, 1);
     if ((_result.value.outcome === "acquired") !== (_result.value.lease !== undefined && _result.value.lease !== null)) throw new ServiceError("invalid_result", "");
@@ -4491,9 +4522,7 @@ export class LeasesClient {
     _args.lease = lease;
     _serviceCheck("OALeasesRenewArguments", _args);
     const _payload = _serviceEncode(writeOALeasesRenewArguments, _args, 1);
-    _serviceDecode(readOALeasesRenewArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.resource/leases@1", "Renew", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "Renew", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.resource/leases@1", "Renew", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "Renew");
     const _result = _serviceDecode(readOALeasesRenewResult, _reply, 1);
     if ((_result.value.outcome === "ok") !== (_result.value.change !== undefined && _result.value.change !== null)) throw new ServiceError("invalid_result", "");
@@ -4505,9 +4534,7 @@ export class LeasesClient {
     _args.lease = lease;
     _serviceCheck("OALeasesReleaseArguments", _args);
     const _payload = _serviceEncode(writeOALeasesReleaseArguments, _args, 1);
-    _serviceDecode(readOALeasesReleaseArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.resource/leases@1", "Release", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "Release", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.resource/leases@1", "Release", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "Release");
     const _result = _serviceDecode(readOALeasesReleaseResult, _reply, 1);
     if ((_result.value.outcome === "ok") !== (_result.value.change !== undefined && _result.value.change !== null)) throw new ServiceError("invalid_result", "");
@@ -4520,9 +4547,7 @@ export class LeasesClient {
     _args.waitMs = waitMs;
     _serviceCheck("OALeasesObserveArguments", _args);
     const _payload = _serviceEncode(writeOALeasesObserveArguments, _args, 1);
-    _serviceDecode(readOALeasesObserveArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.resource/leases@1", "Observe", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "Observe", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.resource/leases@1", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "Observe");
     const _result = _serviceDecode(readOALeasesObserveResult, _reply, 1);
     if ((_result.value.outcome === "ok") !== (_result.value.page !== undefined && _result.value.page !== null)) throw new ServiceError("invalid_result", "");
@@ -4536,9 +4561,7 @@ export class LeasesClient {
     _args.reason = reason;
     _serviceCheck("OALeasesAnswerArguments", _args);
     const _payload = _serviceEncode(writeOALeasesAnswerArguments, _args, 1);
-    _serviceDecode(readOALeasesAnswerArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.resource/leases@1", "Answer", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "Answer", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.resource/leases@1", "Answer", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "Answer");
     const _result = _serviceDecode(readOALeasesAnswerResult, _reply, 1);
     if ((_result.value.outcome === "ok") !== (_result.value.answer !== undefined && _result.value.answer !== null)) throw new ServiceError("invalid_result", "");
@@ -4551,9 +4574,7 @@ export class LeasesClient {
     _args.pid = pid;
     _serviceCheck("OALeasesBindProcessArguments", _args);
     const _payload = _serviceEncode(writeOALeasesBindProcessArguments, _args, 1);
-    _serviceDecode(readOALeasesBindProcessArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.resource/leases@1", "BindProcess", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "BindProcess", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.resource/leases@1", "BindProcess", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "BindProcess");
     const _result = _serviceDecode(readOALeasesBindProcessResult, _reply, 1);
     return _result.value;
@@ -4565,9 +4586,7 @@ export class LeasesClient {
     _args.text = text;
     _serviceCheck("OALeasesLabelArguments", _args);
     const _payload = _serviceEncode(writeOALeasesLabelArguments, _args, 1);
-    _serviceDecode(readOALeasesLabelArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.resource/leases@1", "Label", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "Label", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.resource/leases@1", "Label", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "Label");
     const _result = _serviceDecode(readOALeasesLabelResult, _reply, 1);
     if ((_result.value.outcome === "ok") !== (_result.value.change !== undefined && _result.value.change !== null)) throw new ServiceError("invalid_result", "");
@@ -4581,9 +4600,7 @@ export class LeasesClient {
     _args.borrowerProgram = borrowerProgram;
     _serviceCheck("OALeasesAddBorrowerArguments", _args);
     const _payload = _serviceEncode(writeOALeasesAddBorrowerArguments, _args, 1);
-    _serviceDecode(readOALeasesAddBorrowerArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.resource/leases@1", "AddBorrower", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "AddBorrower", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.resource/leases@1", "AddBorrower", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "AddBorrower");
     const _result = _serviceDecode(readOALeasesAddBorrowerResult, _reply, 1);
     return _result.value;
@@ -4595,9 +4612,7 @@ export class LeasesClient {
     _args.borrowerLease = borrowerLease;
     _serviceCheck("OALeasesRemoveBorrowerArguments", _args);
     const _payload = _serviceEncode(writeOALeasesRemoveBorrowerArguments, _args, 1);
-    _serviceDecode(readOALeasesRemoveBorrowerArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.resource/leases@1", "RemoveBorrower", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "RemoveBorrower", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.resource/leases@1", "RemoveBorrower", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "RemoveBorrower");
     const _result = _serviceDecode(readOALeasesRemoveBorrowerResult, _reply, 1);
     return _result.value;
@@ -4609,9 +4624,7 @@ export class LeasesClient {
     _args.reason = reason;
     _serviceCheck("OALeasesYieldBorrowersArguments", _args);
     const _payload = _serviceEncode(writeOALeasesYieldBorrowersArguments, _args, 1);
-    _serviceDecode(readOALeasesYieldBorrowersArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.resource/leases@1", "YieldBorrowers", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.resource/leases@1", "YieldBorrowers", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.resource/leases@1", "YieldBorrowers", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.resource/leases@1", "YieldBorrowers");
     const _result = _serviceDecode(readOALeasesYieldBorrowersResult, _reply, 1);
     return _result.value;
@@ -4698,7 +4711,9 @@ function _namedCheck(kind, value, depth = 0, limit = DEPTH_LIMIT) {
   let valid = false;
   if (kind === "string") {
     valid = typeof value === "string";
-    if (valid) for (const ch of value) {
+    if (valid && typeof value.isWellFormed === "function") {
+      if (!value.isWellFormed()) throw new Refusal("bad_string", 0);
+    } else if (valid) for (const ch of value) {
       const cp = ch.codePointAt(0);
       if (cp >= 0xd800 && cp <= 0xdfff) throw new Refusal("bad_string", 0);
     }
@@ -4823,9 +4838,7 @@ export function encodeHolderAt(v, depth) {
   checkHolder(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeHolder(out, v, depth);
-  const bytes = out.bytes();
-  decodeHolderAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeHolder(v) {
@@ -4860,9 +4873,7 @@ export function encodeResourceStateAt(v, depth) {
   checkResourceState(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeResourceState(out, v, depth);
-  const bytes = out.bytes();
-  decodeResourceStateAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeResourceState(v) {
@@ -4897,9 +4908,7 @@ export function encodeHoldersResultAt(v, depth) {
   checkHoldersResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeHoldersResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeHoldersResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeHoldersResult(v) {
@@ -4934,9 +4943,7 @@ export function encodeResourceListAt(v, depth) {
   checkResourceList(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeResourceList(out, v, depth);
-  const bytes = out.bytes();
-  decodeResourceListAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeResourceList(v) {
@@ -4971,9 +4978,7 @@ export function encodeResourcesResultAt(v, depth) {
   checkResourcesResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeResourcesResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeResourcesResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeResourcesResult(v) {
@@ -5008,9 +5013,7 @@ export function encodeLeaseAt(v, depth) {
   checkLease(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeLease(out, v, depth);
-  const bytes = out.bytes();
-  decodeLeaseAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeLease(v) {
@@ -5045,9 +5048,7 @@ export function encodeYieldRecordAt(v, depth) {
   checkYieldRecord(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeYieldRecord(out, v, depth);
-  const bytes = out.bytes();
-  decodeYieldRecordAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeYieldRecord(v) {
@@ -5082,9 +5083,7 @@ export function encodeAcquireResultAt(v, depth) {
   checkAcquireResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeAcquireResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeAcquireResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeAcquireResult(v) {
@@ -5119,9 +5118,7 @@ export function encodePendingAcquireAt(v, depth) {
   checkPendingAcquire(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePendingAcquire(out, v, depth);
-  const bytes = out.bytes();
-  decodePendingAcquireAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePendingAcquire(v) {
@@ -5156,9 +5153,7 @@ export function encodeAcquireFreeResultAt(v, depth) {
   checkAcquireFreeResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeAcquireFreeResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeAcquireFreeResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeAcquireFreeResult(v) {
@@ -5193,9 +5188,7 @@ export function encodeYieldRequestAt(v, depth) {
   checkYieldRequest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeYieldRequest(out, v, depth);
-  const bytes = out.bytes();
-  decodeYieldRequestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeYieldRequest(v) {
@@ -5230,9 +5223,7 @@ export function encodeYieldPageAt(v, depth) {
   checkYieldPage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeYieldPage(out, v, depth);
-  const bytes = out.bytes();
-  decodeYieldPageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeYieldPage(v) {
@@ -5267,9 +5258,7 @@ export function encodeObserveResultAt(v, depth) {
   checkObserveResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeObserveResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeObserveResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeObserveResult(v) {
@@ -5304,9 +5293,7 @@ export function encodeAnswerResultAt(v, depth) {
   checkAnswerResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeAnswerResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeAnswerResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeAnswerResult(v) {
@@ -5341,9 +5328,7 @@ export function encodeAnswerCallResultAt(v, depth) {
   checkAnswerCallResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeAnswerCallResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeAnswerCallResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeAnswerCallResult(v) {
@@ -5378,9 +5363,7 @@ export function encodeLeaseChangeAt(v, depth) {
   checkLeaseChange(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeLeaseChange(out, v, depth);
-  const bytes = out.bytes();
-  decodeLeaseChangeAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeLeaseChange(v) {
@@ -5415,9 +5398,7 @@ export function encodeLeaseChangeResultAt(v, depth) {
   checkLeaseChangeResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeLeaseChangeResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeLeaseChangeResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeLeaseChangeResult(v) {
@@ -5452,9 +5433,7 @@ export function encodeProcessBindResultAt(v, depth) {
   checkProcessBindResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeProcessBindResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeProcessBindResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeProcessBindResult(v) {
@@ -5489,9 +5468,7 @@ export function encodeGroupChangeResultAt(v, depth) {
   checkGroupChangeResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeGroupChangeResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeGroupChangeResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeGroupChangeResult(v) {

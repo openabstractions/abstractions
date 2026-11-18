@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstraction-identity/go/trustedpath/trustedpathtest"
 	"io"
 	"os"
 	"path/filepath"
@@ -10,7 +11,6 @@ import (
 	"time"
 
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
@@ -25,7 +25,7 @@ func TestShippedInstallationDeclarationRegistersWhenItAppears(t *testing.T) {
 	}
 	name := shippedFixtureProgram("lemonaded.exe")
 	copyProgram(t, self, filepath.Join(stage, name))
-	machine := installedPerMachineAt(t, plugtest.PlaceTree(t, stage))
+	machine := installedPerMachineAt(t, trustedpathtest.PlaceTree(t, stage))
 	p.installation = filepath.Join(machine, installationDeclarationsDir)
 	program := filepath.Join(machine, name)
 	if err := p.adoptAtStartup(t.Context()); err != nil {
@@ -51,7 +51,7 @@ func TestShippedInstallationDeclarationRegistersWhenItAppears(t *testing.T) {
 	}
 	declarations := t.TempDir()
 	registry3WriteLegacy(t, declarations, registry3LegacyFile(product.Lemonade, program))
-	plugtest.PlaceInto(t, p.installation, declarations)
+	trustedpathtest.PlaceInto(t, p.installation, declarations)
 	facet := registration.FacetReference{Kind: registration.FacetKindProvider, Name: product.Lemonade}
 	for pass := 0; ; pass++ {
 		rows, _, _, _, _, err := d.programRegistrations(ctx)

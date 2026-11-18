@@ -19,13 +19,13 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/connector/claude-plugin/hooks"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/catalogue"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 )
 
 var messagesHookPointer = func() string {
-	templates, err := hooks.WakePrompt()
+	templates, err := catalogue.WakePrompt()
 	if err != nil {
 		return ""
 	}
@@ -34,7 +34,7 @@ var messagesHookPointer = func() string {
 
 // messagesHookReadPointer is the fixed pointer's oa_messages_read form.
 var messagesHookReadPointer = func() string {
-	templates, err := hooks.WakePrompt()
+	templates, err := catalogue.WakePrompt()
 	if err != nil {
 		return ""
 	}
@@ -44,7 +44,7 @@ var messagesHookReadPointer = func() string {
 // messagesHookWaitPointer is the fixed pointer's oa_messages_wait form that
 // earlier releases queued.
 var messagesHookWaitPointer = func() string {
-	templates, err := hooks.WakePrompt()
+	templates, err := catalogue.WakePrompt()
 	if err != nil {
 		return ""
 	}
@@ -68,10 +68,10 @@ func sanitizedWakeSender(value string) string {
 }
 
 func messagesTicketPointer(ticket, sender string, repeated bool) (string, error) {
-	if !validCodexWakeTicket(ticket) {
+	if !validWakeTicket(ticket) {
 		return "", errors.New("invalid wake ticket")
 	}
-	templates, err := hooks.WakePrompt()
+	templates, err := catalogue.WakePrompt()
 	if err != nil {
 		return "", err
 	}
@@ -109,7 +109,7 @@ func validWakePointer(text, ticket string, repeated bool) bool {
 	if repeated || len(ticket) == 64 {
 		return false
 	}
-	templates, err := hooks.WakePrompt()
+	templates, err := catalogue.WakePrompt()
 	if err != nil {
 		return false
 	}
@@ -139,7 +139,7 @@ func (b *messagesBackend) wakeSender(ctx context.Context, headers []wire.Header)
 	names := map[string]bool{}
 	now := time.Now().UnixMilli()
 	for _, h := range headers {
-		if h.Delivery != nil || h.RemoteOrigin != nil || h.To != "app:"+b.application || h.Context != b.contextName || h.Refused || h.ExpiresUnixMs <= now {
+		if h.Delivery != nil || h.RemoteOrigin != nil || h.To != "app:"+b.app() || h.Context != b.contextName || h.Refused || h.ExpiresUnixMs <= now {
 			continue
 		}
 		// Architect ruling B (2026-11-08): a note wakes like a question.
@@ -168,8 +168,7 @@ func (b *messagesBackend) wakeSender(ctx context.Context, headers []wire.Header)
 }
 
 // wakeSenderTitle names a sender in the wake prompt, which the model reads as
-// host text (AB-1s F5, 2026-11-09). An agent's title ("Claude", "Codex",
-// "OpenCode") names only Setup's connector registration: the connector's
+// host text. A catalogue agent's title names only Setup's connector registration: the connector's
 // routing name, with that connector's image in this connector's own folder
 // as its program. Any other registered app reads by its registered title
 // when the title is plain ASCII, names no agent and claims no OA name.
@@ -306,13 +305,13 @@ func (b *messagesBackend) messagesWatch(ctx context.Context, in gateway.Messages
 		return receiver.MessagesWatch(ctx, in)
 	}
 	out := gateway.MessagesWatchResult{Page: wire.Page{Outcome: wire.OutcomeInvalid}, WatchMetadata: gateway.WatchMetadata{HealthSupported: true}}
-	if b.codexMessages() && (in.ReserveWake != "" || in.WakeTicket != "") {
-		// Codex reserves through the receiver's ledger, and its body
+	if b.hostReservesWakes.Load() && (in.ReserveWake != "" || in.WakeTicket != "") {
+		// The host reserves through the receiver's ledger, and its body
 		// read can still confirm a ticket through MessagesWait.
 		out.Reason = "adapter_key"
 		return out, nil
 	}
-	if !validMessageWake(in.ReserveWake) || in.WakeTicket != "" && (!validCodexWakeTicket(in.WakeTicket) || in.ReserveWake == "") {
+	if !validMessageWake(in.ReserveWake) || in.WakeTicket != "" && (!validWakeTicket(in.WakeTicket) || in.ReserveWake == "") {
 		return out, nil
 	}
 	if in.Turn != "" && in.Turn != "ended" && in.Turn != "person" {
@@ -328,7 +327,7 @@ func (b *messagesBackend) messagesWatch(ctx context.Context, in gateway.Messages
 	// The external adapter accepts at most256 characters, while the existing
 	// generated Wait revision grammar is at most128 UTF-8 bytes. Refuse its
 	// narrower native boundary before client encoding or any IPC dispatch.
-	if b.native == nil || b.application == "" || b.inboxInstance() == "" || b.contextName == "" || in.WaitMs < 0 || in.WaitMs > 25000 || !utf8.ValidString(in.Revision) || len(in.Revision) > 128 || in.Health != "" && diagnostic.WatchHealthText(in.Health) == "" {
+	if b.native == nil || b.app() == "" || b.inboxInstance() == "" || b.contextName == "" || in.WaitMs < 0 || in.WaitMs > maxWatchWaitMs || !utf8.ValidString(in.Revision) || len(in.Revision) > 128 || in.Health != "" && diagnostic.WatchHealthText(in.Health) == "" {
 		return out, nil
 	}
 	if in.Health != "" {
@@ -376,11 +375,11 @@ func (b *messagesBackend) messagesWatch(ctx context.Context, in gateway.Messages
 		} else {
 			b.replyOnly.EndTurn()
 		}
-		if agent := agentFor(b.application); in.Turn == "person" && ended && agent != nil && agent.PersonTurn() {
+		if agent := agentFor(b.app()); in.Turn == "person" && ended && agent != nil && agent.PersonTurn() {
 			b.personTurn(c)
 		}
 	}
-	page, err := c.Wait("", b.contextName, wire.ViewHeaders, "", in.Revision, in.WaitMs)
+	page, err := c.Wait("", b.contextName, wire.ViewHeaders, "", in.Revision, min(in.WaitMs, headersLegacyWaitMs))
 	if err == nil && page.Outcome == wire.OutcomeGap && in.Revision != "" {
 		// Headers acknowledge no bodies. A native owner restart invalidates
 		// the old observation revision; restart once in this exact inbox.
@@ -438,7 +437,7 @@ func (b *messagesBackend) messagesWatch(ctx context.Context, in gateway.Messages
 				}
 			} else if in.AdapterKey != "" && in.PromptID != "" {
 				for _, header := range page.Headers {
-					if header.To == "app:"+b.application && header.Context == b.contextName && header.ExpiresUnixMs > time.Now().UnixMilli() {
+					if header.To == "app:"+b.app() && header.Context == b.contextName && header.ExpiresUnixMs > time.Now().UnixMilli() {
 						b.replyOnly.ResumeAnswer(in.PromptID, header)
 					}
 				}

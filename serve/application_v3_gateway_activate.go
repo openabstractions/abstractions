@@ -8,6 +8,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/manifest"
 	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	"log"
+	"log/slog"
 	"strings"
 	"time"
 	"unicode"
@@ -131,7 +132,32 @@ func (g *applicationV3Gateway) beginIntegrationHost(ctx context.Context, account
 	return g.beginOwnedInstance(ctx, account, desktopOf, k, "", false)
 }
 
+// errHeldProgramReplaced is a held program whose path names another file
+// now: an update put a new file in its place.
+var errHeldProgramReplaced = errors.New("application manifest: program no longer names held file")
+
+// retireReplacedOwned closes the runtime's own instance s, kept under key,
+// whose program an update replaced. Closing never ends a process: the old
+// helper ends itself when its channel closes, and what it started for the
+// person keeps running. A caller
+// that finds s already gone leaves it to the one that took it out.
+func (g *applicationV3Gateway) retireReplacedOwned(key string, s *ownedApplicationSession) {
+	g.mu.Lock()
+	taken := g.owned[key] == s
+	if taken {
+		delete(g.owned, key)
+	}
+	g.mu.Unlock()
+	if !taken {
+		return
+	}
+	b := s.bindingValue()
+	slog.Info("applications: an update replaced the program of the runtime's own instance; its channel closes and the new program starts", "app", b.application, "pid", b.pid)
+	s.retire("its program was replaced")
+}
+
 func (g *applicationV3Gateway) beginOwnedInstance(ctx context.Context, account string, desktopOf func() (string, bool), k *applicationV3Kept, starter string, unownedRefuses bool) (*ownedApplicationSession, bool, error) {
+start:
 	for {
 		g.mu.Lock()
 		for key, s := range g.owned {
@@ -152,6 +178,12 @@ func (g *applicationV3Gateway) beginOwnedInstance(ctx context.Context, account s
 					return nil, false, errOwnedApplicationUncertain
 				default:
 					g.mu.Unlock()
+					// The runtime's own instance runs a program an update
+					// replaced: it ends, and the start below runs the new one.
+					if err := s.guard(ctx, s.bindingValue()); errors.Is(err, errHeldProgramReplaced) {
+						g.retireReplacedOwned(key, s)
+						continue start
+					}
 					return s, false, nil
 				}
 			}
@@ -526,9 +558,9 @@ func (g *applicationV3Gateway) activateKept(ctx context.Context, c applicationV3
 		request.Verb = verbs[0].Name
 		request.DefaultVerb = nil
 	}
-	// An integration's wake verb is the runtime's own call; public Activate
-	// never delivers it.
-	if request.Verb == integrationWakeVerb && g.directory.declaresIntegrationWake(ctx, k.manifest.Name) {
+	// An integration's wake verbs are the runtime's own calls; public
+	// Activate never delivers them.
+	if isIntegrationRuntimeVerb(request.Verb) && g.directory.declaresIntegrationWake(ctx, k.manifest.Name) {
 		return refuse(applications.ActivationOutcomeForbidden, "wake")
 	}
 	if err := manifest.ValidateApplicationActivationPayload(k.manifest, &request); err != nil {

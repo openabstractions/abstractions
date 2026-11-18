@@ -46,6 +46,13 @@ oa_ipc_status oa_ipc_session_call(const char* endpoint,size_t length,uint32_t bu
  *reply=new oa_ipc_reply{"{\"version\":1,\"service\":\""+service+"\",\"method\":\""+method+"\",\"ok\":true,\"payload\":{\"value\":"+value+"}}"};
  *sent=size;return OA_IPC_OK;
 }
+// The timed call asks the caller for the frame written with the remaining
+// time, then records and answers it as oa_ipc_session_call does.
+oa_ipc_status oa_ipc_session_call_timed(const char* endpoint,size_t length,uint32_t budget,oa_ipc_cancellation* cancellation,const oa_ipc_server_expectation* server,const void* data,size_t size,uint32_t limit,uint32_t flags,oa_ipc_retime_fn retime,void* context,oa_ipc_reply** reply,size_t* sent){
+ const void* frame=data;size_t frame_size=size;
+ if(retime){const auto status=retime(context,budget,&frame,&frame_size);if(status!=OA_IPC_OK){*reply=nullptr;*sent=0;return status;}}
+ return oa_ipc_session_call(endpoint,length,budget,cancellation,server,frame,frame_size,limit,flags,reply,sent);
+}
 const unsigned char* oa_ipc_reply_data(const oa_ipc_reply* reply,size_t* size){*size=reply->bytes.size();return reinterpret_cast<const unsigned char*>(reply->bytes.data());}
 void oa_ipc_reply_release(oa_ipc_reply* reply){delete reply;}
 }
@@ -81,8 +88,9 @@ int main(){try{
    calls.clear();invoke(chat,operation);
    check(calls.size()==1,"one call without retry");
    auto call=calls.back();
-   const uint32_t expected=limit==2000?2000:(operation==1?30000:5000);
-   check(call.budget<=expected&&call.budget>expected-1000,"caller limit/default wait margin lost");
+   // The caller's limit travels as given; a call without one carries none.
+   const uint32_t expected=limit?uint32_t(limit):UINT32_MAX;
+   check(call.budget<=expected&&call.budget>expected-1000,"caller limit lost or a limit of the client's own added");
    check(call.endpoint=="xpc:selected"&&call.cancellation&&call.verified,"retained endpoint/cancellation/trust lost");
   }
  }
@@ -92,8 +100,8 @@ int main(){try{
                     :facade::resolve_inference_operator(resolver,{},facade::Scope::Local);
    calls.clear();invoke_operator(client,operation);
    check(calls.size()==1,"one operator call without retry");
-   auto call=calls.back();const uint32_t expected=limit==2000?2000:10000;
-   check(call.budget<=expected&&call.budget>expected-1000,"operator caller limit/default margin lost");
+   auto call=calls.back();const uint32_t expected=limit?uint32_t(limit):UINT32_MAX;
+   check(call.budget<=expected&&call.budget>expected-1000,"operator caller limit lost or a limit of the client's own added");
    check(call.endpoint=="xpc:selected"&&call.cancellation&&call.verified,"operator binding lost");
   }
  }

@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
 )
 
 func TestFindPictureChoiceKeepsTheControllerEngine(t *testing.T) {
@@ -18,7 +17,7 @@ func TestFindPictureChoiceKeepsTheControllerEngine(t *testing.T) {
 	}{
 		{PyTorchFullModelPlan(), PyTorch},
 		{PyTorchModelPlan(), PyTorch},
-		{PictureModelChoices()[0], Lemonade},
+		{PictureModelChoices()[0], SelectionEngine},
 	} {
 		plan, engine, ok := FindPictureChoice(test.want.ID)
 		if !ok || plan.ID != test.want.ID || plan.Engine != test.want.Engine || engine != test.engine {
@@ -36,10 +35,10 @@ func TestPictureChoiceControllerKeepsTheJournalBoundary(t *testing.T) {
 	blocked := errors.New("unavailable Setup journal")
 	calls := 0
 	journal := func() (Journal, error) { calls++; return Journal{}, blocked }
-	if _, err := OpenPictureChoiceController(PyTorch, PyTorchFullModelPlan(), journal); !errors.Is(err, blocked) || calls != 1 {
+	if _, err := OpenPictureChoiceController(context.Background(), PyTorch, PyTorchFullModelPlan(), journal); !errors.Is(err, blocked) || calls != 1 {
 		t.Fatalf("shared-engine journal use: %d, %v", calls, err)
 	}
-	if _, err := OpenPictureChoiceController(Lemonade, ModelPlan{}, journal); err == nil || errors.Is(err, blocked) || calls != 1 {
+	if _, err := OpenPictureChoiceController(context.Background(), SelectionEngine, ModelPlan{}, journal); err == nil || errors.Is(err, blocked) || calls != 1 {
 		t.Fatalf("fixed provider admission: %d, %v", calls, err)
 	}
 }
@@ -81,8 +80,8 @@ func TestPyTorchPictureOffersAreSeparateToggles(t *testing.T) {
 			}
 		}
 	}
-	if lemonade := PictureModelOffers(Lemonade); len(lemonade) != 1 || !lemonade[0].Recommended {
-		t.Fatalf("Lemonade offers %+v", lemonade)
+	if selection := PictureModelOffers(SelectionEngine); len(selection) != 1 || !selection[0].Recommended {
+		t.Fatalf("Lemonade offers %+v", selection)
 	}
 }
 
@@ -175,7 +174,7 @@ func TestPictureDefaultIsWrittenOncePerAccount(t *testing.T) {
 		t.Fatalf("the newly served full Klein: %v %v", due, err)
 	}
 	if StarterPictureEngine(full.ID) != PyTorch || StarterPictureEngine(compact.ID) != PyTorch ||
-		StarterPictureEngine(ApprovedBF16Plan().ID) != Lemonade || StarterPictureEngine("") != "" {
+		StarterPictureEngine(ApprovedBF16Plan().ID) != SelectionEngine || StarterPictureEngine("") != "" {
 		t.Fatal("an Install record's picture engine")
 	}
 }

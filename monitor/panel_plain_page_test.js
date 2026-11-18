@@ -4,6 +4,7 @@
 // one control every page calls in place of writing a raw backend error (or a
 // raw outcome string) straight into an element (task 2026-09-23,
 // first-time-user walkthrough of the Panel).
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs = require('fs'), vm = require('./panel_record_test_helper.js').vm, assert = require('assert');
 const go = fs.readFileSync(__dirname + '/panel_shell.go', 'utf8');
 const marker = 'const plainScript = `';
@@ -66,6 +67,9 @@ for (const [raw, want] of [
  ['', 'Unnamed model'],
  [null, 'Unnamed model'],
 ]) assert.strictEqual(context.oaModelName(raw), want, 'oaModelName(' + JSON.stringify(raw) + ')');
+// An app-declared engine reads by its registered app's title, as the
+// Models page receives it.
+context.oaSourceTitles = {'comfy-image': 'ComfyUI'};
 // oaEngineName: an engine or model server by its upstream name, never an
 // internal program name.
 for (const [raw, want] of [
@@ -76,7 +80,7 @@ for (const [raw, want] of [
 // Library treats only this roster as known when old model rows have no
 // explicit runs_on list. Resource aliases must not enter that roster.
 assert.deepStrictEqual(Object.keys(context.oaEngineTitles).sort(), [
- 'comfy-image', 'comfyui', 'deepseek', 'diffusers', 'fastflowlm', 'flm',
+ 'deepseek', 'diffusers', 'fastflowlm', 'flm',
  'kokoros', 'lemonade', 'lemonade-image', 'llama.cpp', 'llamacpp',
  'lm-studio', 'lmstudio', 'localai', 'modelhost', 'modelhostd', 'ollama',
  'openai', 'pytorch', 'pytorch-image', 'pytorchd', 'sd-server', 'sd.cpp',
@@ -349,7 +353,7 @@ for (const t of walkthroughTexts) {
 {
  const { oaResourceLabel } = context;
  assert.deepStrictEqual(Object.keys(context.oaResourceTitles).sort(), [
-  'civitai', 'comfyui', 'deepseek', 'fastflowlm', 'hf', 'huggingface', 'jan',
+  'civitai', 'deepseek', 'fastflowlm', 'hf', 'huggingface', 'jan',
   'lemonade', 'lmstudio', 'modelhost', 'oa-chat', 'ollama',
  ]);
  assert.strictEqual(oaResourceLabel('store:lm-studio'), 'Lm studio models');

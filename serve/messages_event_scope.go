@@ -18,19 +18,31 @@ func (s *messageStore) stateEventCheckFor(actor messageActor) messageEventCheck 
 	}
 }
 
-func messageEventReceiverFor(record *messageRecord, actor messageActor) (bool, error) {
+// messageEventReceiverFor reports whether actor reads record's event as its
+// receiver (true) or its sender (false). A program counts for actor through
+// the receiver programs of actor's inbox.
+func (s *messageStore) messageEventReceiverFor(ctx context.Context, record *messageRecord, actor messageActor) (bool, error) {
 	if record.Actor.Account != actor.Account {
 		return false, errors.New("messages: event account mismatch")
 	}
-	if record.Actor.Program == actor.Program && record.Actor.Context == actor.Context {
-		return false, nil
+	if record.Actor.Context == actor.Context {
+		sender, err := s.inboxProgramCounts(ctx, actor.Account, actor.Program, actor.Context, record.Actor.Program)
+		if err != nil {
+			return false, err
+		}
+		if sender {
+			return false, nil
+		}
 	}
 	request, err := decodeRetainedMessageRequest(record.Spec)
 	if err != nil {
 		return false, err
 	}
-	if request.Kind == msg.KindQuestion && record.Receiver == actor.Program && request.Context == actor.Context {
-		return true, nil
+	if request.Kind == msg.KindQuestion && request.Context == actor.Context {
+		receiver, err := s.inboxProgramCounts(ctx, actor.Account, actor.Program, actor.Context, record.Receiver)
+		if err != nil || receiver {
+			return receiver, err
+		}
 	}
 	return false, errors.New("messages: event context mismatch")
 }

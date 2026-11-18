@@ -43,7 +43,7 @@ func (c *rightsChanges) requesterOf(peer *identity.Peer, by rwire.Subject) reque
 		return requester{words: asks.AskerDisplay(by.Program), program: by.Program}
 	}
 	if !c.r.isOperator(by.Program) || peer == nil {
-		return requester{words: c.requesterWords(by.Program), program: by.Program}
+		return requester{words: c.requesterWords(c.ctx, by.Program), program: by.Program}
 	}
 	launcherOf := c.launcherOf
 	if launcherOf == nil {
@@ -73,7 +73,7 @@ func (c *rightsChanges) requesterOf(peer *identity.Peer, by rwire.Subject) reque
 			outer.via, outer.passed = via[1:], passed[:len(passed)-1]
 			return outer
 		}
-		return requester{words: c.appWords(path), program: path, via: via, launcher: parent, passed: passed}
+		return requester{words: c.appWords(c.ctx, path), program: path, via: via, launcher: parent, passed: passed}
 	}
 	return requester{words: unknownRequester, program: by.Program, via: via}
 }

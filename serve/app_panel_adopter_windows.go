@@ -24,22 +24,11 @@ func (p panelAdopterImages) Close() error {
 	return errors.Join(p.runtime.Close(), p.declaring.Close())
 }
 
-// runtimeUnsigned reports whether the running runtime image is an unsigned
-// preview, which proves no adopter declaration (ruling 2026-11-30
-// proofs-and-sources 4.1).
-func runtimeUnsigned(ctx context.Context) (bool, error) {
-	runtime, key, err := holdRunningImageSigner(ctx, currentImageName, true)
-	if err != nil {
-		return false, err
-	}
-	return key == "", runtime.Close()
-}
-
 func holdPanelAdopterImages(ctx context.Context, file applicationV3ManifestFile) (_ activationImageHold, err error) {
-	if !file.Source.signed() || file.Source.Code.Catalog || file.Source.FileKey == "" {
-		return nil, errors.New("applications: kept image lacks an embedded signature")
+	if file.Source.FileKey == "" || file.Source.signed() && file.Source.Code.Catalog {
+		return nil, errors.Join(errImageUntrusted, errors.New("applications: kept image lacks an embedded signature"))
 	}
-	runtime, key, err := holdRunningImageSigner(ctx, currentImageName, false)
+	runtime, authority, err := holdRuntimeAuthority(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -48,27 +37,34 @@ func holdPanelAdopterImages(ctx context.Context, file applicationV3ManifestFile)
 			err = errors.Join(err, runtime.Close())
 		}
 	}()
-	declaring, err := holdPanelAdopterDeclaration(ctx, file, key)
+	declaring, err := holdPanelAdopterDeclaration(ctx, file, authority)
 	if err != nil {
 		return nil, err
 	}
 	return panelAdopterImages{runtime: runtime, declaring: declaring}, nil
 }
 
-func holdPanelAdopterDeclaration(ctx context.Context, file applicationV3ManifestFile, key string) (*heldApplicationManifest, error) {
+func holdPanelAdopterDeclaration(ctx context.Context, file applicationV3ManifestFile, authority runtimeAuthority) (*heldApplicationManifest, error) {
 	declaring, err := openSignedApplicationManifest(ctx, fileid.Self, file.Source.Program)
 	if err != nil {
 		return nil, err
 	}
-	if !matchesPanelAdopterDeclaration(declaring, file, key) {
-		return nil, errors.Join(errors.New("applications: declaring image differs from the kept OA declaration"), declaring.Close())
+	if err := authority.trusts(ctx, declaring); err != nil {
+		log.Printf("applications: the declaration of %s is not trusted: %v", file.Source.Program, err)
+		return nil, errors.Join(err, declaring.Close())
+	}
+	if !matchesPanelAdopterDeclaration(declaring, file) {
+		return nil, errors.Join(errors.Join(errImageUntrusted, errors.New("applications: declaring image differs from the kept OA declaration")), declaring.Close())
 	}
 	return declaring, nil
 }
 
-func matchesPanelAdopterDeclaration(declaring *heldApplicationManifest, file applicationV3ManifestFile, key string) bool {
-	return key != "" && file.Source.signed() && !file.Source.Code.Catalog && declaring.Signed && !declaring.Code.Catalog &&
-		declaring.publisherKey == key && declaring.key == file.Source.FileKey &&
+// matchesPanelAdopterDeclaration reports whether the held declaring image
+// is the kept one: the same file, bytes and Panel manifest, signed exactly
+// when the kept image was, never through a catalog.
+func matchesPanelAdopterDeclaration(declaring *heldApplicationManifest, file applicationV3ManifestFile) bool {
+	return declaring.Signed == file.Source.signed() && !declaring.Code.Catalog && !file.Source.Code.Catalog &&
+		declaring.key == file.Source.FileKey &&
 		bytes.Equal(declaring.Bytes, file.Raw) && bytes.Equal(declaring.Panel, file.Panel)
 }
 
@@ -82,7 +78,7 @@ func (d *applicationDirectory) holdCatalogueBinding(ctx context.Context, name st
 	snapshot := d.panelAdopterSnapshotLocked(ctx, name)
 	d.mu.RUnlock()
 
-	runtime, key, err := holdRunningImageSigner(ctx, currentImageName, true)
+	runtime, authority, err := holdRuntimeAuthority(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -91,22 +87,8 @@ func (d *applicationDirectory) holdCatalogueBinding(ctx context.Context, name st
 			err = errors.Join(err, runtime.Close())
 		}
 	}()
-	if key == "" {
-		// An unsigned runtime proves no adopter declaration (proofs-and-sources
-		// 4.1); an owner preview keeps the compiled pin until step 10.
-		log.Printf("applications: this runtime is unsigned, so %s binds its host through the compiled preview pin", name)
-		if prior.Reference != "" {
-			held, reopenErr := holdKeptCatalogueHost(ctx, fileid.Self, catalogueHostParty, localData, prior.Reference, prior, openRegistryProgramImage)
-			if reopenErr != nil {
-				return nil, reopenErr
-			}
-			return &catalogueBindingHold{host: prior, vendor: held, previewRuntime: runtime}, nil
-		}
-		held, source, openErr := holdCatalogueHost(ctx, fileid.Self, catalogueHostParty, localData, openRegistryProgramImage)
-		if openErr != nil {
-			return nil, openErr
-		}
-		return &catalogueBindingHold{host: catalogueHostRecord{Source: catalogueHostSource, Image: source}, vendor: held, previewRuntime: runtime}, nil
+	if !authority.trustsDeclarations() {
+		return nil, errors.New("applications: this runtime trusts no declaration, so " + name + " binds no host")
 	}
 	if snapshot == nil || snapshot.file.Source.FileKey != image.Key ||
 		!identity.SameSubjectProgram(snapshot.file.Source.Program, image.Program) {
@@ -116,7 +98,7 @@ func (d *applicationDirectory) holdCatalogueBinding(ctx context.Context, name st
 	if err != nil || panel == nil || !pathAgentHost(panel.AgentHost) || !panelHasAgentSection(panel) {
 		return nil, errors.Join(err, errors.New("applications: the enrolled helper declares no host"))
 	}
-	declaring, err := holdPanelAdopterDeclaration(ctx, snapshot.file, key)
+	declaring, err := holdPanelAdopterDeclaration(ctx, snapshot.file, authority)
 	if err != nil {
 		return nil, err
 	}
@@ -140,8 +122,14 @@ func (d *applicationDirectory) holdCatalogueBinding(ctx context.Context, name st
 		}
 	}()
 	host := catalogueHostRecord{Reference: prior.Reference, Source: catalogueHostSource, Image: source, PublisherKey: panel.AgentHost.Signer}
-	if prior.Reference != "" && (prior.Source != catalogueHostSource || !sameCatalogueHost(prior, host)) {
-		return nil, errors.New("applications: kept declared host changed")
+	if prior.Reference != "" && prior.Source != catalogueHostSource {
+		return nil, errors.New("applications: kept catalogue host record has another source")
+	}
+	if prior.Reference != "" && !sameCatalogueHost(prior, host) {
+		// The maker's update declares another host, or 0.9.0 built the record
+		// in code: holdDeclaredVendor proved the declared signer above, and
+		// that host takes the record's place.
+		log.Printf("applications: %s's catalogue host record follows its declared host %s", name, source.Program)
 	}
 	proof := &catalogueBindingHold{host: host, vendor: vendor, adopter: panelAdopterImages{runtime: runtime, declaring: declaring}, snapshot: snapshot}
 	if !d.lockRead(ctx) {
@@ -166,7 +154,10 @@ func holdDeclaredVendor(ctx context.Context, program, publisherPin string) (*hel
 	if err != nil {
 		return nil, applicationV3Source{}, err
 	}
-	code, nativeProof, publisher, err := identity.VerifyFilePublisher(vendor.program, nil)
+	// The P-06 key is read from the held host image on each use and compared
+	// with the trusted declaration's agent_host.signer; a key written into a
+	// kept record never stands in for it.
+	code, nativeProof, publisher, err := identity.VerifyHeldFilePublisher(vendor.file, nil)
 	source := applicationV3Source{Program: identity.NormalizeSubjectProgram(vendor.program), FileKey: vendor.key, Code: code, Proof: nativeProof}
 	if err != nil || publisher != publisherPin || !source.valid() || !source.signed() || code.Catalog ||
 		!identity.SameSubjectProgram(source.Program, program) {

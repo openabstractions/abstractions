@@ -75,7 +75,8 @@ func TestPanelStartPagesAreClosedAndKeyed(t *testing.T) {
 				t.Fatalf("initial page status = %d, want 200: %s", rec.Code, rec.Body.String())
 			}
 			if test.name == "setup" {
-				wantNav := `<a class="oa-nav-item active" href="/setup?k=` + url.QueryEscape(key) + `"`
+				// Setup has no sidebar entry of its own; Apps holds it.
+				wantNav := `<a class="oa-nav-item active" href="/?k=` + url.QueryEscape(key) + `"`
 				if !strings.Contains(rec.Body.String(), wantNav) || p.windowTitle != "OpenAbstractions Panel" {
 					t.Fatalf("setup launch shell/title missing: title=%q", p.windowTitle)
 				}

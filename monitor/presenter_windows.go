@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"sync/atomic"
 	"time"
 
@@ -87,6 +88,11 @@ func runPresenter() error {
 		}
 		presenter := windowsPresenter(w, session)
 		presenter.permissionFailures = permissionFailures
+		presenter.shown = func(ctx context.Context, attrs map[string]string) {
+			if err := logSink.record(ctx, slog.LevelInfo, popupWindowMessage, attrs); err != nil {
+				log.Printf("question window record: %v", err)
+			}
+		}
 		go observeTrayLoop(lifetime, presenter, openQuestions)
 	})
 	if err != nil {
@@ -121,6 +127,7 @@ func windowsPresenter(w *win.Window, session *trayWindowsSession) *questionPrese
 		surface:          &trayWindowsSurface{w: w, session: session},
 		operator:         defaultPresenterOperator,
 		spend:            presenterSpend,
+		questionGrants:   questionGrantPages,
 		providerForms:    nativeProviderForm,
 		providerComplete: completeProviderConnection,
 		account:          probe.Self().Account,
@@ -460,6 +467,9 @@ func reportTrayResult(ctx context.Context, result presentResult, openQuestions f
 		if err := postPresenterNotice(ctx, *report.Notice); err != nil {
 			log.Printf("presenter notice: %v", err)
 		}
+	}
+	if result.savePending() {
+		followPendingSave(ctx, result, postPresenterNotice)
 	}
 }
 

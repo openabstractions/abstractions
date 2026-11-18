@@ -277,7 +277,7 @@ function hostsStatus(l){el('hosts-status').title='Configuration revision '+l.Rev
 // full set, else the list.
 const hostAllProfiles=['chat','embed','transcription','speech','image','live'];
 function hostModalities(e){const p=e.Profiles||[],names={chat:'chat',embed:'embeddings',transcription:'transcription',speech:'speech',image:'pictures',live:'live voice',video:'video'};return hostAllProfiles.every(x=>p.includes(x))?'all supported uses':(p.map(x=>names[x]||'other model use').join(', ')||'uses not reported')}
-function hostDetails(e){return e.Base+' · '+(e.Profiles||[]).join(', ')+' · registered by '+(e.DeclaredBy||'')}
+function hostDetails(e){return e.Base+' · '+(e.Profiles||[]).join(', ')+' · registered by '+(e.DeclaredBy==='app'?'an app':(e.DeclaredBy||''))}
 function hostKind(e){return e.Hosted?'Hosted model server':'Local model server'}
 // hostRowCreate and hostRowFill draw one model server as a Settings-style
 // row that fits a narrow window: name, kind and uses, state, key selection,

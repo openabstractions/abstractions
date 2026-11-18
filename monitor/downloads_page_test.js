@@ -5,6 +5,7 @@
 // follow each row's state; a grouped install opens to its files; the list
 // rereads when the account's work changes and polls nothing; an older
 // runtime's units show without app or rate.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs = require('fs'), vm = require('./panel_record_test_helper.js').vm, assert = require('assert');
 const { assertPanelRules } = require('./static/panel_rules.js');
 

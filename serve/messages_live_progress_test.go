@@ -269,64 +269,6 @@ func TestMessagesSubscriberOneDurableDeliveryOnePass(t *testing.T) {
 	expectMessagesSubscriberIdle(t, passes)
 }
 
-func TestMessagesSubscriberHeldCodexStartRechecksOnHelperAnnouncement(t *testing.T) {
-	h, key, r, calls, _ := messagesStartProgressFixtureWith(t, "", "codex-v1", &msg.ChatBinding{ChatID: codexChatThread})
-	var running atomic.Bool
-	running.Store(true)
-	h.directory.messageCodexRunning = func(context.Context) (bool, error) { return running.Load(), nil }
-	allowMessageStartFixture(t, h, key, r)
-	queued, err := decodeRetainedMessageRequest(r.Spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	program := h.directory.descriptors["receiver"].Program
-	receiver := rights.Subject{Account: h.messageRights.owner, Program: program}
-	if err := h.messageRights.policy.RegisterAction(ActionApplicationAnnounce); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.messageRights.policy.Set(receiver, ActionApplicationAnnounce, "app:receiver", true); err != nil {
-		t.Fatal(err)
-	}
-	running.Store(false)
-	h.stopMessageRecheck = h.followMessageChanges(h.ctx)
-	t.Cleanup(h.stopMessageRecheck)
-	admitted := make(chan applicationMessageStartRequest, 1)
-	h.directory.launchMessageStart = func(_ context.Context, request applicationMessageStartRequest, _ func(context.Context) error) error {
-		calls.Add(1)
-		admitted <- request
-		return nil
-	}
-	passes := startMessagesSubscriberFixture(t, h, false)
-	if count := waitMessagesSubscriberPass(t, passes); count != 1 {
-		t.Fatal("initial accepted turn was not exact", count)
-	}
-	if calls.Load() != 0 {
-		t.Fatal("a closed Codex app started")
-	}
-	expectMessagesSubscriberIdle(t, passes)
-	running.Store(true)
-	// Use the original presence registration and Rights checks. The new
-	// helper announces a different chat; it does not own the retained target.
-	got := h.directory.announce(h.ctx, receiver, wire.ApplicationPresence{
-		Application: "receiver", LeaseMs: 60000,
-		Contexts: []wire.ApplicationContext{{Name: "another-chat"}},
-	})
-	if got.Outcome != wire.ApplicationOutcomeApplied {
-		t.Fatal("helper announcement refused", got)
-	}
-	select {
-	case start := <-admitted:
-		if start.Message != key+":"+r.Token || start.Target != queued.Context || start.Cold == nil || start.Cold.Context != queued.Context {
-			t.Fatal("another turn started", start.Message, start.Target)
-		}
-	case <-testWait(t):
-		t.Fatal("authenticated helper appearance did not reach the held start")
-	}
-	if count := waitMessagesSubscriberPass(t, passes); count != 1 || calls.Load() != 1 {
-		t.Fatal("helper appearance swept unrelated records or launched twice", count, calls.Load())
-	}
-}
-
 func TestMessagesSubscriberLeaseDeadlineReachesHeldStart(t *testing.T) {
 	h, _, _, _, _ := messagesStartProgressFixture(t)
 	asked := make(chan struct{}, 1)

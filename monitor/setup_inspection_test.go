@@ -43,7 +43,7 @@ func TestSetupInspectionReadsFixedNativeViews(t *testing.T) {
 	installed := setup.FeatureStatus{Available: true, Installed: true}
 	setupEngineAdapter = func(setup.AppID) (setup.FeatureStatus, error) { return installed, nil }
 	setupInstalledEngineOverview = func(_ context.Context, _ setup.Journal, id setup.AppID) (bool, bool) {
-		return id == setup.Lemonade, false
+		return id == setup.SelectionEngine, false
 	}
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
 	panel := &servicePanel{setupJournal: &journal, setupFeatureCheck: func() (setup.FeatureStatus, error) { return installed, nil }}
@@ -60,7 +60,7 @@ func TestSetupInspectionReadsFixedNativeViews(t *testing.T) {
 		}
 		return result
 	}
-	apps := read(t, "integrations", "", 3)
+	apps := read(t, "integrations", "", 4)
 	var catalog setup.Catalog
 	if err := json.Unmarshal(apps["/setup/catalog"], &catalog); err != nil || len(catalog.Choices) == 0 {
 		t.Fatalf("Catalog: %v, %v", catalog.Choices, err)
@@ -86,7 +86,7 @@ func TestSetupInspectionReadsFixedNativeViews(t *testing.T) {
 	}
 	if err := json.Unmarshal(component["/setup/overview"], &overview); err != nil ||
 		!slices.ContainsFunc(overview.Engines, func(row setupEngine) bool {
-			return row.ID == setup.Lemonade && row.Adapter != nil && *row.Adapter == installed
+			return row.ID == setup.SelectionEngine && row.Adapter != nil && *row.Adapter == installed
 		}) {
 		t.Fatalf("Engines rows: %+v, %v", overview, err)
 	}

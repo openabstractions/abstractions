@@ -11,6 +11,8 @@ import (
 	"fmt"
 	rawcas "github.com/openabstractions/abstraction-cas/go"
 	cas "github.com/openabstractions/abstraction-cas/go/api"
+	applicationswire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
+	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	watch "github.com/openabstractions/abstraction-watch/go"
 	"log"
@@ -165,6 +167,25 @@ func (d *applicationDirectory) expireAttemptsLocked() {
 }
 
 type applicationDirectory struct {
+	// ownBoxes holds the enabled registrations whose kept Panel manifest
+	// declares a box, replaced as each directory write releases its lock.
+	ownBoxes atomic.Pointer[ownBoxView]
+	// enrollmentsChanged, when set, runs after the registration enrollments
+	// record changes, so parked chats try their admission again.
+	enrollmentsChanged atomic.Pointer[func()]
+	// movedHelpers are the kept admissions of processes running an app's
+	// previous image (moved_helper_presence.go), guarded by mu.
+	movedHelpers map[movedHelperProcess]*movedHelper
+	// movedPlacements and movedHelperRefusals are the moved helpers' bound
+	// placement times (guarded by mu) and logged refusals.
+	movedPlacements     map[string]time.Time
+	movedHelperRefusals map[string]bool // guarded by movedHelperLogMu
+	movedHelperLogMu    sync.Mutex
+	// messageStartHeldWait, when set, runs as a message start begins to
+	// wait for another start of its receiver in flight.
+	messageStartHeldWait func()
+	// connections are the apps' connection facts the Apps page reads.
+	connections appConnections
 	// partyRefresh is the messaging facts preparation in flight, shared by
 	// every caller that asks for it meanwhile (refreshMessagePartyFacts).
 	partyRefreshMu sync.Mutex
@@ -242,8 +263,20 @@ type applicationDirectory struct {
 	// imageContinues replaces the Rights check of a changed enrolled image in
 	// tests, whose folders are never administrator-only.
 	imageContinues         func(ctx context.Context, subject rights.Subject, name, key, digest string) (bool, error)
-	integrationUpdateWaits map[string]<-chan error
+	integrationUpdateWaits map[string]*installerWait
 	integrationRecheck     func()
+	// integrationUnreadPause is the pause before the discovery pass asked
+	// for after a pass whose copy versions were not read, 0 for none.
+	integrationUnreadMu    sync.Mutex
+	integrationUnreadPause time.Duration
+	// connectionsOpened hears each new opening of the Apps page.
+	connectionsOpened func(context.Context)
+	// integrationEvent hears the end of an installer transaction that held a
+	// registration or a start check.
+	integrationEvent func()
+	// afterDiscovery runs at the end of each discovery pass: the connection
+	// check of the installed integrations.
+	afterDiscovery func(context.Context)
 	// unconfirmed holds the entries their own program registered under the
 	// registration default and the person has not kept, each with the
 	// question asked for that registration and the publisher bound from it,
@@ -283,8 +316,34 @@ type applicationDirectory struct {
 	// installed integration image to and returns the former holder's
 	// program, or "" when nothing moved. Nil moves nothing.
 	takeOverName func(ctx context.Context, name string, to rights.Subject) (string, error)
+	// chatCarry gives the retained chats of the program an app's name moved
+	// from to the program it moved to, in one account. The message store
+	// sets it; while it is nil a move of a name waits.
+	chatCarry func(ctx context.Context, account, from, to string) error
+	// chatKeepCarry gives the program an app's name now names the retained
+	// chats whose receipt names the app's Keep identity, from programs no
+	// registration names. The message store sets it.
+	// It returns the files it could not read.
+	chatKeepCarry func(ctx context.Context, account, to, keptIdentity string, registered func(string) bool) ([]string, error)
+	// chatKeepNote hears the Keep identity each enrollment read finds for an
+	// app's program. The message store sets it.
+	chatKeepNote    func(account, program, keptIdentity string)
+	chatKeepCarried sync.Map
+	// nameHeldBy reports whether exactly to's account and program hold
+	// name's application.receive.
+	nameHeldBy func(ctx context.Context, name string, to rights.Subject) (bool, error)
 	// nameRefused reports a Never allow on a name's receive for an account.
 	nameRefused func(ctx context.Context, name, account string) (bool, error)
+	// imageTrust reads whether program's image, held when held is set, has
+	// this runtime's authority for a protected name. Nil reads the
+	// platform's check.
+	imageTrust func(ctx context.Context, program string, held *heldApplicationManifest) error
+	// panelProof reads whether name's kept Panel declaration is proven by
+	// this runtime's signer. Nil reads the platform's check.
+	panelProof func(ctx context.Context, name string) bool
+	// legacyVerdicts keeps the trust answers of stored applications@2
+	// descriptors of protected names.
+	legacyVerdicts legacyTrustVerdicts
 	// receiveGrantAsked is receiveGrant that also returns the id of the
 	// name question it left open, or "". Nil uses receiveGrant.
 	receiveGrantAsked func(ctx context.Context, s rights.Subject, publisher func() asks.Publisher, name string, code identity.Code, proof identity.Proof) (refusal, question string)
@@ -305,7 +364,10 @@ type applicationDirectory struct {
 	// It runs after the directory lock is released; nil frees nothing.
 	receiveReleased func(ctx context.Context, name, program string)
 	// v3Attached runs once the registrations are read, outside the lock.
-	v3Attached func()
+	v3Attached func(context.Context)
+	// registrationsChanged runs after a registration is written or removed,
+	// outside the lock.
+	registrationsChanged func(context.Context)
 	// releasedNames are the names removed under the current lock, each
 	// with the program its registration named.
 	releasedNames []releasedReceiver
@@ -341,13 +403,19 @@ type applicationDirectory struct {
 	connectPanel  func(program string) bool
 	connectPeer   func(context.Context, *identity.Peer) bool
 	keepConnected func(name, revision string) (string, bool)
-	connectReport func(error)
-	connectRules  *runtimeRights
-	pendingEnds   *rightspolicy.DecisionPolicy
+	// questionRecord reads a question of this account's Asks Book by id;
+	// nil until the questions connect.
+	questionRecord func(id string) (asks.Record, bool, error)
+	connectReport  func(error)
+	connectRules   *runtimeRights
+	pendingEnds    *rightspolicy.DecisionPolicy
 	// adminConnectApply writes the manifest's Connect rules for an app an
 	// admin Connect entry kept (admin_connect.go).
 	adminConnectApply    func(ctx context.Context, name, revision, program string)
 	forgetUpgradeConnect func(context.Context, string) error
+	// allowTurnOn is Turn on for an app the person allowed in its own
+	// question; authorize rechecks that answer.
+	allowTurnOn func(ctx context.Context, name, revision string, authorize func() error) applicationswire.ConnectResult
 	// catalogueHostHold reopens the installed host held by an agent Keep.
 	// Tests substitute only the platform image proof.
 	catalogueHostHold func(context.Context, catalogueHostRecord) (*heldApplicationManifest, error)
@@ -357,6 +425,14 @@ type applicationDirectory struct {
 	// announcing its own start. Only tests set it.
 	startAttempt func(name string, person bool)
 	activity     func(event, msg string, attrs map[string]string)
+	// turnedOffPace paces the Activity line of turned-off apps' calls.
+	turnedOffPace turnedOffActivity
+	// agentHostCarried, when set, acts on an agent_host change a carried
+	// update made, after the registration lock is released.
+	agentHostCarried func(context.Context, agentHostCarry)
+	// legacyProgramForgotten ends the full-tools rules and open questions of
+	// a per-account program whose entry an installed integration took over.
+	legacyProgramForgotten func(context.Context, string)
 	// removalsAnnounced holds the revisions of the removal records whose
 	// refusal already wrote its Activity line since this runtime started.
 	// The directory lock guards it.
@@ -375,6 +451,13 @@ type applicationDirectory struct {
 	agentQuestions *agentEnrollmentQuestions
 	agentImage     func(context.Context, string, string) (applicationAgentImage, error)
 	agentExcluded  func(context.Context, string, string) (bool, error)
+	// moveProgramImage moves an updated member's image pin; nil uses the
+	// connect rules' policy.
+	moveProgramImage func(context.Context, rights.Subject, string, string) (bool, error)
+	// programImagePin reads the digest an updated member's image pin names,
+	// empty when there is none or it cannot be read; nil uses the connect
+	// rules' policy.
+	programImagePin func(context.Context, rights.Subject) string
 	// installMove is the runtime's install-move rule (install_move.go), set at
 	// start; nil when the runtime runs outside an OA tools folder.
 	installMove atomic.Pointer[installMove]
@@ -416,13 +499,16 @@ type applicationDirectory struct {
 	nativeInboxesEnd nativeInboxesEnd
 	// Only trusted runtime composition supplies bounded native profile receiving.
 	messageStartProfile func(context.Context, wire.ApplicationDescriptor) (applicationMessageStartRequest, error)
+	// integrationChats asks an agent integration's instance for one page
+	// of its chats.
+	integrationChats func(ctx context.Context, account, desktop, name, cursor string) (*msg.ChatsResult, error)
+	// messageStartForm computes a recipe's start target from the registered
+	// recipe alone, as earlier releases bound start permits to it; nil uses
+	// messageStartProfile.
+	messageStartForm func(context.Context, wire.ApplicationDescriptor) (applicationMessageStartRequest, error)
 	// messageStartChatsOnly limits starts to existing retained chats: a
 	// question never starts a new session, the recipe's own included.
 	messageStartChatsOnly bool
-	// messageCodexRunning reports whether the person's Codex app runs. A
-	// retained Codex chat is woken only through that app's queue; nil or an
-	// error counts as closed.
-	messageCodexRunning   func(context.Context) (bool, error)
 	activationConfigFault func(string) error // private source-fixture interruption seam
 	launchMessageStart    func(context.Context, applicationMessageStartRequest, func(context.Context) error) error
 	messageStartOwned     *ownedMessageStarts
@@ -465,7 +551,16 @@ func applicationToken() (string, error) {
 	return hex.EncodeToString(raw[:]), nil
 }
 
-func openApplications(state, owner string, decide func(context.Context, rights.Subject, string, string) (bool, error)) (*applicationDirectory, error) {
+// applicationsOption sets one fact of a directory openApplications opens.
+type applicationsOption func(*applicationDirectory)
+
+// withImageTrust gives the directory trust as its protected-name trust
+// check in place of the platform's.
+func withImageTrust(trust func(ctx context.Context, program string, held *heldApplicationManifest) error) applicationsOption {
+	return func(d *applicationDirectory) { d.imageTrust = trust }
+}
+
+func openApplications(ctx context.Context, state, owner string, decide func(context.Context, rights.Subject, string, string) (bool, error), options ...applicationsOption) (*applicationDirectory, error) {
 	if state == "" || owner == "" || decide == nil {
 		return nil, errors.New("applications: state, owner and policy required")
 	}
@@ -478,6 +573,11 @@ func openApplications(state, owner string, decide func(context.Context, rights.S
 		presenceDeadlineChanged: make(chan struct{}, 1),
 		descriptors:             map[string]wire.ApplicationDescriptor{}, instances: map[string]applicationLease{}, attempts: map[string]*applicationActivationAttempt{}, generations: map[string]uint64{}, changed: make(chan struct{}), gate: watch.NewGate(watch.DefaultWaiters), now: time.Now, decide: decide, launch: launchApplication,
 		agentMaintenance: runtime.GOOS == "windows"}
+	for _, option := range options {
+		option(d)
+	}
+	// A signer found revoked drops every kept stored-descriptor verdict.
+	signerRevocationChecks.onRevokedSigner(d.legacyVerdicts.forget)
 	if _, err := rand.Read(d.offerPageKey[:]); err != nil {
 		return nil, err
 	}
@@ -503,14 +603,30 @@ func openApplications(state, owner string, decide func(context.Context, rights.S
 	if err != nil {
 		return nil, err
 	}
-	if d.selfBase.Data != nil {
-		if decodeApplicationSelfMarks(d.selfBase.Data, &d.unconfirmed) != nil || d.unconfirmed == nil || len(d.unconfirmed) > 64 {
-			return nil, errors.New("applications: invalid self-registered entries")
+	// One unreadable mark reads as not connected for its app; a file that
+	// cannot be read as a whole is moved aside. The start goes on.
+	if _, _, ok := d.decodeSelfFile(d.selfBase.Data); !ok {
+		moveAsideUnreadable(filepath.Join(d.dir, selfRegisteredFile), errors.New("not a self-registered record file"))
+		d.selfBase = cas.Value{}
+	}
+	// The start reads and writes under the runtime's context. A start the
+	// runtime stops ends here with nothing written; the next start reads the
+	// same files and repairs them then.
+	view := d.viewMarks(ctx, d.selfBase.Data)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	d.unconfirmed = view.marks
+	repair := view.moved
+	if len(view.stale) > 0 && view.removalsReadable {
+		for _, name := range view.stale {
+			slog.Info("applications: a mark older than the app's Turn off was deleted", "app", name)
 		}
-		for name, mark := range d.unconfirmed {
-			if !providerName.MatchString(name) || !mark.valid() || mark.Kind == "agent" && mark.Agent.Account != d.owner {
-				return nil, errors.New("applications: invalid self-registered entry")
-			}
+		repair = true
+	}
+	if repair {
+		if err := d.persistUnconfirmedLocked(ctx, maps.Clone(d.unconfirmed)); err != nil {
+			slog.Warn("applications: marks were not rewritten at start; they are read the same way next time", "error", err)
 		}
 	}
 	// An entry an earlier version left unconfirmed is registered: its mark
@@ -530,7 +646,7 @@ func openApplications(state, owner string, decide func(context.Context, rights.S
 		}
 	}
 	if len(migrated) != len(d.unconfirmed) {
-		if err := d.persistUnconfirmedLocked(context.Background(), migrated); err != nil {
+		if err := d.persistUnconfirmedLocked(ctx, migrated); err != nil {
 			return nil, err
 		}
 		log.Printf("applications: registered %d entries that waited for a Keep before 0.9.1", len(d.unconfirmed)-len(migrated))
@@ -654,23 +770,12 @@ func (d *applicationDirectory) persistUnconfirmedAtDescriptorLocked(ctx context.
 			return errors.New("applications: invalid self registration")
 		}
 	}
-	raw, err := json.Marshal(next)
-	if err != nil {
+	if err := d.narrowRegistrationEnrollments(ctx, next); err != nil {
 		return err
 	}
-	if err = d.narrowRegistrationEnrollments(ctx, next); err != nil {
-		return err
-	}
-	if err = rawcas.ChangeLimitContext(ctx, filepath.Join(d.dir, selfRegisteredFile), d.store.MaxBytes, func(current []byte) ([]byte, error) {
-		if (current == nil) != (d.selfBase.Data == nil) || !bytes.Equal(current, d.selfBase.Data) {
-			return nil, rawcas.ErrMoved
-		}
-		marks := map[string]selfMark{}
-		if current != nil && decodeApplicationSelfMarks(current, &marks) != nil || marks == nil {
-			return nil, errors.New("applications: invalid self registrations")
-		}
+	raw, err := d.writeMarksLocked(ctx, d.selfBase.Data, next, func(marks map[string]selfMark) error {
 		if err := d.guardAgentUpdateMarks(marks, next); err != nil {
-			return nil, err
+			return err
 		}
 		remaining := agentUpdateIndex(next)
 		for id, u := range agentUpdateIndex(marks) {
@@ -678,27 +783,24 @@ func (d *applicationDirectory) persistUnconfirmedAtDescriptorLocked(ctx context.
 				retired = append(retired, *u)
 			}
 		}
-		// Reservation retirement above belongs to this exact metadata mutation.
-		raw, err = json.Marshal(next)
-		if err != nil {
-			return nil, err
-		}
 		for name, mark := range marks {
 			if mark.Removing {
 				if _, active := legacy[name]; active {
 					if replacement, ok := next[name]; !ok || replacement != mark {
-						return nil, errors.New("applications: Remove intent reserved")
+						return errors.New("applications: Remove intent reserved")
 					}
 				}
 			}
 		}
-		return raw, nil
-	}); err != nil {
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 	d.selfBase = cas.Value{Data: raw}
 	d.unconfirmed = next
 	d.agentUpdateRetired = append(d.agentUpdateRetired, retired...)
+	d.movedHelpersFollowMarksLocked(next)
 	d.writeRegistrationEnrollments(ctx, next)
 	return nil
 }
@@ -761,27 +863,36 @@ func validApplicationInterface(v wire.ApplicationInterface) bool {
 }
 
 func (d *applicationDirectory) authorized(ctx context.Context, s rights.Subject, action, resource string) wire.ApplicationOutcome {
+	out, why := d.permitted(ctx, s, action, resource)
+	if why != "" {
+		log.Printf("applications: %s on %s refused for %s: %s", action, resource, s.Program, why)
+	}
+	return out
+}
+
+// permitted is authorized without its log line, for listings that filter
+// what a caller sees; why names the cause of a refusal.
+func (d *applicationDirectory) permitted(ctx context.Context, s rights.Subject, action, resource string) (out wire.ApplicationOutcome, why string) {
 	if ctx.Err() != nil {
-		return wire.ApplicationOutcomeUnavailable
+		return wire.ApplicationOutcomeUnavailable, ""
 	}
 	if s.Account != d.owner || s.Program == "" {
-		return wire.ApplicationOutcomeForbidden
+		return wire.ApplicationOutcomeForbidden, "the caller is not this account's program"
 	}
 	// application.manage administers every app: registering, removing and
 	// confirming others, agent enrollment and connect expectations. A box is
-	// never an actor (rights RIGHTS-B1, box admission ruling §3 condition 2)
-	// and is refused it whatever its rules name.
+	// never an actor and is refused it whatever its rules name.
 	if action == ActionApplicationManage && identity.ValidOneBoxSubject(s.Program) {
-		return wire.ApplicationOutcomeForbidden
+		return wire.ApplicationOutcomeForbidden, "a box is never an actor"
 	}
 	ok, err := d.decide(ctx, s, action, resource)
 	if err != nil || ctx.Err() != nil {
-		return wire.ApplicationOutcomeUnavailable
+		return wire.ApplicationOutcomeUnavailable, ""
 	}
 	if !ok {
-		return wire.ApplicationOutcomeForbidden
+		return wire.ApplicationOutcomeForbidden, "no permission"
 	}
-	return wire.ApplicationOutcomeApplied
+	return wire.ApplicationOutcomeApplied, ""
 }
 
 // lock permits a caller to leave while a durable mutation owns the directory.
@@ -877,6 +988,7 @@ func (d *applicationDirectory) unlockWithProviderFence(release func()) {
 // the fenced cleanup owner and the two projections under Book or provider
 // custody. Queued retirements stay with unlock and unlockWithProviderFence.
 func (d *applicationDirectory) releaseDirectoryLock() {
+	d.publishOwnBoxesLocked()
 	d.mu.Unlock()
 }
 
@@ -998,8 +1110,14 @@ func (d *applicationDirectory) registerWithCreationHeld(ctx context.Context, s r
 	if own && !catalogueReadable() {
 		return appChange(wire.ApplicationOutcomeInvalid, "name"), false
 	}
-	// The program's signer or image pin is read once, before the lock.
-	pin := d.observeLegacyPin(ctx, v.Program)
+	// A protected name registers only from an image this runtime trusts, and no
+	// question is shown for it otherwise. The program's signer or image pin is
+	// read once, before the lock, from the same hold the protected-name check
+	// reads.
+	pin, err := d.observeLegacyPinAdmitted(ctx, v.Program, v.Name)
+	if err != nil {
+		return appChange(protectedNameRefusal(err)), false
+	}
 	if still != nil && (pin == nil || held == nil || !reflect.DeepEqual(*pin, *held)) {
 		slog.Info("applications: the held registration was dropped: the program's image changed", "app", v.Name, "program", v.Program)
 		return appChange(wire.ApplicationOutcomeConflict, "changed"), false
@@ -1246,12 +1364,16 @@ func (d *applicationDirectory) removeLocked(ctx context.Context, name string) (w
 	}, nil, false, false, &expected); err != nil {
 		return wire.ApplicationOutcomeUnavailable, err
 	}
-	if d.forgetUpgradeConnect != nil {
+	// An installed integration taking over its own legacy entry keeps the
+	// name: other apps' permissions to message it, their full-tools rules
+	// and the name's Setup Connect stay for the installed image.
+	carried := integrationNameCarried(ctx, name)
+	if d.forgetUpgradeConnect != nil && !carried {
 		if err := d.forgetUpgradeConnect(ctx, name); err != nil {
 			return wire.ApplicationOutcomeUnavailable, err
 		}
 	}
-	if d.messageBlock != nil || d.unconfirmed[name].Agent != nil && d.unconfirmed[name].Agent.UpdateReservation != "" {
+	if !carried && (d.messageBlock != nil || d.unconfirmed[name].Agent != nil && d.unconfirmed[name].Agent.UpdateReservation != "") {
 		if err := d.removeMessageLegacyLocked(ctx, name); err != nil {
 			return wire.ApplicationOutcomeUnavailable, err
 		}
@@ -1263,7 +1385,13 @@ func (d *applicationDirectory) removeLocked(ctx context.Context, name string) (w
 		}
 	}
 	records := d.clearRemovedRecordsLocked(ctx, name)
-	d.releasedNames = append(d.releasedNames, releasedReceiver{ctx: context.WithoutCancel(ctx), name: name, program: program})
+	if !carried {
+		d.releasedNames = append(d.releasedNames, releasedReceiver{ctx: context.WithoutCancel(ctx), name: name, program: program})
+	} else if d.legacyProgramForgotten != nil {
+		// The name stays; the rules and questions of the per-account path
+		// that gave way end with it.
+		d.legacyProgramForgotten(context.WithoutCancel(ctx), program)
+	}
 
 	for key, l := range d.instances {
 		if l.application == name {
@@ -1378,32 +1506,83 @@ func (d *applicationDirectory) applicationTitle(name string) string {
 	return d.descriptors[name].Title
 }
 
+// applicationProgram is the registered program of the app name, or the
+// empty string when none is registered.
+func (d *applicationDirectory) applicationProgram(name string) string {
+	d.mu.Lock()
+	defer d.unlock()
+	return d.descriptors[name].Program
+}
+
 // applicationDisplayTitleForProgram is the name a person reads for the app
 // whose program is program (appservice.DisplayTitle), or the empty string
-// when none is registered.
-func (d *applicationDirectory) applicationDisplayTitleForProgram(program string) string {
-	name := d.applicationNameForProgram(program, false)
-	if name == "" {
-		return ""
+// when none is registered. It reads on ctx; a lookup that ended or could not
+// be read returns errApplicationNameUnavailable.
+func (d *applicationDirectory) applicationDisplayTitleForProgram(ctx context.Context, program string) (string, error) {
+	name, err := d.applicationNameForProgram(ctx, program, false)
+	if name == "" || err != nil {
+		return "", err
 	}
 	d.mu.Lock()
 	defer d.unlock()
-	return appservice.DisplayTitle(d.descriptors[name])
+	return appservice.DisplayTitle(d.descriptors[name]), nil
 }
 
 // applicationTitleForProgram is the registered title of an app whose program
-// is program, or the empty string when none is registered.
-func (d *applicationDirectory) applicationTitleForProgram(program string) string {
-	name := d.applicationNameForProgram(program, true)
-	if name == "" {
-		return ""
+// is program, or the empty string when none is registered. It reads on ctx;
+// a lookup that ended or could not be read returns
+// errApplicationNameUnavailable.
+func (d *applicationDirectory) applicationTitleForProgram(ctx context.Context, program string) (string, error) {
+	name, err := d.applicationNameForProgram(ctx, program, true)
+	if name == "" || err != nil {
+		return "", err
 	}
-	return d.applicationTitle(name)
+	return d.applicationTitle(name), nil
 }
 
+// errApplicationNameUnavailable is a program's registered name that could
+// not be read: its lookup ended or the trust of its image is not known yet.
+var errApplicationNameUnavailable = errors.New("applications: the app's registered name is unavailable")
+
 // applicationNameForProgram is the registered name of the app whose program
-// is program; titled limits it to entries with a title.
-func (d *applicationDirectory) applicationNameForProgram(program string, titled bool) string {
+// is program; titled limits it to entries with a title. It reads on ctx; a
+// lookup that ended or could not be read returns
+// errApplicationNameUnavailable, never the empty name.
+func (d *applicationDirectory) applicationNameForProgram(ctx context.Context, program string, titled bool) (string, error) {
+	if name := d.legacyNameForProgram(program, titled); name != "" {
+		// A stored applications@2 descriptor of a protected name binds only
+		// while its image holds the name; one whose trust is not known yet
+		// is unavailable until it is.
+		if !protectedName(name) {
+			return name, nil
+		}
+		binds, err := d.storedLegacyNameBinds(ctx, program, name)
+		switch {
+		case err != nil:
+			return "", err
+		case binds:
+			return name, nil
+		}
+		return "", nil
+	}
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("%w: %w", errApplicationNameUnavailable, err)
+	}
+	d.mu.Lock()
+	defer d.unlock()
+	if d.v3 != nil {
+		for candidate, e := range d.v3.entries {
+			if e.servesApplication(candidate) && samePrograms(d.v3.files[candidate].Source.Program, program) {
+				return candidate, nil
+			}
+		}
+	}
+	return "", nil
+}
+
+// legacyNameForProgram is the applications@2 descriptor whose program is
+// program.
+func (d *applicationDirectory) legacyNameForProgram(program string, titled bool) string {
 	d.mu.Lock()
 	defer d.unlock()
 	for candidate, v := range d.descriptors {
@@ -1411,14 +1590,96 @@ func (d *applicationDirectory) applicationNameForProgram(program string, titled 
 			return candidate
 		}
 	}
-	if d.v3 != nil {
-		for candidate, e := range d.v3.entries {
-			if e.servesApplication(candidate) && samePrograms(d.v3.files[candidate].Source.Program, program) {
-				return candidate
-			}
+	return ""
+}
+
+// storedLegacyNameBinds reports whether a stored applications@2 descriptor
+// of the protected name may bind program now: by its machine-folder
+// placement for another maker's name, or by a vouch for its bytes for one
+// of ours. A known untrusted image is logged once per call. The trust read
+// runs on ctx; one that ended or whose answer is not known yet returns
+// errApplicationNameUnavailable.
+func (d *applicationDirectory) storedLegacyNameBinds(ctx context.Context, program, name string) (bool, error) {
+	if decided, err := placementDecides(program, name); decided {
+		return err == nil, nil
+	}
+	d.agentImages.watchCatalogs()
+	catalogs := d.agentImages.catalogsWatch()
+	stamp, stampErr := readApplicationAgentStamp(program)
+	if d.imageTrust != nil {
+		// A directory's own trust check keeps no verdict: its inputs are
+		// not the stamp and catalogs this keeping follows.
+		stampErr = errors.New("applications: the directory's trust check keeps no verdict")
+	}
+	key := program + "\x00" + name
+	now := time.Now()
+	if d.now != nil {
+		now = d.now()
+	}
+	if stampErr == nil {
+		if err, ok := d.legacyVerdicts.current(key, stamp, now, catalogs); ok {
+			return err == nil, nil
 		}
 	}
-	return ""
+	err := d.programTrust(ctx, program)
+	if readingOf(err) == trustKnownUntrusted {
+		slog.Warn("applications: a stored registration of a protected name binds nothing; its image is not trusted", "app", name, "program", program, "error", err)
+	}
+	if readingOf(err) == trustNotKnown {
+		return false, fmt.Errorf("%w: %w", errApplicationNameUnavailable, err)
+	}
+	if stampErr == nil {
+		d.legacyVerdicts.keep(key, stamp, now, err, catalogs)
+	}
+	return err == nil, nil
+}
+
+// legacyTrustVerdicts keeps the trust answer of a stored applications@2
+// descriptor's image while its stamp witnesses every write and is
+// unchanged, the package catalogs folder's watch has reported no change, and
+// no signer was found revoked since, for at most
+// applicationAgentImageRecheck. An answer that is not known yet is never
+// kept.
+type legacyTrustVerdicts struct {
+	mu      sync.Mutex
+	entries map[string]legacyTrustVerdict
+}
+
+type legacyTrustVerdict struct {
+	stamp    applicationAgentStamp
+	at       time.Time
+	err      error
+	catalogs *applicationAgentWatch
+}
+
+func (v *legacyTrustVerdicts) current(key string, stamp applicationAgentStamp, now time.Time, catalogs *applicationAgentWatch) (error, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	e, ok := v.entries[key]
+	if !ok || !stamp.witnessesEveryWrite() || e.stamp != stamp || e.catalogs != catalogs || catalogs.changed() ||
+		now.Before(e.at) || now.Sub(e.at) >= applicationAgentImageRecheck {
+		return nil, false
+	}
+	return e.err, true
+}
+
+// forget drops every kept verdict.
+func (v *legacyTrustVerdicts) forget() {
+	v.mu.Lock()
+	v.entries = nil
+	v.mu.Unlock()
+}
+
+func (v *legacyTrustVerdicts) keep(key string, stamp applicationAgentStamp, now time.Time, err error, catalogs *applicationAgentWatch) {
+	if !stamp.witnessesEveryWrite() || catalogs == nil {
+		return
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.entries == nil || len(v.entries) >= 64 {
+		v.entries = map[string]legacyTrustVerdict{}
+	}
+	v.entries[key] = legacyTrustVerdict{stamp: stamp, at: now, err: err, catalogs: catalogs}
 }
 
 // selfEntries lists the unconfirmed entries with their marks.
@@ -1782,19 +2043,42 @@ func (d *applicationDirectory) announceFromProcess(ctx context.Context, s rights
 	return d.announceFromCaller(ctx, s, session, proc, proc, p)
 }
 
+// announceFromCaller answers an announcement and logs every outcome other
+// than applied with its cause.
 func (d *applicationDirectory) announceFromCaller(ctx context.Context, s rights.Subject, session string, proc, announcer *identity.Process, p wire.ApplicationPresence) wire.ApplicationChange {
+	change, cause := d.announceFromCallerCause(ctx, s, session, proc, announcer, p)
+	if change.Outcome != wire.ApplicationOutcomeApplied {
+		if cause == "" {
+			cause = "unnamed"
+		}
+		var caller identity.Process
+		if announcer != nil {
+			caller = *announcer
+		} else if proc != nil {
+			caller = *proc
+		}
+		attrs := []any{"application", p.Application, "outcome", change.Outcome.String(), "reason", change.Reason}
+		if s.Account == d.owner {
+			attrs = append(attrs, "program", s.Program)
+		}
+		d.presenceRefusalOnce(caller, "presence: announce refused: "+cause, attrs...)
+	}
+	return change
+}
+
+func (d *applicationDirectory) announceFromCallerCause(ctx context.Context, s rights.Subject, session string, proc, announcer *identity.Process, p wire.ApplicationPresence) (wire.ApplicationChange, string) {
 	p = fitApplicationPresence(p)
 	if !validApplicationPresence(p) {
-		return appChange(wire.ApplicationOutcomeInvalid, "presence")
+		return appChange(wire.ApplicationOutcomeInvalid, "presence"), "the presence is not valid"
 	}
 	if session == "" {
-		return appChange(wire.ApplicationOutcomeForbidden, "")
+		return appChange(wire.ApplicationOutcomeForbidden, ""), "the caller has no desktop session"
 	}
 	if out := d.authorized(ctx, s, ActionApplicationAnnounce, "app:"+p.Application); out != wire.ApplicationOutcomeApplied {
-		return appChange(out, "")
+		return appChange(out, ""), "rights refused or could not decide the announcement"
 	}
 	if !d.lock(ctx) {
-		return appChange(wire.ApplicationOutcomeUnavailable, "")
+		return appChange(wire.ApplicationOutcomeUnavailable, ""), "the directory lock was not taken before the caller ended"
 	}
 	defer d.unlock()
 	// Ownership is decided before anything changes: a name the caller's
@@ -1802,8 +2086,11 @@ func (d *applicationDirectory) announceFromCaller(ctx context.Context, s rights.
 	// touches no entry and no activation attempt, so another program can
 	// neither learn which names exist nor end someone's start.
 	v, ok := d.descriptors[p.Application]
-	if !ok || !samePrograms(v.Program, s.Program) {
-		return appChange(wire.ApplicationOutcomeForbidden, "")
+	if !ok {
+		return appChange(wire.ApplicationOutcomeForbidden, ""), "no registration names this application"
+	}
+	if !samePrograms(v.Program, s.Program) {
+		return appChange(wire.ApplicationOutcomeForbidden, ""), "the caller runs another program than the registered one"
 	}
 	d.expireLocked()
 	id := p.Instance
@@ -1818,10 +2105,10 @@ func (d *applicationDirectory) announceFromCaller(ctx context.Context, s rights.
 	if id != "" {
 		old, ok := d.instances[id]
 		if !ok {
-			return appChange(wire.ApplicationOutcomeStale, "")
+			return appChange(wire.ApplicationOutcomeStale, ""), "the named instance is unknown to this runtime"
 		}
 		if old.application != p.Application || old.owner.Account != s.Account || !samePrograms(old.owner.Program, s.Program) || old.session != session {
-			return appChange(wire.ApplicationOutcomeForbidden, "")
+			return appChange(wire.ApplicationOutcomeForbidden, ""), "the named instance belongs to another owner, program or session"
 		}
 		agentAdmission = old.agentAdmission
 		previousContexts = old.value.Contexts
@@ -1846,11 +2133,11 @@ func (d *applicationDirectory) announceFromCaller(ctx context.Context, s rights.
 			}
 		}
 		if len(d.instances)-own >= 128 {
-			return appChange(wire.ApplicationOutcomeUnavailable, "capacity")
+			return appChange(wire.ApplicationOutcomeUnavailable, "capacity"), "the directory holds its most instances"
 		}
 		token, err := applicationToken()
 		if err != nil {
-			return appChange(wire.ApplicationOutcomeUnavailable, "")
+			return appChange(wire.ApplicationOutcomeUnavailable, ""), "no instance token: " + err.Error()
 		}
 		id = d.epoch + "." + token
 	}
@@ -1872,6 +2159,10 @@ func (d *applicationDirectory) announceFromCaller(ctx context.Context, s rights.
 	d.expireNativeInboxesLocked()
 	if p.Instance == "" {
 		d.recordStartLocked(ctx, p.Application, session, id, v)
+		if agentAdmission != nil {
+			// A chat's helper attached: the app's settings start it.
+			d.connections.attached(p.Application, d.now())
+		}
 	}
 	// Native inbox removal above signals the mailbox. A presence heartbeat
 	// alone does not change inbox ownership or a message's admission. A new
@@ -1880,7 +2171,7 @@ func (d *applicationDirectory) announceFromCaller(ctx context.Context, s rights.
 	if p.Instance == "" || !slices.Equal(previousContexts, contexts) {
 		d.recheckMessageReceiverLocked(p.Application)
 	}
-	return wire.ApplicationChange{Outcome: wire.ApplicationOutcomeApplied, Instance: id}
+	return wire.ApplicationChange{Outcome: wire.ApplicationOutcomeApplied, Instance: id}, ""
 }
 
 func activationResult(outcome wire.ApplicationActivationOutcome, reason string) wire.ApplicationActivationResult {
@@ -1990,8 +2281,11 @@ func (d *applicationDirectory) openLegacyActivationImage(ctx context.Context, de
 	return saved, held, err
 }
 
-func (d *applicationDirectory) runActivation(application string, descriptor wire.ApplicationDescriptor, attempt *applicationActivationAttempt) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(descriptor.Activation.ReadinessTimeoutMs)*time.Millisecond)
+// runActivation runs one activation attempt under life, the runtime's
+// lifetime, for at most the descriptor's readiness limit: a stopping runtime
+// ends it.
+func (d *applicationDirectory) runActivation(life context.Context, application string, descriptor wire.ApplicationDescriptor, attempt *applicationActivationAttempt) {
+	ctx, cancel := context.WithTimeout(life, time.Duration(descriptor.Activation.ReadinessTimeoutMs)*time.Millisecond)
 	defer cancel()
 	type imageResult struct {
 		saved legacyActivationImage
@@ -2180,7 +2474,13 @@ func (d *applicationDirectory) activateInSession(ctx context.Context, s rights.S
 		}
 		attempt = &applicationActivationAttempt{done: make(chan struct{}), generation: d.generations[application], session: session, readinessMs: descriptor.Activation.ReadinessTimeoutMs}
 		d.attempts[application] = attempt
-		go d.runActivation(application, descriptor, attempt)
+		// The attempt outlives this caller: it runs under the runtime's
+		// lifetime, or without one under the caller's values.
+		life := d.pendingLife
+		if life == nil {
+			life = context.WithoutCancel(ctx)
+		}
+		go d.runActivation(life, application, descriptor, attempt)
 	}
 	d.unlock()
 	select {
@@ -2243,7 +2543,7 @@ func (d *applicationDirectory) snapshot(ctx context.Context, s rights.Subject) (
 	var expiry time.Time
 	var heldExpiries heldApplicationExpiries
 	for name, v := range d.descriptors {
-		permission := d.authorized(ctx, s, ActionApplicationRead, "app:"+name)
+		permission, _ := d.permitted(ctx, s, ActionApplicationRead, "app:"+name)
 		if permission == wire.ApplicationOutcomeUnavailable {
 			return wire.ApplicationPage{Outcome: permission, Applications: []wire.ApplicationEntry{}}, d.changed, time.Time{}
 		}

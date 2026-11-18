@@ -21,7 +21,7 @@ func TestPruneMovedAgentImagesRemovesOnlyMovedCopies(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	removed, kept := PruneMovedAgentImages(t.Context(), root)
+	removed, kept := PruneMovedAgentImages(t.Context(), root, nil)
 	if removed != 1 || kept != 0 {
 		t.Fatalf("removed=%d kept=%d", removed, kept)
 	}
@@ -29,6 +29,37 @@ func TestPruneMovedAgentImagesRemovesOnlyMovedCopies(t *testing.T) {
 		_, err := os.Stat(filepath.Join(root, name))
 		if moved != os.IsNotExist(err) {
 			t.Fatalf("%s: moved=%t stat=%v", name, moved, err)
+		}
+	}
+}
+
+// A moved-aside copy stays while the staged copy it was moved aside for is
+// still in the folder; without that staged copy it is removed.
+func TestPruneMovedAgentImagesKeepsCopiesOfAKeptStagedCopy(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "agent-integrations")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	staged := "oa-codex-integration.exe.0a1b.tmp"
+	names := map[string]bool{
+		staged:                        false,
+		staged + ".previous":          false,
+		staged + ".previous.previous": false,
+		"oa-codex-integration.exe.9f.tmp.previous": true,
+	}
+	for name := range names {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("fixture; never executed"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed, kept := PruneMovedAgentImages(t.Context(), root, nil)
+	if removed != 1 || kept != 2 {
+		t.Fatalf("removed=%d kept=%d", removed, kept)
+	}
+	for name, gone := range names {
+		_, err := os.Stat(filepath.Join(root, name))
+		if gone != os.IsNotExist(err) {
+			t.Fatalf("%s: gone=%t stat=%v", name, gone, err)
 		}
 	}
 }

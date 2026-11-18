@@ -98,6 +98,11 @@ type fakePermissionRules struct {
 	// onApply runs as the owner's save attempt, as when serve releases an
 	// Allow it could not save.
 	onApply func()
+	// onList runs as the owner lists the rules; listErr and listOutcome
+	// replace its page.
+	onList      func()
+	listErr     error
+	listOutcome rightsclient.PolicyPageOutcome
 }
 
 // release is serve's handling of an Allow it could not save: the question
@@ -113,8 +118,18 @@ func (r *fakePermissionRules) UndoPermissionEffectContext(_ context.Context, exp
 	return rightsclient.SelectorEdit{Outcome: rightsclient.PolicyEditOutcomeApplied, Revision: "undo-revision"}, nil
 }
 
-func (*fakePermissionRules) ListSelectorRulesContext(context.Context, string, int64) (rightsclient.SelectorRulePage, error) {
-	return rightsclient.SelectorRulePage{Outcome: rightsclient.PolicyPageOutcomePage, Revision: "permission-revision"}, nil
+func (r *fakePermissionRules) ListSelectorRulesContext(context.Context, string, int64) (rightsclient.SelectorRulePage, error) {
+	if r.onList != nil {
+		r.onList()
+	}
+	if r.listErr != nil {
+		return rightsclient.SelectorRulePage{}, r.listErr
+	}
+	outcome := r.listOutcome
+	if outcome == 0 {
+		outcome = rightsclient.PolicyPageOutcomePage
+	}
+	return rightsclient.SelectorRulePage{Outcome: outcome, Revision: "permission-revision"}, nil
 }
 
 func (r *fakePermissionRules) ApplyPermissionAllowContext(_ context.Context, expected, id string) (rightsclient.SelectorEdit, error) {
@@ -373,7 +388,7 @@ func TestTypedNativeReportsIncompleteEffectAfterAllow(t *testing.T) {
 	operator := &fakePermissionOperator{details: details}
 	rules := &fakePermissionRules{outcome: rightsclient.PolicyEditOutcomeConflict}
 	result := nativeTypedPresenter(unlockedSession(), &fakeSurface{option: "allow"}, operator, rules).present(context.Background(), record)
-	if result.TypedAnswered == nil || result.TypedAnswered.Decision.Outcome != askclient.OperatorDecisionOutcomeAnswered || len(operator.answers) != 1 || len(rules.applied) != 1 {
+	if result.TypedAnswered == nil || result.TypedAnswered.Decision.Outcome != askclient.OperatorDecisionOutcomeAnswered || len(operator.answers) != 1 || len(rules.applied) != allowSaveAttempts {
 		t.Fatalf("incomplete recorded Allow=%+v", result)
 	}
 	report := presenterResultReport(result)
@@ -711,3 +726,8 @@ func TestTypedNativePollAnswersActualBookWhilePanelClosed(t *testing.T) {
 		t.Fatalf("typed decision announced twice: %+v", after)
 	}
 }
+
+// allowSaveAttempts is how often an Allow refused as conflict at each fresh
+// revision is applied before it is reported unsaved: the facade's rights
+// edit attempts.
+const allowSaveAttempts = 8

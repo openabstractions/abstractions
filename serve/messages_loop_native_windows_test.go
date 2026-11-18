@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	asks "github.com/openabstractions/abstraction-asks/go"
 	cas "github.com/openabstractions/abstraction-cas/go"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
@@ -85,7 +86,7 @@ func TestMessageLoopNativeRuntimeRestartsWithFutureLegacyPairPause(t *testing.T)
 	t.Cleanup(func() { installedAgentGatewayKey = savedGateway })
 	options := gatedRuntimeWith(t, func(o *runtimeFlags) {
 		copyUpgradeState(t, state, o.stateDir)
-		writeStateFile(t, filepath.Join(o.stateDir, "asks", "application.json"), string(enrollmentBook))
+		writeStateFile(t, filepath.Join(o.stateDir, "asks", asks.BookFileName), string(enrollmentBook))
 	})
 	endpoint, err := runtimeApplicationsEndpoint(options)
 	if err != nil {

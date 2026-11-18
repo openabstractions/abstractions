@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"github.com/openabstractions/abstraction-identity/go/trustedpath/trustedpathtest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,7 +17,6 @@ import (
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/client"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )
 
 // Ruling 46.4 and batch-2 ruling 4.1 (2026-12-05): a Catalog engine package
@@ -131,7 +131,7 @@ func TestAdmittedPackageDoesNotVouchForAnotherFolderOrProgram(t *testing.T) {
 		t.Fatal(err)
 	}
 	inPackage := filepath.Join(pkg, "modelhostd.exe")
-	plugtest.WriteFile(t, inPackage, []byte("modelhostd"), 0o700)
+	trustedpathtest.WriteFile(t, inPackage, []byte("modelhostd"), 0o700)
 	machine := client.New(g.options.endpoint)
 	w := newWaiting(time.Minute)
 	defer w.stop()

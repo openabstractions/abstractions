@@ -44,14 +44,20 @@ func (g *applicationV3Gateway) commands(ctx context.Context, c applicationV3Call
 	if !k.live[query.Instance] {
 		return refuse("stale", "instance:"+query.Instance)
 	}
-	if out, why := g.permission(ctx, c, k, appmodel.CommandClassRead, true, "Commands"); out != "" {
+	// The person's Panel lists an app's commands to draw its page and never
+	// asks for them.
+	if g.panelReads(ctx, c, k) {
+		if err := g.quietRead(ctx, c, k); err != nil {
+			return refuse(quietReadRefusal(err))
+		}
+	} else if out, why := g.permission(ctx, c, k, appmodel.CommandClassRead, true, "Commands"); out != "" {
 		return refuse(out, why)
 	}
 	s := g.session(query.Application, query.Instance)
 	if s == nil || s.bindingValue().manifestRevision != k.revision {
 		return refuse("unavailable", "owned_host")
 	}
-	d, _, err := g.description(ctx, c, k, s, func(ctx context.Context) error { return g.quiet(ctx, c, k, "abstraction.facade/command.read") })
+	d, _, err := g.description(ctx, c, k, s, func(ctx context.Context) error { return g.quietRead(ctx, c, k) })
 	if err != nil {
 		out, reason := applicationV3DescriptionFailure(err)
 		return refuse(out, reason)
@@ -83,7 +89,7 @@ func (g *applicationV3Gateway) commands(ctx context.Context, c applicationV3Call
 		}
 	}
 	answer.Outcome = appmodel.ReadingOutcomePage
-	if g.quiet(ctx, c, k, "abstraction.facade/command.read") != nil {
+	if g.quietRead(ctx, c, k) != nil {
 		return applications.CommandsResult{Outcome: applications.OutcomeForbidden, Reason: "rights"}
 	}
 	result, err := fitApplicationV3Reply("Commands", applications.CommandsResult{Outcome: applications.OutcomePage, Answer: answer})

@@ -437,6 +437,9 @@ func (h *applicationsHost) runMessageChanges() {
 		if len(receivers) > 0 {
 			for id, receiver := range due.waitingStart {
 				if _, changed := receivers[receiver]; changed {
+					log.Printf("messages: %s changed; its waiting message %s is decided again", receiver, id.key)
+					h.startAtPresenceChange(id)
+					delete(due.retry, id)
 					pending[id] = 0
 				}
 			}
@@ -598,12 +601,26 @@ func (h *applicationsHost) reconcileMessageChanges(ctx context.Context, refs []m
 		// decision budget writes a log line, so a stuck record shows.
 		started := time.Now()
 		row, err := h.progressMessageRecord(scoped, ref, pass)
+		if errors.Is(err, errMessageChatHeld) {
+			// Waiting behind the chat's woken turn is no failed attempt; the
+			// turn's end wakes this record.
+			err = nil
+		}
+		startAgain := int64(0)
+		if errors.Is(err, errMessageStartLater) && row.record != nil && row.record.Start != nil && row.record.Start.State == "unknown" && row.record.Start.Again > s.now().UnixMilli() {
+			// The start waits for its own time: no failed attempt. The
+			// loop's one timer wakes the record then.
+			startAgain, err = row.record.Start.Again, nil
+		}
 		if took := time.Since(started); took > decisionBudget {
 			log.Printf("messages: one record's progress took %s", took.Round(time.Millisecond))
 		}
 		now := s.now().UnixMilli()
 		if err == nil || row.record != nil {
 			due.update(id, row, now)
+		}
+		if startAgain != 0 {
+			due.retry[id] = messageProgressRetry{at: startAgain}
 		}
 		if err != nil || row.auditPending {
 			// A record that can still be delivered is tried again, further

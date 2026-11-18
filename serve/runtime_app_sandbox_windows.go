@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"slices"
 	"sync"
 
@@ -13,11 +12,6 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-provider-kit/go/box"
 )
-
-// openCodeAuthorityDir held the fixed OpenCode profile's manifest and launch
-// records of earlier releases; the runtime start reads only its manifest, to
-// retire it (KIT-S7).
-func openCodeAuthorityDir(state string) string { return filepath.Join(state, "apps", "opencode") }
 
 // configureRuntimeAppSandbox reserves connectivity for this runtime's
 // contained applications before any listener constructor: every OA box

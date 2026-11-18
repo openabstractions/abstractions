@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/openabstractions/abstraction-provider-kit/go/box"
 	"github.com/openabstractions/abstraction-provider-kit/go/sandbox"
 )
 
@@ -20,7 +19,8 @@ func fakeSandboxRoots(state map[string][]string, failing string, recorded *[]str
 	roots := []string{`C:\`, `C:\Users`}
 	return sandboxRootOps{
 		capability: func(app string) (string, error) { return "S-1-15-3-1024-" + app, nil },
-		grant: func(sids []string) ([]sandbox.RootEntry, []string, error) {
+		apps:       func() ([]string, []string, []string) { return []string{"opencode"}, nil, nil },
+		grant: func(sids, kept []string) ([]sandbox.RootEntry, []string, error) {
 			*asked = sids
 			var out []sandbox.RootEntry
 			for _, root := range roots {
@@ -30,6 +30,11 @@ func fakeSandboxRoots(state map[string][]string, failing string, recorded *[]str
 						state[root] = append(state[root], sid)
 					}
 					out = append(out, sandbox.RootEntry{Path: root, SID: sid, Changed: changed, Present: true})
+				}
+				for _, sid := range kept {
+					if slices.Contains(state[root], sid) {
+						out = append(out, sandbox.RootEntry{Path: root, SID: sid, Present: true})
+					}
 				}
 			}
 			return out, nil, nil
@@ -72,9 +77,6 @@ func fakeSandboxRoots(state map[string][]string, failing string, recorded *[]str
 // that fails returns and records an error naming the root (KIT-S7, ruling
 // 49 item 1).
 func TestSandboxRootsCommand(t *testing.T) {
-	if got := rootWideningApps(); !slices.Equal(got, []string{"opencode"}) {
-		t.Fatalf("apps whose declaration widens the roots: %v", got)
-	}
 	state := map[string][]string{}
 	var recorded, asked []string
 	ops := fakeSandboxRoots(state, "", &recorded, &asked)
@@ -122,15 +124,26 @@ func TestSandboxRootsCommand(t *testing.T) {
 	}
 }
 
-// TestOnlyDeclarationsCarryWidenings: each compiled preview widening is one
-// the box accepts, with its upstream reason.
-func TestOnlyDeclarationsCarryWidenings(t *testing.T) {
-	for app, widenings := range previewBoxes {
-		for _, w := range widenings {
-			if (w.Kind != box.AncestorAttributes && w.Kind != box.WriteAttributes) || !strings.Contains(w.Reason, "https://github.com/") {
-				t.Fatalf("%s declares %+v", app, w)
-			}
-		}
+// TestSandboxRootsTakesBackOnlyOnProof: a grant gives entries to the apps
+// whose declaration proves the widening; an app whose declaration did not
+// read keeps the entry it holds, and one without an entry gets none.
+func TestSandboxRootsTakesBackOnlyOnProof(t *testing.T) {
+	state := map[string][]string{`C:\`: {"S-1-15-3-1024-held"}, `C:\Users`: {"S-1-15-3-1024-held"}}
+	var recorded, asked []string
+	ops := fakeSandboxRoots(state, "", &recorded, &asked)
+	ops.apps = func() ([]string, []string, []string) { return []string{"opencode"}, []string{"held", "absent"}, nil }
+	var out, diagnostics bytes.Buffer
+	if err := sandboxRootsCommand([]string{"grant"}, &out, &diagnostics, ops); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(asked, []string{"S-1-15-3-1024-opencode"}) {
+		t.Fatalf("grant asked for %v", asked)
+	}
+	if strings.Contains(out.String(), "absent") || !strings.Contains(out.String(), "held: entry already present") {
+		t.Fatalf("grant printed %q", out.String())
+	}
+	if len(recorded) != 0 {
+		t.Fatalf("recorded %v", recorded)
 	}
 }
 
@@ -145,8 +158,8 @@ func TestSandboxRootsRoutesKitLinesToInstallerActions(t *testing.T) {
 	ops := fakeSandboxRoots(state, "", &recorded, &asked)
 	held := `C:\ProgramData\abstraction\sandbox\accounts\S-1-5-18`
 	grant := ops.grant
-	ops.grant = func(sids []string) ([]sandbox.RootEntry, []string, error) {
-		entries, _, err := grant(sids)
+	ops.grant = func(sids, kept []string) ([]sandbox.RootEntry, []string, error) {
+		entries, _, err := grant(sids, kept)
 		return entries, []string{"sandbox: " + held + ", which another account made, could not be moved aside: in use"}, err
 	}
 	dir := t.TempDir()
@@ -163,5 +176,81 @@ func TestSandboxRootsRoutesKitLinesToInstallerActions(t *testing.T) {
 	want := "2026-11-26T12:00:00Z host sandbox-roots grant: sandbox: " + held + ", which another account made, could not be moved aside: in use\n"
 	if err != nil || string(data) != want || len(recorded) != 0 {
 		t.Fatalf("installer-actions.txt %q (%v), failures %v", data, err, recorded)
+	}
+}
+
+// TestSandboxRootsFollowMachineDeclarations: grant reads the integration
+// folders under the machine root. A helper folder whose declaration does not
+// read under this unsigned test runtime keeps the entry its app holds, and
+// that app is the catalogue's declaration name, not the folder's: the
+// OpenCode helper folder keeps the entry of box app opencode through an
+// update from 0.9.0 or .4, and again after going back to .4.
+func TestSandboxRootsFollowMachineDeclarations(t *testing.T) {
+	root := t.TempDir()
+	machine, account := integrationMachineRoot, integrationAccountRoot
+	integrationMachineRoot = func() string { return root }
+	integrationAccountRoot = func() string { return "" }
+	t.Cleanup(func() { integrationMachineRoot, integrationAccountRoot = machine, account })
+	folder := filepath.Join(root, "oa-opencode-integration")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "oa-opencode-integration.exe"), []byte("MZ not a program"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The entry 0.9.0 and .4 granted from their compiled list.
+	state := map[string][]string{`C:\`: {"S-1-15-3-1024-opencode"}, `C:\Users`: {"S-1-15-3-1024-opencode"}}
+	var recorded, asked, notes []string
+	ops := fakeSandboxRoots(state, "", &recorded, &asked)
+	ops.apps = func() ([]string, []string, []string) { return machineRootWideningApps(t.Context()) }
+	ops.recordNote = func(_, line string) { notes = append(notes, line) }
+	for range 2 {
+		var out, diagnostics bytes.Buffer
+		if err := sandboxRootsCommand([]string{"grant"}, &out, &diagnostics, ops); err != nil {
+			t.Fatal(err)
+		}
+		if len(asked) != 0 || !strings.Contains(out.String(), "opencode: entry already present") {
+			t.Fatalf("grant asked for %v and printed %q", asked, out.String())
+		}
+	}
+	if len(notes) == 0 || len(recorded) != 0 {
+		t.Fatalf("the unread declaration left no note for installer-actions.txt: notes %v, failures %v", notes, recorded)
+	}
+}
+
+// TestKeptRootEntriesKeepOnlyAnEntryAlreadyHeld: of the apps whose
+// declaration did not read, only an app whose capability already holds an
+// entry keeps it. An app whose capability does not read and an app with no
+// entry yet, such as one no longer registered, gain nothing.
+func TestKeptRootEntriesKeepOnlyAnEntryAlreadyHeld(t *testing.T) {
+	state := map[string][]string{`C:\`: {"S-1-15-3-1024-held", "S-1-15-3-1024-partial"}, `C:\Users`: {"S-1-15-3-1024-held"}}
+	var recorded, asked, notes []string
+	ops := fakeSandboxRoots(state, "", &recorded, &asked)
+	capability := ops.capability
+	ops.capability = func(app string) (string, error) {
+		if app == "unreadable" {
+			return "", errors.New("the capability did not read")
+		}
+		return capability(app)
+	}
+	names := map[string]string{}
+	kept, err := keptRootEntries(ops, []string{"held", "absent", "unreadable", "held", "partial"}, names, func(line string) { notes = append(notes, line) })
+	if err != nil || !slices.Equal(kept, []string{"S-1-15-3-1024-held", "S-1-15-3-1024-partial"}) {
+		t.Fatalf("kept %v, %v", kept, err)
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "unreadable") || len(asked) != 0 {
+		t.Fatalf("notes %v, grant asked for %v", notes, asked)
+	}
+	// A grant run keeps the partial app's one entry and adds it nowhere else.
+	ops.apps = func() ([]string, []string, []string) { return []string{"opencode"}, []string{"partial"}, nil }
+	var out, diag bytes.Buffer
+	if err := sandboxRootsCommand([]string{"grant"}, &out, &diag, ops); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(state[`C:\Users`], "S-1-15-3-1024-partial") || slices.Contains(asked, "S-1-15-3-1024-partial") {
+		t.Fatalf("the grant added the partial app's entry on another root: asked %v, state %v", asked, state)
+	}
+	if !strings.Contains(out.String(), `C:\: partial: entry already present`) {
+		t.Fatalf("grant output:\n%s", out.String())
 	}
 }

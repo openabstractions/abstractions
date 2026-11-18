@@ -91,13 +91,23 @@ func TestRegistryV3NativeUnsignedPersonDeclineHasNoExecutionEffect(t *testing.T)
 	r, run, caller, program := registry3UnsignedPersonFixture(t)
 	record := registry3RegisterUnsigned(t, r, run, caller, program)
 	q := programKeepQuestion(t, run, record.Key)
-	answer(t, run.f, q.ID, "remove")
-	waitDirectory(t, run.d, func() bool { _, ok := programRegistrationNow(run.d, record.Key); return !ok })
+	// The person's decline is Not now: the program waits for Turn on.
+	answer(t, run.f, q.ID, "not_now")
+	waitUnfollowed(t, run.k, q.ID)
+	if now, ok := programRegistrationNow(run.d, record.Key); !ok || now.State != registration.StatePendingApproval {
+		t.Fatalf("after Not now the program is not waiting: %+v %v", now, ok)
+	}
 	if len(r.providers.supervisors) != 0 || len(run.d.descriptors) != 0 {
 		t.Fatal("decline executed provider or invented app facet")
 	}
-	if run.d.keepProgramOwned(run.ctx, record.Key, program, q.ID) {
-		t.Fatal("declined image consumed Keep")
+	// The answered decline, carried out again, keeps nothing.
+	declined, _, err := run.f.a.book.ApplicationRecord(q.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.k.apply(declined, selfRegisteredProgramName(record.Key), program)
+	if now, ok := programRegistrationNow(run.d, record.Key); !ok || now.State != registration.StatePendingApproval || len(r.providers.supervisors) != 0 {
+		t.Fatalf("declined image consumed Keep: %+v %v", now, ok)
 	}
 }
 

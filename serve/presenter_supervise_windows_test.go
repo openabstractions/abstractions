@@ -94,6 +94,37 @@ func TestSupervisorBacksOffAPresenterThatKeepsExiting(t *testing.T) {
 	}
 }
 
+// While the desktop shell is gone every start is refused. The supervisor asks
+// again at each check, logs the cause once, and starts the presenter at the
+// first check after the shell is back.
+func TestSupervisorStartsThePresenterWhenTheDesktopReturns(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f := &presenterFake{}
+	s := f.supervision(t, filepath.Join(t.TempDir(), presenterImage), 9, cancel, nil)
+	attempts, launch := 0, s.launch
+	s.launch = func(image, dir string, args ...string) error {
+		if attempts++; attempts <= 7 {
+			return errNoShell
+		}
+		return launch(image, dir, args...)
+	}
+	var lines []string
+	s.logf = func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+	s.run(ctx)
+	for i, wait := range f.waits {
+		if wait != s.every {
+			t.Fatalf("check %d waited %v while the desktop was gone: %v", i, wait, f.waits)
+		}
+	}
+	if attempts != 8 || len(f.launches) != 1 {
+		t.Fatalf("%d tries, %d starts", attempts, len(f.launches))
+	}
+	if len(lines) != 2 || !strings.Contains(lines[0], "presenter not started") || lines[1] != "presenter started" {
+		t.Fatalf("log lines %q", lines)
+	}
+}
+
 // A runtime-only package has no presenter, and an upgrade in progress
 // refuses the launch.
 func TestSupervisorStartsNoPresenterWithoutImageOrDuringUpgrade(t *testing.T) {
@@ -112,13 +143,6 @@ func TestSupervisorStartsNoPresenterWithoutImageOrDuringUpgrade(t *testing.T) {
 		if len(f.launches) != 0 {
 			t.Fatal(mode, f.launches)
 		}
-	}
-}
-
-// The supervisor reads the same session claim the presenter holds.
-func TestInstalledPresenterClaimMatchesPresenter(t *testing.T) {
-	if installedPresenterClaim != `Local\OpenAbstractions.QuestionPresenter.e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` {
-		t.Fatal(installedPresenterClaim)
 	}
 }
 

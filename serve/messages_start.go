@@ -8,6 +8,8 @@ import (
 	asks "github.com/openabstractions/abstraction-asks/go"
 	identity "github.com/openabstractions/abstraction-identity"
 	"log"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -43,6 +45,13 @@ type messageStartAttempt struct {
 	// busy reservation or an app that has not bound yet waits for it.
 	Again int64 `json:",omitempty"`
 	Tries int   `json:",omitempty"`
+	// Unreached counts the wakes in a row whose helper did not get ready in
+	// time; it spaces their retries and counts toward no other gap.
+	Unreached int `json:",omitempty"`
+	// PresenceRetried marks unreached wakes that a presence change of the
+	// app already started at once; until a wake reaches the helper, further
+	// presence changes leave them at their gap.
+	PresenceRetried bool `json:",omitempty"`
 	// HostPID and HostStarted (Unix nanoseconds) name the app process the
 	// start launched, so a later try never starts a second one while it runs,
 	// also after the runtime restarted.
@@ -81,6 +90,31 @@ func messageStartAgainAt(now int64, tries int) int64 {
 	return messageProgressRetryAt(now, max(tries, 1))
 }
 
+// messageWokenFirstGap is the gap after a closed chat's first woken turn
+// that ended and left its message unread.
+const messageWokenFirstGap = 4 * time.Minute
+
+// messageWokenAgainAt is when a closed chat's turn starts again after tries
+// ended turns that left the message unread: the gap from the last start
+// doubles each time, with no cap of its own. The person's hourly setting
+// limits on top.
+func messageWokenAgainAt(lastStart int64, tries int) int64 {
+	shift := min(max(tries, 1)-1, 30)
+	return lastStart + (messageWokenFirstGap << shift).Milliseconds()
+}
+
+// messageStartHeldAgainAt is when a start refused "starting" is decided
+// again: when the attempt that held it expires, or after the shortest
+// retention when that time is not known.
+func messageStartHeldAgainAt(now, heldUntil time.Time) int64 {
+	if !heldUntil.After(now) {
+		heldUntil = now.Add(activationRetentionFloor)
+	}
+	// The remaining hold is measured on the monotonic clock and added to
+	// the wall clock, so a step of the wall clock cannot make it due early.
+	return now.UnixMilli() + heldUntil.Sub(now).Milliseconds()
+}
+
 // againMessageStart decides an unsettled start: nil when a new attempt may
 // run, errMessageStartLater while it waits, and the chat's own reading when
 // it is open. A program of the receiver that still runs is never started a
@@ -90,10 +124,23 @@ func (h *applicationsHost) againMessageStart(ctx context.Context, key string, r 
 	if now < r.Start.Again {
 		return nil, errMessageStartLater
 	}
+	if _, running := h.messageStartsInFlight.Load(r.Start.Attempt); running {
+		return nil, errMessageStartLater
+	}
 	if open, err := reached(); err == nil && open {
 		return nil, h.settleMessageStart(ctx, key, r, func(start *messageStartAttempt) { start.State = messageStartWaiting })
 	}
-	if running, err := h.receiverRunning(ctx, r.Receiver); err != nil || running || r.Start.HostPID > 0 && startedHostRunning(identity.Process{PID: r.Start.HostPID, StartTime: time.Unix(0, r.Start.HostStarted)}) {
+	woken := false
+	if request, err := decodeRetainedMessageRequest(r.Spec); err == nil {
+		woken = messageCanonicalChatContext(request.Context)
+	}
+	if woken && r.Start.HostPID > 0 && startedHostRunning(identity.Process{PID: r.Start.HostPID, StartTime: time.Unix(0, r.Start.HostStarted)}) {
+		// Waiting for the chat's running turn is no try; its end wakes the
+		// chat's messages. A woken chat's integration helper runs all the
+		// time and answers busy itself, so its running holds nothing here.
+		return nil, errMessageChatHeld
+	}
+	if running, err := h.inboxReceiverRunning(ctx, r); !woken && (err != nil || running || r.Start.HostPID > 0 && startedHostRunning(identity.Process{PID: r.Start.HostPID, StartTime: time.Unix(0, r.Start.HostStarted)})) {
 		if err := h.settleMessageStart(ctx, key, r, func(start *messageStartAttempt) {
 			start.Tries++
 			start.Again = messageStartAgainAt(now, start.Tries)
@@ -102,7 +149,10 @@ func (h *applicationsHost) againMessageStart(ctx context.Context, key string, r 
 		}
 		return nil, errMessageStartLater
 	}
-	if r.Start.HostPID > 0 {
+	// A closed chat's woken turn ends by itself, so its ended process says
+	// nothing about an app closed right after its start: the start is
+	// decided again under its tries and hourly reservation.
+	if r.Start.HostPID > 0 && !woken {
 		// The app OA started has ended without opening the chat. Starting it
 		// again would flash a window each time; the message waits until the
 		// person opens the app, which opens the chat's inbox.
@@ -124,13 +174,8 @@ func (h *applicationsHost) againMessageStart(ctx context.Context, key string, r 
 			return nil, err
 		}
 	}
-	if err := h.messages.updateMessageNotice(ctx, key, r.Token, func(current *messageRecord) {
-		if current.Start != nil && current.Start.Attempt == r.Start.Attempt {
-			current.Start = nil
-		}
-	}); err != nil {
-		return nil, err
-	}
+	// The record keeps this attempt until the next claim replaces it, so
+	// the ended turns stay counted across a restart.
 	fresh, err := h.messages.readRecord(ctx, key)
 	if err != nil || fresh == nil {
 		return nil, err
@@ -220,53 +265,74 @@ func messageStartPreviousWording() string {
 	return verb + "\x00" + object + "\x00" + definition.Disclosure
 }
 
-// messageStartTarget is the receiver a permit names: its program, enrollment,
-// registration and recipe kind and limits. It leaves out the recipe's saved
-// command identity, so a vendor self-update that re-pins the command asks
-// nothing again; every start still revalidates that command.
-func messageStartTarget(target applicationMessageStartRequest) []any {
-	return []any{target.Application, target.Program, target.ProgramKey, target.EnrollmentRevision, target.PermitRegistration, target.PermitRecipe, target.Session, target.Context}
+// A start permit names the receiver by the name its grants are under and
+// binds the question's sentence. The sender is the rule's subject. Which
+// programs hold the two names is decided by the registry's admission and the
+// rights' subject moves, and every start revalidates the sender's capture
+// and the receiver's program, enrollment, registration and recipe before it
+// runs.
+func messageStartResource(receiver string) string {
+	return messageStartResourceWorded(receiver, messageStartWording())
 }
 
-// messageStartLegacyTarget is the receiver as permits named it before the
-// saved command identity was left out.
-func messageStartLegacyTarget(target applicationMessageStartRequest) []any {
-	return []any{target.Application, target.Program, target.ProgramKey, target.EnrollmentRevision, target.RegistrationBinding, target.ProfileFingerprint, target.Session, target.Context}
-}
-
-func messageStartResource(source applications.CapturedAgentApplication, target applicationMessageStartRequest) string {
-	return messageStartResourceWorded(source, target, messageStartWording())
-}
-
-func messageStartResourceWorded(source applications.CapturedAgentApplication, target applicationMessageStartRequest, wording string) string {
-	raw, _ := json.Marshal(append(append([]any{source}, messageStartTarget(target)...), wording))
-	return "app:" + target.Application + "/start:" + messageDigest(string(raw))
-}
-
-// messageStartLegacyResource is the resource of a permit granted before the
-// sentence was bound. It is read only so that a person's "Never allow" under
-// the earlier sentence stays in force; it never admits a start.
-func messageStartLegacyResource(source applications.CapturedAgentApplication, target applicationMessageStartRequest) string {
-	raw, _ := json.Marshal(append([]any{source}, messageStartLegacyTarget(target)...))
-	return "app:" + target.Application + "/start:" + messageDigest(string(raw))
+func messageStartResourceWorded(receiver, wording string) string {
+	raw, _ := json.Marshal([]any{"start", wording})
+	return "app:" + receiver + "/start:" + messageDigest(string(raw))
 }
 
 // messagePairedStartResource admits a paired computer's sender by its
 // runtime's pinned subject and current pairing generation, never by the
-// program name it claims (VISION 2026-10-31, C-69). A new pairing asks again.
-func messagePairedStartResource(peerKey, generation string, target applicationMessageStartRequest) string {
-	raw, _ := json.Marshal(append(append([]any{"paired", peerKey, generation}, messageStartTarget(target)...), messageStartWording()))
+// program name it claims. A new pairing asks again.
+func messagePairedStartResource(peerKey, generation, receiver string) string {
+	raw, _ := json.Marshal([]any{"paired", peerKey, generation, messageStartWording()})
+	return "app:" + receiver + "/start:" + messageDigest(string(raw))
+}
+
+// earlierPairedStartResource is a paired computer's start resource as 0.9.0
+// and its previews computed it.
+func earlierPairedStartResource(peerKey, generation string, target applicationMessageStartRequest) string {
+	raw, _ := json.Marshal(append(append([]any{"paired", peerKey, generation}, earlierStartTarget(target)...), messageStartWording()))
+	return "app:" + target.Application + "/start:" + messageDigest(string(raw))
+}
+
+// messageStartFamily is the prefix of every start resource naming receiver.
+func messageStartFamily(receiver string) string { return "app:" + receiver + "/start:" }
+
+// earlierStartTarget is the receiver as 0.9.0 and its previews bound it into
+// a start permit: its program, enrollment, registration and recipe.
+func earlierStartTarget(target applicationMessageStartRequest) []any {
+	return []any{target.Application, target.Program, target.ProgramKey, target.EnrollmentRevision, target.PermitRegistration, target.PermitRecipe, target.Session, target.Context}
+}
+
+// earlierStartLegacyTarget is the receiver as permits named it before the
+// saved command identity was left out.
+func earlierStartLegacyTarget(target applicationMessageStartRequest) []any {
+	return []any{target.Application, target.Program, target.ProgramKey, target.EnrollmentRevision, target.RegistrationBinding, target.ProfileFingerprint, target.Session, target.Context}
+}
+
+// earlierStartResourceWorded is a start resource as 0.9.0 and its previews
+// computed it under wording.
+func earlierStartResourceWorded(source applications.CapturedAgentApplication, target applicationMessageStartRequest, wording string) string {
+	raw, _ := json.Marshal(append(append([]any{source}, earlierStartTarget(target)...), wording))
+	return "app:" + target.Application + "/start:" + messageDigest(string(raw))
+}
+
+// earlierStartLegacyResource is the resource of a permit granted before the
+// sentence was bound. It is read only so that a person's "Never allow" under
+// the earlier sentence stays in force; it never admits a start.
+func earlierStartLegacyResource(source applications.CapturedAgentApplication, target applicationMessageStartRequest) string {
+	raw, _ := json.Marshal(append([]any{source}, earlierStartLegacyTarget(target)...))
 	return "app:" + target.Application + "/start:" + messageDigest(string(raw))
 }
 
 // messageStartConsent names who may start a receiver and under which
 // resource. current re-proves that sender before dispatch.
 type messageStartConsent struct {
-	subject          rights.Subject
-	resource, legacy string
-	// previous is the resource under the previous sentence; like legacy it
-	// is read only for a person's Never allow.
-	previous string
+	subject  rights.Subject
+	resource string
+	// earlier are the resources earlier releases computed for this sender
+	// and receiver. They are read only for a person's Never allow.
+	earlier []string
 	current  func(context.Context) error
 }
 
@@ -293,7 +359,8 @@ func (h *applicationsHost) captureMessageStartConsent(ctx context.Context, r *me
 			}
 			return messageStartConsent{}, err
 		}
-		return messageStartConsent{subject: rights.Subject{Account: r.Actor.Account, Program: r.Actor.Program}, resource: messagePairedStartResource(p.PeerKey, p.Generation, target), current: current}, nil
+		return messageStartConsent{subject: rights.Subject{Account: r.Actor.Account, Program: r.Actor.Program}, resource: messagePairedStartResource(p.PeerKey, p.Generation, target.Application),
+			earlier: []string{earlierPairedStartResource(p.PeerKey, p.Generation, target)}, current: current}, nil
 	}
 	var sourceImage applicationAgentImage
 	source := h.directory.currentAgentEnrollmentImage(ctx, r.Actor.Application, &sourceImage)
@@ -308,8 +375,8 @@ func (h *applicationsHost) captureMessageStartConsent(ctx context.Context, r *me
 	if subject.Program == "" {
 		subject.Program = r.Actor.Program
 	}
-	return messageStartConsent{subject: subject, resource: messageStartResource(captured, target), legacy: messageStartLegacyResource(captured, target),
-		previous: messageStartResourceWorded(captured, target, messageStartPreviousWording()), current: func(checkCtx context.Context) error {
+	return messageStartConsent{subject: subject, resource: messageStartResource(target.Application), earlier: []string{earlierStartResourceWorded(captured, target, messageStartWording()),
+		earlierStartResourceWorded(captured, target, messageStartPreviousWording()), earlierStartLegacyResource(captured, target)}, current: func(checkCtx context.Context) error {
 			var image applicationAgentImage
 			native := h.directory.currentAgentEnrollmentImage(checkCtx, r.Actor.Application, &image)
 			if native.Outcome == applications.OutcomeUnavailable {
@@ -324,7 +391,7 @@ func (h *applicationsHost) captureMessageStartConsent(ctx context.Context, r *me
 
 // messageStartDecision decides a start permit for consent. A start runs only
 // when it is permitted under the current sentence. While it is not granted,
-// earlierDenied reports a "Never allow" given under an earlier sentence, which
+// earlierDenied reports a "Never allow" given under an earlier form, which
 // stays in force: nobody is asked again. A permit given under an earlier
 // sentence does not carry over and is asked again once.
 func (h *applicationsHost) messageStartDecision(ctx context.Context, consent messageStartConsent) (decision rights.Decision, earlierDenied bool) {
@@ -332,7 +399,7 @@ func (h *applicationsHost) messageStartDecision(ctx context.Context, consent mes
 	if decision.Outcome != rights.DecisionOutcomeNotGranted {
 		return decision, false
 	}
-	for _, earlier := range []string{consent.legacy, consent.previous} {
+	for _, earlier := range consent.earlier {
 		if earlier != "" && h.messageRights.decide(ctx, consent.subject, grants.ApplicationMessageStartAction, earlier).Outcome == rights.DecisionOutcomeDenied {
 			return decision, true
 		}
@@ -461,18 +528,61 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 	if !canonical {
 		attach = ""
 	}
+	var replaced messageStartAttempt
 	reached := func() (bool, error) {
 		if attach == "" {
-			return h.receiverRunning(ctx, r.Receiver)
+			return h.inboxReceiverRunning(ctx, r)
 		}
 		return h.directory.messageContextOpen(ctx, application, attach)
+	}
+	if r.Start != nil && canonical && r.Start.State == messageStartWaiting {
+		// The message waited for its chat, open or running a turn. Once the
+		// chat has closed with the message unread, the chat is woken again.
+		if open, err := reached(); err == nil && !open {
+			if err := h.settleMessageStart(ctx, key, r, func(start *messageStartAttempt) {
+				start.State, start.Again = "unknown", h.messages.now().UnixMilli()
+			}); err != nil {
+				return err
+			}
+			if fresh, err := h.messages.readRecord(ctx, key); err == nil && fresh != nil {
+				r = fresh
+			}
+		}
+	}
+	if r.Start != nil && canonical && r.Start.State == "ready" && r.Start.HostPID > 0 {
+		// The turn OA launched for a closed chat has ended, its process gone,
+		// and left this message unread: that counts as one try, and the chat
+		// is woken again after a gap that doubles from its last start. An
+		// integration's turn runs under its helper and leaves no process of
+		// its own here; its message waits for the chat as before.
+		if _, running := h.messageStartsInFlight.Load(r.Start.Attempt); !running && !startedHostRunning(identity.Process{PID: r.Start.HostPID, StartTime: time.Unix(0, r.Start.HostStarted)}) {
+			if open, err := reached(); err == nil && !open {
+				if err := h.settleMessageStart(ctx, key, r, func(start *messageStartAttempt) {
+					start.State, start.Reason, start.HostPID, start.HostStarted = "unknown", "", 0, 0
+					start.Tries++
+					start.Again = messageWokenAgainAt(start.At, start.Tries)
+				}); err != nil {
+					return err
+				}
+				if fresh, err := h.messages.readRecord(ctx, key); err == nil && fresh != nil {
+					r = fresh
+				}
+			}
+		}
 	}
 	if r.Start != nil && (r.Start.State == "unknown" && r.Start.Again != 0 || r.Start.State == "refused" && r.Start.Reason == "") {
 		fresh, err := h.againMessageStart(ctx, key, r, reached)
 		if err != nil || fresh == nil {
 			return err
 		}
-		r = fresh
+		if fresh.Start == nil || fresh.Start.Attempt != r.Start.Attempt {
+			return nil
+		}
+		// The new claim replaces this attempt and keeps its tries.
+		replaced = *fresh.Start
+		copied := *fresh
+		copied.Start = nil
+		r = &copied
 	}
 	if r.Start != nil && r.Start.State != "" {
 		if canonical {
@@ -571,15 +681,21 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 			}
 			return err
 		}
-		folder, startable := messageChatStart(profile.Name, target.Cold, h.directory.appsRunning(ctx))
+		folder, startable := messageChatStart(profile.Name, target.Cold)
 		if !startable {
-			// A closed Codex app, a running Claude, or a chat without the
-			// facts its recipe needs: the question waits for the person.
+			// A chat without the facts its recipe needs: the question waits
+			// for the person.
 			return nil
 		}
 		session, known = applicationAttachSession{Context: attach, Folder: folder}, true
 	}
-	if !known || attach == "" && target.Context != request.Context || !samePrograms(target.Program, r.Receiver) {
+	targetCounts := false
+	if known {
+		if targetCounts, err = h.messages.inboxProgramCounts(ctx, r.Actor.Account, target.Program, request.Context, r.Receiver); err != nil {
+			return retryMessageStart(err)
+		}
+	}
+	if !known || attach == "" && target.Context != request.Context || !targetCounts {
 		return skip("the start target is not this chat's program")
 	}
 	if err := target.Validate(ctx); err != nil {
@@ -645,9 +761,60 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 	if decision.Outcome != rights.DecisionOutcomePermitted {
 		return nil
 	}
+	// A closed chat has at most one woken turn at a time, and it reads every
+	// waiting message. The chat is reserved here, in the step that decides
+	// the launch; another message to it is tried again later, when the turn
+	// has read it or the chat is open. The reservation ends with the start
+	// task, so a turn that fails or never becomes ready, and a runtime
+	// restart, leave the chat free for its next start.
+	chatWake := ""
+	handedOff := false
+	var reserved *byte
+	if canonical {
+		chatWake = r.Receiver + "\x00" + attach
+		// A woken turn outlives a runtime restart: a retained start of this
+		// chat whose launched process still runs holds the chat too. An
+		// integration's wake records its own helper host, not the turn, so
+		// only a launched start is read here.
+		waiter := messageExpiryIdentity{key, r.Token}
+		if target.Integration == nil {
+			pid, started, err := h.chatTurnRunning(ctx, r.Receiver, attach, key)
+			if err != nil {
+				return err
+			}
+			if pid > 0 {
+				log.Printf("messages: %s chat %s has a woken turn running; message %s waits for it", application, attach, key)
+				if !h.waitChatTurn(chatWake, waiter, pid, started) {
+					return errMessageStartLater
+				}
+				return errMessageChatHeld
+			}
+		}
+		// Each pass holds its own token, so only the pass that took the
+		// reservation ends it.
+		token := new(byte)
+		if _, taken := h.messageChatWakes.LoadOrStore(chatWake, token); taken {
+			log.Printf("messages: %s chat %s has a woken turn starting; message %s waits for it", application, attach, key)
+			h.addChatWaiter(chatWake, waiter)
+			if _, still := h.messageChatWakes.Load(chatWake); !still {
+				// The turn ended while this message was being added.
+				h.releaseChatWaiters(chatWake)
+			}
+			return errMessageChatHeld
+		}
+		reserved = token
+		defer func() {
+			if !handedOff {
+				h.endChatWake(chatWake, token)
+			}
+		}()
+	}
 	attempt := &messageStartAttempt{Resource: resource, Attempt: messageStartAttemptID(key, r.Token), At: h.messages.now().UnixMilli(), Folder: session.Folder}
 	if err = h.messages.updateMessageNotice(ctx, key, r.Token, func(current *messageRecord) {
 		if current.Start == nil {
+			current.Start = attempt
+		} else if replaced.Attempt != "" && current.Start.Attempt == replaced.Attempt {
+			attempt.Tries, attempt.Unreached, attempt.PresenceRetried = replaced.Tries, replaced.Unreached, replaced.PresenceRetried
 			current.Start = attempt
 		}
 	}); err != nil {
@@ -666,10 +833,15 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 	}
 	// Retain uncertainty before handing an effect to Applications. A competing
 	// progress worker or a restarted process observes this same canonical claim.
+	// The claim carries its retry time: a start whose task never records an
+	// outcome, because its time ran out or the runtime stopped, is decided
+	// again once the start's own time limit has passed.
 	claimed := false
+	again := h.messages.now().Add(h.messageStartBound(target)).UnixMilli()
 	if err = h.messages.updateMessageNotice(ctx, key, r.Token, func(record *messageRecord) {
 		if record.Start != nil && record.Start.Attempt == current.Start.Attempt && record.Start.State == "" {
 			record.Start.State = "unknown"
+			record.Start.Again = again
 			claimed = true
 		}
 	}); err != nil || !claimed {
@@ -684,10 +856,24 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 	// The asynchronous outcome owns a fresh canonical edge even if it
 	// lands before the pass that claimed the attempt returns.
 	caller := context.WithValue(ctx, messageProgressScopeKey{}, messageProgressScope{})
-	settle, settled := messageStartSettle(h.ctx, caller, target)
+	settle, settled := messageStartSettle(h.ctx, caller, h.messageStartBound(target))
 	h.messageStarts.begin()
+	inFlight := current.Start.Attempt
+	h.messageStartsInFlight.Store(inFlight, struct{}{})
+	handedOff = true
+	// A woken turn whose helper offers wake_end is waited for before the
+	// attempt leaves the in-flight set.
+	var turnEnd func(context.Context) bool
+	var wokenWake string
 	go func() {
 		defer h.messageStarts.end()
+		defer h.messageStartsInFlight.Delete(inFlight)
+		chatHeld := chatWake != ""
+		defer func() {
+			if chatHeld {
+				h.endChatWake(chatWake, reserved)
+			}
+		}()
 		defer settled()
 		if err := func(ctx context.Context) error {
 			current := current
@@ -711,6 +897,8 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 				if target.Wake, err = h.messageWakeKey(ctx, key, current, request); err != nil {
 					return err
 				}
+				wokenWake = target.Wake
+				h.wokenTurnOwners.Store(wokenWake, wokenTurnOwner{})
 			} else if target.Cold != nil {
 				if _, err := startprofile.Thread(target.Cold); err == nil {
 					// A Codex chat's pointer carries a ticket reserved under
@@ -788,9 +976,22 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 					}
 				}
 			}
+			target.Launched = func(pid int, started time.Time) {
+				if err := h.messages.updateMessageNotice(delivered, key, r.Token, func(record *messageRecord) {
+					if record.Start != nil && record.Start.Attempt == target.Attempt && record.Start.State == "unknown" && record.Start.HostPID == 0 {
+						record.Start.HostPID, record.Start.HostStarted = pid, started.UnixNano()
+					}
+				}); err != nil && h.report != nil {
+					h.report(fmt.Errorf("messages: recording the launched app: %w", err))
+				}
+				if target.Integration == nil {
+					h.noteChatTurn(chatWake, key, pid, started)
+				}
+			}
 			var result applicationMessageStartResult
 			if target.Integration != nil {
 				result = h.wakeMessageReceiver(ctx, target)
+				turnEnd = result.TurnEnd
 			} else {
 				result = h.directory.startMessageReceiver(ctx, target)
 			}
@@ -828,15 +1029,76 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 					h.report(fmt.Errorf("messages: chat wake blocked record: %w", err))
 				}
 			}
-			if err = h.messages.updateMessageNotice(ctx, key, r.Token, func(record *messageRecord) {
+			if target.Integration == nil && result.HostPID > 0 && !result.HostStarted.IsZero() {
+				h.noteChatTurn(chatWake, key, result.HostPID, result.HostStarted)
+			}
+			// A wake that started no turn counts toward its chat's gap; an
+			// accepted wake ends the count and the not_started mark.
+			waits := 0
+			if chatWake != "" && target.Integration != nil {
+				receiving := messageStateReceiver(current, request)
+				var err error
+				switch {
+				case result.NoStart || result.Busy:
+					waits, err = h.messages.countChatNoTurn(delivered, receiving.Account, receiving.Program, receiving.Context, current.AcceptedAt, result.NoStart)
+				case result.State == "ready":
+					err = h.messages.clearChatAgain(delivered, receiving.Account, receiving.Program, receiving.Context)
+				}
+				if err != nil && h.report != nil {
+					h.report(fmt.Errorf("messages: chat wake count: %w", err))
+				}
+			}
+			waited := false
+			again := int64(0)
+			// The outcome is written even when the start's own time ran out.
+			if err = h.messages.updateMessageNotice(delivered, key, r.Token, func(record *messageRecord) {
 				if record.Start != nil && record.Start.Attempt == target.Attempt && record.Start.State == "unknown" {
+					record.Start.Again = 0
+					if !result.Unreached {
+						record.Start.Unreached, record.Start.PresenceRetried = 0, false
+					}
 					record.Start.State, record.Start.Reason = result.State, result.Reason
-					if result.HostPID > 0 && !result.HostStarted.IsZero() {
+					// An integration's process is its helper host, not
+					// the turn, so only a launched start records it.
+					if target.Integration == nil && result.HostPID > 0 && !result.HostStarted.IsZero() {
 						record.Start.HostPID, record.Start.HostStarted = result.HostPID, result.HostStarted.UnixNano()
 					}
 					switch {
 					case result.State == "refused" && result.Reason == "running":
 						record.Start.State = messageStartWaiting
+					case result.State == "refused" && result.Reason == "starting":
+						// A kept start of the receiver with an unknown
+						// outcome holds its place: nothing was tried, so no
+						// try counts. The start is decided again when that
+						// attempt expires.
+						record.Start.State = "unknown"
+						record.Start.Again = messageStartHeldAgainAt(h.messages.now(), result.HeldUntil)
+					case chatWake != "" && target.Integration != nil && result.Unreached:
+						// The wake never reached the helper's answer: no
+						// turn began and no try counts. It runs again soon,
+						// further apart while it keeps failing. Once that
+						// distance reaches its cap, the woken turn's gap
+						// spaces the tries further.
+						waited = true
+						record.Start.Unreached++
+						again = messageStartAgainAt(h.messages.now().UnixMilli(), record.Start.Unreached)
+						if beyond := record.Start.Unreached - messageProgressRetryDoublings - 1; beyond > 0 {
+							again = messageWokenAgainAt(h.messages.now().UnixMilli(), beyond)
+						}
+						record.Start.State, record.Start.Again = "unknown", again
+					case chatWake != "" && target.Integration != nil && (result.NoStart || result.Busy):
+						// No turn began: no try. The chat is woken again at
+						// its program's next presence change, or after the
+						// gap its consecutive no-turn wakes give.
+						waited = true
+						again = messageWokenAgainAt(h.messages.now().UnixMilli(), waits)
+						record.Start.State, record.Start.Again = "unknown", again
+					case chatWake != "" && (result.State == "unknown" || result.State == "refused" && !messageStartFinalRefusal(result.Reason)):
+						// A closed chat's turn that ended without an answer
+						// counts as one try; the gap doubles from its start.
+						record.Start.State = "unknown"
+						record.Start.Tries++
+						record.Start.Again = messageWokenAgainAt(record.Start.At, record.Start.Tries)
 					case result.State == "unknown" || result.State == "refused" && !messageStartFinalRefusal(result.Reason):
 						// No final answer: the start runs again later,
 						// never while the program it started still runs.
@@ -849,13 +1111,39 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 			}); err != nil {
 				return err
 			}
-			current, err = h.messages.readRecord(ctx, key)
+			if waited {
+				at := time.UnixMilli(again).UTC().Format(time.RFC3339)
+				if result.Unreached {
+					log.Printf("messages: %s chat %s: the wake did not reach its helper (%s); message %s is tried again at %s", application, attach, result.Reason, key, at)
+				} else if result.NoStart {
+					log.Printf("messages: %s chat %s started no turn (not_started, the integration logs its cause); message %s is tried again at %s or at the program's next presence change", application, attach, key, at)
+				} else {
+					log.Printf("messages: %s chat %s is open or has a turn running; message %s waits for it until %s or the program's next presence change", application, attach, key, at)
+				}
+				if h.directory != nil {
+					if err := h.directory.returnMessageStart(delivered, target.Attempt); err != nil && h.report != nil {
+						h.report(err)
+					}
+				}
+			}
+			current, err = h.messages.readRecord(delivered, key)
 			if err != nil || current == nil {
 				return err
 			}
-			return h.flushMessageStartAudit(ctx, key, current)
+			return h.flushMessageStartAudit(delivered, key, current)
 		}(settle); err != nil && h.report != nil {
 			h.report(err)
+		}
+		if turnEnd != nil {
+			// The attempt waits for the woken turn. The chat's hold lasts
+			// until the turn's page is handled, so another message of the
+			// chat starts no second turn meanwhile; the deferred release
+			// ends it on every path.
+			settled()
+			h.finishWokenTurn(turnEnd, wokenWake, r.ExpiresUnixMs)
+		}
+		if wokenWake != "" {
+			h.wokenTurnOwners.Delete(wokenWake)
 		}
 	}()
 	return nil
@@ -904,11 +1192,189 @@ const messageStartAdmissionBound = 10 * time.Second
 // outcome under: the receiver's readiness timeout plus the admission bound,
 // independent of the claiming pass's deadline, and ended by the host's
 // shutdown.
-func messageStartSettle(lifetime, caller context.Context, target applicationMessageStartRequest) (context.Context, context.CancelFunc) {
+// errMessageChatHeld is a message waiting behind its chat's woken turn. It
+// is no failed attempt: the turn's end wakes the progress loop for it.
+var errMessageChatHeld = errors.New("messages: the chat's woken turn holds the start")
+
+// addChatWaiter records a message waiting behind a chat's turn.
+func (h *applicationsHost) addChatWaiter(chat string, id messageExpiryIdentity) {
+	h.chatWaitersMu.Lock()
+	defer h.chatWaitersMu.Unlock()
+	if h.chatWaiters == nil {
+		h.chatWaiters = map[string]map[messageExpiryIdentity]struct{}{}
+	}
+	if h.chatWaiters[chat] == nil {
+		h.chatWaiters[chat] = map[messageExpiryIdentity]struct{}{}
+	}
+	h.chatWaiters[chat][id] = struct{}{}
+}
+
+// releaseChatWaiters hands the chat's waiting messages back to the progress
+// loop.
+func (h *applicationsHost) releaseChatWaiters(chat string) {
+	h.chatWaitersMu.Lock()
+	waiting := h.chatWaiters[chat]
+	delete(h.chatWaiters, chat)
+	h.chatWaitersMu.Unlock()
+	if len(waiting) == 0 || h.messages == nil {
+		return
+	}
+	ids := make([]messageExpiryIdentity, 0, len(waiting))
+	for id := range waiting {
+		ids = append(ids, id)
+	}
+	h.messages.progress.publish(false, false, ids...)
+}
+
+// endChatWake ends a pass's reservation of a chat and wakes the messages
+// that waited behind it.
+func (h *applicationsHost) endChatWake(chat string, token *byte) {
+	if token == nil || !h.messageChatWakes.CompareAndDelete(chat, token) {
+		return
+	}
+	h.releaseChatWaiters(chat)
+}
+
+// chatTurn is the launched process of a closed chat's latest start, as the
+// retained records name it.
+type chatTurn struct {
+	key      string
+	pid      int
+	started  time.Time
+	watching bool
+}
+
+// noteChatTurn records the process a start of this runtime launched for a
+// closed chat.
+func (h *applicationsHost) noteChatTurn(chat, key string, pid int, started time.Time) {
+	if chat == "" || pid <= 0 || started.IsZero() {
+		return
+	}
+	h.chatWaitersMu.Lock()
+	defer h.chatWaitersMu.Unlock()
+	if h.chatTurns == nil {
+		h.chatTurns = map[string]*chatTurn{}
+	}
+	h.chatTurns[chat] = &chatTurn{key: key, pid: pid, started: started}
+}
+
+// waitChatTurn records a message waiting behind a turn that outlived a
+// runtime restart. One wait per turn process serves every waiting message,
+// and the process's end, or the runtime's stop, ends it. It reports false
+// when the process's end cannot be awaited here.
+func (h *applicationsHost) waitChatTurn(chat string, id messageExpiryIdentity, pid int, started time.Time) bool {
+	h.chatWaitersMu.Lock()
+	turn := h.chatTurns[chat]
+	if turn == nil || turn.pid != pid || !turn.started.Equal(started) {
+		h.chatWaitersMu.Unlock()
+		return false
+	}
+	watching := turn.watching
+	turn.watching = true
+	h.chatWaitersMu.Unlock()
+	if !watching {
+		ended, err := awaitProcessEnd(h.ctx, pid, started)
+		if err != nil {
+			h.chatWaitersMu.Lock()
+			turn.watching = false
+			h.chatWaitersMu.Unlock()
+			return false
+		}
+		go func() {
+			select {
+			case <-ended:
+			case <-h.ctx.Done():
+				return
+			}
+			h.chatWaitersMu.Lock()
+			if h.chatTurns[chat] == turn {
+				delete(h.chatTurns, chat)
+			}
+			h.chatWaitersMu.Unlock()
+			if _, starting := h.messageChatWakes.Load(chat); !starting {
+				h.releaseChatWaiters(chat)
+			}
+		}()
+	}
+	h.addChatWaiter(chat, id)
+	h.chatWaitersMu.Lock()
+	ended := h.chatTurns[chat] != turn
+	h.chatWaitersMu.Unlock()
+	if ended {
+		// The turn ended while this message was being added.
+		h.releaseChatWaiters(chat)
+	}
+	return true
+}
+
+// chatTurnRunning names the launched process, still running, of the latest
+// start of a retained message to this receiver's chat other than except.
+// The retained records are read once, at the first need after the runtime
+// starts; this runtime's own starts are noted as they launch.
+func (h *applicationsHost) chatTurnRunning(ctx context.Context, receiver, chat, except string) (int, time.Time, error) {
+	h.chatTurnsScan.Do(func() { h.chatTurnsScanErr = h.scanChatTurns(ctx) })
+	if h.chatTurnsScanErr != nil {
+		return 0, time.Time{}, h.chatTurnsScanErr
+	}
+	name := receiver + "\x00" + chat
+	h.chatWaitersMu.Lock()
+	defer h.chatWaitersMu.Unlock()
+	turn := h.chatTurns[name]
+	if turn == nil || turn.key == except {
+		return 0, time.Time{}, nil
+	}
+	if !startedHostRunning(identity.Process{PID: turn.pid, StartTime: turn.started}) {
+		delete(h.chatTurns, name)
+		return 0, time.Time{}, nil
+	}
+	return turn.pid, turn.started, nil
+}
+
+// scanChatTurns reads the retained records for the launched processes of
+// closed chats' starts.
+func (h *applicationsHost) scanChatTurns(ctx context.Context) error {
+	entries, err := os.ReadDir(filepath.Dir(h.messages.recordPath("x")))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	for _, entry := range entries {
+		key, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok {
+			continue
+		}
+		r, err := h.messages.readRecord(ctx, key)
+		if err != nil || r == nil || r.Start == nil || r.Start.HostPID <= 0 {
+			continue
+		}
+		request, err := decodeRetainedMessageRequest(r.Spec)
+		if err != nil || !messageCanonicalChatContext(request.Context) {
+			continue
+		}
+		started := time.Unix(0, r.Start.HostStarted)
+		if startedHostRunning(identity.Process{PID: r.Start.HostPID, StartTime: started}) {
+			h.noteChatTurn(r.Receiver+"\x00"+request.Context, key, r.Start.HostPID, started)
+		}
+	}
+	return nil
+}
+
+// messageStartBound is the start's own time limit: admission plus the
+// program's declared readiness time.
+func (h *applicationsHost) messageStartBound(target applicationMessageStartRequest) time.Duration {
 	bound := messageStartAdmissionBound
+	if h.messageStartAdmission > 0 {
+		bound = h.messageStartAdmission
+	}
 	if activation := target.Descriptor.Activation; activation != nil && activation.ReadinessTimeoutMs > 0 {
 		bound += time.Duration(activation.ReadinessTimeoutMs) * time.Millisecond
 	}
+	return bound
+}
+
+func messageStartSettle(lifetime, caller context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(caller), bound)
 	if lifetime == nil {
 		return ctx, cancel

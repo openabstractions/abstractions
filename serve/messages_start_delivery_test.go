@@ -58,8 +58,11 @@ func TestMessageStartRecordsDelivery(t *testing.T) {
 			t.Fatal("Activity row without the delivery", mode, row)
 		}
 		got := h.stopMessageStartForPerson(context.Background(), r.ID)
-		if mode == messageStartDesktopQueue && (got.Outcome != msg.OutcomeConflict || got.Reason != "runs_in_codex") {
-			t.Fatal("stop of a turn the Codex app runs", got)
+		if mode == messageStartDesktopQueue && (got.Outcome != msg.OutcomeConflict || got.Reason != "runs_in_app") {
+			t.Fatal("stop of a turn the receiving app runs", got)
+		}
+		if after, err := h.messages.readRecord(context.Background(), key); mode == messageStartDesktopQueue && (err != nil || after.Start == nil || after.Start.State != stored.Start.State) {
+			t.Fatal("a refused stop leaves the turn waiting as it was", after, err)
 		}
 		if mode == messageStartReadOnly && got.Outcome != msg.OutcomePage {
 			t.Fatal("stop of OA's own headless turn", got)

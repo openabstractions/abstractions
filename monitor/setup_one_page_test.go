@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,33 +15,13 @@ import (
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
-// A ComfyUI tick plans its picture engine with no choice asked for
-// (architect ruling 2026-11-08); the review names that companion, the
-// engine line's choices and the sizes the summary states from the pins.
-func TestSetupPlanReviewNamesTheIncludedEngineAndPinSizes(t *testing.T) {
+// The review states the sizes of the plan's pins.
+func TestSetupPlanReviewStatesPinSizes(t *testing.T) {
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "setup", "plan.json")}
 	call := installHandler(t, &journal)
-	got := call("POST", "/setup/plan", `{"selected":["comfyui"]}`)
-	var review setupPlanReview
-	if got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &review) != nil {
-		t.Fatalf("ComfyUI plan: %d %s", got.Code, got.Body.String())
-	}
-	engine := setup.NewCatalog().PictureEngine(setup.ComfyUI)
-	if engine == "" || !slices.Equal(review.Included, []setup.AppID{engine}) || !slices.Contains(review.Selected, engine) {
-		t.Fatalf("the plan does not include ComfyUI's engine %q: included %v, selected %v", engine, review.Included, review.Selected)
-	}
-	line := review.PictureEngine
-	if line == nil || line.App != setup.ComfyUI || line.Engine != engine || line.Best != engine || !slices.Equal(line.Options, []setup.AppID{setup.PyTorch, setup.Lemonade}) {
-		t.Fatalf("engine line: %+v", line)
-	}
-	for _, blocker := range review.Blockers {
-		if strings.Contains(blocker, "picture engine") {
-			t.Fatalf("ComfyUI still asks for an engine: %v", review.Blockers)
-		}
-	}
 	// On a fresh computer the summary's sizes are the plan's pins.
-	got = call("POST", "/setup/plan", `{"selected":["thenoise"]}`)
-	review = setupPlanReview{}
+	got := call("POST", "/setup/plan", `{"selected":["thenoise"]}`)
+	var review setupPlanReview
 	if got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &review) != nil {
 		t.Fatalf("TheNoise plan: %d %s", got.Code, got.Body.String())
 	}
@@ -103,11 +82,11 @@ func TestInstallCancelStopsTheDriverUntilTheNextInstall(t *testing.T) {
 	call := installHandler(t, &journal)
 	// The retired engine files ruling keeps a TheNoise first install off,
 	// so the engine-only Lemonade plan carries the install.
-	plan, err := setup.NewCatalog().Plan([]setup.AppID{setup.Lemonade})
+	plan, err := setup.NewCatalog().Plan([]setup.AppID{setup.SelectionEngine})
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, _ := json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.Lemonade}, PlanID: plan.ID, Confirm: true})
+	raw, _ := json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.SelectionEngine}, PlanID: plan.ID, Confirm: true})
 	if got := call("POST", "/setup/install", string(raw)); got.Code != 200 {
 		t.Fatalf("install: %d %s", got.Code, got.Body.String())
 	}
@@ -148,7 +127,7 @@ func TestInstallCancelStopsTheDriverUntilTheNextInstall(t *testing.T) {
 func TestUpdateInterruptsTheInstallUntilInstall(t *testing.T) {
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "setup", "plan.json")}
 	call := installHandler(t, &journal)
-	plan, err := setup.NewCatalog().Plan([]setup.AppID{setup.Lemonade})
+	plan, err := setup.NewCatalog().Plan([]setup.AppID{setup.SelectionEngine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +135,7 @@ func TestUpdateInterruptsTheInstallUntilInstall(t *testing.T) {
 	previous := setup.PanelBuild
 	setup.PanelBuild = func() string { return build }
 	t.Cleanup(func() { setup.PanelBuild = previous })
-	raw, _ := json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.Lemonade}, PlanID: plan.ID, Confirm: true})
+	raw, _ := json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.SelectionEngine}, PlanID: plan.ID, Confirm: true})
 	if got := call("POST", "/setup/install", string(raw)); got.Code != 200 {
 		t.Fatalf("install: %d %s", got.Code, got.Body.String())
 	}

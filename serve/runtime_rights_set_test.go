@@ -85,7 +85,7 @@ func TestCommandLineBundleAsksOneQuestion(t *testing.T) {
 		t.Fatalf("one command raised %d questions", n)
 	}
 	question := g.question(t, pending.Request)
-	want := "Let " + testLauncherWords + " give openabstractions-probe permission to find models on Hugging Face and Ollama? "
+	want := "Let " + testLauncherWords + " give openabstractions-probe permission to find models on Hugging Face and \u201collama\u201d? "
 	if !strings.HasPrefix(question.Text, want) {
 		t.Fatalf("the person's question: %q", question.Text)
 	}
@@ -105,7 +105,7 @@ func TestCommandLineBundleAsksOneQuestion(t *testing.T) {
 		t.Fatalf("Allow did not write every member: %v", found)
 	}
 	lines := g.activity(t, 1)
-	if len(lines) != 1 || lines[0]["change"] != "give openabstractions-probe permission to find models on Hugging Face and Ollama" {
+	if len(lines) != 1 || lines[0]["change"] != "give openabstractions-probe permission to find models on Hugging Face and \u201collama\u201d" {
 		t.Fatalf("the Activity line: %+v", lines)
 	}
 	var undo changeUndo

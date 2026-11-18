@@ -831,3 +831,10 @@ html[data-skin="windows"] [data-evidence="verified"] :is(.oa-row-caption, .oa-st
   html[data-skin="windows"] .oa-nav-item.active::before { background: Highlight; }
   html[data-skin="windows"] input.switch[type="checkbox"]:checked { background: Highlight; border-color: Highlight; }
 }
+
+/* The app page's head switch lines up with a setting card's control: the
+   card's 16 px padding and 1 px border. */
+html[data-skin="windows"] #app-head .oa-pagehead-action { padding-right: 17px; }
+html[data-skin="windows"] #app-head .oa-pagehead { max-width: 1000px; }
+html[data-skin="windows"] #app-head .oa-pagehead-title { font-size: 28px; line-height: 36px; font-weight: 600; }
+html[data-skin="windows"] ul.app-permissions-plain { padding: 16px 16px 16px 36px; }

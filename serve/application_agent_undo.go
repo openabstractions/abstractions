@@ -85,14 +85,17 @@ func (d *applicationDirectory) prepareAgentUndo(ctx context.Context, s rights.Su
 		}
 		return d.agentUpdateView(ctx, child)
 	}
-	if !updateImageMatches(ctx, parent.Source, parent.Source.Program) {
+	// The earlier images come from retained backups, so the source recorded
+	// at prepare stands for the installed one, as at the parent's commit.
+	if !parent.SourceRelease.provenFor(parent.Source) && !updateImageMatches(ctx, parent.Source, parent.Source.Program) {
 		return agentUpdateResult(applications.OutcomeConflict, "source_changed")
 	}
 	id, err := applicationToken()
 	if err != nil {
 		return agentUpdateResult(applications.OutcomeUnavailable, "state")
 	}
-	u := &applicationAgentUpdate{ID: id, Request: applications.AgentUpdateRequest{UndoOf: parent.ID, Members: []applications.AgentUpdateMember{}}, Source: parent.Source, SourceRelease: cloneAgentRelease(parent.SourceRelease), Maintenance: true, UndoAction: &action}
+	source, sourceRelease := d.agentUndoSource(ctx, parent)
+	u := &applicationAgentUpdate{ID: id, Request: applications.AgentUpdateRequest{UndoOf: parent.ID, Members: []applications.AgentUpdateMember{}}, Source: source, SourceRelease: sourceRelease, Maintenance: true, UndoAction: &action}
 	backups, ok := d.companionProducer().(agentCompanionBackups)
 	if !ok {
 		return agentUpdateResult(applications.OutcomeUnavailable, "state")
@@ -163,6 +166,52 @@ func (d *applicationDirectory) prepareAgentUndo(ctx context.Context, s rights.Su
 		return agentUpdateResult(applications.OutcomeConflict, "registration")
 	}
 	return d.agentUpdateView(ctx, u)
+}
+
+// agentUndoSource returns the source an Undo of parent holds updates back
+// from: the source installed at its path now when the installer recorded it
+// and its proven release has the parent's maker, component and channel, or
+// else the parent's source and release.
+func (d *applicationDirectory) agentUndoSource(ctx context.Context, parent *applicationAgentUpdate) (agentUpdateImage, *agentNativeRelease) {
+	now, err := updateImage(ctx, parent.Source.Program)
+	if err != nil || sameUpdateImage(now, parent.Source) {
+		return parent.Source, cloneAgentRelease(parent.SourceRelease)
+	}
+	read := d.agentImage
+	if read == nil {
+		read = readApplicationAgentImage
+	}
+	native, err := read(ctx, now.Program, "")
+	if err != nil {
+		return parent.Source, cloneAgentRelease(parent.SourceRelease)
+	}
+	release := d.agentSourceRelease(ctx, native, now)
+	if !release.provenFor(now) || release.Origin == agentReleaseOriginKept || !sameAgentReleaseLine(release, parent.SourceRelease) {
+		return parent.Source, cloneAgentRelease(parent.SourceRelease)
+	}
+	if d.agentExcluded == nil {
+		return parent.Source, cloneAgentRelease(parent.SourceRelease)
+	}
+	if installed, err := d.agentExcluded(ctx, now.Program, now.Key); err != nil || !installed {
+		return parent.Source, cloneAgentRelease(parent.SourceRelease)
+	}
+	return now, release
+}
+
+// agentUndoSourceHolds reports whether an Undo child's source is its parent's
+// or a proven release at the same path with the parent's maker, component and
+// channel.
+func agentUndoSourceHolds(parent, child *applicationAgentUpdate) bool {
+	if reflect.DeepEqual(parent.Source, child.Source) && reflect.DeepEqual(parent.SourceRelease, child.SourceRelease) {
+		return true
+	}
+	return fileid.SameSubjectProgram(parent.Source.Program, child.Source.Program) && child.SourceRelease.provenFor(child.Source) && child.SourceRelease.Origin != agentReleaseOriginKept && sameAgentReleaseLine(child.SourceRelease, parent.SourceRelease)
+}
+
+// sameAgentReleaseLine reports whether two releases share maker, component
+// and channel.
+func sameAgentReleaseLine(a, b *agentNativeRelease) bool {
+	return a != nil && b != nil && a.PublisherKey == b.PublisherKey && a.Component == b.Component && a.Channel == b.Channel
 }
 
 // The common producer restores the prior version under the child's current
@@ -243,7 +292,7 @@ func (d *applicationDirectory) agentUndoProof(ctx context.Context, u *applicatio
 		return err
 	})
 	d.unlock()
-	if err != nil || parent == nil || parent.ReadyAt <= 0 || parent.Request.UndoOf != "" || len(parent.Members) != len(u.Members) || !reflect.DeepEqual(parent.Source, u.Source) || !reflect.DeepEqual(parent.SourceRelease, u.SourceRelease) {
+	if err != nil || parent == nil || parent.ReadyAt <= 0 || parent.Request.UndoOf != "" || len(parent.Members) != len(u.Members) || !agentUndoSourceHolds(parent, u) {
 		return false
 	}
 	action, err := d.agentUpdateUndoAction(parent)

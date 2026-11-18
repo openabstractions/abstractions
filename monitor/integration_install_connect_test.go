@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -54,14 +55,15 @@ func TestInstalledHostComesFromTheIntegrationDeclaration(t *testing.T) {
 		`{"name":"drafts","program":`+quoteJSON(host)+`,"title":"Drafts","start_guidance":"Open Drafts as usual."}`)
 
 	savedHelper, savedCheck, savedFolders := installedIntegrationHelper, integrationManifestCheck, manifestAccountFolders
-	savedCatalog, savedSigner := catalogOfficialProgram, officialSigner
+	savedCatalog, savedSigner := declaredHostOf, officialSigner
 	t.Cleanup(func() {
 		installedIntegrationHelper, integrationManifestCheck, manifestAccountFolders = savedHelper, savedCheck, savedFolders
-		catalogOfficialProgram, officialSigner = savedCatalog, savedSigner
+		declaredHostOf, officialSigner = savedCatalog, savedSigner
 	})
-	// Today the app manifest reader admits a program outside the app's
-	// folder through the compiled vendor pin; the fixture app has one.
-	catalogOfficialProgram = func(app setup.AppID) (setup.OfficialProgram, bool) {
+	// The app manifest reader admits a program outside the app's folder
+	// through the host the runtime kept from the app's OA-signed Panel
+	// manifest; the fixture app has one.
+	declaredHostOf = func(_ context.Context, app setup.AppID) (setup.OfficialProgram, bool) {
 		return setup.OfficialProgram{LocalAppData: "Programs/Drafts/Drafts.exe", Signer: "Drafts Inc"}, app == "drafts"
 	}
 	officialSigner = func(string) (string, bool) { return "Drafts Inc", true }

@@ -58,12 +58,16 @@ func run(ctx context.Context, args []string) (int, error) {
 	if err != nil {
 		return exitNotNow, err
 	}
-	defer stub.Close()
 	target, err := holdImage(filepath.Join(filepath.Dir(self), targetName))
 	if err != nil {
+		stub.Close()
 		return exitNotNow, err
 	}
-	if err := sameSigner(stub, target); err != nil {
+	// The stub's own hold ends with the signer comparison: an update may
+	// move the running stub aside while its target runs.
+	err = sameSigner(stub, target)
+	stub.Close()
+	if err != nil {
 		target.Close()
 		return exitRefused, err
 	}

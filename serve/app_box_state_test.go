@@ -25,10 +25,9 @@ func boxStateOperator(t *testing.T, ctx context.Context, endpoint string) *appli
 }
 
 // TestAppBoxStateFollowsDeclarationThenPerson runs the real runtime and
-// pins the owner's decision of 2026-11-23 (ruling
-// RULING-2026-11-23-box-by-declaration.md): an adopter with a box declared
-// reads boxed, here through this unsigned runtime's compiled preview entry
-// (proofs-and-sources 4.1); a third-party app reads unboxed until the
+// pins the owner's decision: an adopter reads boxed only through a declaration
+// the runtime proves, and this unsigned test runtime proves none, so it reads
+// unboxed; a third-party app reads unboxed until the
 // person's own action boxes it; the person also takes the adopter out of its
 // box. OA's launcher reads the same choice from the runtime state folder.
 func TestAppBoxStateFollowsDeclarationThenPerson(t *testing.T) {
@@ -51,11 +50,7 @@ func TestAppBoxStateFollowsDeclarationThenPerson(t *testing.T) {
 		}
 	}
 
-	if _, preview := previewBoxes["opencode"]; preview {
-		want("opencode", true, applications.BoxSourceDeclaration)
-	} else {
-		want("opencode", false, applications.BoxSourceNone)
-	}
+	want("opencode", false, applications.BoxSourceNone)
 	want("thirdparty", false, applications.BoxSourceNone)
 
 	// The person's own command, through the same door.
@@ -91,9 +86,7 @@ func TestSetBoxRepairsItsRecord(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(d.dir, appBoxFile), []byte("not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, preview := previewBoxes["opencode"]
-	if got := d.readBox(context.Background(), "opencode"); got.Outcome != applications.OutcomePage || got.Boxed != preview ||
-		preview && got.Source != applications.BoxSourceDeclaration {
+	if got := d.readBox(context.Background(), "opencode"); got.Outcome != applications.OutcomePage || got.Boxed {
 		t.Fatalf("readBox over an unreadable record = %+v", got)
 	}
 	if got := d.setBox(context.Background(), "thirdparty", true); got.Outcome != applications.OutcomeApplied || !got.Boxed {
@@ -126,7 +119,7 @@ func TestBoxDoorRefusesWithoutProof(t *testing.T) {
 
 func boxStateDirectory(t *testing.T) (*applicationDirectory, *[]error) {
 	t.Helper()
-	d, err := openApplications(t.TempDir(), "account", func(context.Context, rwire.Subject, string, string) (bool, error) { return true, nil })
+	d, err := openTestApplications(t.TempDir(), "account", func(context.Context, rwire.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -43,7 +43,7 @@ func questionAbout(target, program string) bool {
 }
 
 // maxBoxTitle bounds a box's app title in runes (asks BoxDisplay).
-const maxBoxTitle = 80
+const maxBoxTitle = product.MaxSourceTitle
 
 // boxTitleWait bounds the wait for the application directory when a box's
 // title is read: a caller that holds the directory gets the catalogue title.

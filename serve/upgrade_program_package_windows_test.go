@@ -104,3 +104,14 @@ func TestEmbeddedUpgradePredecessorTableIsTheReviewedFile(t *testing.T) {
 		t.Fatalf("embedded predecessor table: %v", err)
 	}
 }
+
+func TestEmbeddedPredecessorRosterAcceptsTheHandedOverPreview(t *testing.T) {
+	origins, err := currentUpgradePredecessorPrograms()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const preview = "sha256:74d83f6368bccf0c2a2b8f82cdc05ba2b3f93f96ea4581f834535de15cce4a78"
+	if _, ok := origins["openabstractions.exe"][preview]; !ok {
+		t.Fatal("the openabstractions.exe of 0.9.1-preview.20261220.4 cannot be moved aside by its update")
+	}
+}

@@ -25,3 +25,8 @@ func ownImagePath() string { return "" }
 func agentSuccessorLauncher(string, string, []string, []string) func(context.Context) (*handover.Successor, error) {
 	return nil
 }
+
+// plugSuccessorLauncher is nil off Windows for the same reason.
+func plugSuccessorLauncher(string, string, []string, []string) func(context.Context) (*handover.Successor, error) {
+	return nil
+}

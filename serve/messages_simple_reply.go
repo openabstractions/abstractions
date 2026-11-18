@@ -122,7 +122,9 @@ func (r *messagesReceiver) Reply(instance, sourceContext, id, body string) (msg.
 	if question.ExpiresUnixMs <= store.now().UnixMilli() {
 		return r.reconcileExpiredSimpleReply(actor, instance, sourceContext, body, key, question), nil
 	}
-	if !samePrograms(question.Receiver, actor.Program) {
+	if answerer, err := store.inboxProgramCounts(r.ctx, actor.Account, actor.Program, sourceContext, question.Receiver); err != nil {
+		return result(msg.OutcomeUnavailable)
+	} else if !answerer {
 		return result(msg.OutcomeForbidden)
 	}
 	original, err := decodeRetainedMessageRequest(question.Spec)
@@ -221,7 +223,12 @@ func (r *messagesReceiver) noteReplyThread(actor messageActor, sourceContext str
 	if err != nil {
 		return "", messagePointer{}, msg.OutcomeUnavailable
 	}
-	if note == nil || note.Actor.Remote != nil || note.Actor.Account != actor.Account || !samePrograms(note.Receiver, actor.Program) {
+	if note == nil || note.Actor.Remote != nil || note.Actor.Account != actor.Account {
+		return "", messagePointer{}, msg.OutcomeForbidden
+	}
+	if addressed, err := r.host.messages.inboxProgramCounts(r.ctx, actor.Account, actor.Program, sourceContext, note.Receiver); err != nil {
+		return "", messagePointer{}, msg.OutcomeUnavailable
+	} else if !addressed {
 		return "", messagePointer{}, msg.OutcomeForbidden
 	}
 	original, err := decodeRetainedMessageRequest(note.Spec)
@@ -261,7 +268,12 @@ func (r *messagesReceiver) reconcileExpiredSimpleReply(actor messageActor, insta
 		if state.Profile != "messages-state@1" || state.Token != question.Token || !acceptedMessageRouteValid(route, key, question.Token) ||
 			route.ID != question.ID || route.Kind != msg.KindQuestion || route.Actor.Remote != nil ||
 			route.Actor.Account != actor.Account || route.ExpiresUnixMs != question.ExpiresUnixMs ||
-			route.Context != sourceContext || !samePrograms(route.Receiver, actor.Program) || !validSimpleReplyPin(pin) {
+			route.Context != sourceContext || !validSimpleReplyPin(pin) {
+			return nil
+		}
+		if answerer, err := store.inboxProgramCounts(r.ctx, actor.Account, actor.Program, sourceContext, route.Receiver); err != nil {
+			return err
+		} else if !answerer {
 			return nil
 		}
 		replyKey := store.key(actor, pin.IdempotencyKey)

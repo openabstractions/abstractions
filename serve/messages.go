@@ -75,7 +75,7 @@ func (r *messagesReceiver) InboxOpenChatWithPredecessor(instance, sourceContext,
 		}
 	}
 	change, err := r.inboxChange(v)
-	return msg.ChatInboxChange{Outcome: change.Outcome, Context: v.context, Revision: change.Revision, Holder: change.Holder, OpenedUnixMs: change.OpenedUnixMs}, err
+	return msg.ChatInboxChange{Outcome: change.Outcome, Context: v.context, Revision: change.Revision, Holder: change.Holder, OpenedUnixMs: change.OpenedUnixMs, Reason: change.Reason}, err
 }
 
 func (r *messagesReceiver) inboxChange(v nativeInboxView) (msg.InboxChange, error) {
@@ -104,7 +104,29 @@ func (r *messagesReceiver) inboxChange(v nativeInboxView) (msg.InboxChange, erro
 	if !v.opened.IsZero() {
 		openedAt = v.opened.UnixMilli()
 	}
-	return msg.InboxChange{Outcome: outcome, Revision: v.revision, Holder: v.holder, OpenedUnixMs: openedAt}, nil
+	return msg.InboxChange{Outcome: outcome, Revision: v.revision, Holder: v.holder, OpenedUnixMs: openedAt, Reason: inboxReason(outcome, v)}, nil
+}
+
+// inboxReason is the reason word of a forbidden or unavailable inbox answer:
+// the view's own word, a refused caller's word, or the caller fact the
+// runtime could not read. Every other answer and cause carries none.
+func inboxReason(outcome msg.Outcome, v nativeInboxView) string {
+	switch outcome {
+	case msg.OutcomeForbidden:
+		if v.reason != "" {
+			return v.reason
+		}
+		var refusal *presenceCallerRefusal
+		if errors.As(v.cause, &refusal) {
+			return refusal.reason
+		}
+	case msg.OutcomeUnavailable:
+		var unread *presenceCallerUnread
+		if errors.As(v.cause, &unread) {
+			return "unread:" + strings.ReplaceAll(unread.fact, " ", "_")
+		}
+	}
+	return ""
 }
 
 func (r *messagesReceiver) InboxesList(query msg.InboxQuery) (result msg.InboxPage, err error) {
@@ -131,15 +153,24 @@ func (r *messagesReceiver) InboxesList(query msg.InboxQuery) (result msg.InboxPa
 }
 
 func (r *messagesReceiver) owner(instance, contextName string) (messageActor, rights.Subject, applicationAgentAdmission, bool) {
+	actor, subject, admission, _, ok := r.ownerProcess(instance, contextName)
+	return actor, subject, admission, ok
+}
+
+// ownerProcess is owner with the owner's receiving process, as a delivery
+// owner names it.
+func (r *messagesReceiver) ownerProcess(instance, contextName string) (messageActor, rights.Subject, applicationAgentAdmission, string, bool) {
 	var actor messageActor
 	var subject rights.Subject
 	var admission applicationAgentAdmission
+	var process string
 	ok, err := r.host.directory.withNativeMessageOwnerInfo(r.ctx, r.call, instance, contextName, nil, &admission, func(row *nativeInbox) error {
 		subject = row.subject
 		actor = messageActor{Account: row.subject.Account, Program: admission.Image.Program, Application: row.application, Context: contextName, ObservedProgram: row.subject.Program}
+		process = messageOwnerProcess(row.process)
 		return nil
 	})
-	return actor, subject, admission, ok && err == nil && actor.Program != ""
+	return actor, subject, admission, process, ok && err == nil && actor.Program != ""
 }
 
 func (r *messagesReceiver) Send(instance, sourceContext string, request msg.SendRequest) (msg.SendResult, error) {
@@ -267,7 +298,7 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 			result.Outcome = msg.OutcomeUnavailable
 			return result, nil
 		}
-		if question == nil || question.Actor.Account != actor.Account || !samePrograms(question.Receiver, actor.Program) {
+		if question == nil || question.Actor.Account != actor.Account {
 			return result, nil
 		}
 		original, e := decodeRetainedMessageRequest(question.Spec)
@@ -275,7 +306,20 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 			result.Outcome = msg.OutcomeUnavailable
 			return result, nil
 		}
-		if original.Context != sourceContext || request.To != "app:"+question.Actor.Application || request.Context != question.Actor.returnContext() || !samePrograms(receiver.Program, question.Actor.Program) {
+		if original.Context != sourceContext || request.To != "app:"+question.Actor.Application || request.Context != question.Actor.returnContext() {
+			return result, nil
+		}
+		answerer, e := store.inboxProgramCounts(r.ctx, actor.Account, actor.Program, sourceContext, question.Receiver)
+		if e != nil {
+			result.Outcome = msg.OutcomeUnavailable
+			return result, nil
+		}
+		asker, e := store.inboxProgramCounts(r.ctx, actor.Account, receiver.Program, request.Context, question.Actor.Program)
+		if e != nil {
+			result.Outcome = msg.OutcomeUnavailable
+			return result, nil
+		}
+		if !answerer || !asker {
 			return result, nil
 		}
 		if original.Kind != msg.KindQuestion {
@@ -328,7 +372,7 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 	}
 	if request.Kind != msg.KindReply && messageCanonicalChatContext(request.Context) {
 		known := false
-		if requestToLauncherChat(&request) {
+		if store.requestToLauncherChat(r.ctx, &request) {
 			row, err := store.launcherDeliveryTarget(r.ctx, actor.Account, receiver.Program, request.Context)
 			if err != nil {
 				result.Outcome = msg.OutcomeUnavailable
@@ -363,7 +407,7 @@ func (r *messagesReceiver) send(instance, sourceContext string, request msg.Send
 		}
 	}
 	// A same-app message reaches only chats of the sender's own project.
-	if !messageSendTargetEligible(actor, senderInfo, target, receiver) && !r.host.messageSameAppInProject(r.ctx, actor, receiver.Program, request.Context) {
+	if !messageSendTargetEligible(actor, senderInfo, target, receiver) && !r.host.messageSameAppInProjectAfterDiscovery(r.ctx, actor, strings.TrimPrefix(request.To, "app:"), receiver.Program, request.Context) {
 		result.Outcome, result.Reason = msg.OutcomeUnavailable, "session_unknown"
 		return result, nil
 	}
@@ -604,7 +648,7 @@ func (r *messagesReceiver) bodySnapshot(instance, contextName, after string, com
 		if record == nil || record.Token != ref.Token {
 			continue
 		}
-		_, allowed, e := r.host.reconcileMessageStateIn(r.ctx, ref.Key, record, pass)
+		_, allowed, e := r.host.reconcileForRead(r.ctx, ref.Key, record, pass)
 		if e != nil {
 			r.reportMessageError("incoming state", e)
 			return page, nil
@@ -630,13 +674,13 @@ func (r *messagesReceiver) bodySnapshot(instance, contextName, after string, com
 		if record == nil || record.Token != event.Token {
 			return page, nil
 		}
-		incoming, e := messageEventReceiverFor(record, actor)
+		incoming, e := store.messageEventReceiverFor(r.ctx, record, actor)
 		if e != nil {
 			return page, nil
 		}
 		allowed := !incoming || record.Acked
 		if incoming && !record.Acked {
-			_, allowed, e = r.host.reconcileMessageStateIn(r.ctx, event.Key, record, pass)
+			_, allowed, e = r.host.reconcileForRead(r.ctx, event.Key, record, pass)
 			if e != nil {
 				return page, nil
 			}

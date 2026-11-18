@@ -68,8 +68,8 @@ func testBoundEnginePanel(t *testing.T, engine setup.AppID, model setup.ModelPla
 	for _, asset := range model.Assets {
 		fake.status.Assets = append(fake.status.Assets, setup.ModelAssetStatus{ID: asset.ID, Phase: setup.Verified})
 	}
-	lemonade := &boundEngineController{}
-	p := &servicePanel{setupJournal: &j, modelController: lemonade, engineControllers: map[setup.AppID]setupModelController{engine: fake}, setupFeatureCheck: func() (setup.FeatureStatus, error) { return setup.FeatureStatus{Installed: true, Available: true}, nil }}
+	selection := &boundEngineController{}
+	p := &servicePanel{setupJournal: &j, modelController: selection, engineControllers: map[setup.AppID]setupModelController{engine: fake}, setupFeatureCheck: func() (setup.FeatureStatus, error) { return setup.FeatureStatus{Installed: true, Available: true}, nil }}
 	h := p.handler("setup-test-key")
 	post := func(action string, body setupModelRequest) int {
 		raw, _ := json.Marshal(body)
@@ -95,10 +95,10 @@ func testBoundEnginePanel(t *testing.T, engine setup.AppID, model setup.ModelPla
 			t.Fatalf("%s fixed request: %d", action, code)
 		}
 	}
-	if fake.starts != 1 || fake.actions != 4 || lemonade.starts != 0 || lemonade.actions != 0 {
-		t.Fatalf("controller routing: TheNoise %d/%d Lemonade %d/%d", fake.starts, fake.actions, lemonade.starts, lemonade.actions)
+	if fake.starts != 1 || fake.actions != 4 || selection.starts != 0 || selection.actions != 0 {
+		t.Fatalf("controller routing: TheNoise %d/%d Lemonade %d/%d", fake.starts, fake.actions, selection.starts, selection.actions)
 	}
-	other, err := j.Catalog().Plan([]setup.AppID{setup.Lemonade})
+	other, err := j.Catalog().Plan([]setup.AppID{setup.SelectionEngine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestTheNoiseRemovalPanelRequiresFixedChoiceAndCurrentApproval(t *testing.T)
 		t.Fatal(err)
 	}
 	h := (&servicePanel{setupJournal: &j}).handler("setup-test-key")
-	for _, body := range []setupChoiceRequest{{Engine: setup.Lemonade, PlanID: plan.ID, Confirm: true}, {Engine: setup.TheNoise, PlanID: plan.ID}, {Engine: setup.TheNoise, PlanID: "stale", Confirm: true}} {
+	for _, body := range []setupChoiceRequest{{Engine: setup.SelectionEngine, PlanID: plan.ID, Confirm: true}, {Engine: setup.TheNoise, PlanID: plan.ID}, {Engine: setup.TheNoise, PlanID: "stale", Confirm: true}} {
 		raw, _ := json.Marshal(body)
 		if out := panelPost(t, h, "/setup/engine/remove", string(raw)); out.Code == http.StatusOK {
 			t.Fatal("unapproved removal accepted")

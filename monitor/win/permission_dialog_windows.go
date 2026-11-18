@@ -27,8 +27,6 @@ var (
 	permissionEnableWindow = user32.NewProc("EnableWindow")
 	permissionIsEnabled    = user32.NewProc("IsWindowEnabled")
 	permissionGetFocus     = user32.NewProc("GetFocus")
-	permissionGetDC        = user32.NewProc("GetDC")
-	permissionReleaseDC    = user32.NewProc("ReleaseDC")
 	permissionDrawText     = user32.NewProc("DrawTextW")
 	permissionDrawFocus    = user32.NewProc("DrawFocusRect")
 	permissionBeginPaint   = user32.NewProc("BeginPaint")
@@ -39,8 +37,6 @@ var (
 	permissionGetSysColor  = user32.NewProc("GetSysColor")
 	permissionThreadDPI    = user32.NewProc("SetThreadDpiAwarenessContext")
 	permissionDPIBehavior  = user32.NewProc("SetDialogDpiChangeBehavior")
-	permissionSelectObject = gdi32.NewProc("SelectObject")
-	permissionDeleteObject = gdi32.NewProc("DeleteObject")
 	permissionCreatePen    = gdi32.NewProc("CreatePen")
 	permissionBkMode       = gdi32.NewProc("SetBkMode")
 	permissionDialogProc   = syscall.NewCallback(permissionDialogDispatch)
@@ -70,7 +66,7 @@ const (
 	permissionOverflowLabel  = 25
 	permissionTimerID        = 1
 	// permissionResultTimerID advances a committed answer's result.
-	permissionResultTimerID = 2
+	permissionResultTimerID  = 2
 	permissionDMSetDefID     = 0x0401
 	permissionDMGetDefID     = 0x0400
 	permissionDIP            = 96

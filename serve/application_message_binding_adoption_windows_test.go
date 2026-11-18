@@ -439,7 +439,7 @@ func TestNativeLegacyRegisterRefusesBeforeWritesDuringStartupAdoption(t *testing
 			state := t.TempDir()
 			open := func() *applicationDirectory {
 				t.Helper()
-				d, err := openApplications(state, account, func(_ context.Context, caller rights.Subject, _, _ string) (bool, error) {
+				d, err := openTestApplications(state, account, func(_ context.Context, caller rights.Subject, _, _ string) (bool, error) {
 					return caller.Account == account && samePrograms(caller.Program, operator), nil
 				})
 				if err != nil {

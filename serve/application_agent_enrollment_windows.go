@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"unsafe"
@@ -23,6 +24,73 @@ import (
 // This is the installer-owned McpGatewayFiles component location, relative to
 // InstallLocation. The layout consistency test binds it to the packaging owner.
 const applicationSharedGatewayComponent = "tools/openabstractions-mcp.exe"
+
+// verifyAgentPublisher is the publisher check of a held agent image; tests
+// replace it.
+var verifyAgentPublisher = identity.VerifyHeldFileSigner
+
+// statusRevoked is Code.Status for a signer whose certificate is revoked.
+const statusRevoked = "signed by a revoked certificate"
+
+// agentPublisherVerdict verifies the held image f's publisher, with
+// revocation when revocation is set. Revocation is read from the machine's
+// URL cache only, so it costs no network wait. When no revocation answer is
+// cached, the verdict is the signature's own and unknown is true: the helper
+// stays connected on a PC without a network, and the background check
+// fetches its signer's answer. A signer that answer found revoked is judged
+// as unsigned, as is one the cache knows as revoked.
+func agentPublisherVerdict(f *os.File, program, fileKey string, revocation bool, onRevoked func()) (code identity.Code, proof identity.Proof, publisherKey string, unknown bool, err error) {
+	if !revocation {
+		code, proof, keys, err := verifyAgentPublisher(f, nil)
+		return code, proof, keys.Publisher, false, err
+	}
+	code, proof, keys, err := verifyAgentPublisher(f, &identity.Options{CheckRevocation: true})
+	if err != nil || code.Status != identity.StatusRevocationUnknown {
+		return code, proof, keys.Publisher, false, err
+	}
+	code, proof, keys, err = verifyAgentPublisher(f, nil)
+	if err != nil || !code.Trusted {
+		return code, proof, keys.Publisher, false, err
+	}
+	switch signerRevocationChecks.state(keys) {
+	case revocationRevoked:
+		return identity.Code{Status: statusRevoked}, identity.ProofInvalid, "", false, nil
+	case revocationUnknown:
+		if signerRevocationChecks.unknown(program, fileKey, keys, onRevoked) {
+			slog.Info("agent enrollment: revocation of a helper's signer is not cached; its signature decides and it is checked in the background", "program", program)
+		}
+	}
+	return code, proof, keys.Publisher, true, nil
+}
+
+// fetchSignerRevocation reads program's revocation online, through a hold
+// whose file key must equal fileKey.
+func fetchSignerRevocation(ctx context.Context, program, fileKey string) (revocationAnswer, error) {
+	held, err := fileid.Open(ctx, fileid.Self, program, fileid.Options{Links: fileid.RefuseLinks, Read: true})
+	if err != nil {
+		return revocationAnswer{}, err
+	}
+	defer held.Close()
+	if held.FileID().Key() != fileKey {
+		return revocationAnswer{}, errors.New("identity: the image changed before its revocation was fetched")
+	}
+	keys, state, err := fetchHeldRevocation(held.File())
+	if err != nil {
+		return revocationAnswer{}, err
+	}
+	switch state {
+	case identity.RevocationGood:
+		return revocationAnswer{keys: keys, state: revocationGood}, nil
+	case identity.RevocationRevoked:
+		return revocationAnswer{keys: keys, state: revocationRevoked}, nil
+	}
+	return revocationAnswer{keys: keys}, nil
+}
+
+// fetchHeldRevocation is the online revocation read of a held image, which
+// names the signer by its leaf's keys for a revoked answer too; tests
+// replace it.
+var fetchHeldRevocation = identity.FetchHeldFileRevocation
 
 func readApplicationAgentImage(ctx context.Context, program, binding string) (applicationAgentImage, error) {
 	admitted, err := fileid.Open(ctx, fileid.Self, program, fileid.Options{Links: fileid.RefuseLinks})
@@ -48,6 +116,11 @@ func readApplicationAgentImage(ctx context.Context, program, binding string) (ap
 	if err != nil || key != admitted.FileID().Key() {
 		return applicationAgentImage{}, errors.Join(errors.New("agent enrollment: image changed"), err)
 	}
+	// The strict hold closes with the deferred Close above.
+	if shared := shareHeldImageDeletion(f, program, key); shared != nil {
+		f = shared
+		defer f.Close()
+	}
 	// Agent subjects follow RIGHTS-A3/A5 program/file identity. Signing is
 	// publisher provenance and existing shared-interpreter evidence here;
 	// it creates no content-version subject or new signature requirement.
@@ -56,13 +129,9 @@ func readApplicationAgentImage(ctx context.Context, program, binding string) (ap
 		return applicationAgentImage{}, err
 	}
 	before, beforeErr := readApplicationNamedResource(f, stat.Size(), agentReleaseResourceName)
-	var verification *identity.Options
-	if beforeErr == nil {
-		// Standing maintenance needs a current accepted revocation verdict.
-		// Legacy images retain the ordinary enrollment verification policy.
-		verification = &identity.Options{CheckRevocation: true}
-	}
-	code, proof, publisherKey, verifyErr := identity.VerifyFilePublisher(program, verification)
+	// Standing maintenance reads revocation for a released helper. Legacy
+	// images retain the ordinary enrollment verification policy.
+	code, proof, publisherKey, revocationUnknown, verifyErr := agentPublisherVerdict(f, program, key, beforeErr == nil, nil)
 	if verifyErr != nil {
 		return applicationAgentImage{}, verifyErr
 	}
@@ -82,7 +151,15 @@ func readApplicationAgentImage(ctx context.Context, program, binding string) (ap
 	if n, err := io.Copy(h, io.NewSectionReader(f, 0, stat.Size())); err != nil || n != stat.Size() {
 		return applicationAgentImage{}, errors.New("agent enrollment: incomplete image")
 	}
-	image := applicationAgentImage{Hash: hex.EncodeToString(h.Sum(nil)), imageSize: stat.Size(), Program: identity.NormalizeSubjectProgram(program), Key: key, Binding: binding, Proof: proof, Publisher: asks.Publisher{Subject: code.Subject, Trusted: code.Trusted, Description: code.Description, OriginalName: code.OriginalName}}
+	image := applicationAgentImage{revocationUnknown: revocationUnknown, Hash: hex.EncodeToString(h.Sum(nil)), imageSize: stat.Size(), Program: identity.NormalizeSubjectProgram(program), Key: key, Binding: binding, Proof: proof, Publisher: asks.Publisher{Subject: code.Subject, Trusted: code.Trusted, Description: code.Description, OriginalName: code.OriginalName}}
+	// The protected-name trust is read through this same hold, which still
+	// excludes writers, from the signature and bytes verified above.
+	held := &heldApplicationManifest{file: f, program: program, key: key, Code: code, Proof: proof, publisherKey: publisherKey, ImageSHA256: image.Hash, ImageSize: stat.Size()}
+	held.Signed = heldSigned(held)
+	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &held.stamp); err != nil {
+		return applicationAgentImage{}, err
+	}
+	image.heldTrust, image.trustRead = protectedNameTrust(ctx, held), true
 	if beforeErr == nil && code.Trusted && proof == identity.ProofBound && !code.Catalog && publisherKey != "" {
 		after, readErr := readApplicationNamedResource(f, stat.Size(), agentReleaseResourceName)
 		if readErr == nil && bytes.Equal(before, after) {

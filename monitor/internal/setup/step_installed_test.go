@@ -37,7 +37,7 @@ func TestStepPictureRequestUsesTheServedModel(t *testing.T) {
 func TestStepEngineOfferKeepsOwnedPackages(t *testing.T) {
 	ctx := context.Background()
 	c := fixtureCatalog()
-	plan := mustPlan(t, c, Lemonade)
+	plan := mustPlan(t, c, SelectionEngine)
 	path := filepath.Join(t.TempDir(), "plan.json")
 	j := Journal{Path: path, catalogOverride: &c}
 	if _, err := j.SavePlan(ctx, plan); err != nil {
@@ -70,7 +70,7 @@ func TestStepEngineOfferKeepsOwnedPackages(t *testing.T) {
 		}
 	}
 	r := NewRunner(Journal{Path: path, catalogOverride: &changed}, nil)
-	offer, err := r.StepEngineOffer(ctx, FeatureStatus{Available: true, Installed: true}, Lemonade)
+	offer, err := r.StepEngineOffer(ctx, FeatureStatus{Available: true, Installed: true}, SelectionEngine)
 	if err != nil || !strings.Contains(offer.Reason, "would replace the installed") {
 		t.Fatalf("offer = %+v, %v", offer, err)
 	}

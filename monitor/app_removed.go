@@ -61,6 +61,9 @@ func (n *nativeApplications) RemovalsForPerson(ctx context.Context, cursor strin
 
 // ConnectRemoval is the person's Connect of a removed app on operator@1.
 func (n *nativeApplications) ConnectRemoval(ctx context.Context, name, revision string) (applications.ConnectResult, error) {
+	// Connect starts the app's helper; it waits as the page's Open does.
+	ctx, cancel := context.WithTimeout(ctx, appOpenBudget)
+	defer cancel()
 	return applications.NewApplicationsOperatorClient(n.transport(ctx)).Connect(applications.ChangeRequest{Application: name, ExpectedRevision: revision})
 }
 

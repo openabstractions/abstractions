@@ -33,6 +33,11 @@ func (c *claudePanelConnections) watchPermissionScope(ctx context.Context, actio
 	} else if scope != "messages" {
 		return result, errors.New("background scope unavailable")
 	}
+	if action != "status" {
+		if err := mayWriteHostPieces(ctx, c.hostPieces); err != nil {
+			return result, err
+		}
+	}
 	raw, err := c.command(ctx, manager.Program(), args...)
 	if err != nil {
 		return result, err
@@ -241,6 +246,9 @@ func (c *claudePanelConnections) verifyBackgroundConnection(ctx context.Context,
 
 func (c *claudePanelConnections) removeUserMod(ctx context.Context, manager claudePanelImage, cli claudePanelCLI, state, program string) error {
 	if err := errors.Join(manager.Check(ctx), cli.Check(ctx)); err != nil {
+		return err
+	}
+	if err := mayWriteHostPieces(ctx, c.hostPieces); err != nil {
 		return err
 	}
 	_, err := c.command(ctx, manager.Program(), "plugin", "claude", "remove", "--scope", "user", "--state-dir", state, "--claude", cli.Program(), "--registered-program", program)

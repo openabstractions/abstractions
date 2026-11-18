@@ -20,30 +20,117 @@ import (
 // A dedicated helper keeps its host's stdio through a connector update
 // (gateway/handover). This file supplies the relay's host parts: the
 // published connector to launch, this process's image, the session binding
-// tools of the agent apps OA ships, the Codex thread binding, and the
-// Claude and OpenCode observations that share the relay's output.
+// tools of the agent apps OA ships, and the agents' observations that
+// share the relay's output.
 
 // agentStdio is a dedicated helper's relay with this host's own observations
 // of it. The relay's output lock guards headersWatch and claudeBackground.
 type agentStdio struct {
 	*handover.Relay
 	// The output lock also owns the local helper's private header hints.
-	headersWatch *openCodeHeadersWatch
+	headersWatch *headersWatch
 	// The old local output and host request share one Claude observation.
 	claudeBackgroundEnabled bool
 	claudeBackground        *claudeBackgroundRouteWatch
-	// codexTopLevel replaces Codex's own records for a test; nil reads them,
-	// as the receiving connection does.
-	codexTopLevel func(string) bool
+	// parked are the connection's parked long watches, under parkedMu.
+	parkedMu sync.Mutex
+	parked   map[*parkedHold]struct{}
+	// plug marks a plug's connection: a call its hand-over cannot serve yet
+	// answers that the chat is moving.
+	plug bool
+	// firstPresence, on a plug, holds a replayed initialize until the
+	// runtime has admitted or refused this process.
+	firstPresence *firstPresence
+	// unreadPage is the cursor of the last message page this process showed
+	// the host, which its next read would acknowledge, or "", and
+	// unreadChat the chat that page came from. unreadMixed is set once
+	// pages of two chats were shown: no page is carried then.
+	unreadMu    sync.Mutex
+	unreadPage  string
+	unreadChat  string
+	unreadMixed bool
+}
+
+// notePage records the cursor of the message page of chat this process
+// showed the host last, or "" when no shown page waits for
+// acknowledgement.
+func (s *agentStdio) notePage(chat, cursor string) {
+	if s == nil {
+		return
+	}
+	s.unreadMu.Lock()
+	defer s.unreadMu.Unlock()
+	if s.unreadChat != "" && s.unreadChat != chat {
+		s.unreadMixed = true
+	}
+	s.unreadChat, s.unreadPage = chat, cursor
+}
+
+// shownPage is the cursor notePage recorded last, carried only for the one
+// chat this process showed pages of.
+func (s *agentStdio) shownPage() string {
+	s.unreadMu.Lock()
+	defer s.unreadMu.Unlock()
+	if s.unreadMixed {
+		return ""
+	}
+	return s.unreadPage
+}
+
+// parkedHold is one parked long watch: cancel ends it, done closes when it
+// has answered.
+type parkedHold struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// holdParked records a parked long watch of this connection; release marks
+// it answered.
+func (s *agentStdio) holdParked(cancel context.CancelFunc) (release func()) {
+	hold := &parkedHold{cancel: cancel, done: make(chan struct{})}
+	s.parkedMu.Lock()
+	if s.parked == nil {
+		s.parked = map[*parkedHold]struct{}{}
+	}
+	s.parked[hold] = struct{}{}
+	s.parkedMu.Unlock()
+	return func() {
+		s.parkedMu.Lock()
+		delete(s.parked, hold)
+		s.parkedMu.Unlock()
+		close(hold.done)
+	}
+}
+
+// endParked ends every parked long watch and returns a channel that closes
+// when all have answered, or nil when none is parked.
+func (s *agentStdio) endParked() <-chan struct{} {
+	s.parkedMu.Lock()
+	holds := make([]*parkedHold, 0, len(s.parked))
+	for hold := range s.parked {
+		holds = append(holds, hold)
+	}
+	s.parkedMu.Unlock()
+	if len(holds) == 0 {
+		return nil
+	}
+	joined := make(chan struct{})
+	for _, hold := range holds {
+		hold.cancel()
+	}
+	go func() {
+		for _, hold := range holds {
+			<-hold.done
+		}
+		close(joined)
+	}()
+	return joined
 }
 
 // agentBindingTools record the host's session binding, which a successor needs
-// before it can serve the same chat, with the tool that ends it. A Codex
-// helper binds from each call's thread metadata; its successor receives
-// oa_codex_session_start with the newest top-level thread the host named.
+// before it can serve the same chat, with the tool that ends it.
 var agentBindingTools = map[string]string{
 	claudeSessionStartTool: claudeSessionEndTool,
-	openCodeChatStartTool:  "",
 	ToolChatStart:          ToolChatEnd,
 }
 
@@ -52,19 +139,24 @@ var agentBindingTools = map[string]string{
 var agentsByBase map[string]Agent
 
 func init() {
-	agentsByBase = map[string]Agent{"oa-claude-integration": agentValue{serve: overTransport(runClaudeChatServer), personTurn: true, presence: true, chatTools: addHostSessionTools}, "oa-codex-integration": agentValue{serve: runNativeMCPConnection, hostTools: true, presence: true, relay: true}, "oa-opencode-integration": agentValue{serve: overTransport(runOpenCodeChatServer), presence: true}}
+	agentsByBase = map[string]Agent{"oa-claude-integration": agentValue{serve: overTransport(runClaudeChatServer), personTurn: true, presence: true, chatTools: addHostSessionTools}}
 }
 
-// agentPrivateStart reports an OpenCode start carrying a headers watch: the
+// agentPrivateStart reports a chat start carrying a headers watch: the
 // opt-in belongs to this helper occurrence and is never replayed.
 func agentPrivateStart(name string, arguments json.RawMessage) bool {
-	return name == openCodeChatStartTool && includesOpenCodeHeadersWatch(arguments)
+	return name == ToolChatStart && includesHeadersWatch(arguments)
 }
 
 // newAgentStdio starts relaying the host's lines from in. launch starts a
-// successor; nil disables handover. codex marks a Codex helper, whose
-// successor is bound by thread metadata.
-func newAgentStdio(in io.Reader, out io.Writer, report func(string), launch func(context.Context) (*handover.Successor, error), codex bool, moved func() bool) *agentStdio {
+// successor; nil disables handover.
+func newAgentStdio(in io.Reader, out io.Writer, report func(string), launch func(context.Context) (*handover.Successor, error), moved func() bool) *agentStdio {
+	return newAgentStdioBinding(in, out, report, launch, moved, agentBindingTools, agentPrivateStart)
+}
+
+// newAgentStdioBinding is newAgentStdio with the binding calls a successor
+// receives and the starts that are never replayed.
+func newAgentStdioBinding(in io.Reader, out io.Writer, report func(string), launch func(context.Context) (*handover.Successor, error), moved func() bool, binding map[string]string, private func(string, json.RawMessage) bool) *agentStdio {
 	s := &agentStdio{}
 	if moved == nil {
 		moved = ownImageMoved
@@ -74,36 +166,17 @@ func newAgentStdio(in io.Reader, out io.Writer, report func(string), launch func
 		Launch:       launch,
 		ImageMoved:   moved,
 		Names:        integrations.Names{},
-		BindingTools: agentBindingTools,
-		PrivateStart: agentPrivateStart,
-		HostCall:     s.queueClaudeBackground,
-		LocalLine:    s.claudeBackgroundReplyLocked,
-		Transferred:  s.retireLocalLocked,
-	}
-	if codex {
-		options.Thread = &handover.ThreadBinding{
-			Valid:     codexQueueThread.MatchString,
-			StartTool: codexSessionStartTool,
-			TopLevel:  s.codexThreadProven,
-			Unbound: func(thread, outcome string) {
-				//unchecked: diagnostic for an unbound successor; stderr has no fallback destination
-				fmt.Fprintf(os.Stderr, "OA_CODEX_RECEIVING handover_unbound thread=%s outcome=%s\n", thread, outcome)
-			},
-		}
+		BindingTools: binding,
+		PrivateStart: private,
+		HostCall: func(message handover.RPC) bool {
+			return s.answerReplayedInitialize(message) && s.queueClaudeBackground(message)
+		},
+		LocalLine:   s.claudeBackgroundReplyLocked,
+		Transferred: s.retireLocalLocked,
+		UnreadPage:  s.shownPage,
 	}
 	s.Relay = handover.New(in, out, options)
 	return s
-}
-
-// codexThreadProven is a Codex thread's top-level proof from Codex's own
-// records, or the test's replacement.
-func (s *agentStdio) codexThreadProven(thread string) bool {
-	if s.codexTopLevel != nil {
-		return s.codexTopLevel(thread)
-	}
-	//unchecked: an unknown Codex folder reads as "", and codexProvenTopLevel proves no thread under a home that is not absolute
-	home, _ := codexReceivingHome()
-	return codexThreadTopLevel(home, thread)
 }
 
 // retireLocalLocked ends the local helper's private observations as the
@@ -111,11 +184,21 @@ func (s *agentStdio) codexThreadProven(thread string) bool {
 // returns the Claude observation to join, or nil.
 func (s *agentStdio) retireLocalLocked() <-chan struct{} {
 	s.endHeadersWatchLocked("transferred")
+	parked := s.endParked()
 	if watch := s.claudeBackground; watch != nil && watch.cancel != nil {
 		watch.cancel()
-		return watch.done
+		if parked == nil {
+			return watch.done
+		}
+		both := make(chan struct{})
+		go func() {
+			<-watch.done
+			<-parked
+			close(both)
+		}()
+		return both
 	}
-	return nil
+	return parked
 }
 
 type agentStdioKey struct{}
@@ -147,26 +230,38 @@ type agentStdioMode uint8
 const (
 	agentStdioOrdinary agentStdioMode = iota
 	agentStdioRuntimeOwned
-	// agentStdioPlug is a plug's chat connection: the plug's own program
-	// serves it, so no OA successor takes it over.
+	// agentStdioPlug is a plug's chat connection: the plug's next release,
+	// placed at the path it started from, takes it over.
 	agentStdioPlug
 )
 
 // startAgentStdio configures a dedicated helper's host connection. The
 // runtime-owned connection stays with the exact process the runtime started.
-// Ordinary connectors can transfer their stdio during a Setup image change.
+// Ordinary connectors and plugs can transfer their stdio during an image
+// change. A plug's successor is the file now at the path the plug started
+// from, and it receives the plug's own binding calls.
 func startAgentStdio(ctx context.Context, program string, args, environment []string, read agentEnrollmentRead, mode agentStdioMode, recovery ...*agentRuntimeChanges) *agentStdio {
 	var launch func(context.Context) (*handover.Successor, error)
-	if mode == agentStdioOrdinary {
+	binding, private := agentBindingTools, agentPrivateStart
+	if mode == agentStdioOrdinary || mode == agentStdioPlug {
 		if agentEnrollmentOverride != nil {
 			read = agentEnrollmentOverride
 		}
 		folder, _ := os.Getwd()
-		launch = agentSuccessorLauncher(program, folder, args, environment)
+		if mode == agentStdioPlug {
+			launch = plugSuccessorLauncher(program, folder, args, environment)
+		} else {
+			launch = agentSuccessorLauncher(program, folder, args, environment)
+		}
 	}
-	agent := agentFor(dedicatedAgentApplication(program))
-	threadBound := agent != nil && agent.Relay()
-	stdio := newAgentStdio(os.Stdin, stdoutCloser{os.Stdout}, reportStdioLine, launch, threadBound, nil)
+	if mode == agentStdioPlug {
+		binding, private = plugBindingTools(hostedApplication()), plugPrivateStart
+	}
+	stdio := newAgentStdioBinding(os.Stdin, stdoutCloser{os.Stdout}, reportStdioLine, launch, nil, binding, private)
+	stdio.plug = mode == agentStdioPlug
+	if stdio.plug {
+		stdio.firstPresence = newFirstPresence()
+	}
 	setProcessAgentStdio(stdio)
 	if launch != nil {
 		var ready *agentRuntimeChanges
@@ -204,16 +299,23 @@ func (s *agentStdio) relay() *handover.Relay {
 	return s.Relay
 }
 
-// observeCodexBinding records the thread this process's Codex receiving bound.
-func observeCodexBinding(thread string) {
-	currentProcessAgentStdio().relay().BindThread(thread)
-}
-
 // observeAgentFinalRefusal is called for every final admission refusal in this
 // process (agentToolAdmission.refuse). An accepted legacy replacement retires
 // one receiver for the runtime's own fresh inbox of the same chat; it is no
 // verdict on this program, so the connection's handover stays open.
 func observeAgentFinalRefusal(cause error) {
+	if errors.Is(cause, errAgentChatLegacyReplaced) {
+		return
+	}
+	if current := currentProcessAgentStdio(); current != nil {
+		current.firstPresence.settle(cause)
+	}
+	fenceAgentHandover(cause)
+}
+
+// fenceAgentHandover closes the connection's hand-over after a final
+// refusal, unless the refusal is a chat's legacy replacement.
+func fenceAgentHandover(cause error) {
 	if errors.Is(cause, errAgentChatLegacyReplaced) {
 		return
 	}
@@ -230,6 +332,14 @@ func observeAgentFinalRefusal(cause error) {
 func observeAgentParkedRefusal(admission *agentToolAdmission) {
 	if stdio := currentProcessAgentStdio().relay(); stdio != nil && admission != nil {
 		stdio.Park(admission, true)
+	}
+}
+
+// noteAgentRelayChange wakes the calls of this process's relay that wait
+// for a successor, after a change that can admit one.
+func noteAgentRelayChange() {
+	if relay := currentProcessAgentStdio().relay(); relay != nil {
+		relay.NoteChange()
 	}
 }
 

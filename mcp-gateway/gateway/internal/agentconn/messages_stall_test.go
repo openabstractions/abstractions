@@ -68,7 +68,7 @@ func TestMessagesSendDuringRuntimeStallSucceedsOnFirstCall(t *testing.T) {
 	h := startChaosHelper(t, runtime, queue, 0, "oa-opencode-integration", "ses_stall opaque host id")
 	bound := false
 	for until := time.Now().Add(testBound(t)); !bound && time.Now().Before(until); {
-		out := h.call(openCodeChatStartTool, map[string]any{})
+		out := h.call(ToolChatStart, map[string]any{})
 		var observed struct{ Outcome string }
 		_ = json.Unmarshal([]byte(out.Content[0].(*mcp.TextContent).Text), &observed)
 		bound = observed.Outcome == "observed"

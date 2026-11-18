@@ -3,6 +3,7 @@
 // Prepare debug package: a refusal from /logging/package reads as one
 // sentence in the page's status line and the page stays where it is (the
 // Panel has no popups and no error pages); a package arrives as a download.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs = require('fs'), vm = require('vm'), assert = require('assert');
 const go = fs.readFileSync(__dirname + '/logging_package.go', 'utf8');
 const marker = 'const packageSaveScript = `';

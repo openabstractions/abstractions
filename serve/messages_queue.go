@@ -5,7 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
+	"log/slog"
+	"os"
 	"path/filepath"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
@@ -90,12 +93,21 @@ func (s *messageStore) acceptanceQueueVisible(ctx context.Context, key string, r
 func (s *messageStore) recoverQueue(ctx context.Context, q *messageQueue) error {
 	out := q.Pointers[:0]
 	for _, ref := range q.Pointers {
+		if _, running := s.accepting.Load(ref.Token); ref.Pending && running {
+			// An acceptance of this runtime is between its reservation and
+			// its publication; it publishes or removes the pointer itself.
+			out = append(out, ref)
+			continue
+		}
 		r, err := s.recordForPointer(ctx, ref)
 		if err != nil {
 			return err
 		}
 		if r == nil || r.Token != ref.Token {
 			if ref.Pending || ref.ExpiresUnixMs <= s.now().UnixMilli() {
+				if ref.Pending {
+					slog.Warn("messages: queue drops a pending reservation", "pid", os.Getpid(), "store", fmt.Sprintf("%p", s), "token", shortToken(ref.Token))
+				}
 				continue
 			}
 			return errors.New("messages: inbox lost canonical acceptance")
@@ -173,6 +185,10 @@ func (s *messageStore) publishQueue(ctx context.Context, actor messageActor, rec
 				return json.Marshal(q)
 			}
 		}
+		if _, retired := s.retiredAccepting.Load(ref.Token); retired {
+			return nil, errMessageChatRetired
+		}
+		s.logLostReservation(path, raw, len(q.Pointers), ref.Token)
 		return nil, errors.New("messages: queue reservation reconciled before publication")
 	})
 }
@@ -180,15 +196,26 @@ func (s *messageStore) publishQueue(ctx context.Context, actor messageActor, rec
 // heldCandidates lists the receiving chat's messages held for the person's
 // permission.
 func (s *messageStore) heldCandidates(ctx context.Context, account, receiver, contextName string) ([]messagePointer, error) {
-	raw, err := cas.ReadLimitContext(ctx, s.heldQueuePath(account, receiver, contextName), 64<<10)
-	if err != nil || raw == nil {
-		return nil, err
-	}
-	q, err := readMessageQueue(raw)
+	programs, err := s.inboxPrograms(ctx, account, receiver, contextName)
 	if err != nil {
 		return nil, err
 	}
-	return q.Pointers, nil
+	var pointers []messagePointer
+	for _, program := range programs {
+		raw, err := cas.ReadLimitContext(ctx, s.heldQueuePath(account, program, contextName), 64<<10)
+		if err != nil {
+			return nil, err
+		}
+		if raw == nil {
+			continue
+		}
+		q, err := readMessageQueue(raw)
+		if err != nil {
+			return nil, err
+		}
+		pointers = append(pointers, q.Pointers...)
+	}
+	return pointers, nil
 }
 
 // moveReleasedQueue moves a message the person allowed from its receiving
@@ -254,3 +281,19 @@ func (s *messageStore) moveReleasedQueue(ctx context.Context, key string, record
 		return json.Marshal(q)
 	})
 }
+
+// logLostReservation records what publishQueue found when its reservation
+// was gone, and a second look at the queue file.
+func (s *messageStore) logLostReservation(path string, raw []byte, pointers int, token string) {
+	look := "absent"
+	if info, err := os.Stat(path); err == nil {
+		look = fmt.Sprintf("%d bytes, modified %s", info.Size(), info.ModTime().Format("15:04:05.000000"))
+	} else if !errors.Is(err, os.ErrNotExist) {
+		look = fmt.Sprintf("%T", err)
+	}
+	slog.Warn("messages: reservation gone at publication", "pid", os.Getpid(), "store", fmt.Sprintf("%p", s), "token", shortToken(token),
+		"read_nil", raw == nil, "bytes", len(raw), "pointers", pointers, "file_now", look, "queue", filepath.Base(path))
+}
+
+// shortToken is the start of an acceptance token, enough to match log lines.
+func shortToken(token string) string { return token[:min(6, len(token))] }

@@ -67,3 +67,22 @@ func TestStepRequestForAUseWithNoOffer(t *testing.T) {
 		t.Fatalf("question = %+v", q)
 	}
 }
+
+// A request for pictures whose picture provider did not answer in time
+// says so and never asks to install an engine; nothing is recorded.
+func TestStepRequestForPicturesWhoseProviderWasLate(t *testing.T) {
+	w := newStepWorld(t)
+	f := newPictureFake(w)
+	f.offer.Reason = PictureProviderLate
+	s := f.with(w, w.step())
+	s.Requester = &StepRequester{App: "Easel Studio", Use: UseImage}
+	if outcome, err := s.Run(context.Background()); err != nil || outcome != stepCannotRun || w.asked != 0 {
+		t.Fatalf("run = %q, %v asked %d", outcome, err, w.asked)
+	}
+	if n := w.last(); n.Title != "Pictures are unavailable" || n.Body != "The picture engine didn't answer in time. Try again." {
+		t.Fatalf("notice = %+v", n)
+	}
+	if state, _ := w.step().Load(context.Background()); state.Pictures || state.RequestDeclinedAt != "" {
+		t.Fatalf("a late provider was recorded: %+v", state)
+	}
+}

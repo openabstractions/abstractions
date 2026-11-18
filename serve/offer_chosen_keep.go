@@ -8,8 +8,8 @@ import (
 	request "github.com/openabstractions/abstraction-download/go/abstraction/download/request"
 	"github.com/openabstractions/abstraction-download/go/archive"
 	modelservice "github.com/openabstractions/abstraction-model/go/service"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
-	torch "github.com/openabstractions/abstraction-provider-pytorch/go/torch"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // chosenOfferKeeps keeps confirmed model members under DL-R61. Job's durable
@@ -34,9 +34,9 @@ func compiledArchiveModelPins() map[string]bool {
 			}
 		}
 	}
-	for _, set := range torch.TorchModelSets {
+	for _, set := range product.CatalogEngineSets(pyTorchPackage) {
 		for _, file := range set.Files {
-			pins["sha256:"+file.SHA256] = true
+			pins[file.Artifact.Digest] = true
 		}
 	}
 	return pins

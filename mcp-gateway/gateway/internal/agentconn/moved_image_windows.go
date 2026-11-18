@@ -84,12 +84,22 @@ func routeMovedImageCall(ctx context.Context, request mcp.Request, local func(co
 		return result, err
 	}
 	if stdio != nil {
+		if stdio.plug {
+			// A plug's call waits for the hand-over by its own wait.
+			_, until := agentAdmissionUntil(ctx)
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, until)
+			defer cancel()
+		}
 		if answer, served := stdio.ServeMoved(ctx, params); served {
 			return answer, nil
 		}
 		if parked, _ := stdio.Parked(); parked {
 			return movedImageAnswer(handover.ParkedSentence), nil
 		}
+	}
+	if stdio != nil && stdio.plug {
+		return movedImageAnswer(handover.MovingSentence), nil
 	}
 	return movedImageAnswer(nativecli.MovedAgentImageSentence(startImageTitle())), nil
 }
@@ -125,7 +135,25 @@ var agentChildImageKey = func(ctx context.Context, pid int) (string, error) {
 // identifies the started process when it connects and decides its standing.
 // It returns nil when program is not a connector.
 func agentSuccessorLauncher(program, folder string, args, env []string) func(context.Context) (*handover.Successor, error) {
-	if dedicatedAgentApplication(program) == "" || folder == "" {
+	if dedicatedAgentApplication(program) == "" {
+		return nil
+	}
+	return successorLauncher(program, folder, args, env)
+}
+
+// plugSuccessorLauncher starts the file now at program, the path this plug
+// started from, as agentSuccessorLauncher does. The plug's registered
+// application keys the hand-over, so any file name serves. The runtime
+// admits the started process as it admits any start of that program.
+func plugSuccessorLauncher(program, folder string, args, env []string) func(context.Context) (*handover.Successor, error) {
+	if !filepath.IsAbs(program) {
+		return nil
+	}
+	return successorLauncher(program, folder, args, env)
+}
+
+func successorLauncher(program, folder string, args, env []string) func(context.Context) (*handover.Successor, error) {
+	if folder == "" {
 		return nil
 	}
 	args, env = append([]string(nil), args...), append([]string(nil), env...)

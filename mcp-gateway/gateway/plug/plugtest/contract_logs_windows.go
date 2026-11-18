@@ -4,6 +4,11 @@ import (
 	"io"
 	"os"
 	"syscall"
+	"time"
+	"unsafe"
+
+	"github.com/openabstractions/abstraction-identity/fileid"
+	"golang.org/x/sys/windows"
 )
 
 // readShared reads name while another process holds it open for writing,
@@ -20,4 +25,35 @@ func readShared(name string) ([]byte, error) {
 	f := os.NewFile(uintptr(h), name)
 	defer f.Close()
 	return io.ReadAll(f)
+}
+
+var queryFullProcessImageName = windows.NewLazySystemDLL("kernel32.dll").NewProc("QueryFullProcessImageNameW")
+
+// endOwnedProcess ends pid when its program lies under dir, the run's own
+// folder; a PID now naming any other program is left alone. It reports
+// whether the process was the run's, whether it was still running, and
+// whether it has ended within wait.
+func endOwnedProcess(pid int, dir string, wait time.Duration) (owned, running, ended bool) {
+	const queryLimited, synchronize = 0x1000, 0x00100000
+	h, err := syscall.OpenProcess(queryLimited|synchronize|syscall.PROCESS_TERMINATE, false, uint32(pid))
+	if err != nil {
+		return false, false, false
+	}
+	defer syscall.CloseHandle(h)
+	buf := make([]uint16, 1024)
+	size := uint32(len(buf))
+	if ok, _, _ := queryFullProcessImageName.Call(uintptr(h), 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size))); ok == 0 {
+		return false, false, false
+	}
+	image := syscall.UTF16ToString(buf[:size])
+	// The program lies under the run's folder by file identity, 8.3 names included.
+	if inside, err := fileid.Within(image, dir); err != nil || !inside {
+		return false, false, false
+	}
+	if event, _ := syscall.WaitForSingleObject(h, 0); event == syscall.WAIT_OBJECT_0 {
+		return true, false, true
+	}
+	_ = syscall.TerminateProcess(h, 1)
+	event, _ := syscall.WaitForSingleObject(h, uint32(max(wait.Milliseconds(), 0)))
+	return true, true, event == syscall.WAIT_OBJECT_0
 }

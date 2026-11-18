@@ -3,11 +3,9 @@ package cacheproducer
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,13 +14,11 @@ import (
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
 	"github.com/openabstractions/abstraction-storage/go/layout"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/connector/setupio"
 )
 
 type CopyKind string
 
 const ClaudeProducer = "mcp-gateway/claude"
-const CodexProducer = "mcp-gateway/codex"
 
 const (
 	SourceCopy CopyKind = "source"
@@ -97,10 +93,10 @@ func InstalledCopies(ctx context.Context) ([]Copy, error) {
 // CopiesInConfig performs read-only discovery. Missing receipts authorize no
 // creation, and unrelated state entries are never treated as copy locations.
 func CopiesInConfig(ctx context.Context, config string) ([]Copy, error) {
-	return copiesInConfig(ctx, config, RunClaude, RunCodex)
+	return copiesInConfig(ctx, config, RunClaude)
 }
 
-func copiesInConfig(ctx context.Context, config string, claudeRun ClaudeRunner, codexRun CodexRunner) ([]Copy, error) {
+func copiesInConfig(ctx context.Context, config string, claudeRun ClaudeRunner) ([]Copy, error) {
 	var copies []Copy
 	for _, directory := range []struct {
 		name, prefix, owner string
@@ -110,9 +106,6 @@ func copiesInConfig(ctx context.Context, config string, claudeRun ClaudeRunner, 
 	}{
 		{"claude-connections", "claude-plugin-", ClaudeProducer, claudeSourceKeyCharacters, true, func(ctx context.Context, state, path string) ([]Copy, error) {
 			return claudeCopies(ctx, state, path, claudeRun)
-		}},
-		{"codex-connections", "codex-session-start-", CodexProducer, 2 * codexSourceKeyBytes, false, func(ctx context.Context, state, path string) ([]Copy, error) {
-			return codexCopies(ctx, state, path, codexRun)
 		}},
 	} {
 		state := filepath.Join(config, directory.name)
@@ -342,181 +335,3 @@ func observeClaudeSource(ctx context.Context, markerPath, root string, options C
 	}
 	return CopyReading{State: state}, nil
 }
-
-func codexCopies(ctx context.Context, state, path string, run CodexRunner) ([]Copy, error) {
-	if err := privatedir.CheckFile(path); err != nil {
-		return nil, err
-	}
-	raw, err := cas.ReadLimitContext(ctx, path, claudeMarkerLimit)
-	if err != nil {
-		return nil, err
-	}
-	var marker codexHookOwnership
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&marker); err != nil {
-		return nil, err
-	}
-	home, err := codexHome()
-	if err != nil {
-		return nil, err
-	}
-	scope, _, err := setupIdentityClosed(ctx, home, true)
-	if err != nil {
-		return nil, err
-	}
-	stateID, _, err := setupIdentityClosed(ctx, state, true)
-	if err != nil || marker.Scope != scope.Key() || marker.State != stateID.Key() {
-		return nil, errors.New("hook receipt identity differs")
-	}
-	sum := sha256.Sum256([]byte(scope.Key() + "\x00" + marker.Name))
-	key := hex.EncodeToString(sum[:codexSourceKeyBytes])
-	root, _, cache, receipt, _ := codexHookPaths(state, home, key)
-	if filepath.Base(path) != filepath.Base(receipt) {
-		return nil, errors.New("hook receipt name differs")
-	}
-	owner := CodexProducer
-	cli, err := codexReceiptCLI(ctx, state, marker, hex.EncodeToString(sum[:]))
-	present := func(raw json.RawMessage) bool {
-		return len(bytes.TrimSpace(raw)) > 0 && !bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
-	}
-	if err != nil || !present(marker.Plugin) || !present(marker.Market) || marker.Cache == "" {
-		return []Copy{
-			refusedCopy(SourceCopy, owner, root, path, CopyHumanNeeded, "selected native setup needs confirmation"),
-			refusedCopy(VendorCopy, owner, cache, path, CopyHumanNeeded, "selected native setup needs confirmation"),
-		}, nil
-	}
-	options := CodexOptions{Action: "connections", State: state, CLI: cli, Name: marker.Name}
-	observe := func(ctx context.Context) (CopyReading, error) {
-		status := ""
-		if err := applyCodexStatus(ctx, options, home, run, &status, VendorCopy, true); err != nil {
-			// The existing native status checks source, vendor metadata and
-			// cache together. Its refusal cannot establish which copy failed.
-			return CopyReading{State: CopyUnknown, Reason: err.Error()}, nil
-		}
-		if status == "partial" {
-			return CopyReading{State: CopyAbsent, Reason: "recorded native cache has a missing recipe member"}, nil
-		}
-		if status != "installed" {
-			return CopyReading{State: CopyHumanNeeded, Reason: "hook installation needs Setup"}, nil
-		}
-		return CopyReading{State: CopyCurrent}, nil
-	}
-	reconcile := func(kind CopyKind) func(context.Context) error {
-		return func(ctx context.Context) error {
-			selected, err := codexReceiptCLI(ctx, state, marker, hex.EncodeToString(sum[:]))
-			if err != nil || selected != cli {
-				return errors.Join(err, errors.New("selected native CLI changed; preserved"))
-			}
-			status := ""
-			return applyCodexStatus(ctx, options, home, run, &status, kind, false)
-		}
-	}
-	// A partial cache is repairable only under its recorded directory identity
-	// and exact surviving recipe members. The vendor owns the cache writes.
-	// Directory replacement and host hook trust retain their own admission.
-	return []Copy{
-		{Kind: SourceCopy, Owner: owner, Location: root, Receipt: path, observe: func(ctx context.Context) (CopyReading, error) {
-			return observeCodexSource(ctx, path, root, raw, CodexFiles(marker.Name), codexHookCatalog("oa-session-"+key))
-		}, reconcile: reconcile(SourceCopy)},
-		{Kind: VendorCopy, Owner: owner, Location: cache, Receipt: path, observe: observe, reconcile: reconcile(VendorCopy)},
-	}, nil
-}
-
-func observeCodexSource(ctx context.Context, receipt, root string, base []byte, files map[string][]byte, catalog []byte) (CopyReading, error) {
-	current, err := cas.ReadLimitContext(ctx, receipt, claudeMarkerLimit)
-	if err != nil {
-		return CopyReading{}, err
-	}
-	if !bytes.Equal(current, base) {
-		return CopyReading{State: CopyUnknown, Reason: "source receipt changed; rescan required"}, nil
-	}
-	plugin := filepath.Join(root, "plugins", codexHookPlugin)
-	if _, err := os.Lstat(plugin); errors.Is(err, os.ErrNotExist) {
-		return CopyReading{State: CopyAbsent, Reason: "source needs its existing setup owner; preserved"}, nil
-	} else if err != nil {
-		return CopyReading{}, err
-	}
-	directory, _, err := setupIdentity(ctx, plugin, true)
-	if err != nil {
-		return CopyReading{}, err
-	}
-	defer directory.Close()
-	if err := codexHookInventory(plugin, true); err != nil {
-		return CopyReading{State: CopyForeign, Reason: err.Error()}, nil
-	}
-	state := CopyCurrent
-	for name, expected := range files {
-		path := filepath.Join(plugin, filepath.FromSlash(name))
-		if err := privatedir.CheckFile(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return CopyReading{}, err
-		}
-		raw, err := cas.ReadLimitContext(ctx, path, claudePayloadLimit)
-		if err != nil {
-			return CopyReading{}, err
-		}
-		if raw == nil {
-			state = CopyAbsent
-		} else if !bytes.Equal(raw, expected) {
-			return CopyReading{State: CopyForeign, Reason: "source content changed; preserved"}, nil
-		}
-	}
-	raw, err := cas.ReadLimitContext(ctx, filepath.Join(root, ".agents", "plugins", "marketplace.json"), claudeMarkerLimit)
-	if err != nil {
-		return CopyReading{}, err
-	}
-	if raw == nil {
-		state = CopyAbsent
-	} else if !bytes.Equal(raw, catalog) {
-		return CopyReading{State: CopyForeign, Reason: "source catalog changed; preserved"}, nil
-	}
-	if state == CopyAbsent {
-		return CopyReading{State: state, Reason: "source needs its existing setup owner; preserved"}, nil
-	}
-	if !setupIdentitiesCurrent(ctx, []setupIdentityRef{directory}) {
-		return CopyReading{State: CopyUnknown, Reason: "source directory changed during check"}, nil
-	}
-	return CopyReading{State: state}, nil
-}
-
-func codexReceiptCLI(ctx context.Context, state string, hook codexHookOwnership, key string) (string, error) {
-	path := filepath.Join(state, "codex-setup-"+key+".json")
-	if err := privatedir.CheckFile(path); err != nil {
-		return "", err
-	}
-	raw, err := cas.ReadLimitContext(ctx, path, claudeMarkerLimit)
-	if err != nil {
-		return "", err
-	}
-	fields, err := claudeConfigObject(raw)
-	if err != nil {
-		return "", err
-	}
-	// These existing setup-receipt fields are location hints only. ApplyCodex
-	// freshly holds the selected CLI, authenticates the hook's own receipt and
-	// performs its existing vendor readbacks before making any current claim.
-	var marker struct {
-		Scope, State, Name, CLI string
-		Active                  bool
-	}
-	if json.Unmarshal(raw, &marker) != nil || !marker.Active || marker.Name != hook.Name || len(fields) < 7 {
-		return "", errors.New("native setup locator unavailable")
-	}
-	for _, value := range []struct{ stored, key string }{{marker.Scope, hook.Scope}, {marker.State, hook.State}} {
-		stored, err := fileid.ParseStoredFileID(value.stored)
-		if err != nil {
-			return "", err
-		}
-		current, status, err := fileid.Revalidate(ctx, stored)
-		if err != nil || status != fileid.StateSame || current.Key() != value.key {
-			return "", errors.New("native setup locator identity differs")
-		}
-	}
-	cli, err := fileid.ParseStoredFileID(marker.CLI)
-	if err != nil {
-		return "", fmt.Errorf("native setup CLI locator: %w", err)
-	}
-	return cli.Path(), nil
-}
-
-func codexHome() (string, error) { return setupio.CodexHome() }

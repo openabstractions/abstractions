@@ -22,7 +22,7 @@ func TestSharedChoiceAnswersReachAnsweredForYou(t *testing.T) {
 		!strings.Contains(w.Caution, "If it started the work that led an app to ask") {
 		t.Fatalf("the yes does not name shared questions %+v", w)
 	}
-	requester := filepath.Join(t.TempDir(), "pretend-lemonade.exe")
+	requester := filepath.Join(t.TempDir(), "pretend-engine.exe")
 	now := time.Now()
 	share := func(key string) string {
 		q := askswire.ChoiceRequest{RequestRef: askswire.RequestRef{Key: key, ReplayUntilMs: now.Add(time.Hour).UnixMilli()}, Title: "Existing output: \"model.gguf\"",

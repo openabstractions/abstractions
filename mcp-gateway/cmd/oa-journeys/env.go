@@ -469,9 +469,44 @@ func (a *answerer) answered(q *asked, option string, err error, result map[strin
 }
 
 // agent is one agent helper image registered and kept in the isolated runtime.
+// plug is true when program is an integration's plug test image, which takes
+// its runtime from plugtest's variable.
 type agent struct {
 	base, title, program string
+	plug                 bool
 }
+
+// plugImages names, per agent helper name, the plug test image in -bin that
+// stands in for an integration that ships its own helper outside the core:
+// the reference agent plug (examples/agent-plug), which the journey suite
+// builds.
+var plugImages = map[string]string{
+	plugBase: "oa-example-integration.test.exe",
+}
+
+// plugChatMeta is the request metadata the reference plug's host reads its
+// chat from on every call (examples/agent-plug Host.ChatOf).
+func plugChatMeta(title string) mcp.Meta {
+	return mcp.Meta{"example/session": newUUID(), "example/title": title}
+}
+
+// connectChat connects a and, for the plug stand-in, names a new chat of
+// its own on every call.
+func (e *env) connectChat(ctx context.Context, a *agent) (*session, error) {
+	s, err := e.connect(ctx, a, nil)
+	if err == nil && a.base == plugBase {
+		s.meta = plugChatMeta(a.title)
+	}
+	return s, err
+}
+
+// plugRuntimeVariable and plugLogsVariable are plugtest.RuntimeVariable and
+// plugtest.LogsVariable: a plug test image runs plug.Main against the runtime
+// the first names and copies its output into the folder the second names.
+const (
+	plugRuntimeVariable = "OA_PLUGTEST_RUNTIME"
+	plugLogsVariable    = "OA_PLUGTEST_LOGS"
+)
 
 // enrollAgent places the gateway under its fixed helper name, registers it
 // the way the Panel's connection setup does and requests Keep; the person's
@@ -497,7 +532,11 @@ func (e *env) enrollAgentOnce(ctx context.Context, base, title string) (*agent, 
 	}
 	program := filepath.Join(dir, base+".exe")
 	from := filepath.Join(e.bin, "gateway.test.exe")
-	if e.installedMessaging != nil {
+	image, plug := plugImages[base]
+	switch {
+	case plug:
+		from = filepath.Join(e.bin, image)
+	case e.installedMessaging != nil:
 		from = filepath.Join(e.tools, "openabstractions-mcp.exe")
 	}
 	if err := copyFile(from, program); err != nil {
@@ -508,7 +547,18 @@ func (e *env) enrollAgentOnce(ctx context.Context, base, title string) (*agent, 
 	if err != nil {
 		return nil, fmt.Errorf("resolve applications: %w", err)
 	}
-	change, err := directory.WithContext(ctx).Register(fwire.ApplicationDescriptor{Name: base, Program: identity.CanonicalProgramPath(program), Title: title})
+	register := func() (fwire.ApplicationChange, error) {
+		return directory.WithContext(ctx).Register(fwire.ApplicationDescriptor{Name: base, Program: identity.CanonicalProgramPath(program), Title: title})
+	}
+	mark := e.answers.mark()
+	change, err := register()
+	// A plug's own manifest names it, so its name waits for the person's
+	// answer once; the answerer gives it and the app registers again.
+	for tries := 0; err == nil && change.Outcome == fwire.ApplicationOutcomeForbidden && change.Reason == "name_pending" && tries < 4; tries++ {
+		e.answers.waitAnswered(ctx, mark, 60*time.Second)
+		mark = e.answers.mark()
+		change, err = register()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("register %s: %w", base, err)
 	}
@@ -535,11 +585,22 @@ func (e *env) enrollAgentOnce(ctx context.Context, base, title string) (*agent, 
 	for time.Now().Before(deadline) {
 		read, err = applications.NewApplicationsClient(binding.Transport().WithContext(ctx)).ReadAgentEnrollment(base)
 		if err == nil && read.Enrollment != nil && read.Enrollment.State == applications.AgentEnrollmentStateEnrolled {
-			return &agent{base: base, title: title, program: program}, nil
+			return &agent{base: base, title: title, program: program, plug: plug}, nil
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
 	return nil, fmt.Errorf("%s was not kept within 60 s (%+v %v)", base, read, err)
+}
+
+// agentLogs names the standard error logs of base's helpers: the one connect
+// writes, and the copies a plug test image keeps under plugLogsVariable.
+func agentLogs(e *env, base string) []string {
+	logs := []string{filepath.Join(e.work, base+".stderr.log")}
+	if _, plug := plugImages[base]; plug {
+		kept, _ := filepath.Glob(filepath.Join(e.work, "started-*.stderr.log"))
+		logs = append(logs, kept...)
+	}
+	return logs
 }
 
 func copyFile(from, to string) error {
@@ -581,11 +642,17 @@ func (e *env) connect(ctx context.Context, a *agent, hostEnv []string) (*session
 		return nil, err
 	}
 	var cmd *exec.Cmd
-	if e.installedMessaging == nil {
+	switch {
+	case a.plug:
+		cfg, _ := json.Marshal(map[string]any{"endpoint": e.endpoint, "runtime_program": e.runtime})
+		cmd = childproc.Hidden(exec.Command(a.program))
+		cmd.Env = append(isolatedEnvironment(e.endpoint), plugRuntimeVariable+"="+string(cfg), plugLogsVariable+"="+e.work)
+		cmd.Env = append(cmd.Env, hostEnv...)
+	case e.installedMessaging == nil:
 		cfg, _ := json.Marshal(map[string]any{"endpoint": e.endpoint, "runtime_program": e.runtime, "args": []string{"--state-dir", state}})
 		cmd = childproc.Hidden(exec.Command(a.program, "-test.run=^$"))
 		cmd.Env = append(append(os.Environ(), "OA_JOURNEY_GATEWAY="+string(cfg)), hostEnv...)
-	} else {
+	default:
 		pin, err := messagingImagePin(a.program)
 		if err != nil || pin != e.installedMessaging.Helper {
 			return nil, fmt.Errorf("shipped helper bytes changed for %s: %v", a.base, err)

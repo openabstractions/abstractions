@@ -246,8 +246,7 @@ listed in Activity. Such a run prints no key. Held by:
 `TestARequestPageOpensApps`,
 `TestAnInstallersPanelPrintsNoKey`),
 `monitor/application_official_test.go`
-(`TestOnlyTheCatalogsOfficialProgramMayLieOutsideTheAppFolder`,
-`TestTheCatalogNamesOfficialProgramsOnlyWithASigner`),
+(`TestOnlyTheDeclaredOfficialProgramMayLieOutsideTheAppFolder`),
 `monitor/apps_pending_page_test.js` and
 `monitor/application_folders_test.go`
 (`TestTheManifestFileIsResolvedBeforeTheFacadeCheck`).

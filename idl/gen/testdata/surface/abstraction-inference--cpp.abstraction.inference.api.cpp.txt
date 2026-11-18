@@ -127,6 +127,8 @@ inline constexpr std::string_view kChatReasoningLevelOn
 inline const std::vector<std::string> kSealOmissionNames
 inline constexpr std::string_view kSealOmissionEncodedSize
 inline constexpr std::string_view kSealOmissionIncompatibleOrigin
+inline constexpr std::string_view kSealOmissionReasoningOff
+inline constexpr std::string_view kSealOmissionIncompleteHistory
 inline const std::vector<std::string> kServedPlaceNames
 inline constexpr std::string_view kServedPlaceLocal
 inline constexpr std::string_view kServedPlaceHosted
@@ -599,6 +601,17 @@ struct ChatOptions
   std::optional<ChatToolChoice> tool_choice
   std::optional<bool> parallel_tools
   std::optional<ChatReasoning> reasoning
+struct ChatReasoningV4
+  std::string level
+  std::optional<std::int64_t> budget
+struct ChatOptionsV4
+  std::int64_t max_output
+  std::optional<Temperature> temperature
+  std::vector<std::string> stop
+  std::string json_schema
+  std::optional<ChatToolChoice> tool_choice
+  std::optional<bool> parallel_tools
+  std::optional<ChatReasoningV4> reasoning
 struct ReasoningSeal
   std::string origin
   std::vector<std::uint8_t> bytes
@@ -650,6 +663,23 @@ struct RequestV3
   ::abstraction::job::acceptance::RequestIdentity identity
   ChatTarget target
   ChatContent content
+  std::string model_ref
+  std::string conversation
+  std::optional<ChatUse> use
+struct ChatContentV4
+  std::vector<ChatMessage> messages
+  std::vector<ChatTool> tools
+  std::optional<ChatOptionsV4> options
+  std::map<std::string, std::string> extensions
+  std::vector<std::string> required_extensions
+  std::vector<std::string> guarantees
+  std::string credential
+  std::vector<std::string> message_lists
+  std::vector<std::string> tool_lists
+struct RequestV4
+  ::abstraction::job::acceptance::RequestIdentity identity
+  ChatTarget target
+  ChatContentV4 content
   std::string model_ref
   std::string conversation
   std::optional<ChatUse> use
@@ -1060,6 +1090,10 @@ inline std::string to_json(const ChatReasoning& v)
 inline ChatReasoning from_json<ChatReasoning>(std::string_view data)
 inline std::string to_json(const ChatOptions& v)
 inline ChatOptions from_json<ChatOptions>(std::string_view data)
+inline std::string to_json(const ChatReasoningV4& v)
+inline ChatReasoningV4 from_json<ChatReasoningV4>(std::string_view data)
+inline std::string to_json(const ChatOptionsV4& v)
+inline ChatOptionsV4 from_json<ChatOptionsV4>(std::string_view data)
 inline std::string to_json(const ChatPart& v)
 inline ChatPart from_json<ChatPart>(std::string_view data)
 inline std::string to_json(const ChatBlockEnd& v)
@@ -1080,6 +1114,10 @@ inline std::string to_json(const ChatContent& v)
 inline ChatContent from_json<ChatContent>(std::string_view data)
 inline std::string to_json(const RequestV3& v)
 inline RequestV3 from_json<RequestV3>(std::string_view data)
+inline std::string to_json(const ChatContentV4& v)
+inline ChatContentV4 from_json<ChatContentV4>(std::string_view data)
+inline std::string to_json(const RequestV4& v)
+inline RequestV4 from_json<RequestV4>(std::string_view data)
 inline std::string to_json(const ChatTiming& v)
 inline ChatTiming from_json<ChatTiming>(std::string_view data)
 inline std::string to_json(const ChatReasoningApplied& v)
@@ -1288,6 +1326,28 @@ struct ChatV3Service
   inline static constexpr std::string_view kCapability
 struct ChatV3Dispatcher : FrameWriter, FrameExchanger
   ChatV3& handler
+  DescribedService describe_service() const
+  std::string describe_service_definition_hash() const
+  std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
+  void write_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame) override
+  std::string exchange_frame(std::string_view frame, const std::atomic<bool>* closed)
+struct ChatV4
+  virtual ChatHistoryRead get_history_window()
+  virtual ChatAdmission start(const RequestV4& request)
+  virtual ChatPage observe(const std::string& request, const std::int64_t& cursor, const std::int64_t& max_deltas, const std::int64_t& max_bytes, const std::int64_t& wait_ms)
+  virtual ChatCancellation cancel(const std::string& request)
+template<class Transport>struct ChatV4Client : ChatV4
+  Transport& transport_
+  ChatHistoryRead get_history_window() override
+  ChatAdmission start(const RequestV4& request) override
+  ChatPage observe(const std::string& request, const std::int64_t& cursor, const std::int64_t& max_deltas, const std::int64_t& max_bytes, const std::int64_t& wait_ms) override
+  ChatCancellation cancel(const std::string& request) override
+struct ChatV4Service
+  inline static constexpr std::string_view kWireName
+  inline static constexpr std::string_view kCapability
+struct ChatV4Dispatcher : FrameWriter, FrameExchanger
+  ChatV4& handler
   DescribedService describe_service() const
   std::string describe_service_definition_hash() const
   std::pair<std::vector<std::string>, std::map<std::string, std::string>> describe_service_metadata() const
@@ -1575,6 +1635,10 @@ inline std::string encode_chat_reasoning(const ChatReasoning& v)
 inline ChatReasoning decode_chat_reasoning(std::string_view in)
 inline std::string encode_chat_options(const ChatOptions& v)
 inline ChatOptions decode_chat_options(std::string_view in)
+inline std::string encode_chat_reasoning_v4(const ChatReasoningV4& v)
+inline ChatReasoningV4 decode_chat_reasoning_v4(std::string_view in)
+inline std::string encode_chat_options_v4(const ChatOptionsV4& v)
+inline ChatOptionsV4 decode_chat_options_v4(std::string_view in)
 inline std::string encode_chat_part(const ChatPart& v)
 inline ChatPart decode_chat_part(std::string_view in)
 inline std::string encode_chat_block_end(const ChatBlockEnd& v)
@@ -1595,6 +1659,10 @@ inline std::string encode_chat_content(const ChatContent& v)
 inline ChatContent decode_chat_content(std::string_view in)
 inline std::string encode_request_v3(const RequestV3& v)
 inline RequestV3 decode_request_v3(std::string_view in)
+inline std::string encode_chat_content_v4(const ChatContentV4& v)
+inline ChatContentV4 decode_chat_content_v4(std::string_view in)
+inline std::string encode_request_v4(const RequestV4& v)
+inline RequestV4 decode_request_v4(std::string_view in)
 inline std::string encode_chat_timing(const ChatTiming& v)
 inline ChatTiming decode_chat_timing(std::string_view in)
 inline std::string encode_chat_reasoning_applied(const ChatReasoningApplied& v)

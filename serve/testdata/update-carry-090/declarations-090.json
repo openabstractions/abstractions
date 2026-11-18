@@ -1,0 +1,5 @@
+{
+  "claude": {"Name": "oa-claude-integration", "Title": "Claude integration"},
+  "codex": {"Name": "oa-codex-integration", "Title": "Codex integration"},
+  "opencode": {"Name": "oa-opencode-integration", "Title": "OpenCode"}
+}

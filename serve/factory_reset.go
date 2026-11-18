@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	asks "github.com/openabstractions/abstraction-asks/go"
 	cas "github.com/openabstractions/abstraction-cas/go"
 	"github.com/openabstractions/abstraction-facade/go-core/powershell"
 	identity "github.com/openabstractions/abstraction-identity"
@@ -59,10 +60,11 @@ func fixedSettingsPaths(state, roaming string) []string {
 	if roaming != "" {
 		paths = append(paths, filepath.Join(roaming, "abstraction", "config.json"), filepath.Join(roaming, "Abstraction Panel"))
 	}
-	for _, name := range []string{"config/config.json", "rights/decisions.json", "rights/defaults-applied", "asks/application.json", "asks/first-use-effects.json", "applications/descriptors.json", "applications/self-registered.json", "applications-v3/" + applicationRemovalsFile, "applications/" + applicationMessageStartsFile, "applications/" + applicationMessageStartsSchemaFile, "messages/" + messageLoopSettingsFile, "declarations-disabled.json", installedHashesFile, "inference/hosts.json", "inference/selection.json", "inference/gateway.json", pairingStateFile, integrityRecordFile} {
+	for _, name := range []string{"config/config.json", "rights/decisions.json", "rights/defaults-applied", "asks/first-use-effects.json", "applications/descriptors.json", "applications/self-registered.json", "applications/" + takeoverNotesFile, "applications-v3/" + applicationRemovalsFile, "applications/" + applicationMessageStartsFile, "applications/" + applicationMessageStartsSchemaFile, "messages/" + messageLoopSettingsFile, "declarations-disabled.json", installedHashesFile, "inference/hosts.json", "inference/selection.json", "inference/gateway.json", pairingStateFile, integrityRecordFile} {
 		paths = append(paths, filepath.Join(state, filepath.FromSlash(name)))
 	}
-	return paths
+	book, _ := asksBookFiles(state)
+	return append(paths, book...)
 }
 
 // settingsPaths is the sole reset inventory. Provider JSON declarations live
@@ -78,6 +80,16 @@ func settingsPaths(r resetRoots) ([]string, error) {
 	}
 	state := filepath.Join(r.Local, layout.Name, "runtime-v1")
 	paths := fixedSettingsPaths(state, r.Roaming)
+	// The Book family's kept copies are listed when the reset reads them.
+	book, err := asksBookFiles(state)
+	if err != nil {
+		return nil, err
+	}
+	for _, path := range book {
+		if !slices.Contains(paths, path) {
+			paths = append(paths, path)
+		}
+	}
 	if err := resetSafePath(context.Background(), filepath.Join(state, "providers")); err != nil {
 		return nil, err
 	}
@@ -374,9 +386,13 @@ func restoreSettings(ctx context.Context, r resetRoots, journal string, out io.W
 	// Declaration filenames moved out of providers are absent from the current
 	// directory: admit only direct .json children of that exact owner directory.
 	providerDir := filepath.Join(r.Local, layout.Name, "runtime-v1", "providers")
+	// Kept copies of the Book moved out of asks are absent too: admit the
+	// names of the Book family in that exact folder.
+	asksDir := filepath.Join(r.Local, layout.Name, "runtime-v1", "asks")
 	seen := map[string]bool{}
 	for _, e := range m.Entries {
-		permitted := slices.Contains(allowed, e.Path) || (filepath.Dir(e.Path) == providerDir && strings.HasSuffix(filepath.Base(e.Path), ".json"))
+		permitted := slices.Contains(allowed, e.Path) || (filepath.Dir(e.Path) == providerDir && strings.HasSuffix(filepath.Base(e.Path), ".json")) ||
+			filepath.Dir(e.Path) == asksDir && asks.BookFileMember(filepath.Base(e.Path))
 		if !permitted || seen[e.Path] || e.Backup != e.Path+".oa-reset-"+m.Created || strings.ContainsAny(m.Created, "/\\:") {
 			return errors.New("factory-reset: manifest target outside inventory")
 		}

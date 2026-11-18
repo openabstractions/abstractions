@@ -34,7 +34,7 @@ func settleRegistrations(t *testing.T, d *applicationDirectory) {
 func countingRegistrationDirectory(t *testing.T, state string) (*applicationDirectory, *atomic.Int64, *atomic.Int64) {
 	t.Helper()
 	var manifests, roles atomic.Int64
-	d, err := openApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+	d, err := openTestApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

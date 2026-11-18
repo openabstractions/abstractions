@@ -4,6 +4,7 @@
 // Learn more. A name another app holds names it on the first Connect click,
 // and only the second click replaces it through /apps/pending/connect; a
 // refused Connect keeps the row.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs=require('fs'),vm=require('./panel_record_test_helper.js').vm,assert=require('assert');
 const {assertPanelRules}=require('./static/panel_rules.js');
 const {allowlistedClasses}=require('./panel_fake_dom_test_helper.js');

@@ -2,6 +2,12 @@
 // example-agent as its plug knows it. Copy this module, and replace the
 // Host's methods with your own program's layout, running check, chats and
 // turn command.
+//
+// Its Panel manifest declares a signer for the agent program, so the
+// contract test runs with stand-ins only in a build with the tag
+// oa_identitytest:
+//
+//	go test -tags oa_identitytest ./...
 package example
 
 import (

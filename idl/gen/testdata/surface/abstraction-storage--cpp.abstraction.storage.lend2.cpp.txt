@@ -237,9 +237,12 @@ struct Lending
   virtual LendResult lend(const std::string& store, const std::string& object, const std::string& program, const std::vector<Delivery>& accepts, const std::vector<DeviceHandle>& devices, const std::string& resource_lease)
   virtual ReturnResult return_(const std::string& loan)
   virtual LoanPage loans(const std::string& continuation, const std::int64_t& limit)
+  virtual LendResult lend_with_give_up_after(const std::string& store, const std::string& object, const std::string& program, const std::vector<Delivery>& accepts, const std::vector<DeviceHandle>& devices, const std::string& resource_lease, const std::optional<bool>&)
 template<class Transport>struct LendingClient : Lending
   Transport& transport_
+  LendingClient with_description(const EndpointDescription& description) const
   LendResult lend(const std::string& store, const std::string& object, const std::string& program, const std::vector<Delivery>& accepts, const std::vector<DeviceHandle>& devices, const std::string& resource_lease) override
+  LendResult lend_with_give_up_after(const std::string& store, const std::string& object, const std::string& program, const std::vector<Delivery>& accepts, const std::vector<DeviceHandle>& devices, const std::string& resource_lease, const std::optional<bool>& give_up_after) override
   ReturnResult return_(const std::string& loan) override
   LoanPage loans(const std::string& continuation, const std::int64_t& limit) override
 struct LendingService

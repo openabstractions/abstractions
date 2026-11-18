@@ -4,6 +4,7 @@
 // model ticked, engines are chosen for the computer and ticked by what needs
 // them, and the summary row says in one sentence what the one button does
 // or the one reason it cannot.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const assert = require('assert');
 const h = require('./testdata/setup_page_test_helper.js');
 const {GB} = h;

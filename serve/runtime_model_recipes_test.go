@@ -13,7 +13,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	model "github.com/openabstractions/abstraction-model/go"
 	modelclient "github.com/openabstractions/abstraction-model/go/client"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 	"github.com/openabstractions/abstraction-resource/go/instrument"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 	router "github.com/openabstractions/abstraction-router/go"

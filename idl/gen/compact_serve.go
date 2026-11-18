@@ -202,7 +202,7 @@ private:
 // until its end frame or the call's cancellation.
 class InBuf : public std::streambuf {
 public:
-    explicit InBuf(const std::atomic<bool>& cancelled) : cancelled_(cancelled) {}
+    InBuf(const std::atomic<bool>& cancelled, std::function<void()> taken) : cancelled_(cancelled), taken_(std::move(taken)) {}
     void push(std::string chunk) {
         if (chunk.empty()) return;
         std::lock_guard<std::mutex> lock(mu_);
@@ -224,6 +224,8 @@ public:
         if (queue_.empty() || cancelled_.load()) return false;
         chunk = std::move(queue_.front());
         queue_.pop_front();
+        lock.unlock();
+        taken_();
         return true;
     }
 
@@ -236,6 +238,7 @@ protected:
 
 private:
     const std::atomic<bool>& cancelled_;
+    std::function<void()> taken_;
     std::mutex mu_;
     std::condition_variable cv_;
     std::deque<std::string> queue_;
@@ -244,7 +247,7 @@ private:
 };
 
 struct Input {
-    explicit Input(const std::atomic<bool>& cancelled) : buf(cancelled), stream(&buf) {}
+    Input(const std::atomic<bool>& cancelled, std::function<void()> taken) : buf(cancelled, std::move(taken)), stream(&buf) {}
     InBuf buf;
     std::istream stream;
 };
@@ -266,6 +269,7 @@ public:
     }
     std::istream& in(int param) override { return input(param).stream; }
     bool next_record(int param, std::string& record) override { return input(param).buf.next(record); }
+    bool put_record(int param, const std::string& record) override;
     std::ostream& out(int param) override { return output(param); }
     ::abstraction::engine::ReserveStream& reserve(int param) override { return output(param); }
     ::abstraction::engine::Model model(int param) override {
@@ -282,6 +286,7 @@ public:
         return m;
     }
     void event(const std::string& record) override;
+    void taken(int param);
     const ::abstraction::engine::Cancellation& cancellation() const override { return *this; }
     bool cancelled() const override { return cancelled_.load(); }
 
@@ -293,7 +298,7 @@ public:
     Input& input(int param) {
         std::lock_guard<std::mutex> lock(mu_);
         auto& slot = ins_[param];
-        if (!slot) slot = std::make_unique<Input>(cancelled_);
+        if (!slot) slot = std::make_unique<Input>(cancelled_, [this, param] { taken(param); });
         return *slot;
     }
     void finish_outputs() {
@@ -369,6 +374,10 @@ public:
                 ready.services.push_back(std::move(state));
             }
         }
+        ServiceState flow;
+        flow.contract = kFlowService;
+        flow.readiness = ServiceReadiness::Ready;
+        ready.services.push_back(std::move(flow));
         send(ready);
         std::string head(4, '\0'), body;
         while (channel_->read(&head[0], 4)) {
@@ -388,6 +397,10 @@ public:
             }
             if (f.kind == FrameKind::Call) {
                 start(std::move(f));
+                continue;
+            }
+            if (f.kind == FrameKind::Credit && f.request == 0) {
+                credits_ = true;
                 continue;
             }
             auto c = find(f.request);
@@ -495,7 +508,21 @@ private:
         }).detach();
     }
 
+public:
+    // credit tells a launcher that asked for credits that the handler took
+    // one chunk of param, so the launcher may send one more.
+    void credit(std::int64_t request, std::int32_t param) {
+        if (!credits_.load()) return;
+        Frame f;
+        f.kind = FrameKind::Credit;
+        f.request = request;
+        f.param = param;
+        send(f);
+    }
+
+private:
     std::unique_ptr<Channel> channel_;
+    std::atomic<bool> credits_{false};
     std::mutex write_;
     bool broken_ = false;
     std::mutex mu_;
@@ -514,6 +541,23 @@ inline bool OutBuf::send_pending() {
     setp(buf_.data(), buf_.data() + buf_.size());
     return true;
 }
+
+// put_record sends one record of an output record stream as one chunk
+// frame. The channel's write waits while the launcher reads behind, so a
+// slow reader slows the handler.
+inline bool Call::put_record(int param, const std::string& record) {
+    if (cancelled_.load()) return false;
+    const std::size_t budget = kFrameLimit - static_cast<std::size_t>(kFrameReserve);
+    if (record.size() > budget) throw std::length_error("a record of " + std::to_string(record.size()) + " bytes is past one frame's " + std::to_string(budget));
+    Frame f;
+    f.kind = FrameKind::Chunk;
+    f.request = frame_.request;
+    f.param = param;
+    f.bytes.assign(record.begin(), record.end());
+    return server_.send(f) && !cancelled_.load();
+}
+
+inline void Call::taken(int param) { server_.credit(frame_.request, param); }
 
 inline void Call::event(const std::string& record) {
     Frame f;

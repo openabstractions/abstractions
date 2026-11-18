@@ -14,6 +14,15 @@ import (
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/startprofile"
 )
 
+// messageStartLocatedFixture is a held CLI that names the program the hold
+// followed to.
+type messageStartLocatedFixture struct {
+	messageStartIdentityFixture
+	program string
+}
+
+func (f *messageStartLocatedFixture) Program() string { return f.program }
+
 type messageStartIdentityFixture struct {
 	key      string
 	closes   *int

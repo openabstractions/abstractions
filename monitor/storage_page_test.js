@@ -3,6 +3,7 @@
 // caption, state on arrival, each app's share, the per-app limit off by
 // default, models and unused files with an inline Remove confirmation, and
 // the line that says the runtime asked whether the Panel may remove.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs = require('fs'), vm = require('./panel_record_test_helper.js').vm, assert = require('assert');
 const go = fs.readFileSync(__dirname + '/storage_page.go', 'utf8');
 const script = go.split('<script>')[1].split('</script>')[0];

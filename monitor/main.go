@@ -63,7 +63,6 @@ func main() {
 	nativeOwnedChild := flag.Bool("native-owned-child", false, "serve the Swift main's private owned document channel (internal)")
 	ownedHost := flag.Bool("owned-host", false, "serve native Panel requests over its owned private framed channel (internal)")
 	checkWebView2 := flag.Bool("check-webview2", false, "check installed WebView2 runtime availability without opening a window or browser")
-	checkCodexConnection := flag.Bool("check-codex-connection", false, "check installed Codex setup readiness without opening a window or changing registrations")
 	inspectSetup := flag.String("inspect-setup", "", "print an installed Setup qualification view and exit (internal)")
 	inspectEngine := flag.String("inspect-engine", "", "with -inspect-setup=component, select the Catalog engine")
 	background := flag.Bool("background", false, "present pending questions in the unlocked Windows session without opening the Panel")
@@ -203,7 +202,7 @@ func main() {
 	}
 	examplesMode := *exampleName != "" || *exampleProgram != "" || *exampleSource != ""
 	if examplesMode {
-		if *nativeAsks || *nativeOwnedChild || *ownedHost || *background || *tray || *checkWebView2 || *checkCodexConnection || *open || *registerApplication != "" || *removeApplication != "" || *setupTransport != "" || flag.NArg() != 0 {
+		if *nativeAsks || *nativeOwnedChild || *ownedHost || *background || *tray || *checkWebView2 || *open || *registerApplication != "" || *removeApplication != "" || *setupTransport != "" || flag.NArg() != 0 {
 			fail(*native, fmt.Errorf("review examples require the ordinary isolated demonstration Panel with -open=false"))
 		}
 		self, err := os.Executable()
@@ -214,25 +213,8 @@ func main() {
 			fail(*native, err)
 		}
 	}
-	if *checkCodexConnection {
-		valid := flag.NArg() == 0
-		flag.Visit(func(value *flag.Flag) {
-			if value.Name != "check-codex-connection" {
-				valid = false
-			}
-		})
-		if !valid {
-			fmt.Fprintln(os.Stderr, "-check-codex-connection must be used alone")
-			os.Exit(2)
-		}
-		panel := new(servicePanel)
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-		code := reportCodexConnectionAvailability(ctx, os.Stdout, panel.codexConnectionsForPanel().read)
-		stop()
-		os.Exit(code)
-	}
 	if *finish {
-		open, err := runSetupStepNative(nil, true, *update)
+		open, err := runSetupStepNative(context.Background(), nil, true, *update)
 		if err != nil {
 			log.Printf("setup: %v", err)
 		}
@@ -253,7 +235,7 @@ func main() {
 		}
 		// The step reports its own failure as one notice; an error box at
 		// each sign-in would be a second channel.
-		if _, err := runSetupStepNative(requester, false); err != nil {
+		if _, err := runSetupStepNative(context.Background(), requester, false); err != nil {
 			log.Printf("setup: %v", err)
 		}
 		return
@@ -297,7 +279,9 @@ func main() {
 		}
 		return
 	}
-	request, startPage, err := parseApplicationStart(*registerApplication, *removeApplication, *page)
+	intake, stopIntake := signal.NotifyContext(context.Background(), os.Interrupt)
+	request, startPage, err := parseApplicationStart(intake, *registerApplication, *removeApplication, *page)
+	stopIntake()
 	if err != nil {
 		fail(*native, err)
 	}

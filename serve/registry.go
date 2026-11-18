@@ -488,14 +488,14 @@ func (h *registryHost) Serve(ctx context.Context) error {
 					switch envelope.Service {
 					case machineControlContract:
 						if machines != nil {
-							reply, err = machines.ExchangeFrame(call.Frame)
+							reply, err = machines.ExchangeFrameContext(listen.CallContext(call), call.Frame)
 						} else {
-							reply, err = v1.ExchangeFrame(call.Frame)
+							reply, err = v1.ExchangeFrameContext(listen.CallContext(call), call.Frame)
 						}
 					case RegistryV2Contract:
-						reply, err = v2.ExchangeFrame(call.Frame)
+						reply, err = v2.ExchangeFrameContext(listen.CallContext(call), call.Frame)
 					case RegistryV3Contract:
-						reply, err = v3.ExchangeFrame(call.Frame)
+						reply, err = v3.ExchangeFrameContext(listen.CallContext(call), call.Frame)
 					case wire.EndpointContract, "abstraction.facade/endpoint@2":
 						if machines != nil {
 							reply, err = wire.DescribeEndpoint(call.Frame, "", "", v1, v2, v3, machines)
@@ -503,7 +503,7 @@ func (h *registryHost) Serve(ctx context.Context) error {
 							reply, err = wire.DescribeEndpoint(call.Frame, "", "", v1, v2, v3)
 						}
 					default:
-						reply, err = v1.ExchangeFrame(call.Frame)
+						reply, err = v1.ExchangeFrameContext(listen.CallContext(call), call.Frame)
 					}
 				}
 				if err == nil {

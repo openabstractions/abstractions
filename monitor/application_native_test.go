@@ -15,7 +15,7 @@ import (
 // request.
 func intakePanel(t *testing.T, apps setupApplications, manifest string) (*servicePanel, applicationStart) {
 	t.Helper()
-	request, _, err := parseApplicationStart(writeApplicationManifest(t, manifest), "", "overview")
+	request, _, err := parseApplicationStart(t.Context(), writeApplicationManifest(t, manifest), "", "overview")
 	if err != nil {
 		t.Fatal(err)
 	}

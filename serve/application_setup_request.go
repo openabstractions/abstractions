@@ -89,6 +89,14 @@ func (q *setupRequests) watching() bool {
 	return q.watchedLocked()
 }
 
+// asked reports whether a presenter has asked for its questions since the
+// runtime started.
+func (q *setupRequests) asked() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.reading > 0 || !q.lastRead.IsZero()
+}
+
 func (q *setupRequests) bind(check setupCheck) { q.check.Store(&check) }
 
 func (q *setupRequests) clock() time.Time {
@@ -343,7 +351,7 @@ func (d *applicationDirectory) setupTitleLocked(ctx context.Context, subject rig
 func keptAgentSetupModality(mark selfMark, account, program, modality string) bool {
 	a := mark.Agent
 	if a == nil || a.Account != account || a.State != "enrolled" || a.Activation != nil || mark.Removing ||
-		!identity.SameSubjectProgram(mark.Program, program) || !a.KeptRelease.valid() {
+		!identity.SameSubjectProgram(mark.Program, program) || !a.KeptRelease.validFor(a.basis()) {
 		return false
 	}
 	k := a.KeptRelease

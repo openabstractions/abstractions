@@ -3,6 +3,7 @@
 // app with an activation recipe carries Open, which opens the app's page
 // with open=1, and the app page opens the app once on arrival with that flag
 // and drops it from the address. No browser or service starts.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs=require('fs'),vm=require('./panel_record_test_helper.js').vm,assert=require('assert');
 const {assertPanelRules,}=require('./static/panel_rules.js');
 const {allowlistedClasses}=require('./panel_fake_dom_test_helper.js');

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/wakeblocked"
 	"strconv"
 	"strings"
@@ -378,20 +379,34 @@ func assistantText(text string) *mcp.TextContent {
 }
 
 // notLiveText tells the sender, in plain words, that no connector of the
-// receiving chat runs now, so nothing wakes it before the person opens it.
+// receiving chat runs now. It says only what is known at the send: the
+// message is kept whether or not OpenAbstractions may wake the chat later.
 func notLiveText(receiver, reason string) string {
 	if receiver == "" {
 		receiver = "The receiving chat"
 	}
-	switch reason {
-	case "receiver_lapsed":
-		return receiver + "'s connection to OpenAbstractions stopped, so nothing wakes it now. Tell the person it reads the message when they next use that chat."
-	case "receiver_withdrawn":
-		return receiver + " closed its connection to OpenAbstractions, so nothing wakes it now. Tell the person it reads the message when they next use that chat."
+	switch formerReason(reason) {
+	case "receiver_closed":
+		return "The receiving app is closed; the message waits until it opens."
+	case "receiver_lapsed", "receiver_withdrawn":
+		return receiver + " has no open connection to OpenAbstractions right now. The message is kept, and the chat reads it when it is open again."
 	case "receiver_not_connected":
 		return receiver + " has no connection to OpenAbstractions now, so nothing wakes it. Tell the person it reads the message when they next use that chat."
 	}
 	return ""
+}
+
+// formerReason reads a reason word an older runtime answers by its current
+// word: "<name>_closed" for an app the integration catalogue lists is
+// receiver_closed, and every other word keeps its meaning. Remove it when
+// updates from 0.9.0 end.
+func formerReason(reason string) string {
+	if name, ok := strings.CutSuffix(reason, "_closed"); ok && name != "" {
+		if _, listed := integrations.Named(name); listed {
+			return "receiver_closed"
+		}
+	}
+	return reason
 }
 
 // integrationTitle names the integration behind a receiving app as the

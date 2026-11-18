@@ -13,7 +13,7 @@ const maxEncodedFixture = `struct Doc {
 }(document="true",unknown_fields="refuse",max_encoded="32")
 struct Outer {1: required Doc child}(unknown_fields="refuse")
 struct Two {1: required Outer child}(unknown_fields="refuse")
-struct Three {1: required Two child}(unknown_fields="refuse")
+struct Three {1: required Two child}(unknown_fields="refuse",max_encoded="1000")
 struct Empty {}(unknown_fields="refuse")
 struct Big {1:required list<Empty> items(length="..200000")}(unknown_fields="refuse",max_encoded="1048576")
 `
@@ -152,7 +152,7 @@ func TestMaxEncodedFiveLanguages(t *testing.T) {
 	}
 	// Same near-limit value passes standalone and three levels deep. Physical
 	// whitespace grows with nesting, while the compact count stays unchanged.
-	wants = append(wants, "accept", "accept", "encoded_size", "accept", "encoded_size", "accept", "encoded_size", "nested accept", "nested accept", "encoded_size", "big accept", "encoded_size")
+	wants = append(wants, "accept", "accept", "encoded_size", "accept", "encoded_size", "accept", "encoded_size", "nested accept", "nested accept", "encoded_size", "big accept", "encoded_size", "nested decode accept", "encoded_size")
 	for name, body := range map[string]string{
 		"cases.txt": strings.Join(names, "\n") + "\n", "go.mod": "module bound.test\n\ngo 1.22\n",
 		"rec/rec.go": genGo(s), "rec.py": genPy(s), "rec.h": genCpp(s), "rec.rs": genRust(s), "rec.mjs": genJS(s),
@@ -170,7 +170,7 @@ func word(e error)string{if e==nil{return "accept"};return e.(*r.Refusal).Word}
 func encode(value string){defer func(){if e:=recover();e!=nil{fmt.Println(e.(*r.Refusal).Word)}}(); b:=r.Encode(&r.Doc{Value:value});if len(b)!=len(value)+18||b[len(b)-1]!='\n'{panic("value/LF count")};fmt.Println("accept")}
 func nested(value string){b,e:=r.ToJSON(r.Three{Child:r.Two{Child:r.Outer{Child:r.Doc{Value:value}}}});if e!=nil{fmt.Println(word(e));return};var v r.Three;if e=r.FromJSON(b,&v);e!=nil{panic(e)};fmt.Println("nested accept")}
 func big(n int){b,e:=r.ToJSON(r.Big{Items:make([]r.Empty,n)});if e!=nil{fmt.Println(word(e));return};if n==200000{panic("raw encoder guard missing")};var v r.Big;if e=r.FromJSON(b,&v);e!=nil{panic(e)};fmt.Println("big accept")}
-func main(){b,_:=os.ReadFile("cases.txt");for _,name:=range strings.Fields(string(b)){data,_:=os.ReadFile(name);_,e:=r.Decode(data);fmt.Println(word(e))};for _,v:=range []string{strings.Repeat("a",19),strings.Repeat("a",20),strings.Repeat("a",21),strings.Repeat("é",10),strings.Repeat("é",10)+"a",strings.Repeat(" ",20),strings.Repeat(" ",21)}{encode(v)};for _,n:=range []int{19,20,21}{nested(strings.Repeat("a",n))};big(100000);big(200000)}`
+func main(){b,_:=os.ReadFile("cases.txt");for _,name:=range strings.Fields(string(b)){data,_:=os.ReadFile(name);_,e:=r.Decode(data);fmt.Println(word(e))};for _,v:=range []string{strings.Repeat("a",19),strings.Repeat("a",20),strings.Repeat("a",21),strings.Repeat("é",10),strings.Repeat("é",10)+"a",strings.Repeat(" ",20),strings.Repeat(" ",21)}{encode(v)};for _,n:=range []int{19,20,21}{nested(strings.Repeat("a",n))};big(100000);big(200000);for _,n:=range []int{20,21}{var v r.Three;e:=r.FromJSON([]byte(`+"`"+`{"child":{"child":{"child":{"value":"`+"`"+`+strings.Repeat("a",n)+`+"`"+`"}}}}`+"`"+`),&v);if e==nil{fmt.Println("nested decode accept")}else{fmt.Println(word(e))}}}`
 
 const maxEncodedDriverPython = `import rec
 for name in open('cases.txt').read().splitlines():
@@ -190,13 +190,17 @@ for n in [100000,200000]:
   if n==200000: raise RuntimeError('raw encoder guard missing')
   rec.from_json(rec.Big,data);print('big accept')
  except rec.Refusal as e: print(e.word)
+for n in [20,21]:
+ try: rec.from_json(rec.Three,('{"child":{"child":{"child":{"value":"'+'a'*n+'"}}}}').encode());print('nested decode accept')
+ except rec.Refusal as e: print(e.word)
 `
 
 const maxEncodedDriverJS = `import * as r from './rec.mjs';import fs from 'node:fs';
 for(const name of fs.readFileSync('cases.txt','utf8').trim().split('\n')){try{r.decode(fs.readFileSync(name));console.log('accept')}catch(e){if(!(e instanceof r.Refusal))throw e;console.log(e.word)}}
 for(const value of ['a'.repeat(19),'a'.repeat(20),'a'.repeat(21),'é'.repeat(10),'é'.repeat(10)+'a',' '.repeat(20),' '.repeat(21)]){try{const b=r.encode({value});if(b.length!==new TextEncoder().encode(value).length+18||b.at(-1)!==10)throw Error('value/LF count');console.log('accept')}catch(e){if(!(e instanceof r.Refusal))throw e;console.log(e.word)}}
 for(const value of ['a'.repeat(19),'a'.repeat(20),'a'.repeat(21)]){try{const b=r.toJson('Three',{child:{child:{child:{value}}}});r.fromJson('Three',b);console.log('nested accept')}catch(e){if(!(e instanceof r.Refusal))throw e;console.log(e.word)}}
-for(const n of [100000,200000]){try{const b=r.toJson('Big',{items:Array(n).fill({})});if(n===200000)throw Error('raw encoder guard missing');r.fromJson('Big',b);console.log('big accept')}catch(e){if(!(e instanceof r.Refusal))throw e;console.log(e.word)}}`
+for(const n of [100000,200000]){try{const b=r.toJson('Big',{items:Array(n).fill({})});if(n===200000)throw Error('raw encoder guard missing');r.fromJson('Big',b);console.log('big accept')}catch(e){if(!(e instanceof r.Refusal))throw e;console.log(e.word)}}
+for(const n of [20,21]){try{r.fromJson('Three',new TextEncoder().encode('{"child":{"child":{"child":{"value":"'+'a'.repeat(n)+'"}}}}'));console.log('nested decode accept')}catch(e){if(!(e instanceof r.Refusal))throw e;console.log(e.word)}}`
 
 const maxEncodedDriverCpp = `#include "rec.h"
 #include <fstream>
@@ -205,10 +209,12 @@ const maxEncodedDriverCpp = `#include "rec.h"
 int main(){std::ifstream names("cases.txt");std::string name;while(std::getline(names,name)){std::ifstream f(name);std::stringstream b;b<<f.rdbuf();try{rec::decode(b.str());std::cout<<"accept\n";}catch(const rec::Refusal&e){std::cout<<e.word<<'\n';}}
 for(const auto& value:{std::string(19,'a'),std::string(20,'a'),std::string(21,'a'),std::string("éééééééééé"),std::string("ééééééééééa"),std::string(20,' '),std::string(21,' ')}){try{rec::Doc v;v.value=value;auto b=rec::encode(v);if(b.size()!=value.size()+18||b.back()!='\n')return 2;std::cout<<"accept\n";}catch(const rec::Refusal&e){std::cout<<e.word<<'\n';}}
 for(int n:{19,20,21}){try{rec::Three v;v.child.child.child.value=std::string(n,'a');auto b=rec::to_json(v);rec::from_json<rec::Three>(b);std::cout<<"nested accept\n";}catch(const rec::Refusal&e){std::cout<<e.word<<'\n';}}
-for(int n:{100000,200000}){try{rec::Big v;v.items.resize(n);auto b=rec::to_json(v);if(n==200000)return 3;rec::from_json<rec::Big>(b);std::cout<<"big accept\n";}catch(const rec::Refusal&e){std::cout<<e.word<<'\n';}}}`
+for(int n:{100000,200000}){try{rec::Big v;v.items.resize(n);auto b=rec::to_json(v);if(n==200000)return 3;rec::from_json<rec::Big>(b);std::cout<<"big accept\n";}catch(const rec::Refusal&e){std::cout<<e.word<<'\n';}}
+for(int n:{20,21}){try{rec::from_json<rec::Three>("{\"child\":{\"child\":{\"child\":{\"value\":\""+std::string(n,'a')+"\"}}}}");std::cout<<"nested decode accept\n";}catch(const rec::Refusal&e){std::cout<<e.word<<'\n';}}}`
 
 const maxEncodedDriverRust = `mod rec;use rec::JsonRecord;
 fn main(){std::panic::set_hook(Box::new(|_|{}));for name in std::fs::read_to_string("cases.txt").unwrap().lines(){let b=std::fs::read(name).unwrap();match rec::decode(&b){Ok(_)=>println!("accept"),Err(e)=>println!("{}",e.word)}}
 for value in ["a".repeat(19),"a".repeat(20),"a".repeat(21),"é".repeat(10),"é".repeat(10)+"a"," ".repeat(20)," ".repeat(21)]{let len=value.len();match std::panic::catch_unwind(||rec::encode(&rec::Doc{value})){Ok(b)=>{assert_eq!(b.len(),len+18);assert_eq!(*b.last().unwrap(),b'\n');println!("accept")},Err(e)=>println!("{}",e.downcast_ref::<rec::Refusal>().unwrap().word)}}
 for n in [19,20,21]{match std::panic::catch_unwind(||rec::Three{child:rec::Two{child:rec::Outer{child:rec::Doc{value:"a".repeat(n)}}}}.to_json()){Ok(b)=>{rec::Three::from_json(&b).unwrap();println!("nested accept")},Err(e)=>println!("{}",e.downcast_ref::<rec::Refusal>().unwrap().word)}}
-for n in [100000,200000]{match std::panic::catch_unwind(||rec::Big{items:(0..n).map(|_|rec::Empty{}).collect()}.to_json()){Ok(b)=>{assert_ne!(n,200000,"raw encoder guard missing");rec::Big::from_json(&b).unwrap();println!("big accept")},Err(e)=>println!("{}",e.downcast_ref::<rec::Refusal>().unwrap().word)}}}`
+for n in [100000,200000]{match std::panic::catch_unwind(||rec::Big{items:(0..n).map(|_|rec::Empty{}).collect()}.to_json()){Ok(b)=>{assert_ne!(n,200000,"raw encoder guard missing");rec::Big::from_json(&b).unwrap();println!("big accept")},Err(e)=>println!("{}",e.downcast_ref::<rec::Refusal>().unwrap().word)}}
+for n in [20,21]{let b=format!("{{\"child\":{{\"child\":{{\"child\":{{\"value\":\"{}\"}}}}}}}}","a".repeat(n));match rec::Three::from_json(b.as_bytes()){Ok(_)=>println!("nested decode accept"),Err(e)=>println!("{}",e.word)}}}`

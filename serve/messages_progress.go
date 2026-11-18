@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstraction-identity/go/budget"
+	rightspolicy "github.com/openabstractions/abstraction-rights/go"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
@@ -40,11 +42,26 @@ func (h *applicationsHost) releaseHeldMessages(ctx context.Context, account, rec
 		if record == nil || record.Token != ref.Token {
 			continue
 		}
-		if _, _, err := h.reconcileMessageStateIn(ctx, ref.Key, record, pass); err != nil {
+		if _, _, err := h.reconcileForRead(ctx, ref.Key, record, pass); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// errMessageSenderWaits is a kept message that waits only for its sender's
+// image to be the one Rights pinned. A read leaves it out of its page; the
+// progress worker tries it again, further apart each time.
+var errMessageSenderWaits = errors.New("messages: the message waits until its sender's changed program is accepted")
+
+// reconcileForRead is reconcileMessageStateIn for a read: a message that waits
+// for its sender's image is left out, with no error.
+func (h *applicationsHost) reconcileForRead(ctx context.Context, key string, record *messageRecord, pass *messageProgressPass) (messageState, bool, error) {
+	state, allowed, err := h.reconcileMessageStateIn(ctx, key, record, pass)
+	if errors.Is(err, errMessageSenderWaits) {
+		return state, false, nil
+	}
+	return state, allowed, err
 }
 
 // messageRefusalCheck names the check that refused a message.
@@ -141,17 +158,68 @@ func (h *applicationsHost) reconcileMessageStateIn(ctx context.Context, key stri
 	if source.Outcome == applications.OutcomeUnavailable || target.Outcome == applications.OutcomeUnavailable {
 		return state, false, errors.Join(errors.New("messages: current agent metadata unavailable"), ctx.Err())
 	}
-	sourceCurrent := source.Enrollment != nil && source.Enrollment.State == applications.AgentEnrollmentStateEnrolled && samePrograms(sourceImage.Program, record.Actor.Program)
-	targetCurrent := target.Enrollment != nil && target.Enrollment.State == applications.AgentEnrollmentStateEnrolled && samePrograms(targetImage.Program, record.Receiver)
-	current := sourceCurrent && targetCurrent
+	sourceEnrolled := source.Enrollment != nil && source.Enrollment.State == applications.AgentEnrollmentStateEnrolled
+	targetEnrolled := target.Enrollment != nil && target.Enrollment.State == applications.AgentEnrollmentStateEnrolled
+	sourceCurrent := sourceEnrolled && samePrograms(sourceImage.Program, record.Actor.Program)
+	// A program counts for the app's current image at an inbox the image's
+	// chat row carried from it.
+	sourceMoved := false
+	if sourceEnrolled && !sourceCurrent && record.Actor.Remote == nil {
+		if sourceMoved, err = store.inboxProgramCounts(ctx, record.Actor.Account, sourceImage.Program, record.Actor.returnContext(), record.Actor.Program); err != nil {
+			return state, false, err
+		}
+	}
+	targetCurrent := targetEnrolled && samePrograms(targetImage.Program, record.Receiver)
+	if targetEnrolled && !targetCurrent {
+		if targetCurrent, err = store.inboxProgramCounts(ctx, record.Actor.Account, targetImage.Program, request.Context, record.Receiver); err != nil {
+			return state, false, err
+		}
+	}
+	current := (sourceCurrent || sourceMoved) && targetCurrent
+	// An app that still stands and keeps its connection, while its current
+	// image waits for the person's Connect, is still registered: a message
+	// it sent or is to receive waits, and the next pass after the Connect
+	// carries it on.
+	if !current && !record.Refused {
+		waits := true
+		for _, side := range []struct {
+			current bool
+			name    string
+		}{{sourceCurrent || sourceMoved, record.Actor.Application}, {targetCurrent, strings.TrimPrefix(request.To, "app:")}} {
+			if side.current || !waits {
+				continue
+			}
+			w, ok := h.directory.agentAwaitsConnect(ctx, side.name)
+			if !ok {
+				return state, false, errors.Join(errors.New("messages: current agent metadata unavailable"), ctx.Err())
+			}
+			waits = w
+		}
+		if waits {
+			return state, false, nil
+		}
+	}
 	subject := rights.Subject{Account: record.Actor.Account, Program: record.Actor.ObservedProgram}
 	if subject.Program == "" {
 		subject.Program = record.Actor.Program
 	}
+	if sourceMoved {
+		// The former program's rules moved to the current image: the
+		// permission is the current image's.
+		subject.Program = sourceImage.Program
+	}
 	var decision rights.Decision
 	if sourceCurrent && subject.Program == sourceImage.Program && sourceImage.Hash != "" {
 		check, cancel := budget.Within(ctx, decisionBudget, decisionBudget)
-		decision = h.messageRights.policy.DecideRetainedMessageContext(check, subject, request.To, sourceImage.Hash, sourceImage.imageSize)
+		var waits error
+		decision, waits = h.messageRights.policy.DecideRetainedMessageContext(check, subject, request.To, sourceImage.Hash, sourceImage.imageSize)
+		cancel()
+		if errors.Is(waits, rightspolicy.ErrSenderImageWaits) {
+			// The sender's permission allows the message once its image and
+			// pin agree. Reads leave it out; progress tries it again.
+			return state, false, errMessageSenderWaits
+		}
+		check, cancel = budget.Within(ctx, decisionBudget, decisionBudget)
 		decision = h.messageRights.servingStanding(check, subject, ActionApplicationMessage, request.To, decision)
 		cancel()
 	} else {
@@ -187,7 +255,9 @@ func (h *applicationsHost) reconcileMessageStateIn(ctx context.Context, key stri
 		}
 	}
 	operation, cause := "", ""
-	if record.Refused || invalidReply || !current || decision.Outcome == rights.DecisionOutcomeDenied || (!state.Held && decision.Outcome == rights.DecisionOutcomeNotGranted) {
+	if messageAwaitsFirstUse(record, state, current, invalidReply, decision, h.messageRights.firstUse != nil) {
+		operation = "hold"
+	} else if record.Refused || invalidReply || !current || decision.Outcome == rights.DecisionOutcomeDenied || (!state.Held && decision.Outcome == rights.DecisionOutcomeNotGranted) {
 		operation = "refuse"
 		cause = messageRefusalCheck(record.Refused, invalidReply, sourceCurrent, targetCurrent)
 		if invalidReply {
@@ -218,6 +288,12 @@ func (h *applicationsHost) reconcileMessageStateIn(ctx context.Context, key stri
 				return state, false, nil
 			}
 			return state, false, err
+		}
+		if operation == "hold" {
+			// The person is asked once, after the message waits again.
+			if h.messageRights.firstUse(ctx, subject, requesterPublisher(nil), ActionApplicationMessage, request.To) == "" {
+				slog.Warn("messages: a message waits for permission and its question could not be asked", "message", key)
+			}
 		}
 		if operation == "release" {
 			if err := store.publishReleaseReport(ctx, key, record, request); err != nil && h.report != nil {
@@ -339,7 +415,7 @@ func (h *applicationsHost) progressMessageRecord(ctx context.Context, ref messag
 		row.answerAt = 0
 	}
 	if !record.Control && !state.Refused && !messageTerminal(state.TaskState) &&
-		messageStartKind(request.Kind.String()) && (record.Start == nil || record.Start.State == "" || request.Kind == msg.KindQuestion) {
+		messageStartKind(request.Kind.String()) && (record.Start == nil || record.Start.State == "" || record.Start.State == "unknown" || record.Start.State == messageStartWaiting && messageCanonicalChatContext(request.Context) || request.Kind == msg.KindQuestion) {
 		// Held questions may own a waiting notice; the same receiver edge
 		// closes it if a genuine native presence appears.
 		row.waitingReceiver = strings.TrimPrefix(request.To, "app:")
@@ -359,4 +435,14 @@ func (h *applicationsHost) progressMessageRecord(ctx context.Context, ref messag
 		return row, err
 	}
 	return row, nil
+}
+
+// messageAwaitsFirstUse reports a delivered-to-queue message of current
+// apps whose sender holds no permit for it now, such as one that left with
+// an earlier image at the person's Connect. It goes back to waiting for
+// permission, and its caller asks the person again at first use: an earlier
+// answer left with the permit. The check has no side effects.
+func messageAwaitsFirstUse(record *messageRecord, state messageState, current, invalidReply bool, decision rights.Decision, canAsk bool) bool {
+	return canAsk && current && !invalidReply && !record.Refused && !record.Alias && !record.Acked && !state.Held && !state.Refused &&
+		decision.Outcome == rights.DecisionOutcomeNotGranted
 }

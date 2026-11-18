@@ -83,7 +83,7 @@ func standInApps(t *testing.T) ([]byte, map[setup.AppID][]byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return pins, map[setup.AppID][]byte{setup.ComfyUI: data}
+	return pins, map[setup.AppID][]byte{setup.AppID("comfyui"): data}
 }
 
 // standInJournal is a Setup journal in a temporary folder whose catalog
@@ -105,8 +105,7 @@ func requirePinnedPlatform(t *testing.T) {
 }
 
 // Setup installs no ComfyUI (owner, 2026-11-11): a pins document's ComfyUI
-// row offers no package, a plan naming ComfyUI is blocked, and the picture
-// engine stays offered without it.
+// row offers no package and a plan naming ComfyUI is refused.
 func TestSetupOffersNoComfyBuild(t *testing.T) {
 	requirePinnedPlatform(t)
 	pins, _ := standInApps(t)
@@ -115,16 +114,11 @@ func TestSetupOffersNoComfyBuild(t *testing.T) {
 	stubOverviewMachine(t)
 	overview := call("GET", "/setup/overview", "")
 	var offered setupOverview
-	if overview.Code != 200 || json.Unmarshal(overview.Body.Bytes(), &offered) != nil || slices.Contains(offered.Offered, setup.ComfyUI) {
+	if overview.Code != 200 || json.Unmarshal(overview.Body.Bytes(), &offered) != nil || slices.Contains(offered.Offered, setup.AppID("comfyui")) {
 		t.Fatalf("the Setup page is offered the OA build of ComfyUI: %d %s", overview.Code, overview.Body.String())
 	}
-	if engine := journal.Catalog().PictureEngine(setup.ComfyUI); slices.Contains(offered.Offered, engine) && offered.PictureEngine != engine {
-		t.Fatalf("picture engine %q, want %q", offered.PictureEngine, engine)
-	}
-	got := call("POST", "/setup/plan", `{"selected":["comfyui"]}`)
-	var review setupPlanReview
-	if got.Code != 200 || json.Unmarshal(got.Body.Bytes(), &review) != nil || review.Preparable || len(review.Blockers) == 0 {
-		t.Fatalf("a plan naming ComfyUI is not blocked: %d %s", got.Code, got.Body.String())
+	if got := call("POST", "/setup/plan", `{"selected":["comfyui"]}`); got.Code != http.StatusBadRequest {
+		t.Fatalf("a plan naming ComfyUI was reviewed: %d %s", got.Code, got.Body.String())
 	}
 }
 

@@ -162,7 +162,7 @@ func TestGetStartedPageIsRoutedAndOffersFixedGoals(t *testing.T) {
 		t.Fatalf("GET /setup: %d %s", got.Code, got.Body.String())
 	}
 	for _, text := range []string{
-		"Setup", "Install apps and models built for OpenAbstractions.", "<h2>Apps</h2>", "<h2>Models</h2>", "Chat and coding", "Pictures", "Engines",
+		"Set up engines", "Install the engines that run AI models on this computer.", "<h2>Apps</h2>", "<h2>Models</h2>", "Chat and coding", "Pictures", "Engines",
 		"Coding assistant", "Chosen for this computer: llama.cpp for chat.",
 		"Checking what is installed…", `class="oa-primary"`, "Tick to install. Clear a tick to remove.",
 	} {
@@ -227,8 +227,8 @@ func TestGetStartedStatesUseTheSharedComponents(t *testing.T) {
 }
 
 func TestSetupDiscoveryFromApps(t *testing.T) {
-	if !strings.Contains(servicePage, `id="apps-setup"`) || !strings.Contains(servicePage, "Browse the Catalog") {
-		t.Fatal("Apps must expose the Catalog before registration")
+	if !strings.Contains(servicePage, `id="apps-setup"`) || !strings.Contains(servicePage, "Install apps") {
+		t.Fatal("Apps must offer Install apps before registration")
 	}
 	if strings.Index(servicePage, `id="apps-setup"`) > strings.Index(servicePage, `id="apps"`) {
 		t.Fatal("Setup must be visible before the apps list")
@@ -275,7 +275,7 @@ func TestSetupModelReviewAndApprovalAreBoundToFixedPlan(t *testing.T) {
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "setup", "plan.json")}
 	// Consent/controller fixture: the person explicitly selected the engine.
 	// The feature check below is a test double, not package readiness proof.
-	mainPlan, err := setup.NewCatalog().Plan([]setup.AppID{setup.ComfyUI, setup.Lemonade})
+	mainPlan, err := setup.NewCatalog().Plan([]setup.AppID{setup.SelectionEngine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -346,7 +346,7 @@ func TestSetupModelReviewAndApprovalAreBoundToFixedPlan(t *testing.T) {
 
 func TestCatalogPictureModelReportsMissingProgramWithoutMutation(t *testing.T) {
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "setup", "plan.json")}
-	plan, err := setup.NewCatalog().Plan([]setup.AppID{setup.ComfyUI, setup.Lemonade})
+	plan, err := setup.NewCatalog().Plan([]setup.AppID{setup.SelectionEngine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +371,7 @@ func TestCatalogPictureModelReportsMissingProgramWithoutMutation(t *testing.T) {
 		t.Fatal(err)
 	}
 	status := reply.Status
-	if reply.SetupPlanID != plan.ID || reply.Engine != setup.Lemonade || !status.ProviderConfigured ||
+	if reply.SetupPlanID != plan.ID || reply.Engine != setup.SelectionEngine || !status.ProviderConfigured ||
 		status.Ready || status.ReadinessState != "program_missing" || status.ReadinessReason != missing {
 		t.Fatalf("Catalog lost the plan or took saved preparation for readiness: %+v", reply)
 	}
@@ -459,7 +459,7 @@ func TestSetupPlanAndExplicitSavedIntentUseFixedCatalog(t *testing.T) {
 		handler.ServeHTTP(got, req)
 		return got
 	}
-	preview := post("/setup/plan", `{"selected":["comfyui","lemonade","opencode"]}`)
+	preview := post("/setup/plan", `{"selected":["lemonade","opencode"]}`)
 	if preview.Code != 200 {
 		t.Fatalf("plan preview: %d %s", preview.Code, preview.Body.String())
 	}
@@ -471,7 +471,7 @@ func TestSetupPlanAndExplicitSavedIntentUseFixedCatalog(t *testing.T) {
 	// The apps are pending until the embedded pins document lists them, and
 	// on every platform it does not pin (setup_adopter_assets_test.go covers
 	// the pinned review).
-	embedded, err := setup.NewCatalog().Plan([]setup.AppID{setup.ComfyUI, setup.Lemonade, setup.OpenCode})
+	embedded, err := setup.NewCatalog().Plan([]setup.AppID{setup.SelectionEngine, setup.OpenCode})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -479,23 +479,11 @@ func TestSetupPlanAndExplicitSavedIntentUseFixedCatalog(t *testing.T) {
 	if plan.Preparable != embedded.Preparable || plan.Ready || !slices.Equal(plan.Configuration, embedded.Configuration) {
 		t.Fatalf("catalog reported unavailable apps as ready: %+v", plan)
 	}
-	model := setup.ApprovedBF16Plan()
-	// ComfyUI beside other apps runs on the engine the plan selects for it.
-	if review.PictureModel == nil || review.PictureModel.ID != model.ID {
-		t.Fatalf("multi-application review lacks its picture engine's starter model: %+v", review.PictureModel)
-	}
-	picturePreview := post("/setup/plan", `{"selected":["comfyui","lemonade"]}`)
+	model := setup.PyTorchModelPlan()
+	picturePreview := post("/setup/plan", `{"selected":["pytorch"]}`)
 	var pictureReview setupPlanReview
 	if picturePreview.Code != 200 || json.Unmarshal(picturePreview.Body.Bytes(), &pictureReview) != nil || pictureReview.PictureModel == nil || pictureReview.PictureModel.ID != model.ID || pictureReview.PictureModel.DownloadBytes != model.DownloadBytes || pictureReview.PictureModel.PeakBytes != model.PeakBytes || !slices.Equal(pictureReview.PictureModel.Licenses, model.Licenses) {
 		t.Fatalf("explicit picture preview did not expose the canonical separate model requirement: %+v", pictureReview.PictureModel)
-	}
-	plainPreview := post("/setup/plan", `{"selected":["comfyui"]}`)
-	var plainReview setupPlanReview
-	if plainPreview.Code != 200 || json.Unmarshal(plainPreview.Body.Bytes(), &plainReview) != nil || plainReview.PictureModel == nil {
-		t.Fatalf("ComfyUI alone lacks its included engine's starter model: %d %+v", plainPreview.Code, plainReview)
-	}
-	if engine, _ := setup.PictureEngineOf(plainReview.Plan); plainReview.PictureModel.PictureEngine() != engine {
-		t.Fatalf("ComfyUI alone offers the model of another engine: %s, runs on %s", plainReview.PictureModel.PictureEngine(), engine)
 	}
 	assistantPreview := post("/setup/plan", `{"selected":["opencode"]}`)
 	var assistantReview setupPlanReview
@@ -511,15 +499,16 @@ func TestSetupPlanAndExplicitSavedIntentUseFixedCatalog(t *testing.T) {
 	if _, err := os.Stat(journal.Path); !os.IsNotExist(err) {
 		t.Fatalf("reviewing a plan wrote the intent journal: stat error=%v", err)
 	}
-	comfyPlan, err := setup.NewCatalog().Plan([]setup.AppID{setup.ComfyUI})
+	savedPlan, err := setup.NewCatalog().Plan([]setup.AppID{setup.SelectionEngine})
 	if err != nil {
 		t.Fatal(err)
 	}
-	stale := post("/setup/intent", `{"selected":["comfyui"],"plan_id":"old-catalog-plan","confirm":true}`)
+	pending = !savedPlan.Preparable
+	stale := post("/setup/intent", `{"selected":["lemonade"],"plan_id":"old-catalog-plan","confirm":true}`)
 	if stale.Code != 409 {
 		t.Fatalf("stale reviewed plan = %d %s, want 409", stale.Code, stale.Body.String())
 	}
-	unconfirmedBody, _ := json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.ComfyUI}, PlanID: comfyPlan.ID, Confirm: false})
+	unconfirmedBody, _ := json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.SelectionEngine}, PlanID: savedPlan.ID, Confirm: false})
 	unconfirmed := post("/setup/intent", string(unconfirmedBody))
 	if unconfirmed.Code != 400 {
 		t.Fatalf("unconfirmed intent = %d %s, want 400", unconfirmed.Code, unconfirmed.Body.String())
@@ -527,7 +516,7 @@ func TestSetupPlanAndExplicitSavedIntentUseFixedCatalog(t *testing.T) {
 	if _, err := os.Stat(journal.Path); !os.IsNotExist(err) {
 		t.Fatalf("unconfirmed plan wrote the intent journal: stat error=%v", err)
 	}
-	confirmedBody, _ := json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.ComfyUI}, PlanID: comfyPlan.ID, Confirm: true})
+	confirmedBody, _ := json.Marshal(setupChoiceRequest{Selected: []setup.AppID{setup.SelectionEngine}, PlanID: savedPlan.ID, Confirm: true})
 	saved := post("/setup/intent", string(confirmedBody))
 	if saved.Code != 200 {
 		t.Fatalf("confirmed intent: %d %s", saved.Code, saved.Body.String())
@@ -536,8 +525,8 @@ func TestSetupPlanAndExplicitSavedIntentUseFixedCatalog(t *testing.T) {
 	if err := json.Unmarshal(saved.Body.Bytes(), &state); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(state.Plan.Selected, comfyPlan.Selected) || !slices.Contains(state.Plan.Selected, setup.ComfyUI) || state.Ready || !state.Approved {
-		t.Fatalf("saved state = %+v; expected a pending Comfy plan", state)
+	if !slices.Equal(state.Plan.Selected, savedPlan.Selected) || state.Ready || !state.Approved {
+		t.Fatalf("saved state = %+v; expected an approved Lemonade plan", state)
 	}
 	for _, component := range state.Components {
 		if component.Effect.Phase != setup.Pending {
@@ -556,10 +545,10 @@ func TestSetupPlanAndExplicitSavedIntentUseFixedCatalog(t *testing.T) {
 	if err := json.Unmarshal(read.Body.Bytes(), &restored); err != nil {
 		t.Fatal(err)
 	}
-	if !restored.Approved || restored.Plan.ID != comfyPlan.ID {
+	if !restored.Approved || restored.Plan.ID != savedPlan.ID {
 		t.Fatalf("saved approval did not restore: %+v", restored)
 	}
-	staleAdvance := post("/setup/advance", `{"plan_id":"old-plan","component_id":"comfyui-app"}`)
+	staleAdvance := post("/setup/advance", `{"plan_id":"old-plan","component_id":"lemonade-engine"}`)
 	if staleAdvance.Code != 409 {
 		t.Fatalf("stale advance = %d %s, want 409", staleAdvance.Code, staleAdvance.Body.String())
 	}
@@ -567,18 +556,18 @@ func TestSetupPlanAndExplicitSavedIntentUseFixedCatalog(t *testing.T) {
 	if stale := post("/setup/advance-next", `{"plan_id":"old-plan"}`); stale.Code != 409 {
 		t.Fatalf("stale advance-next = %d %s, want 409", stale.Code, stale.Body.String())
 	}
-	if chosen := post("/setup/advance-next", `{"plan_id":"`+comfyPlan.ID+`","component_id":"comfyui-app"}`); chosen.Code != 400 {
+	if chosen := post("/setup/advance-next", `{"plan_id":"`+savedPlan.ID+`","component_id":"lemonade-engine"}`); chosen.Code != 400 {
 		t.Fatalf("a page-chosen component = %d %s, want 400", chosen.Code, chosen.Body.String())
 	}
 	if pending {
 		// A plan whose package is not available yet advances nothing.
-		idle := post("/setup/advance-next", `{"plan_id":"`+comfyPlan.ID+`"}`)
+		idle := post("/setup/advance-next", `{"plan_id":"`+savedPlan.ID+`"}`)
 		var reply setupAdvanceNextReply
-		if idle.Code != 200 || json.Unmarshal(idle.Body.Bytes(), &reply) != nil || reply.Advanced != "" || reply.Plan.ID != comfyPlan.ID {
+		if idle.Code != 200 || json.Unmarshal(idle.Body.Bytes(), &reply) != nil || reply.Advanced != "" || reply.Plan.ID != savedPlan.ID {
 			t.Fatalf("idle advance-next = %d %s", idle.Code, idle.Body.String())
 		}
 	}
-	staleRetry := post("/setup/retry", `{"plan_id":"old-plan","component_id":"comfyui-app"}`)
+	staleRetry := post("/setup/retry", `{"plan_id":"old-plan","component_id":"lemonade-engine"}`)
 	if staleRetry.Code != 409 {
 		t.Fatalf("stale retry = %d %s, want 409", staleRetry.Code, staleRetry.Body.String())
 	}
@@ -586,22 +575,16 @@ func TestSetupPlanAndExplicitSavedIntentUseFixedCatalog(t *testing.T) {
 		// An advance of a pinned package would reach the job service.
 		return
 	}
-	unavailableAdvance := post("/setup/advance", `{"plan_id":"`+comfyPlan.ID+`","component_id":"comfyui-app"}`)
+	unavailableAdvance := post("/setup/advance", `{"plan_id":"`+savedPlan.ID+`","component_id":"lemonade-engine"}`)
 	if unavailableAdvance.Code != 409 || !strings.Contains(unavailableAdvance.Body.String(), "not available yet") {
 		t.Fatalf("unavailable advance = %d %s, want package-pending conflict", unavailableAdvance.Code, unavailableAdvance.Body.String())
 	}
-	unavailableRetry := post("/setup/retry", `{"plan_id":"`+comfyPlan.ID+`","component_id":"comfyui-app"}`)
+	unavailableRetry := post("/setup/retry", `{"plan_id":"`+savedPlan.ID+`","component_id":"lemonade-engine"}`)
 	if unavailableRetry.Code != 409 || !strings.Contains(unavailableRetry.Body.String(), "not available yet") {
 		t.Fatalf("unavailable retry = %d %s, want package-pending conflict", unavailableRetry.Code, unavailableRetry.Body.String())
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(journal.Path), "downloads")); !os.IsNotExist(err) {
 		t.Fatalf("pending package advance created download staging path: %v", err)
-	}
-}
-
-func TestPictureAppDoesNotKeepAnUnselectedEngine(t *testing.T) {
-	if engineInPlan(setup.Plan{Selected: []setup.AppID{setup.ComfyUI}}, setup.Lemonade) {
-		t.Fatal("an off Lemonade row remains selected through ComfyUI")
 	}
 }
 

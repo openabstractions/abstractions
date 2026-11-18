@@ -109,6 +109,8 @@ func agentPresenceAttemptWithTicks(ctx context.Context, directory agentPresenceD
 		status.routingMu.Lock()
 		status.chatSource = true
 		status.routingMu.Unlock()
+	} else if status != nil {
+		log.Printf("agent presence: %s is no agent this helper hosts; its context opens as a plain inbox, and chats it starts find no source", application)
 	}
 	step := chatpresence.StepInboxOpen
 	if status != nil && status.chatReceiver {
@@ -120,7 +122,7 @@ func agentPresenceAttemptWithTicks(ctx context.Context, directory agentPresenceD
 			return chatpresence.At(step, err)
 		}
 		if result.Outcome != messages.OutcomeOpened {
-			return chatpresence.At(step, &chatpresence.InboxOutcomeError{Outcome: result.Outcome})
+			return chatpresence.At(step, &chatpresence.InboxOutcomeError{Outcome: result.Outcome, Reason: result.Reason})
 		}
 		return nil
 	}
@@ -146,9 +148,14 @@ func agentPresenceAttemptWithTicks(ctx context.Context, directory agentPresenceD
 				return nil
 			}
 		}
+		policy.InboxChanged = status.titleChanges()
 		if agent != nil && agent.Presence() {
 			_, policy.RoutingChanged = status.receivingPresence()
 			policy.Interfaces = func() []wire.ApplicationInterface { value, _ := status.receivingPresence(); return value }
+		} else if status.chatReceiver {
+			// A chat's changed title or launch opens its inbox again at
+			// once, so the runtime lists the chat as its program records it.
+			_, policy.RoutingChanged = status.receivingPresence()
 		}
 	}
 	return maintainAgentPresenceWithPolicy(ctx, directory, open, application, contextName, ready, ticks, policy, beforeWithdraw...)
@@ -210,17 +217,31 @@ const (
 	parkWakeReplaced
 	parkWakeRequest
 	parkWakeRegistered
+	parkWakeTurnOn
 )
+
+// agentTurnOnMaxDelay caps the retries of a chat parked because its app is
+// not turned on in this account: Turn on sends the chat no event, and the
+// chat admits again within this delay of it.
+var agentTurnOnMaxDelay = 10 * time.Second
 
 // parkRequestObserved, when set, sees each request a parked wait reads and
 // whether it retries. Tests set it to follow the wait without sleeping.
 var parkRequestObserved func(retry bool)
 
+// parkTurnOnObserved, when set, sees the delay of each retry of a chat parked
+// because its app is not turned on, just before its timer starts.
+var parkTurnOnObserved func(time.Duration)
+
 // waitAgentRuntimeParked waits on a parked admission. A verified runtime
 // replacement after previous, or a completed registration on registered,
 // ends it. A request on wanted ends it when now is not before notBefore;
 // an earlier request is read and dropped. A nil registered never fires.
-func waitAgentRuntimeParked(ctx context.Context, recovery agentRuntimeRecovery, previous uint64, wanted, registered <-chan struct{}, notBefore time.Time, now func() time.Time) parkWake {
+func waitAgentRuntimeParked(ctx context.Context, recovery agentRuntimeRecovery, previous uint64, wanted, registered <-chan struct{}, notBefore time.Time, now func() time.Time, turnOn ...<-chan time.Time) parkWake {
+	var retry <-chan time.Time
+	if len(turnOn) > 0 {
+		retry = turnOn[0]
+	}
 	waiting, cancel := context.WithCancel(ctx)
 	defer cancel()
 	result := make(chan bool, 1)
@@ -252,6 +273,8 @@ func waitAgentRuntimeParked(ctx context.Context, recovery agentRuntimeRecovery, 
 					}
 				case <-registered:
 					return parkWakeRegistered
+				case <-retry:
+					return parkWakeTurnOn
 				case <-ctx.Done():
 					return parkWakeEnded
 				}
@@ -262,6 +285,8 @@ func waitAgentRuntimeParked(ctx context.Context, recovery agentRuntimeRecovery, 
 			}
 		case <-registered:
 			return stop(parkWakeRegistered)
+		case <-retry:
+			return stop(parkWakeTurnOn)
 		case <-ctx.Done():
 			return stop(parkWakeEnded)
 		}
@@ -285,8 +310,11 @@ func waitAgentRuntimeOrRetry(ctx context.Context, recovery agentRuntimeRecovery,
 	select {
 	case <-ctx.Done():
 	case <-retry:
+		log.Printf("agent presence: admitting again after the retry timer")
 	case <-replaced:
+		log.Printf("agent presence: admitting again after the runtime became ready")
 	case <-nudge:
+		log.Printf("agent presence: admitting again for a waiting request")
 	}
 	cancel()
 	<-done
@@ -337,6 +365,9 @@ func superviseAgentPresence(ctx context.Context, attempt func(context.Context, f
 	lossTold := false
 	// parkDelay spaces the retries that requests make while parked.
 	parkDelay, parkNotBefore := agentReadmitFirstDelay, time.Time{}
+	// turnOnDelay spaces the retries of a chat parked because its app is
+	// not turned on; only that refusal retries on a timer.
+	turnOnDelay := agentReadmitFirstDelay
 	// registrationReadmit is set once a confirmed inbox refusal waited for
 	// this process's held registration; it re-admits at most once.
 	registrationReadmit := false
@@ -361,6 +392,7 @@ func superviseAgentPresence(ctx context.Context, attempt func(context.Context, f
 				status.setInstance(instance)
 				heldSince, delay, suspect = time.Time{}, agentReadmitFirstDelay, false
 				parkDelay, parkNotBefore = agentReadmitFirstDelay, time.Time{}
+				turnOnDelay = agentReadmitFirstDelay
 				if (replacing || parkRetry) && admission.Current() {
 					endAgentParkedRecovery(admission)
 					replacing, parkRetry = false, false
@@ -385,6 +417,7 @@ func superviseAgentPresence(ctx context.Context, attempt func(context.Context, f
 		if errors.Is(err, errAgentChatLegacyReplaced) {
 			// The host's receiver owner starts a new association. Only this
 			// retired route ends, so keep the connection's diagnostic live.
+			settleConnectionPresence(status, err)
 			return
 		}
 		if recovery != nil && errors.Is(err, errChatSourceAdmissionUnavailable) {
@@ -438,6 +471,7 @@ func superviseAgentPresence(ctx context.Context, attempt func(context.Context, f
 				return
 			}
 			observeAgentParkedRefusal(admission)
+			settleConnectionPresence(status, err)
 			diagnostic.ObserveReceiving(ctx, "binding_unavailable", "", "")
 			step := chatpresence.Step(err)
 			if step == "" {
@@ -460,8 +494,22 @@ func superviseAgentPresence(ctx context.Context, attempt func(context.Context, f
 				// change again, such as a decision the runtime could not
 				// make. A verified replacement or the caller's next request
 				// retries the full admission; a repeated refusal parks again.
-				log.Printf("agent presence: parked after a confirmed refusal at %s: %s reason=%q; the next request or a runtime change admits again", chatpresence.Step(err), chatpresence.Verdict(err), chatpresence.RefusalReason(err))
-				if parkRetry {
+				notTurnedOn := chatpresence.RefusalReason(err) == appNotTurnedOnReason
+				if !notTurnedOn || !parkRetry {
+					log.Printf("agent presence: parked after a confirmed refusal at %s: %s reason=%q; the next request or a runtime change admits again", chatpresence.Step(err), chatpresence.Verdict(err), chatpresence.RefusalReason(err))
+				}
+				var turnOn <-chan time.Time
+				if notTurnedOn {
+					// The app is not turned on in this account. Turn on
+					// sends no event, so the chat retries on a timer that
+					// stops when the reason changes; requests retry at once.
+					if parkTurnOnObserved != nil {
+						parkTurnOnObserved(turnOnDelay)
+					}
+					turnOn = after(turnOnDelay)
+					turnOnDelay = min(turnOnDelay*2, agentTurnOnMaxDelay)
+					parkNotBefore = time.Time{}
+				} else if parkRetry {
 					// A request's retry was refused again: later requests
 					// retry no sooner than parkDelay after this refusal.
 					parkNotBefore = now().Add(parkDelay)
@@ -471,16 +519,23 @@ func superviseAgentPresence(ctx context.Context, attempt func(context.Context, f
 				if held := ownRegistrationSnapshot(); held != nil {
 					registered = held.done
 				}
-				switch waitAgentRuntimeParked(ctx, recovery, generation, admission.Wanted(), registered, parkNotBefore, now) {
+				switch waitAgentRuntimeParked(ctx, recovery, generation, admission.Wanted(), registered, parkNotBefore, now, turnOn) {
 				case parkWakeReplaced:
+					// The same change can let a successor in: calls waiting
+					// for the hand-over try again.
+					noteAgentRelayChange()
+					log.Printf("agent presence: admitting again after the runtime became ready")
 					replacing, suspect = true, false
 					parkDelay, parkNotBefore = agentReadmitFirstDelay, time.Time{}
 				case parkWakeRegistered:
+					noteAgentRelayChange()
 					log.Printf("agent presence: admitting again after a registration changed")
 					parkRetry = true
 					parkDelay, parkNotBefore = agentReadmitFirstDelay, time.Time{}
 				case parkWakeRequest:
 					log.Printf("agent presence: admitting again for a waiting request")
+					parkRetry = true
+				case parkWakeTurnOn:
 					parkRetry = true
 				}
 				if ctx.Err() != nil {
@@ -495,6 +550,7 @@ func superviseAgentPresence(ctx context.Context, attempt func(context.Context, f
 				<-ctx.Done()
 				return
 			}
+			log.Printf("agent presence: admitting again after the runtime became ready")
 			replacing, suspect, lossTold = true, false, false
 			continue
 		case final && ambiguous && !suspect:
@@ -512,12 +568,16 @@ func superviseAgentPresence(ctx context.Context, attempt func(context.Context, f
 			return
 		case chatpresence.VersionSkew(err) || chatpresence.Invalid(err) || held && now().Sub(heldSince) > agentPresenceLease:
 			admission.Refuse(err, false)
+			settleConnectionPresence(status, err)
 			wait = agentPresenceRefusedRetry
 			// Any loss other than a refusal clears the suspicion (ruling
 			// 2026-11-28, 2).
 			suspect = false
 		default:
 			suspect = false
+			// A predecessor waiting on this first attempt hears the loss and
+			// tries again at its next change.
+			settleConnectionPresence(status, err)
 			delay = nextReadmitDelay(delay, recovery != nil)
 			// A tool call waiting for re-admission keeps retries short and
 			// starts the next one at once.
@@ -538,6 +598,18 @@ func superviseAgentPresence(ctx context.Context, attempt func(context.Context, f
 		case <-nudge:
 		}
 		nudge = nil
+	}
+}
+
+// settleConnectionPresence gives a plug's first presence its outcome when
+// status is the connection's own presence. A chat receiver's outcome
+// belongs to that chat.
+func settleConnectionPresence(status *messagesInboxStatus, err error) {
+	if status != nil && status.chatReceiver {
+		return
+	}
+	if current := currentProcessAgentStdio(); current != nil {
+		current.firstPresence.settle(err)
 	}
 }
 

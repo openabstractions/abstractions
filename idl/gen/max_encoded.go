@@ -139,6 +139,7 @@ func emitMaxEncodedEnd(b *strings.Builder, st Struct, lang string) {
 
 const maxEncodedGo = `
 func (r *reader) checkEncodedSize(limit int) error {
+	if r.proven > 0 && limit >= r.proven && r.pos < r.provenEnd { return nil }
 	depth, quoted, escaped, count := r.depth, false, false, 0
 	for i := r.pos; i < len(r.buf); i++ {
 		if i-r.pos >= @RAW_LIMIT@ { return r.refuse("encoded_size") }
@@ -156,7 +157,7 @@ func (r *reader) checkEncodedSize(limit int) error {
 				if depth > r.depthLimit() { return r.refuse("depth_exceeded") }
 			case '}', ']':
 				depth--
-				if depth <= r.depth { return nil }
+				if depth <= r.depth { r.proven, r.provenEnd = limit, i; return nil }
 			}
 		}
 	}
@@ -166,6 +167,7 @@ func (r *reader) checkEncodedSize(limit int) error {
 
 const maxEncodedPython = `
 def _check_encoded_size(r, limit):
+    if r.proven and limit >= r.proven and r.pos < r.proven_end: return
     depth, quoted, escaped, count = r.depth, False, False, 0
     for i in range(r.pos, min(len(r.buf), r.pos + @RAW_WORK@)):
         if i-r.pos >= @RAW_LIMIT@: raise r.refuse("encoded_size")
@@ -183,11 +185,14 @@ def _check_encoded_size(r, limit):
             if depth > @DEPTH@: raise r.refuse("depth_exceeded")
         elif c in (0x7d, 0x5d):
             depth -= 1
-            if depth <= r.depth: return
+            if depth <= r.depth:
+                r.proven, r.proven_end = limit, i
+                return
 `
 
 const maxEncodedCpp = `
 inline void check_encoded_size(const Reader& r, std::size_t limit) {
+    if (r.proven > 0 && limit >= r.proven && r.pos < r.proven_end) return;
     auto depth = r.depth; bool quoted = false, escaped = false; std::size_t count = 0;
     for (auto i = r.pos; i < r.buf.size(); ++i) {
         if (i-r.pos >= @RAW_LIMIT@) r.refuse("encoded_size");
@@ -200,13 +205,14 @@ inline void check_encoded_size(const Reader& r, std::size_t limit) {
             else if (c == '"') quoted = false;
         } else if (c == '"') quoted = true;
         else if (c == '{' || c == '[') { if (++depth > r.depth_limit()) r.refuse("depth_exceeded"); }
-        else if (c == '}' || c == ']') { if (--depth <= r.depth) return; }
+        else if (c == '}' || c == ']') { if (--depth <= r.depth) { r.proven = limit; r.proven_end = i; return; } }
     }
 }
 `
 
 const maxEncodedJS = `
 function checkEncodedSize(r, limit) {
+  if (r.proven > 0 && limit >= r.proven && r.pos < r.provenEnd) return;
   let depth = r.depth, quoted = false, escaped = false, count = 0;
   for (let i = r.pos; i < r.buf.length; i++) {
     if (i-r.pos >= @RAW_LIMIT@) throw r.refuse("encoded_size");
@@ -219,13 +225,15 @@ function checkEncodedSize(r, limit) {
       else if (c === 0x22) quoted = false;
     } else if (c === 0x22) quoted = true;
     else if (c === 0x7b || c === 0x5b) { if (++depth > @DEPTH@) throw r.refuse("depth_exceeded"); }
-    else if (c === 0x7d || c === 0x5d) { if (--depth <= r.depth) return; }
+    else if (c === 0x7d || c === 0x5d) { if (--depth <= r.depth) { r.proven = limit; r.provenEnd = i; return; } }
   }
 }
 `
 
 const maxEncodedRust = `
 fn check_encoded_size(r: &Reader<'_>, limit: usize) -> ::std::result::Result<(), Refusal> {
+    let (proven, proven_end) = r.proven.get();
+    if proven > 0 && limit >= proven && r.pos < proven_end { return Ok(()); }
     let mut depth = r.depth; let mut quoted = false; let mut escaped = false; let mut count: usize = 0;
     for i in r.pos..r.buf.len() {
         if i-r.pos >= @RAW_LIMIT@ { return r.refuse("encoded_size"); }
@@ -237,7 +245,7 @@ fn check_encoded_size(r: &Reader<'_>, limit: usize) -> ::std::result::Result<(),
             if escaped { escaped = false; } else if c == b'\\' { escaped = true; } else if c == b'"' { quoted = false; }
         } else if c == b'"' { quoted = true; }
         else if c == b'{' || c == b'[' { depth += 1; if depth > @DEPTH@ { return r.refuse("depth_exceeded"); } }
-        else if c == b'}' || c == b']' { depth -= 1; if depth <= r.depth { return Ok(()); } }
+        else if c == b'}' || c == b']' { depth -= 1; if depth <= r.depth { r.proven.set((limit, i)); return Ok(()); } }
     }
     Ok(())
 }

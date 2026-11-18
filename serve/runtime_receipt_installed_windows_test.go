@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -113,7 +114,7 @@ func TestProviderPredecessorMachineCustodyChecksAncestors(t *testing.T) {
 func TestProviderPredecessorCommitRequiresItsStagedInstaller(t *testing.T) {
 	installer := processIdentity{PID: 7}
 	begun := time.Unix(1, 0).UTC()
-	p := providerInstallPredecessor{Scope: "machine", Installer: installer, Begun: begun, Incoming: providerInstallProduct{Code: providerNewProductCode}}
+	p := providerInstallPredecessor{providerInstallHead: providerInstallHead{Scope: "machine", Installer: installer, Begun: begun, Incoming: providerInstallProduct{Code: providerNewProductCode}}}
 	if !p.mayCommit("machine", providerNewProductCode, installer, begun) {
 		t.Fatal("this installer's staged roster was refused")
 	}
@@ -131,21 +132,21 @@ func TestProviderPredecessorCommitRequiresItsStagedInstaller(t *testing.T) {
 func TestInstalledPredecessorRosterChecksTheDeclarationDirectory(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "tools", installationDeclarationsDir)
-	p := providerInstallPredecessor{Old: providerInstallProduct{Root: root}, LocalStores: featureAbsent, LemonadeImage: featureAbsent}
+	p := providerInstallPredecessor{providerInstallHead: providerInstallHead{Old: providerInstallProduct{Root: root}}, Features: fixtureFeatures(featureAbsent, featureAbsent)}
 	if err := p.checkOldDeclarationRoster(); err != nil {
 		t.Fatalf("no optional features or loose declarations: %v", err)
 	}
 	if err := os.MkdirAll(path, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	store := filepath.Join(path, "local-stores.json")
+	store := filepath.Join(path, receiptFeatures[0].Provider+".json")
 	if err := os.WriteFile(store, []byte("inert fixture"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.checkOldDeclarationRoster(); !errors.Is(err, errProviderInstallPredecessor) {
 		t.Fatalf("loose declaration under an absent feature: %v", err)
 	}
-	p.LocalStores = featureInstalled
+	p.Features[receiptFeatures[0].Provider] = featureInstalled
 	if err := p.checkOldDeclarationRoster(); err != nil {
 		t.Fatalf("only the installed feature's declaration: %v", err)
 	}
@@ -173,9 +174,9 @@ func TestInstalledPredecessorRosterRequiresOneCommittedProduct(t *testing.T) {
 				t.Fatal(err)
 			}
 			instance := installedRuntimeFile{Key: "fixture-file-id", Created: 42}
-			p := providerInstallPredecessor{Schema: 1, Scope: scope, Installer: processIdentity{PID: 7}, Begun: time.Unix(1, 0).UTC(),
-				Old: providerInstallProduct{providerOldProductCode, "0.8.1", oldRoot}, Incoming: providerInstallProduct{providerNewProductCode, "0.9.0", root},
-				LocalStores: featureInstalled, LemonadeImage: featureAbsent, Runtime: instance}
+			p := providerInstallPredecessor{providerInstallHead: providerInstallHead{Schema: 1, Scope: scope, Installer: processIdentity{PID: 7}, Begun: time.Unix(1, 0).UTC(),
+				Old: providerInstallProduct{providerOldProductCode, "0.8.1", oldRoot}, Incoming: providerInstallProduct{providerNewProductCode, "0.9.0", root}},
+				Features: fixtureFeatures(featureInstalled, featureAbsent), Runtime: instance}
 			switch name {
 			case "uncommitted":
 				p.Runtime = installedRuntimeFile{}
@@ -188,7 +189,7 @@ func TestInstalledPredecessorRosterRequiresOneCommittedProduct(t *testing.T) {
 			case "stale runtime":
 				instance.Created++
 			case "unknown feature":
-				p.LemonadeImage = "unknown"
+				p.Features[receiptFeatures[1].Provider] = "unknown"
 			}
 			data, err := json.Marshal(p)
 			if err != nil {
@@ -241,7 +242,7 @@ func TestInstalledPredecessorRosterRequiresOneCommittedProduct(t *testing.T) {
 			roster, err := readProviderPredecessor(t.Context(), filepath.Join(root, "tools"), codes, info, read, image)
 			switch name {
 			case "machine", "user":
-				if err != nil || roster == nil || !roster.installed["local-stores"] || roster.installed["lemonade-image"] || roster.tools != filepath.Join(oldRoot, "tools") {
+				if err != nil || roster == nil || !maps.Equal(roster.installed, fixtureRoster(true, false)) || roster.tools != filepath.Join(oldRoot, "tools") {
 					t.Fatalf("admitted roster: %+v %v", roster, err)
 				}
 			case "missing":

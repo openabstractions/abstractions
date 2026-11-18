@@ -14,6 +14,3 @@ func setupIdentity(ctx context.Context, path string, directory bool) (fileid.Han
 func setupIdentitiesCurrent(ctx context.Context, handles []setupIdentityRef) bool {
 	return setupio.Current(ctx, handles)
 }
-func setupCodexCLIIdentity(ctx context.Context, program string) (setupIdentityRef, string, error) {
-	return setupio.CodexCLIIdentity(ctx, program)
-}

@@ -177,7 +177,19 @@ func measure(t *testing.T, pass string, runs, tokens int, interval time.Duration
 	} else {
 		host = router.Ollama(ollama)
 	}
+	engine := &http.Client{}
+	if e != nil {
+		engine = e.server.Client()
+	}
 	provider, err := inference.New(inference.Config{Router: router.New(host),
+		// The measured model server is reached through its own client, under
+		// the name it was registered with; any other local host is refused.
+		LocalHTTP: func(_ context.Context, selected *router.Host) (*http.Client, error) {
+			if selected.Name != host.Name || selected.Base != host.Base {
+				return nil, fmt.Errorf("latency fixture: %s at %s is not the measured model server", selected.Name, selected.Base)
+			}
+			return engine, nil
+		},
 		Decide: func(context.Context, inference.Subject, string, string) (string, error) { return "permitted", nil },
 		Apply: func(context.Context, inference.Subject, string, string, string) (map[string]string, string) {
 			return nil, "unavailable"

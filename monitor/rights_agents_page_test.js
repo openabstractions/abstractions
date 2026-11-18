@@ -4,6 +4,7 @@
 // after the defaults read, "Ask me first" shows its saved state then, a stale
 // revision rereads once and writes again, a refused write turns the switch
 // back, and a failed read hides the switch and says why.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs=require('fs'),vm=require('./panel_record_test_helper.js').vm,assert=require('assert');
 function node(tag='div'){return {tagName:tag.toUpperCase(),value:'',checked:false,hidden:false,disabled:false,textContent:'',className:'',title:'',children:[],listeners:{},attrs:{},dataset:{},get options(){return this.children},replaceChildren(){this.children=[]},setAttribute(k,v){this.attrs[k]=String(v)},getAttribute(k){return Object.hasOwn(this.attrs,k)?this.attrs[k]:null},hasAttribute(k){return Object.hasOwn(this.attrs,k)},removeAttribute(k){delete this.attrs[k]},append(...items){this.children.push(...items)},addEventListener(name,fn){(this.listeners[name]??=[]).push(fn)},querySelector(){return this.save},querySelectorAll(){return []}}}
 const fields=new Map();

@@ -5,9 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/openabstractions/abstraction-facade/go/bootstrap"
 	"golang.org/x/sys/windows"
 )
 
@@ -90,5 +93,59 @@ func TestLaunchOutsideCallerJobFallsBackWhenShellRefuses(t *testing.T) {
 		if !strings.Contains(log.String(), c.want) || !strings.Contains(log.String(), "shares the caller's job") {
 			t.Fatalf("%s: log %q", c.name, log.String())
 		}
+	}
+}
+
+// A desktop shell that never answers holds a start only until the runtime
+// answers ready: the wait then ends and nothing else is started.
+func TestShellWaitEndsWhenTheRuntimeIsReady(t *testing.T) {
+	for _, site := range []string{"job-breakaway", "virtualized-profile"} {
+		t.Run(site, func(t *testing.T) {
+			held := make(chan struct{})
+			t.Cleanup(func() { close(held) })
+			asked := make(chan struct{})
+			shell := func(string, string, ...string) error {
+				close(asked)
+				<-held
+				return nil
+			}
+			// The runtime becomes ready once the shell has been asked.
+			probe := func(context.Context) (bool, error) {
+				select {
+				case <-asked:
+					return true, nil
+				default:
+					return false, nil
+				}
+			}
+			ctx := withReadyProbe(t.Context(), probe)
+			starts := 0
+			var err error
+			var log bytes.Buffer
+			if site == "job-breakaway" {
+				start := func(_ string, _ []string, flags uint32) error {
+					starts++
+					return windows.ERROR_ACCESS_DENIED
+				}
+				err = launchOutsideCallerJob(ctx, `C:\oa\openabstractionsw.exe`, []string{"serve", "supervisor"}, start, shell, &log)
+				starts-- // the refused breakaway attempt
+			} else {
+				root := t.TempDir()
+				err = activateWindows(ctx, windowsActivation{
+					launch:      func(string, ...string) error { starts++; return nil },
+					executable:  func() (string, error) { return filepath.Join(root, "openabstractions.exe"), nil },
+					stat:        func(string) (os.FileInfo, error) { return os.Stat(os.Args[0]) },
+					refusal:     func() error { return nil },
+					profile:     func() (bootstrap.ProfileView, error) { return bootstrap.ProfileView{Virtualized: true}, nil },
+					shellLaunch: shell,
+				})
+			}
+			if err != nil || starts != 0 {
+				t.Fatalf("err %v, other starts %d, log %q", err, starts, log.String())
+			}
+			if site == "job-breakaway" && !strings.Contains(log.String(), "answered ready") {
+				t.Fatalf("log %q", log.String())
+			}
+		})
 	}
 }

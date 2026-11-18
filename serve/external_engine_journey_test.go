@@ -25,36 +25,17 @@ import (
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	"github.com/openabstractions/abstraction-provider-kit/go/enginehttp"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelobserver"
-	"github.com/openabstractions/abstraction-provider-modelbridge/go/bridge"
 	router "github.com/openabstractions/abstraction-router/go"
 	rservice "github.com/openabstractions/abstraction-router/go/service"
-	source "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
-	lend "github.com/openabstractions/abstraction-storage/go/abstraction/storage/lend"
 )
 
-type externalJourneySource struct{ path string }
-
-func (s externalJourneySource) Stores() []string   { return []string{"fixture"} }
-func (s externalJourneySource) Root(string) string { return filepath.Dir(s.path) }
-func (s externalJourneySource) Resolve(store, id string, _ bridge.Accepts) (bridge.Object, error) {
-	if store != "fixture" || id != "object" {
-		return bridge.Object{}, bridge.ErrUnknownObject
-	}
-	info, err := os.Stat(s.path)
-	if err != nil {
-		return bridge.Object{}, err
-	}
-	return bridge.Object{Store: store, ID: id, Locator: filepath.Base(s.path), Path: s.path, Family: "fixture-model", File: filepath.Base(s.path), Size: info.Size(),
-		Binding: bridge.ObjectBinding{Kind: bridge.BindFile, Path: s.path, Length: info.Size()}}, nil
-}
-
-func TestExternalEngineLentModelNativeJourney(t *testing.T) {
+func TestExternalEngineModelNativeJourney(t *testing.T) {
 	for _, kind := range []string{"lmstudio", "lemonade"} {
-		t.Run(kind, func(t *testing.T) { externalEngineLentModelNativeJourney(t, kind) })
+		t.Run(kind, func(t *testing.T) { externalEngineModelNativeJourney(t, kind) })
 	}
 }
 
-func externalEngineLentModelNativeJourney(t *testing.T, kind string) {
+func externalEngineModelNativeJourney(t *testing.T, kind string) {
 	if !identity.LoopbackCeiling().Bindable {
 		t.Skip("native engine peer proof unavailable")
 	}
@@ -64,14 +45,6 @@ func externalEngineLentModelNativeJourney(t *testing.T, kind string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	root := privatetest.Dir(t)
-	weights := filepath.Join(root, "fixture-model.gguf")
-	if err := os.WriteFile(weights, []byte("GGUF inert fixture bytes"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	models := filepath.Join(root, "home", ".lmstudio", "models")
-	if err := os.MkdirAll(models, 0700); err != nil {
-		t.Fatal(err)
-	}
 	var available atomic.Bool
 	var chats atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -183,22 +156,6 @@ func externalEngineLentModelNativeJourney(t *testing.T, kind string) {
 		stopNode()
 		t.Fatal(line, err, diagnostics.String())
 	}
-	ledger, err := bridge.OpenLedger(filepath.Join(root, "state", "lends.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var engine bridge.Engine = bridge.LMStudio{Env: source.Env{Home: filepath.Join(root, "home"), Getenv: func(string) string { return "" }}}
-	if kind == "lemonade" {
-		engine = bridge.Lemonade{Directory: filepath.Join(root, "lent", "lemonade"), Base: upstream.URL, Client: client}
-	}
-	lending := bridge.New(externalJourneySource{weights}, ledger, bridge.OSLinker(), engine)
-	lent := lending.Lend(context.Background(), "fixture", "object", kind, false)
-	if lent.Outcome != lend.LendOutcomeLent || lent.Lend == nil || lent.Lend.Kind == lend.LinkCopy {
-		t.Fatal(lent)
-	}
-	if same, err := identity.SameFile(weights, lent.Lend.Link); err != nil || !same {
-		t.Fatal("lend copied or replaced the object", same, err)
-	}
 	available.Store(true)
 	if err := routes.SurveyContext(ctx); err != nil {
 		t.Fatal(err)
@@ -300,7 +257,7 @@ func externalEngineLentModelNativeJourney(t *testing.T, kind string) {
 		if chats.Load() != 1 {
 			t.Fatalf("verified route sent %d upstream chats", chats.Load())
 		}
-		t.Logf("host=%s preferred_host=%s actual_model=%s preferred_model=%s selection=%s; linked in place; native OpenCode watch observed the offer", record.Host, record.PreferredHost, record.Model, record.Preferred, record.Selection)
+		t.Logf("host=%s preferred_host=%s actual_model=%s preferred_model=%s selection=%s; native OpenCode watch observed the offer", record.Host, record.PreferredHost, record.Model, record.Preferred, record.Selection)
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}

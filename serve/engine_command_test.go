@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstraction-identity/go/trustedpath/trustedpathtest"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -13,7 +16,6 @@ import (
 	inference "github.com/openabstractions/abstraction-inference/go"
 	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
 	router "github.com/openabstractions/abstraction-router/go"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )
 
 // An oa-ipc engine package's declaration serves profile chat on chat@3
@@ -71,7 +73,7 @@ func TestEngineCheckExitFollowsItsCases(t *testing.T) {
 }
 
 // A package whose build does not open fails the install case before any
-// runtime starts: every later case is incomplete with the reason, no scratch
+// runtime starts, by modelhostd's check-package: every later case is incomplete with the reason, no scratch
 // folder is made, and the check exits refused. engine check takes no
 // --endpoint, since it runs against a runtime of its own; a missing folder is
 // misuse.
@@ -85,7 +87,11 @@ func TestEngineCheckOfAnUnpackedPackageStartsNoRuntime(t *testing.T) {
 	// A kit binding whose OA IPC receiver OA does not build is one the model
 	// host refuses to open.
 	data = []byte(strings.Replace(string(data), `"kind": "oa-ipc"`, `"kind": "oa-ipc", "kit": "whispercpp"`, 1))
-	plugtest.WriteFile(t, manifest, data, 0o600)
+	trustedpathtest.WriteFile(t, manifest, data, 0o600)
+	modelhostd := buildModelhostd(t)
+	previous := engineCheckModelhost
+	engineCheckModelhost = func() string { return modelhostd }
+	t.Cleanup(func() { engineCheckModelhost = previous })
 	temp := t.TempDir()
 	t.Setenv("TMP", temp)
 	t.Setenv("TEMP", temp)
@@ -93,7 +99,7 @@ func TestEngineCheckOfAnUnpackedPackageStartsNoRuntime(t *testing.T) {
 	var out, diagnostics strings.Builder
 	err = engineCommand([]string{"check", template, "--json", "--timeout", "20s"}, &out, &diagnostics)
 	if code := exitStatus(err); err == nil || code != exitRefused {
-		t.Fatalf("exit %v (%d), want refused\n%s", err, code, diagnostics.String())
+		t.Fatalf("exit %v (%d), want refused\n%s%s", err, code, out.String(), diagnostics.String())
 	}
 	var report engineCheckOutput
 	if err := json.Unmarshal([]byte(out.String()), &report); err != nil {
@@ -130,6 +136,28 @@ func TestEngineCheckOfAnUnpackedPackageStartsNoRuntime(t *testing.T) {
 	err = engineCommand([]string{"check", filepath.Join(t.TempDir(), "absent")}, &out, &diagnostics)
 	if code := exitStatus(err); code != exitUsage {
 		t.Fatalf("a missing package folder exits %d, want misuse", code)
+	}
+}
+
+// A check whose own time ends while modelhostd opens the package reports
+// the install case incomplete, never failed.
+func TestEngineCheckWhoseTimeEndsWhileOpeningThePackageIsIncomplete(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := engineCheckModelhost
+	engineCheckModelhost = func() string { return self }
+	t.Cleanup(func() { engineCheckModelhost = previous })
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	c := &engineCheck{dir: t.TempDir(), diagnostics: io.Discard, cases: map[string]*engineCase{}, w: &waiting{ctx: ctx}}
+	c.add(caseInstall)
+	if c.prepare() {
+		t.Fatal("prepare went on after the check's time ended")
+	}
+	if k := c.cases[caseInstall]; k.Result != engineIncomplete || !strings.Contains(k.Reason, "time ended") {
+		t.Fatalf("install: %s %s", k.Result, k.Reason)
 	}
 }
 

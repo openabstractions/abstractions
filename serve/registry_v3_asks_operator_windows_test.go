@@ -148,7 +148,7 @@ func testRegistryV3UnchangedPanelReview(t *testing.T, contained, grouped bool) {
 		t.Fatalf("Review changed the pinned program or question: %+v %+v %+v", got, source, mark)
 	}
 	questions, _, err := run.f.a.book.ApplicationHistory()
-	if err != nil || len(questions) != 1 || questions[0].ID != question.ID || questions[0].Key != asks.SelfRegisteredKey || !questions[0].Pending() {
+	if err != nil || len(questions) != 1 || questions[0].ID != question.ID || questions[0].Key != asks.SelfRegisteredNoRequestsKey || !questions[0].Pending() {
 		t.Fatal("the exact Review must own one pending question", questions, err)
 	}
 }

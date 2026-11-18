@@ -22,6 +22,7 @@ struct Invocation
   virtual std::vector<std::string_view> values(int param) const
   virtual std::istream& in(int param)
   virtual bool next_record(int param, std::string& record)
+  virtual bool put_record(int param, const std::string& record)
   virtual std::ostream& out(int param)
   virtual ReserveStream& reserve(int param)
   virtual Model model(int param)
@@ -29,6 +30,8 @@ struct Invocation
   virtual const Cancellation& cancellation() const
 template<class T>class Records
   bool next(T& record)
+template<class T>class RecordWriter
+  bool write(const T& record)
 struct Unsupported : std::runtime_error
 using Dispatch = std::function<std::optional<std::string>(Invocation&)>
 class Registration
@@ -52,6 +55,7 @@ struct ToolCall
   std::string id
   std::string name
   std::string arguments
+  std::optional<std::int32_t> arguments_bytes
 struct Message
   Role role
   std::int32_t text_bytes
@@ -59,6 +63,7 @@ struct Message
   std::vector<ToolCall> tool_calls
   std::string tool_call_id
   std::int32_t reasoning_bytes
+  std::optional<std::int32_t> call_count
 struct Tool
   std::string name
   std::int32_t description_bytes
@@ -173,7 +178,7 @@ inline void decode(std::string_view data, Generated& v)
 inline std::size_t decode_prefix(std::string_view data, Generated& v, int depth)
 inline std::optional<std::string> dispatch(ChatEngine& h, ::abstraction::engine::Invocation& in)
 struct ChatEngine
-  virtual Generated generate(const Generate& request, ::abstraction::engine::Records<Message>& messages, std::istream& texts, const std::vector<::abstraction::engine::View>& media, std::ostream& text, std::ostream& reasoning, const std::function<void(const TokenIds&)>& emit, const::abstraction::engine::Cancellation& cancellation)
+  virtual Generated generate(const Generate& request, ::abstraction::engine::Records<Message>& messages, std::istream& texts, const std::vector<::abstraction::engine::View>& media, std::ostream& text, std::ostream& reasoning, std::ostream& arguments, ::abstraction::engine::Records<ToolCall>& calls, ::abstraction::engine::RecordWriter<ToolCall>& tool_calls, const std::function<void(const TokenIds&)>& emit, const::abstraction::engine::Cancellation& cancellation)
   virtual void save_cache(const CacheKey& cache, std::ostream& saved, const::abstraction::engine::Cancellation& cancellation)
   virtual void restore_cache(const CacheKey& cache, ::abstraction::engine::View saved, const::abstraction::engine::Cancellation& cancellation)
 inline std::optional<std::string> dispatch(ChatEngine& h, ::abstraction::engine::Invocation& in)

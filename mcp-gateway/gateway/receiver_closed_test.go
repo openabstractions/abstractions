@@ -21,7 +21,7 @@ func TestSentMessageSaysTheChatSeesItAtItsNextTurn(t *testing.T) {
 		return last
 	}
 	to := MessagesSendInput{To: "app:oa-codex-integration"}
-	for _, reason := range []string{"", "receiver_closed", "codex_closed"} {
+	for _, reason := range []string{""} {
 		out := wire.SendResult{Outcome: wire.OutcomeSent, MessageID: "m1", Reason: reason, ReceiverWatching: reason == ""}
 		if got := said(testAgents{}, out, to); got != "Sent to Codex. Continue; its reply comes to this chat by itself." {
 			t.Fatalf("%q: %q", reason, got)
@@ -70,5 +70,30 @@ func TestSentToABlockedChatSaysWhy(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("untitled: no %q", want)
+	}
+}
+
+// A closed receiving chat: the sender reads one sentence that names no app,
+// and the words older runtimes answer read the same.
+func TestReceiverClosedTextNamesNoApp(t *testing.T) {
+	to := MessagesSendInput{To: "app:oa-codex-integration"}
+	for _, reason := range []string{"receiver_closed", "opencode_closed", "codex_closed"} {
+		out := wire.SendResult{Outcome: wire.OutcomeSent, MessageID: "m1", Reason: reason, ChatTitle: "Release"}
+		var texts []string
+		for _, c := range sendResultContent(testAgents{}, out, to).Content {
+			if text, ok := c.(*mcp.TextContent); ok && text.Text != "" && text.Text[0] != '{' {
+				texts = append(texts, text.Text)
+			}
+		}
+		want := []string{`Tell the person the chat title the result names: "Release".`, `Sent to "Release". Continue; its reply comes to this chat by itself.`,
+			"The receiving app is closed; the message waits until it opens. OA tells you if it expires unread."}
+		if strings.Join(texts, "\n") != strings.Join(want, "\n") {
+			t.Fatalf("%q: %q", reason, texts)
+		}
+	}
+	for _, word := range []string{"context_closed", "question_closed", "connection_closed", "reply_connection_closed", "app_closed"} {
+		if got := formerReason(word); got != word {
+			t.Fatalf("%s read as %q", word, got)
+		}
 	}
 }

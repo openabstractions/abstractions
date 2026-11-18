@@ -72,7 +72,7 @@ const (
 	// block, whatever the app's app_changes answers.
 	appSectionFollowEvery = time.Second
 	// appSectionFollowers bounds the follows this Panel serves at once; one
-	// more answers busy and its block rereads with its section.
+	// more waits for a follow to end within its own time.
 	appSectionFollowers = 32
 	// appInstancesKept bounds appInstanceSeen.
 	appInstancesKept = 1024
@@ -167,16 +167,25 @@ var appFollowGate = struct {
 	sync.Mutex
 	next    map[string]time.Time
 	serving int
-}{next: map[string]time.Time{}}
+	// freed is closed and replaced when a follow ends.
+	freed chan struct{}
+}{next: map[string]time.Time{}, freed: make(chan struct{})}
 
-// appFollowEnter waits until block may be followed again. ok is false when
-// appSectionFollowers follows are already served or ctx ends; done releases
-// the place.
+// appFollowEnter waits until block may be followed again and a follow place
+// is free. ok is false when ctx ends first; done releases the place.
 func appFollowEnter(ctx context.Context, block string) (done func(), ok bool) {
 	appFollowGate.Lock()
-	if appFollowGate.serving >= appSectionFollowers {
+	// A full gate waits for a follow to end within the caller's time; it
+	// answers busy only when that time ends first.
+	for appFollowGate.serving >= appSectionFollowers {
+		freed := appFollowGate.freed
 		appFollowGate.Unlock()
-		return nil, false
+		select {
+		case <-freed:
+		case <-ctx.Done():
+			return nil, false
+		}
+		appFollowGate.Lock()
 	}
 	now := time.Now()
 	for key, at := range appFollowGate.next {
@@ -194,6 +203,8 @@ func appFollowEnter(ctx context.Context, block string) (done func(), ok bool) {
 	done = func() {
 		appFollowGate.Lock()
 		appFollowGate.serving--
+		close(appFollowGate.freed)
+		appFollowGate.freed = make(chan struct{})
 		appFollowGate.Unlock()
 	}
 	if wait := time.Until(at); wait > 0 {
@@ -331,11 +342,37 @@ func (s *appSectionReads) live() error {
 
 // call calls one tool on instance as the Panel with a fresh outer key.
 func (s *appSectionReads) call(instance, tool, arguments, context string) (applications.CallResult, error) {
+	return s.send(appmodel.GatewayCall{Application: s.name, Instance: instance, Tool: tool, Arguments: appmodel.Raw(arguments), Context: context})
+}
+
+// read sends one of the page's own reads. It requires the read permit, so
+// showing a page never raises a question.
+func (s *appSectionReads) read(instance, tool, arguments string) (applications.CallResult, error) {
+	required := true
+	return s.send(appmodel.GatewayCall{Application: s.name, Instance: instance, Tool: tool, Arguments: appmodel.Raw(arguments), RequireReadPermit: &required})
+}
+
+func (s *appSectionReads) send(call appmodel.GatewayCall) (applications.CallResult, error) {
 	key, err := applications.NewIdempotencyKey()
 	if err != nil {
 		return applications.CallResult{}, err
 	}
-	return s.gateway.Call(key, appmodel.GatewayCall{Application: s.name, Instance: instance, Tool: tool, Arguments: appmodel.Raw(arguments), Context: context})
+	return s.gateway.Call(key, call)
+}
+
+// errAppReadOff is a page read the person's permissions refuse.
+var errAppReadOff = errors.New("reading the app is turned off in Permissions")
+
+// unreadable is the page's line for a read that failed with err.
+func (s *appSectionReads) unreadable(err error, otherwise string) string {
+	if errors.Is(err, errAppReadOff) {
+		title := s.title
+		if title == "" {
+			title = s.name
+		}
+		return "Reading " + title + " is turned off in Permissions."
+	}
+	return otherwise
 }
 
 // contextOf is the entry instance publishes for the context named name,
@@ -343,11 +380,13 @@ func (s *appSectionReads) call(instance, tool, arguments, context string) (appli
 func (s *appSectionReads) contextOf(instance, name string) (*appmodel.ContextEntry, error) {
 	page, ok := s.contexts[instance]
 	if !ok {
-		result, err := s.call(instance, "app_contexts", "{}", "")
+		result, err := s.read(instance, "app_contexts", "{}")
 		switch {
 		case err != nil:
 		case result.Outcome != applications.OutcomeApplied || result.Answer == nil || result.Answer.Contexts == nil:
 			err = errors.New("app_contexts answered " + result.Outcome.String() + " " + result.Reason)
+		case result.Answer.Contexts.Outcome == appmodel.ReadingOutcomeNotPermitted:
+			err = errAppReadOff
 		case result.Answer.Contexts.Outcome != appmodel.ReadingOutcomePage:
 			err = errors.New("app_contexts answered " + result.Answer.Contexts.Outcome.String() + " " + result.Answer.Contexts.Reason)
 		default:
@@ -369,12 +408,14 @@ func (s *appSectionReads) contextOf(instance, name string) (*appmodel.ContextEnt
 // snapshot reads the first page of a context.
 func (s *appSectionReads) snapshot(ref appmodel.ContextRef) (*appmodel.ContextSnapshot, error) {
 	request := appmodel.ReadRequest{Context: ref, Limit: appSectionRows}
-	result, err := s.call(ref.Instance, "app_read", string(appmodel.EncodeReadRequestAt(&request, 0)), "")
+	result, err := s.read(ref.Instance, "app_read", string(appmodel.EncodeReadRequestAt(&request, 0)))
 	switch {
 	case err != nil:
 		return nil, err
 	case result.Outcome != applications.OutcomeApplied || result.Answer == nil || result.Answer.Snapshot == nil:
 		return nil, errors.New("app_read answered " + result.Outcome.String() + " " + result.Reason)
+	case result.Answer.Snapshot.Outcome == appmodel.ReadingOutcomeNotPermitted:
+		return nil, errAppReadOff
 	case result.Answer.Snapshot.Outcome != appmodel.ReadingOutcomePage:
 		return nil, errors.New("app_read answered " + result.Answer.Snapshot.Outcome.String() + " " + result.Answer.Snapshot.Reason)
 	}
@@ -467,8 +508,10 @@ func (s *appSectionReads) agentGroup(sec *registrationwire.PanelSection, id stri
 		log.Printf("app page: %s's Panel section %s is a second agent section or names a member an agent section does not use; it is hidden", s.name, sec.ID)
 		return ""
 	}
+	// The app's own page shows no Assistant identity group: Turn on keeps
+	// the app as an assistant in the same press.
 	if place == appSectionsOnPage {
-		id = "app-agent-identity"
+		return ""
 	}
 	var enrollment *applications.AgentEnrollment
 	if s.enrollment != nil {
@@ -484,17 +527,18 @@ func (s *appSectionReads) agentGroup(sec *registrationwire.PanelSection, id stri
 // testedLine is the agent section's line for a host version outside the
 // declared tested range, or empty. The integration publishes the version as property host_version of
 // entity host in its connection context; the newest live instance answers.
-// A version the Panel cannot read reads as unknown, with one log line.
+// A version no instance answered for shows no line; a failed read writes one
+// log line.
 func (s *appSectionReads) testedLine() string {
 	if s.manifest.AgentHost == nil || s.manifest.AgentHost.Tested == nil {
 		return ""
 	}
 	tested := s.manifest.AgentHost.Tested
-	version, err := s.hostVersion()
+	version, answered, err := s.hostVersion()
 	if err != nil {
 		log.Printf("app page: the host version of %s is unreadable: %v", s.name, err)
 	}
-	if manifest.InTested(tested, version) {
+	if !answered || manifest.InTested(tested, version) {
 		return ""
 	}
 	has, title := "an unknown version", s.title
@@ -507,35 +551,35 @@ func (s *appSectionReads) testedLine() string {
 	return "Tested with " + title + " " + tested.Lowest + " to " + tested.Highest + ". This computer has " + has + "."
 }
 
-// hostVersion reads the host_version the newest live instance publishes;
-// empty when no instance runs or it publishes none.
-func (s *appSectionReads) hostVersion() (string, error) {
+// hostVersion reads the host_version the newest live instance publishes,
+// empty when it publishes none. answered is false when no instance runs or
+// the read failed.
+func (s *appSectionReads) hostVersion() (version string, answered bool, err error) {
 	if err := s.live(); err != nil {
-		return "", err
+		return "", false, err
 	}
 	if len(s.instances) == 0 {
-		return "", nil
+		return "", false, nil
 	}
 	entry, err := s.contextOf(s.instances[0], "connection")
 	if err != nil || entry == nil {
-		return "", err
+		return "", err == nil, err
 	}
 	entities, err := s.entities(entry)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	for _, entity := range entities {
 		if entity.ID != "host" {
 			continue
 		}
 		var properties map[string]json.RawMessage
-		var version string
 		if json.Unmarshal([]byte(entity.Properties), &properties) != nil || json.Unmarshal(properties["host_version"], &version) != nil {
-			return "", errors.New("host_version is not a string")
+			return "", true, errors.New("host_version is not a string")
 		}
-		return version, nil
+		return version, true, nil
 	}
-	return "", nil
+	return "", true, nil
 }
 
 // instanceBlocks is one block per live instance, newest first, at most
@@ -590,7 +634,7 @@ func (s *appSectionReads) statusBlock(sec *registrationwire.PanelSection, instan
 	entry, err := s.contextOf(instance, sec.Context)
 	if err != nil {
 		log.Printf("app page: %s's contexts are unreadable: %v", s.name, err)
-		return `<div data-oa-block>` + blockHead(nil, heading) + oaEmpty("This is unavailable right now.") + `</div>`
+		return `<div data-oa-block>` + blockHead(nil, heading) + oaEmpty(s.unreadable(err, "This is unavailable right now.")) + `</div>`
 	}
 	if entry == nil {
 		log.Printf("app page: an instance of %s does not publish the context %s of its section %s", s.name, sec.Context, sec.ID)
@@ -599,7 +643,7 @@ func (s *appSectionReads) statusBlock(sec *registrationwire.PanelSection, instan
 	snapshot, err := s.snapshot(entry.Context)
 	if err != nil {
 		log.Printf("app page: %s's context %s is unreadable: %v", s.name, sec.Context, err)
-		return `<div data-oa-block>` + blockHead(entry, heading) + oaEmpty("This is unavailable right now.") + `</div>`
+		return `<div data-oa-block>` + blockHead(entry, heading) + oaEmpty(s.unreadable(err, "This is unavailable right now.")) + `</div>`
 	}
 	e := html.EscapeString
 	return `<div data-oa-block id="` + e(id) + `" data-oa-follow data-oa-instance="` + e(instance) + `" data-oa-epoch="` + e(entry.Context.Epoch) + `" data-oa-revision="` + e(snapshot.Revision) + `">` +
@@ -682,7 +726,7 @@ func (s *appSectionReads) commandsBlock(sec *registrationwire.PanelSection, inst
 		found, err := s.contextOf(instance, sec.Context)
 		if err != nil {
 			log.Printf("app page: %s's contexts are unreadable: %v", s.name, err)
-			return `<div data-oa-block>` + blockHead(nil, heading) + oaEmpty("Its commands are unavailable right now.") + `</div>`
+			return `<div data-oa-block>` + blockHead(nil, heading) + oaEmpty(s.unreadable(err, "Its commands are unavailable right now.")) + `</div>`
 		}
 		if found == nil {
 			log.Printf("app page: an instance of %s does not publish the context %s of its section %s", s.name, sec.Context, sec.ID)
@@ -693,7 +737,7 @@ func (s *appSectionReads) commandsBlock(sec *registrationwire.PanelSection, inst
 	buttons, err := s.buttons(sec, instance)
 	if err != nil {
 		log.Printf("app page: %s's commands are unreadable: %v", s.name, err)
-		return `<div data-oa-block>` + blockHead(entry, heading) + oaEmpty("Its commands are unavailable right now.") + `</div>`
+		return `<div data-oa-block>` + blockHead(entry, heading) + oaEmpty(s.unreadable(err, "Its commands are unavailable right now.")) + `</div>`
 	}
 	if len(buttons) == 0 {
 		return `<div data-oa-block>` + blockHead(entry, heading) + oaEmpty("Nothing to run right now.") + `</div>`
@@ -807,6 +851,9 @@ func appSectionInput(sec *registrationwire.PanelSection, command string) *regist
 // hidden command writes one log line.
 func (s *appSectionReads) buttons(sec *registrationwire.PanelSection, instance string) ([]appSectionButton, error) {
 	listed, err := s.gateway.Commands(appmodel.CommandsQuery{Application: s.name, Instance: instance})
+	if err == nil && listed.Answer != nil && listed.Answer.Outcome == appmodel.ReadingOutcomeNotPermitted {
+		err = errAppReadOff
+	}
 	if err == nil && (listed.Outcome != applications.OutcomePage || listed.Answer == nil || listed.Answer.Outcome != appmodel.ReadingOutcomePage) {
 		err = errors.New("the app connection answered " + listed.Outcome.String() + " " + listed.Reason)
 	}
@@ -1365,7 +1412,7 @@ func (p *servicePanel) appSectionFollow(w http.ResponseWriter, r *http.Request, 
 	}
 	ref := appmodel.ContextRef{Instance: instance, Context: sec.Context, Epoch: q.Get("epoch")}
 	request := appmodel.ChangesRequest{Context: ref, AfterRevision: q.Get("revision"), WaitMs: appSectionFollowWait.Milliseconds()}
-	result, err := s.call(instance, "app_changes", string(appmodel.EncodeChangesRequestAt(&request, 0)), "")
+	result, err := s.read(instance, "app_changes", string(appmodel.EncodeChangesRequestAt(&request, 0)))
 	if err != nil {
 		panelError(w, err)
 		return
@@ -1801,30 +1848,28 @@ async function appSectionReread(group){
  const next=r&&r.html?appSectionNode(r.html):null;
  if(!next){group.hidden=true;return}
  group.replaceWith(next);appSectionsStart(next)}
-// At most appSectionFollowMax blocks follow at once, and each block's next
-// follow starts at least a second after its last. A block past the bound,
-// or one the Panel answers busy, rereads with its section every ten seconds.
-const appSectionFollowMax=8;let appSectionFollowing=0;
+// Every block the page shows follows its instance; each block's next follow
+// starts at least a second after its last. A follow the Panel answers busy
+// has waited its whole time for a place and follows again.
 async function appSectionFollow(block){
- const group=appSectionGroup(block);appSectionFollowing++;
- try{while(block.isConnected){
+ const group=appSectionGroup(block);
+ while(block.isConnected){
   const started=Date.now();let r=null;
   try{r=await call(appSectionPath(group.dataset.oaApp,'section-follow')+'?'+new URLSearchParams({section:group.dataset.oaSection,instance:block.dataset.oaInstance,epoch:block.dataset.oaEpoch,revision:block.dataset.oaRevision}))}catch(e){}
   if(!block.isConnected)return;
   if(!r){await appSectionPause(5000);continue}
   if(r.outcome==='unchanged')block.dataset.oaRevision=r.revision||block.dataset.oaRevision;
   else if(r.outcome==='changed'){const rows=block.querySelector('[data-oa-rows]');if(rows)rows.innerHTML=r.rows||'';block.dataset.oaRevision=r.revision||'';block.dataset.oaEpoch=r.epoch||''}
-  else if(r.outcome==='busy'){appSectionRefresh(group);return}
+  else if(r.outcome==='busy')continue
   else{await appSectionPause(2000);if(block.isConnected)try{await appSectionReread(group)}catch(e){}return}
   await appSectionPause(Math.max(0,1000-(Date.now()-started)))}}
- finally{appSectionFollowing--}}
 async function appSectionRefresh(group){
  if(group.oaRefreshing)return;group.oaRefreshing=true;
  while(group.isConnected){await appSectionPause(10000);if(!group.isConnected)return;if(document.visibilityState==='hidden')continue;try{await appSectionReread(group)}catch(e){}return}}
 function appSectionsStart(root){
  if(!root||!root.querySelectorAll)return;
  const groups=root.matches&&root.matches('[data-oa-section]')?[root]:[...root.querySelectorAll('[data-oa-section]')];
- for(const group of groups){let refresh=group.hasAttribute('data-oa-refresh');for(const block of group.querySelectorAll('[data-oa-follow]')){if(appSectionFollowing<appSectionFollowMax)appSectionFollow(block);else refresh=true}if(refresh)appSectionRefresh(group)}}
+ for(const group of groups){let refresh=group.hasAttribute('data-oa-refresh');for(const block of group.querySelectorAll('[data-oa-follow]'))appSectionFollow(block);if(refresh)appSectionRefresh(group)}}
 document.addEventListener('click',async event=>{
  const button=event.target&&event.target.closest?event.target.closest('button[data-oa-command],button[data-oa-folder-add]'):null;const group=appSectionGroup(button);if(!group)return;
  const status=button.dataset.status,app=group.dataset.oaApp,section=group.dataset.oaSection;

@@ -41,17 +41,26 @@ func TestMessagesWaitAboveMaximumWaitsTheMaximumAndSaysSo(t *testing.T) {
 	}
 }
 
-// A sent result whose chat has no live connector says nothing wakes it now.
+// A sent result whose chat has no live connector says only what is known
+// at the send: the chat is not open now and the message is kept. It makes
+// no claim about whether the chat is woken later.
 func TestMessagesSendNotLiveReasonIsPlain(t *testing.T) {
-	r := sendResultContent(agentNamesOf(&fixtureBackend{}), wire.SendResult{Outcome: wire.OutcomeSent, ReceiverWatching: true, Reason: "receiver_lapsed", ChatTitle: "Prepare release"}, MessagesSendInput{})
-	text := ""
-	for _, c := range r.Content {
-		if tc, ok := c.(*mcp.TextContent); ok {
-			text += tc.Text
+	for _, reason := range []string{"receiver_lapsed", "receiver_withdrawn"} {
+		r := sendResultContent(agentNamesOf(&fixtureBackend{}), wire.SendResult{Outcome: wire.OutcomeSent, ReceiverWatching: true, Reason: reason, ChatTitle: "Prepare release"}, MessagesSendInput{})
+		text := ""
+		for _, c := range r.Content {
+			if tc, ok := c.(*mcp.TextContent); ok {
+				text += tc.Text
+			}
 		}
-	}
-	if !strings.Contains(text, `"Prepare release"'s connection to OpenAbstractions stopped, so nothing wakes it now.`) {
-		t.Fatal(text)
+		if !strings.Contains(text, `"Prepare release" has no open connection to OpenAbstractions right now. The message is kept`) {
+			t.Fatal(reason, text)
+		}
+		for _, claim := range []string{"nothing wakes", "next use"} {
+			if strings.Contains(text, claim) {
+				t.Fatalf("%s: the text claims %q: %s", reason, claim, text)
+			}
+		}
 	}
 }
 

@@ -19,7 +19,7 @@ func TestApplicationPresenceLongContextTitleFailsOpen(t *testing.T) {
 	state := privatetest.Dir(t)
 	operator := rights.Subject{Account: "account", Program: filepath.Join(state, "operator.exe")}
 	app := rights.Subject{Account: "account", Program: filepath.Join(state, "app.exe")}
-	d, err := openApplications(state, "account", func(_ context.Context, s rights.Subject, action, _ string) (bool, error) {
+	d, err := openTestApplications(state, "account", func(_ context.Context, s rights.Subject, action, _ string) (bool, error) {
 		if action == ActionApplicationManage {
 			return s.Program == operator.Program, nil
 		}

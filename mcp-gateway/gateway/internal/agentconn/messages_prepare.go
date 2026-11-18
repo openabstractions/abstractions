@@ -117,7 +117,7 @@ var messagePrepareInvalidSteps = map[string]string{
 	"lifetime": "Nothing was sent. Set ttl_ms from 1000 to 604800000 and at least as long as answer_within_ms, and leave answer_within_ms out of a note.",
 	"kind":     "Nothing was sent. Set kind to question or note, or leave it out.",
 	"text":     "Nothing was sent. Give a non-empty plain-text body of at most 8192 bytes and a one-line subject of at most 80 characters.",
-	"receiver": "Nothing was sent. Name the receiver as Claude, Codex, OpenCode or app:<name>.",
+	"receiver": "Nothing was sent. Name the receiver as a connected agent's name or app:<name>.",
 }
 
 const messageUnclearChoiceGuidance = " If the displayed titles do not identify the intended chat, ask the person to rename it in its app, then discover the choices again. OA connection last-seen times describe connection observations and cannot establish which chat the person used."

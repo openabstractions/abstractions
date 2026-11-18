@@ -34,7 +34,7 @@ type hostLaunchInput struct {
 // The child fixes the session and native startup directory. Host metadata can
 // corroborate those facts; it cannot select another session, program or folder.
 func hostLaunch(ctx context.Context, session string, startup fileid.FileID, in *hostLaunchInput) *wire.ChatLaunch {
-	if in == nil || !codexQueueThread.MatchString(session) {
+	if in == nil || !hostThreadID.MatchString(session) {
 		return nil
 	}
 	current, err := fileid.Resolve(ctx, fileid.Self, startup.Path(), fileid.Options{Links: fileid.RefuseLinks})
@@ -274,7 +274,7 @@ func runClaudeChatServer(ctx context.Context, server *mcp.Server, b *messagesBac
 			if err := b.bindHostChat(id); err == nil {
 				release, err := b.followChatReceiverFor(ctx, call, func(route context.Context, receiver *messagesBackend) error {
 					receiver.status.setChatTitle(title)
-					state, err := hostWakeReceipt(route, b.application, receiver.contextName, id)
+					state, err := hostWakeReceipt(route, b.app(), receiver.contextName, id)
 					if err != nil {
 						return err
 					}

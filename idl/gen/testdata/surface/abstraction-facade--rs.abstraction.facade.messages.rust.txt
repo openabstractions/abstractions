@@ -284,12 +284,14 @@ pub struct InboxChange
   revision: ::std::string::String
   holder: ::std::string::String
   opened_unix_ms: i64
+  reason: ::std::string::String
 pub struct ChatInboxChange
   outcome: Outcome
   context: ::std::string::String
   revision: ::std::string::String
   holder: ::std::string::String
   opened_unix_ms: i64
+  reason: ::std::string::String
 pub struct Inbox
   program: ::std::string::String
   context: ::std::string::String
@@ -402,6 +404,15 @@ pub struct WakeRequest
 pub struct WakeResult
   outcome: WakeOutcome
   reason: ::std::string::String
+pub struct ListedChat
+  chat: ChatBinding
+  updated_unix_ms: i64
+  cwd: ::std::string::String
+pub struct ChatsRequest
+  cursor: ::std::string::String
+pub struct ChatsResult
+  chats: ::std::vec::Vec<ListedChat>
+  cursor: ::std::string::String
 pub struct EndpointRefusalDetail
   source: ::std::string::String
   decision: EndpointRefusalDecision
@@ -559,6 +570,12 @@ pub fn encode_wake_request_document(v: &WakeRequest) -> ::std::result::Result<::
 pub fn decode_wake_request_document(data: &[u8]) -> ::std::result::Result<WakeRequest, Refusal>
 pub fn encode_wake_result_document(v: &WakeResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_wake_result_document(data: &[u8]) -> ::std::result::Result<WakeResult, Refusal>
+pub fn encode_listed_chat_document(v: &ListedChat) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_listed_chat_document(data: &[u8]) -> ::std::result::Result<ListedChat, Refusal>
+pub fn encode_chats_request_document(v: &ChatsRequest) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_chats_request_document(data: &[u8]) -> ::std::result::Result<ChatsRequest, Refusal>
+pub fn encode_chats_result_document(v: &ChatsResult) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_chats_result_document(data: &[u8]) -> ::std::result::Result<ChatsResult, Refusal>
 pub mod internal
   pub fn decode_observe_delivery_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ObserveDeliveryResult, usize), super::Refusal>
   pub fn check_observe_delivery_result(v: &super::ObserveDeliveryResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
@@ -668,3 +685,12 @@ pub mod internal
   pub fn decode_wake_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::WakeResult, usize), super::Refusal>
   pub fn check_wake_result(v: &super::WakeResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_wake_result_at(v: &super::WakeResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_listed_chat_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ListedChat, usize), super::Refusal>
+  pub fn check_listed_chat(v: &super::ListedChat, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_listed_chat_at(v: &super::ListedChat, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_chats_request_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ChatsRequest, usize), super::Refusal>
+  pub fn check_chats_request(v: &super::ChatsRequest, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_chats_request_at(v: &super::ChatsRequest, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_chats_result_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ChatsResult, usize), super::Refusal>
+  pub fn check_chats_result(v: &super::ChatsResult, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_chats_result_at(v: &super::ChatsResult, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

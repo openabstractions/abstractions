@@ -230,7 +230,7 @@ func connectPresetEntry(ctx context.Context, holder presetHolder, operator prese
 }
 
 // budgetPreset replaces the daily budget, in the unit of the preset its
-// credential comes from, of the operator's hosted model server name: the
+// credential comes from, of the hosted model server name, whoever added it: the
 // declaration is removed and added again with the new budget, and restored
 // as it was when the new one is refused. Its spend today is kept (INF-C2).
 func budgetPreset(ctx context.Context, operator presetOperator, presets []hostedPreset, name string, amount int64) (connectResult, error) {
@@ -240,7 +240,7 @@ func budgetPreset(ctx context.Context, operator presetOperator, presets []hosted
 	}
 	var current *iclient.HostEntry
 	for i := range list.Hosts {
-		if e := list.Hosts[i].Entry; e.Name == name && e.Hosted && e.DeclaredBy == "operator" {
+		if e := list.Hosts[i].Entry; e.Name == name && e.Hosted {
 			current = &e
 		}
 	}

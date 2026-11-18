@@ -44,16 +44,13 @@ var helpAnchors = []helpEntry{
 	{"claude-connections", "agent-connection", helpSite + "reference.html#api-applications"},
 	{"claude-connections", "agent-receiving", helpSite + "reference.html#api-applications"},
 	{"claude-connections", "agent-answering", helpSite + "reference.html#api-applications"},
-	{"codex-connections", "agent-connection", helpSite + "reference.html#api-applications"},
-	{"codex-connections", "agent-receiving", helpSite + "reference.html#api-applications"},
-	{"codex-connections", "agent-answering", helpSite + "reference.html#api-applications"},
 	{"opencode-connections", "agent-connection", helpSite + "reference.html#api-applications"},
 	{"opencode-connections", "agent-receiving", helpSite + "reference.html#api-applications"},
 	{"opencode-connections", "agent-answering", helpSite + "reference.html#api-applications"},
 	// "Your apps" lists the registered applications; it links to the
 	// Applications reference, which documents registering and observing them.
-	{"status", "service-check", helpSite + "reference.html#api-applications"},
-	{"status", "apps-services", helpSite + "reference.html#panel-status-apps-services"},
+	{"status", "service-check", helpSite + "reference.html#panel-status-apps"},
+	{"status", "apps-more", helpSite + "reference.html#panel-status-apps"},
 	{"work", "account-work", helpSite + "reference.html#panel-work-account-work"},
 	// Downloads lists the download rows of the same units of work.
 	{"downloads", "downloads", helpSite + "reference.html#panel-work-account-work"},

@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations/releases"
 )
 
 // A core upgrade past a 0.9.0-era integration's core_below updates it from
@@ -109,7 +111,7 @@ func TestCoreUpgradeMarksTheReleasedComfyUIExtensionStale(t *testing.T) {
 	installedIntegration = func(upgrade string) (string, string, bool, error) {
 		return "0.8.1", "ComfyUI integration", upgrade == comfy, nil
 	}
-	got := catalog.PendingIntegrationUpdates("0.9.1")
+	got := catalog.PendingIntegrationUpdates(t.Context(), "0.9.1")
 	if len(got) != 1 || got[0].App != "comfyui" || !got[0].NeedsUpdate || got[0].Target != nil {
 		t.Fatalf("the pending ComfyUI update: %+v", got)
 	}
@@ -126,13 +128,96 @@ func TestIntegrationUpdateIsReadyOnlyWithARelease(t *testing.T) {
 	installedIntegration = func(code string) (string, string, bool, error) {
 		return "0.9.0", "OpenAbstractions for OpenCode", code == upgrade, nil
 	}
-	got := catalog.PendingIntegrationUpdates("0.9.1")
+	got := catalog.PendingIntegrationUpdates(t.Context(), "0.9.1")
 	if len(got) != 1 || !got[0].NeedsUpdate || got[0].Ready() {
 		t.Fatalf("with no 0.9.1 release the update is not ready: %+v", got)
 	}
 	catalog.IntegrationReleases = append(catalog.IntegrationReleases, IntegrationRelease{Version: "0.9.1", UpgradeCode: upgrade, MinCore: "0.9.1",
 		File: "integration-0.9.1.msi", SHA256: strings.Repeat("a", 64), Bytes: 4096, ProductCode: "{11111111-2222-3333-4444-555555555555}"})
-	if got := catalog.PendingIntegrationUpdates("0.9.1"); len(got) != 1 || !got[0].Ready() {
+	if got := catalog.PendingIntegrationUpdates(t.Context(), "0.9.1"); len(got) != 1 || !got[0].Ready() {
 		t.Fatalf("with the 0.9.1 release the update is ready: %+v", got)
+	}
+}
+
+// A pass that stops midway leaves the installed release and nothing else: the
+// reading stays true and no file records it. The next pass's update makes the
+// reading false.
+func TestPassThatStopsLeavesNothingBehind(t *testing.T) {
+	home := t.TempDir()
+	for _, name := range []string{"LOCALAPPDATA", "APPDATA", "ProgramData", "HOME", "XDG_STATE_HOME"} {
+		t.Setenv(name, home)
+	}
+	code := "{E850FD30-7D24-59C1-8625-AD2F515808B9}"
+	catalog := Catalog{IntegrationReleases: []IntegrationRelease{
+		{UpgradeCode: code, App: "comfyui", Version: "0.8.1", MinCore: "0.8.1", CoreBelow: "0.9.1"},
+		{UpgradeCode: code, App: "comfyui", Version: "0.9.1", MinCore: "0.9.1", File: "integration-0.9.1.msi",
+			SHA256: strings.Repeat("a", 64), Bytes: 4096, ProductCode: "{11111111-2222-3333-4444-555555555555}"},
+	}}
+	installed := "0.8.1"
+	restoreInstalled, restoreApply := installedIntegration, applyIntegrationUpdate
+	t.Cleanup(func() { installedIntegration, applyIntegrationUpdate = restoreInstalled, restoreApply })
+	installedIntegration = func(upgrade string) (string, string, bool, error) {
+		return installed, "OpenAbstractions for ComfyUI", upgrade == code, nil
+	}
+	applyIntegrationUpdate = func(ctx context.Context, p DesktopIntegration, _ Transfer) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		installed = "0.9.1"
+		return nil
+	}
+
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	if got := catalog.MaintainIntegrations(stopped, "0.9.1", nil); len(got) != 1 || got[0].Updated || !got[0].NeedsUpdate {
+		t.Fatalf("a stopped pass: %+v", got)
+	}
+	if got := catalog.PendingIntegrationUpdates(t.Context(), "0.9.1"); len(got) != 1 || got[0].App != "comfyui" {
+		t.Fatalf("after a stopped pass the integration still waits for its update: %+v", got)
+	}
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatalf("a stopped pass wrote %d entries (%v)", len(entries), err)
+	}
+	if got := catalog.MaintainIntegrations(t.Context(), "0.9.1", nil); len(got) != 1 || !got[0].Updated {
+		t.Fatalf("the next pass: %+v", got)
+	}
+	if got := catalog.PendingIntegrationUpdates(t.Context(), "0.9.1"); len(got) != 0 {
+		t.Fatalf("after the update nothing waits: %+v", got)
+	}
+}
+
+// A helper an earlier core placed in the account, with no package record,
+// counts as its integration installed: the pass installs the release that
+// replaces it, for every agent with a release table row.
+func TestCopyPlacedByEarlierCoreCountsAsInstalled(t *testing.T) {
+	code := "{8E0B8005-0E00-5720-9556-E5B984F15A96}"
+	for _, app := range []AppID{"opencode", "codex", "claude"} {
+		t.Run(string(app), func(t *testing.T) {
+			catalog := Catalog{IntegrationReleases: []IntegrationRelease{
+				{UpgradeCode: code, App: app, Version: "0.9.0", MinCore: "0.9.0", CoreBelow: "0.9.1", Title: "Agent"},
+				{UpgradeCode: code, App: app, Version: "0.9.1", MinCore: "0.9.1", File: "integration-0.9.1.msi",
+					SHA256: strings.Repeat("a", 64), Bytes: 4096, ProductCode: "{11111111-2222-3333-4444-555555555555}"},
+			}}
+			var applied []DesktopIntegration
+			placedApp := AppID("")
+			restoreInstalled, restorePlaced, restoreApply := installedIntegration, placedIntegration, applyIntegrationUpdate
+			t.Cleanup(func() {
+				installedIntegration, placedIntegration, applyIntegrationUpdate = restoreInstalled, restorePlaced, restoreApply
+			})
+			installedIntegration = func(string) (string, string, bool, error) { return "", "", false, nil }
+			placedIntegration = func(_ context.Context, name string) (string, bool, error) {
+				placedApp = AppID(name)
+				return releases.PlacedRelease, true, nil
+			}
+			applyIntegrationUpdate = func(_ context.Context, p DesktopIntegration, _ Transfer) error {
+				applied = append(applied, p)
+				return nil
+			}
+			got := catalog.MaintainIntegrations(t.Context(), "0.9.1", nil)
+			if len(got) != 1 || !got[0].Updated || got[0].Installed != releases.PlacedRelease || placedApp != app ||
+				len(applied) != 1 || applied[0].File != "integration-0.9.1.msi" || got[0].Title != "OpenAbstractions for Agent" {
+				t.Fatalf("the pass over a placed copy: %+v applied %+v (read %s)", got, applied, placedApp)
+			}
+		})
 	}
 }

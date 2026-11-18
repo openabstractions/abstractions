@@ -456,7 +456,7 @@ func (p *servicePanel) questions(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if choices := questionChoices(pageOptions(record)); len(choices) > 0 {
-				if record.Key == asks.SelfRegisteredKey {
+				if asks.IsSelfRegistered(record.Key) {
 					choices, _ = projectCataloguePopupChoices(record.Key, record.Options, choices)
 				}
 				// Each button reads as the popup's button for the same option.

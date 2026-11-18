@@ -31,20 +31,23 @@ type applicationV3Kept struct {
 type applicationV3Gateway struct {
 	connectUpgrade  map[string]priorConnectRegistration
 	connectUpgraded sync.Map
-	mu              sync.Mutex
-	directory       *applicationDirectory
-	receipts        *applicationV3Receipts
-	policy          *runtimeRights
-	asks            *runtimeAsks
-	epoch           string
-	owned           map[string]*ownedApplicationSession
-	starting        map[string]chan struct{}
-	start           func(context.Context, ownedApplicationImage, ownedApplicationBinding, []string, func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error)
-	load            func(context.Context, *identity.Peer, string) (*applicationV3Kept, error)
-	list            func(context.Context, *identity.Peer) ([]*applicationV3Kept, error)
-	consent         func(context.Context, applicationV3ConsentRequest) applicationV3ConsentResult
-	audit           func(context.Context, appmodel.CallRecord, string) error
-	auditCheck      func(appmodel.CallRecord, string) error
+	// chatsUnknown holds, per app, the registration revision whose
+	// instance answered that it has no chats tool.
+	chatsUnknown sync.Map
+	mu           sync.Mutex
+	directory    *applicationDirectory
+	receipts     *applicationV3Receipts
+	policy       *runtimeRights
+	asks         *runtimeAsks
+	epoch        string
+	owned        map[string]*ownedApplicationSession
+	starting     map[string]chan struct{}
+	start        func(context.Context, ownedApplicationImage, ownedApplicationBinding, []string, func(context.Context, ownedApplicationBinding) error) (*ownedApplicationSession, error)
+	load         func(context.Context, *identity.Peer, string) (*applicationV3Kept, error)
+	list         func(context.Context, *identity.Peer) ([]*applicationV3Kept, error)
+	consent      func(context.Context, applicationV3ConsentRequest) applicationV3ConsentResult
+	audit        func(context.Context, appmodel.CallRecord, string) error
+	auditCheck   func(appmodel.CallRecord, string) error
 	// report logs one bounded line for a failed owned start: the
 	// application name and the error, never arguments or payloads.
 	report func(error)
@@ -123,6 +126,13 @@ func (g *applicationV3Gateway) close() error {
 // such as one whose caller ended first. A later request may be permitted.
 var errQuietUnavailable = errors.New("rights unavailable")
 
+// errQuietRefused reports a rights decision that was made and does not permit
+// the call. errQuietNotGranted is the refusal with no stored rule behind it.
+var (
+	errQuietRefused    = errors.New("rights")
+	errQuietNotGranted = fmt.Errorf("%w: not granted", errQuietRefused)
+)
+
 func (g *applicationV3Gateway) quiet(ctx context.Context, c applicationV3Caller, k *applicationV3Kept, action string) error {
 	if !c.valid(g.directory.owner) {
 		return errors.New("caller")
@@ -137,8 +147,11 @@ func (g *applicationV3Gateway) quiet(ctx context.Context, c applicationV3Caller,
 	if d.Outcome == rights.DecisionOutcomeUnavailable {
 		return errQuietUnavailable
 	}
+	if d.Outcome == rights.DecisionOutcomeNotGranted {
+		return errQuietNotGranted
+	}
 	if d.Outcome != rights.DecisionOutcomePermitted {
-		return errors.New("rights")
+		return errQuietRefused
 	}
 	return c.recheck()
 }
@@ -288,8 +301,12 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 	regarding = k.program
 	// An integration's wake verb is the runtime's own call; public Call never
 	// delivers it, even under a command of the same name.
-	if !v.binding && call.Tool == integrationWakeVerb && g.directory.declaresIntegrationWake(ctx, k.manifest.Name) {
+	if !v.binding && isIntegrationRuntimeVerb(call.Tool) && g.directory.declaresIntegrationWake(ctx, k.manifest.Name) {
 		return refuse("forbidden", "wake", v)
+	}
+	// So is an integration's chats listing.
+	if !v.binding && call.Tool == integrationChatsTool && g.directory.declaresIntegrationWake(ctx, k.manifest.Name) {
+		return refuse("forbidden", "chats", v)
 	}
 	if !v.binding {
 		found := false
@@ -644,9 +661,12 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 		confirmed := result
 		appliedKept = &confirmed
 	}
-	if quietRead && authorization.recheck(ctx) != nil {
+	if quietRead {
 		// A permit withdrawn while the read waited releases no answer.
-		return refuse("not_permitted", "rights:not_granted", v)
+		if err := authorization.recheck(ctx); err != nil {
+			outcome, reason := quietReadRefusal(err)
+			return refuse(outcome, reason, v)
+		}
 	}
 	result = persist(result)
 	if err := authorization.recheck(ctx); err != nil {

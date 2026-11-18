@@ -32,37 +32,12 @@ func agentSetupBlocker(err error, agent string) string {
 		return "Connecting " + agent + " needs the installed OpenAbstractions. Open OpenAbstractions from the Start menu, then select Check again."
 	}
 	if errors.Is(err, setup.ErrNoInstalledAgentImage) {
-		return "OpenAbstractions for " + agent + " isn't installed. Install it from the Catalog, then connect."
+		return "OpenAbstractions for " + agent + " isn't installed. Add it from Apps, then turn it on."
 	}
 	if err != nil && errors.Is(err, os.ErrNotExist) {
 		return "OpenAbstractions is missing its connection helper. Reinstall OpenAbstractions, then select Check again."
 	}
 	return ""
-}
-
-// codexUnavailableSentence is the Codex page's sentence for a read that
-// stopped at stage reason (codexPanelConnections.read).
-func codexUnavailableSentence(reason string, err error) string {
-	if reason != "unsupported_platform" {
-		if sentence := agentSetupBlocker(err, codexConnectionTitle); sentence != "" {
-			return sentence
-		}
-	}
-	switch reason {
-	case "unsupported_platform":
-		return "OpenAbstractions can't connect Codex on this computer yet."
-	case "window_closed":
-		return "This page was closed. Open Codex again from Apps."
-	case "cli_selection":
-		return "Codex isn't installed on this computer. Install Codex, then select Check again."
-	case "installed_gateway":
-		return "OpenAbstractions is missing its connection helper. Reinstall OpenAbstractions, then select Check again."
-	case "setup_state":
-		return "OpenAbstractions couldn't read its Codex connection folder. Select Check again."
-	case "command_virtualized_profile", "command_unknown_profile", "command_profile_folder", "command_sandboxed":
-		return "Open OpenAbstractions from the Start menu, then select Check again."
-	}
-	return "Codex didn't answer when OpenAbstractions read its settings. Select Check again."
 }
 
 // agentAttention keeps, by party, the sentence of the last connection

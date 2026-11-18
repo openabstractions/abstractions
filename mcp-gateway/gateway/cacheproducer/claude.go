@@ -13,6 +13,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/connector/claude-plugin/hooks"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
+	public "github.com/openabstractions/abstractions/mcp-gateway/gateway/setupio"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -700,25 +701,8 @@ func applyClaude(ctx context.Context, o ClaudeOptions, self string, run claudeSe
 		return nil
 	}
 	if o.Action != "remove" {
-		for _, dir := range []string{root, filepath.Join(root, ".claude-plugin"), filepath.Join(root, "plugin"), filepath.Join(root, "plugin", ".claude-plugin"), filepath.Join(root, "plugin", "hooks")} {
-			if err := checkAuthority(); err != nil {
-				return err
-			}
-			if err := privatedir.Ensure(dir); err != nil {
-				return err
-			}
-		}
-		for name, b := range files {
-			if err := checkAuthority(); err != nil {
-				return err
-			}
-			path := filepath.Join(root, filepath.FromSlash(name))
-			if err := privatedir.Ensure(filepath.Dir(path)); err != nil {
-				return err
-			}
-			if err := (casapi.BoundedFileStore{MaxBytes: claudePayloadLimit}).WriteContext(ctx, path, casapi.Value{Data: admitted[name]}, b); err != nil {
-				return err
-			}
+		if _, err := public.WritePiecesPrivate(ctx, root, files, admitted, claudePayloadLimit, checkAuthority); err != nil {
+			return err
 		}
 		// Payload provenance is durable before the first vendor effect. The two
 		// ownership bits remain false until independently confirmed readback.

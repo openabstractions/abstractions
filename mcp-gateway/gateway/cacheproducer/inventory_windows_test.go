@@ -47,7 +47,7 @@ func TestCopyProducerHeldSourceAndReceiptRefuseWithoutEffects(t *testing.T) {
 					t.Fatal("held source accepted for repair")
 				}
 			} else {
-				rows, err := copiesInConfig(context.Background(), config, vendor.run, nil)
+				rows, err := copiesInConfig(context.Background(), config, vendor.run)
 				if err != nil || len(rows) != 1 || rows[0].CanReconcile() {
 					t.Fatalf("held receipt: %+v, %v", rows, err)
 				}

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,6 +11,7 @@ import (
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -29,18 +29,13 @@ import (
 	"github.com/openabstractions/abstraction-facade/go-core/resolution"
 	fullwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/client"
-	"github.com/openabstractions/abstraction-facade/go/programfiles"
 	facaderuntime "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
+	inferenceservice "github.com/openabstractions/abstraction-inference/go/service"
 	acceptance "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
-
-	bridge "github.com/openabstractions/abstraction-provider-modelbridge/go/bridge"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
-	modelhostservice "github.com/openabstractions/abstraction-provider-modelhost/go/service"
-	resclient "github.com/openabstractions/abstraction-resource/go/client"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rights "github.com/openabstractions/abstraction-rights/go/client"
 	router "github.com/openabstractions/abstraction-router/go"
@@ -148,6 +143,9 @@ type hostedUpstream struct {
 	mu               sync.Mutex
 	chat             []string
 	http11ClosePosts int
+	// thought, when set, streams as reasoning_content before the answer,
+	// as DeepSeek's wire does.
+	thought string
 }
 
 type chat3CompositionSink struct{}
@@ -195,7 +193,7 @@ func composeChat3FixtureWithLog(t *testing.T, legacy bool, productHome string, s
 		t.Fatal(err)
 	}
 	t.Cleanup(credentials.close)
-	questions, err := composeAsks(options, rights, func(error) {})
+	questions, err := composeOpenAsks(t, options, rights, func(error) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +281,7 @@ func (f *chat3ComposedFixture) chat(t *testing.T, contract string, scope fwire.S
 	return &binding, resolved
 }
 
-func TestChat3ActualRuntimeCompositionBindsOnlyLocalAndKeepsOlderFacadeUnready(t *testing.T) {
+func TestChat3ActualRuntimeCompositionBindsBothEndpointsAndKeepsOlderFacadeUnready(t *testing.T) {
 	for _, legacy := range []bool{false, true} {
 		t.Run(fmt.Sprint(legacy), func(t *testing.T) {
 			f := composeChat3Fixture(t, legacy, "")
@@ -313,12 +311,14 @@ func TestChat3ActualRuntimeCompositionBindsOnlyLocalAndKeepsOlderFacadeUnready(t
 			if err != nil || window.Window == nil || window.Window.LogicalOwner != f.facade.JobLogicalOwner() || window.Window.LogicalOwner == "" {
 				t.Fatal(window, err)
 			}
-			if remote, _ := f.chat(t, "abstraction.inference/chat@3", fwire.ScopeRemote); remote != nil {
-				t.Fatal("remote chat3 advertised")
+			// The hosted endpoint serves chat@3 under the same logical owner.
+			remote, hosted := f.chat(t, "abstraction.inference/chat@3", fwire.ScopeRemote)
+			if remote == nil || hosted.Reference.Endpoint != f.inference.remoteEndpoint {
+				t.Fatal("hosted chat3 not advertised on the hosted endpoint", hosted)
 			}
-			_, err = iwire.NewChatV3Client(listen.FrameClient{Endpoint: f.inference.remoteEndpoint, Timeout: time.Second}).GetHistoryWindow()
-			if err == nil || !strings.Contains(err.Error(), "unknown_service") {
-				t.Fatal("remote endpoint served chat3", err)
+			remoteWindow, err := iwire.NewChatV3Client(remote.WithDefaults(5*time.Second, 1<<20)).GetHistoryWindow()
+			if err != nil || remoteWindow.Window == nil || remoteWindow.Window.LogicalOwner != window.Window.LogicalOwner {
+				t.Fatal("hosted endpoint chat3 window", remoteWindow, err)
 			}
 		})
 	}
@@ -635,64 +635,13 @@ func TestChat3ActualCompositionFirstUseAllowsOneEffectAndRefusesBeforeEffect(t *
 	}
 }
 
-type chat3FixtureACL struct{}
-
-func (chat3FixtureACL) Restrict([]string) error                  { return nil }
-func (chat3FixtureACL) Check(string, *programfiles.Handle) error { return nil }
-
-type chat3FixtureObjects struct{ path string }
-
-func (s chat3FixtureObjects) Resolve(store, id string, _ bridge.Accepts) (modelhost.Object, error) {
-	if store != "fixture" || (id != "tiny" && id != "main") {
-		return modelhost.Object{}, fmt.Errorf("unknown fixture object")
-	}
-	return modelhost.Object{Store: store, ID: id, Path: s.path, File: "model.gguf", Size: 2048}, nil
-}
-func (chat3FixtureObjects) Stores() []string   { return []string{"fixture"} }
-func (chat3FixtureObjects) Root(string) string { return "" }
-
-type chat3FixtureLeases struct{ normal, free, released atomic.Int32 }
-
-func (b *chat3FixtureLeases) Acquire(resource string, amount int64, _ time.Duration) (resclient.AcquireResult, error) {
-	n := b.normal.Add(1)
-	return resclient.AcquireResult{Outcome: resclient.AcquireOutcomeAcquired, Lease: &resclient.Lease{ID: fmt.Sprintf("normal-%d", n), Resource: resource, Amount: amount}, Asked: []resclient.YieldRecord{}}, nil
-}
-func (b *chat3FixtureLeases) AcquireFree(resource string, amount int64) (resclient.AcquireFreeResult, error) {
-	n := b.free.Add(1)
-	return resclient.AcquireFreeResult{Outcome: resclient.AcquireFreeOutcomeAcquired, Lease: &resclient.Lease{ID: fmt.Sprintf("free-%d", n), Resource: resource, Amount: amount}, Asked: []resclient.YieldRecord{}}, nil
-}
-func (*chat3FixtureLeases) Renew(string) (resclient.LeaseChange, error) {
-	return resclient.LeaseChange{Applied: true}, nil
-}
-func (*chat3FixtureLeases) BindProcess(string, int) (resclient.ProcessBindResult, error) {
-	return resclient.ProcessBindResult{Outcome: resclient.ProcessBindOutcomeBound}, nil
-}
-func (*chat3FixtureLeases) Label(string, string) (resclient.LeaseChange, error) {
-	return resclient.LeaseChange{Applied: true}, nil
-}
-
-func (b *chat3FixtureLeases) Release(string) (resclient.LeaseChange, error) {
-	b.released.Add(1)
-	return resclient.LeaseChange{Applied: true}, nil
-}
-func (*chat3FixtureLeases) Observe(ctx context.Context, cursor string, wait time.Duration) (resclient.YieldPage, error) {
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-	case <-timer.C:
-	}
-	return resclient.YieldPage{Requests: []resclient.YieldRequest{}, Next: cursor}, nil
-}
-func (*chat3FixtureLeases) Answer(context.Context, string, resclient.YieldAnswer, string) (resclient.AnswerResult, error) {
-	return resclient.AnswerResult{Recorded: true}, nil
-}
-
 type chat3ObservedScope struct {
 	scope             string
 	affinity, persist bool
-	use               iwire.ChatUse
-	hasUse            bool
+	// free is whether the runtime asked for free capacity alone.
+	free   bool
+	use    iwire.ChatUse
+	hasUse bool
 }
 
 func nextChat3Scope(t *testing.T, seen <-chan chat3ObservedScope) chat3ObservedScope {
@@ -722,27 +671,32 @@ func TestRuntimeInferencePrivateModelLeafFixture(t *testing.T) {
 	}
 }
 
-// This reuses modelhost's existing fakeengine source and real pinned process,
-// native leaf, admission, EngineClient and holder owners. No model or GPU runs.
-func (f *chat3ComposedFixture) modelLeaf(t *testing.T) (*modelhost.Host, *chat3FixtureLeases, chan chat3ObservedScope, string) {
-	t.Helper()
-	model, book, seen, name, _ := f.modelLeafBodies(t)
-	return model, book, seen, name
+// chat3Leaf is the model leaf the OpenCode chat3 tests reach through the
+// runtime: an inference provider over modelhost's fakeengine, served on a
+// designated runtime leaf. It counts the executions the runtime asked of it.
+type chat3Leaf struct {
+	// normal and free count executions by the capacity the runtime asked.
+	normal, free atomic.Int32
 }
 
-func (f *chat3ComposedFixture) modelLeafBodies(t *testing.T) (*modelhost.Host, *chat3FixtureLeases, chan chat3ObservedScope, string, func() [][]byte) {
+// modelLeaf starts modelhost's fakeengine source as a stand-in engine for
+// tiny:1b and serves it as a native provider on the fixture's runtime. No
+// model or GPU runs.
+func (f *chat3ComposedFixture) modelLeaf(t *testing.T) (*chat3Leaf, chan chat3ObservedScope, string) {
+	t.Helper()
+	leaf, seen, name, _ := f.modelLeafBodies(t)
+	return leaf, seen, name
+}
+
+func (f *chat3ComposedFixture) modelLeafBodies(t *testing.T) (*chat3Leaf, chan chat3ObservedScope, string, func() [][]byte) {
 	t.Helper()
 	if runtime.GOOS != "windows" {
-		t.Skip("existing engine peer proof requires Windows")
+		t.Skip("the stand-in engine is built here as a Windows program")
 	}
 	engine := filepath.Join(t.TempDir(), "fakeengine.exe")
 	build := exec.Command("go", "-C", privateInput(t, "..", "openabstractions-flat", "abstraction-provider-modelhost", "go"), "build", "-buildvcs=false", "-o", engine, "./host/testdata/fakeengine")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("existing fakeengine build: %v %s", err, out)
-	}
-	engineBytes, err := os.ReadFile(engine)
-	if err != nil {
-		t.Fatal(err)
 	}
 	weights := filepath.Join(t.TempDir(), "model.gguf")
 	if err := os.WriteFile(weights, make([]byte, 2048), 0600); err != nil {
@@ -753,56 +707,96 @@ func (f *chat3ComposedFixture) modelLeafBodies(t *testing.T) (*modelhost.Host, *
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(sockets) })
-	book := &chat3FixtureLeases{}
-	model, err := modelhost.New(modelhost.Options{Models: []modelhost.Model{{Name: "tiny:1b", Store: "fixture", Object: "tiny"}, {Name: "main:2b", Store: "fixture", Object: "main"}},
-		Engine: modelhost.Engine{Program: engine, Pin: modelhost.EnginePin{Release: "test", Program: filepath.Base(engine), Files: []programfiles.File{{Path: filepath.Base(engine), Size: int64(len(engineBytes)), SHA256: fmt.Sprintf("%x", sha256.Sum256(engineBytes))}}},
-			Record: filepath.Join(t.TempDir(), "engine.files"), Sockets: filepath.Join(sockets, "s"), Files: programfiles.NewVerifier(programfiles.Options{ACL: chat3FixtureACL{}})},
-		Source: chat3FixtureObjects{weights}, Leases: book, Idle: time.Hour})
-	if err != nil {
+	socket := filepath.Join(sockets, "e.sock")
+	process := exec.Command(engine, "--model", weights, "--alias", "tiny:1b", "--host", socket)
+	process.Stdout, process.Stderr = os.Stderr, os.Stderr
+	if err := process.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(model.Close)
+	t.Cleanup(func() {
+		//unchecked: the stand-in engine is this test's own child
+		_ = process.Process.Kill()
+		//unchecked: the exit of a killed child
+		_ = process.Wait()
+	})
 	var mu sync.Mutex
 	var bodies [][]byte
-	leafRoutes := router.New(router.OpenAICompatible("modelhost-engine", model.Base("tiny:1b"), "/v1", model.Models()))
-	cfg := modelhostservice.ProviderConfig(model, leafRoutes, func(err error) { t.Log(err) })
-	if cfg.HTTP != nil {
-		base := cfg.HTTP.Transport
-		if base == nil {
-			base = http.DefaultTransport
+	unix := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	}}
+	// The stand-in engine signals nothing when it serves; its health is read
+	// again at a thousandth of the test's remaining time.
+	poll := time.Millisecond
+	if deadline, ok := t.Deadline(); ok {
+		poll = max(poll, time.Until(deadline)/1000)
+	}
+	for ready := false; !ready; {
+		response, err := (&http.Client{Transport: unix}).Get("http://engine/health")
+		if err == nil {
+			ready = response.StatusCode == http.StatusOK
+			response.Body.Close()
 		}
-		cfg.HTTP.Transport = recordingRoundTripper(func(request *http.Request) (*http.Response, error) {
-			var body []byte
-			if request.Body != nil {
-				var err error
-				body, err = io.ReadAll(request.Body)
-				if err != nil {
-					return nil, err
-				}
-				request.Body.Close()
-				request.Body = io.NopCloser(bytes.NewReader(body))
-				request.ContentLength = int64(len(body))
-				request.GetBody = func() (io.ReadCloser, error) {
-					return io.NopCloser(bytes.NewReader(body)), nil
-				}
+		if !ready {
+			select {
+			case <-t.Context().Done():
+				t.Fatal("the stand-in engine did not become ready")
+			case <-time.After(poll):
 			}
-			if len(body) > 0 && bytes.Contains(body, []byte(`"messages"`)) {
-				mu.Lock()
-				bodies = append(bodies, append([]byte(nil), body...))
-				mu.Unlock()
-			}
-			return base.RoundTrip(request)
-		})
+		}
 	}
+	recording := recordingRoundTripper(func(request *http.Request) (*http.Response, error) {
+		var body []byte
+		if request.Body != nil {
+			var err error
+			body, err = io.ReadAll(request.Body)
+			if err != nil {
+				return nil, err
+			}
+			request.Body.Close()
+			request.Body = io.NopCloser(bytes.NewReader(body))
+			request.ContentLength = int64(len(body))
+			request.GetBody = func() (io.ReadCloser, error) {
+				return io.NopCloser(bytes.NewReader(body)), nil
+			}
+		}
+		if len(body) > 0 && bytes.Contains(body, []byte(`"messages"`)) {
+			mu.Lock()
+			bodies = append(bodies, append([]byte(nil), body...))
+			mu.Unlock()
+		}
+		return unix.RoundTrip(request)
+	})
+	leaf := &chat3Leaf{}
 	seen := make(chan chat3ObservedScope, 16)
-	wait := cfg.WaitExecution
-	cfg.WaitExecution = func(ctx context.Context, h *router.Host, name string) inference.ExecutionPreparation {
-		scope, affinity, persist := inference.ExecutionCacheScope(ctx)
-		use, hasUse := inference.ExecutionUse(ctx)
-		seen <- chat3ObservedScope{scope: scope, affinity: affinity, persist: persist, use: use, hasUse: hasUse}
-		return wait(ctx, h, name)
-	}
-	provider, err := inference.New(cfg)
+	name := fmt.Sprintf("chat3-leaf-%d", time.Now().UnixNano())
+	provider, err := inference.New(inference.Config{
+		ChatLogicalOwner: name,
+		FreeCapacity:     true,
+		Router:           router.New(router.OpenAICompatible("modelhost-engine", "http://engine", "/v1", []string{"tiny:1b"})),
+		HTTP:             &http.Client{Transport: recording},
+		LocalHTTP: func(context.Context, *router.Host) (*http.Client, error) {
+			return &http.Client{Transport: recording}, nil
+		},
+		Decide: func(context.Context, inference.Subject, string, string) (string, error) { return "permitted", nil },
+		Apply: func(context.Context, inference.Subject, string, string, string) (map[string]string, string) {
+			return nil, "applied"
+		},
+		// The stand-in engine is loaded from the start: every admission
+		// is ready, free capacity included.
+		Admit: func(context.Context, *router.Host, string) (string, bool) { return "", true },
+		WaitExecution: func(ctx context.Context, _ *router.Host, _ string) inference.ExecutionPreparation {
+			scope, affinity, persist := inference.ExecutionCacheScope(ctx)
+			use, hasUse := inference.ExecutionUse(ctx)
+			free := inference.FreeCapacityAdmission(ctx)
+			if free {
+				leaf.free.Add(1)
+			} else {
+				leaf.normal.Add(1)
+			}
+			seen <- chat3ObservedScope{scope: scope, affinity: affinity, persist: persist, free: free, use: use, hasUse: hasUse}
+			return inference.ExecutionPreparation{Ready: true}
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -811,20 +805,19 @@ func (f *chat3ComposedFixture) modelLeafBodies(t *testing.T) (*modelhost.Host, *
 		t.Fatal(err)
 	}
 	self = identity.NormalizeSubjectProgram(self)
-	name := fmt.Sprintf("chat3-leaf-%d", time.Now().UnixNano())
 	endpoint := mustProviderEndpoint(t, name)
 	leafRelease, err := listen.UseTestRuntimeLeaf(endpoint)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(leafRelease)
-	leaf, err := modelhostservice.Listen(provider, self)
+	served, err := inferenceservice.ListenDesignatedLeaf(provider, inference.ExecutionLocal, self)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- leaf.Serve(ctx) }()
+	go func() { done <- served.Serve(ctx) }()
 	t.Cleanup(func() {
 		cancel()
 		<-done
@@ -849,7 +842,7 @@ func (f *chat3ComposedFixture) modelLeafBodies(t *testing.T) (*modelhost.Host, *
 	native.BindingID = file.bindingID()
 	f.inference.router.SetHosts(native)
 	f.inference.router.Survey()
-	return model, book, seen, name, func() [][]byte {
+	return leaf, seen, name, func() [][]byte {
 		mu.Lock()
 		defer mu.Unlock()
 		out := make([][]byte, len(bodies))
@@ -940,17 +933,13 @@ func TestChat3OpenCodeAdapterSessionMapping(t *testing.T) {
 func TestChat3OpenCodeRealLeafTitleAndSessionScopes(t *testing.T) {
 	requireIPCAddon(t)
 	f := composeChat3Fixture(t, false, "")
-	model, leases, seen, name := f.modelLeaf(t)
-	if _, err := model.Ensure(t.Context(), "main:2b"); err != nil {
-		t.Fatal(err)
-	}
-	main := model.Lease("main:2b")
+	leaf, seen, name := f.modelLeaf(t)
 	node := f.nodePolicy(t, "title", "tiny:1b")
 	setCompleteRule(t, f.options.endpoint, node, name, true)
 	f.openCode(t, "title", "tiny:1b")
 	title := nextChat3Scope(t, seen)
-	if title.scope == "" || title.affinity || !title.hasUse || title.use != iwire.ChatUseTitle || leases.free.Load() != 1 || leases.normal.Load() != 1 || leases.released.Load() != 0 || model.Lease("main:2b") != main {
-		t.Fatal("title disturbed main lease or carried conversation affinity", title, leases.free.Load(), leases.normal.Load(), leases.released.Load())
+	if title.scope == "" || title.affinity || !title.hasUse || title.use != iwire.ChatUseTitle || !title.free || leaf.free.Load() != 1 || leaf.normal.Load() != 0 {
+		t.Fatal("title asked for more than free capacity or carried conversation affinity", title, leaf.free.Load(), leaf.normal.Load())
 	}
 	f.openCode(t, "stream", "tiny:1b")
 	turn := nextChat3Scope(t, seen)
@@ -986,17 +975,14 @@ func TestChat3OpenCodeRealLeafTitleAndSessionScopes(t *testing.T) {
 func TestChat3OpenCodeActualOlderFacadeFallsBackAndKeepsTitleDisabled(t *testing.T) {
 	requireIPCAddon(t)
 	f := composeChat3Fixture(t, true, "")
-	model, leases, seen, name := f.modelLeaf(t)
-	if _, err := model.Ensure(t.Context(), "tiny:1b"); err != nil {
-		t.Fatal(err)
-	}
+	leaf, seen, name := f.modelLeaf(t)
 	node := f.nodePolicy(t, "local", "tiny:1b")
 	f.nodePolicy(t, "title", "tiny:1b")
 	setCompleteRule(t, f.options.endpoint, node, name, true)
 	f.openCode(t, "legacy", "tiny:1b")
 	_ = nextChat3Scope(t, seen)
-	if leases.normal.Load() != 1 {
-		t.Fatal("chat2 fallback effects", leases.normal.Load())
+	if leaf.normal.Load() != 1 {
+		t.Fatal("chat2 fallback effects", leaf.normal.Load())
 	}
 	f.openCode(t, "unready-title", "tiny:1b")
 	select {
@@ -1004,8 +990,8 @@ func TestChat3OpenCodeActualOlderFacadeFallsBackAndKeepsTitleDisabled(t *testing
 		t.Fatal("unready title executed", unexpected)
 	default:
 	}
-	if leases.normal.Load() != 1 {
-		t.Fatal("unready title executed", leases.normal.Load())
+	if leaf.normal.Load() != 1 || leaf.free.Load() != 0 {
+		t.Fatal("unready title executed", leaf.normal.Load(), leaf.free.Load())
 	}
 }
 
@@ -1016,10 +1002,7 @@ func TestChat3OpenCodeActualOlderFacadeFallsBackAndKeepsTitleDisabled(t *testing
 func TestChat3OpenCodeRetriesAfter429503AndBrokenStream(t *testing.T) {
 	requireIPCAddon(t)
 	f := composeChat3Fixture(t, false, "")
-	model, _, _, name := f.modelLeaf(t)
-	if _, err := model.Ensure(t.Context(), "tiny:1b"); err != nil {
-		t.Fatal(err)
-	}
+	_, _, name := f.modelLeaf(t)
 	node := f.nodePolicy(t, "local", "tiny:1b")
 	setCompleteRule(t, f.options.endpoint, node, name, true)
 	f.openCode(t, "retryable", "tiny:1b")
@@ -1028,10 +1011,7 @@ func TestChat3OpenCodeRetriesAfter429503AndBrokenStream(t *testing.T) {
 func TestChat3OpenCodeSameBeginningToHost(t *testing.T) {
 	requireIPCAddon(t)
 	f := composeChat3Fixture(t, false, "")
-	model, _, _, name, bodies := f.modelLeafBodies(t)
-	if _, err := model.Ensure(t.Context(), "tiny:1b"); err != nil {
-		t.Fatal(err)
-	}
+	_, _, name, bodies := f.modelLeafBodies(t)
 	node := f.nodePolicy(t, "local", "tiny:1b")
 	setCompleteRule(t, f.options.endpoint, node, name, true)
 	f.openCode(t, "same-beginning", "tiny:1b")
@@ -1120,7 +1100,9 @@ func assertHostSameBeginning(t *testing.T, bodies [][]byte) {
 	}
 }
 
-func TestChat3OpenCodeRemoteScopeNegotiatesOnlyChat2(t *testing.T) {
+// OpenCode at scope remote negotiates chat@4 on the hosted endpoint, and a
+// model that only a local server has finds no host there.
+func TestChat3OpenCodeRemoteScopeNegotiatesChat4(t *testing.T) {
 	requireIPCAddon(t)
 	f := composeChat3Fixture(t, false, "")
 	f.nodePolicy(t, "local", "fixture-chat:1b")
@@ -1129,10 +1111,20 @@ func TestChat3OpenCodeRemoteScopeNegotiatesOnlyChat2(t *testing.T) {
 
 func newHostedUpstream(t *testing.T) *hostedUpstream {
 	t.Helper()
-	u := &hostedUpstream{}
+	return newThinkingHostedUpstream(t, "")
+}
+
+// newThinkingHostedUpstream is a hosted server whose answers carry thought.
+func newThinkingHostedUpstream(t *testing.T, thought string) *hostedUpstream {
+	t.Helper()
+	u := &hostedUpstream{thought: thought}
 	u.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		authorized := r.Header.Get("Authorization") == "Bearer "+testCredentialSecret
 		if r.Method == http.MethodPost {
+			// A host reads the whole request before it answers; a chat@3
+			// body arrives as it is written.
+			//unchecked: the fixture answers whatever arrived
+			io.Copy(io.Discard, r.Body)
 			u.mu.Lock()
 			u.chat = append(u.chat, r.Header.Get("Authorization"))
 			if r.ProtoMajor == 1 && r.ProtoMinor == 1 && r.Close {
@@ -1147,6 +1139,9 @@ func newHostedUpstream(t *testing.T) *hostedUpstream {
 		if r.Method == http.MethodGet {
 			w.Write([]byte(`{"data":[{"id":"anthropic/claude-sonnet-5"}]}`))
 			return
+		}
+		if u.thought != "" {
+			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":%q}}]}\n\n", u.thought)
 		}
 		for _, c := range []string{"Hel", "lo", "!"} {
 			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", c)
@@ -1348,16 +1343,11 @@ func seedHostedCredentialRegistration(t *testing.T, options runtimeFlags) {
 	}
 }
 
-// The runtime publishes chat@1. A hosted host lists its models with the
-// registered credential; a program with a complete Block is not permitted
-// and nothing reaches the upstream; with the rule the reply streams, the
-// upstream sees the credential once, and the secret is in no reply, record,
-// log or state file. Revocation refuses another call before provider I/O.
-func TestRuntimeInferenceAppliesAHostedCredential(t *testing.T) {
-	if !statusTransportProvesProgram(t) {
-		t.Skip("Program proof unavailable on current shared transport")
-	}
-	upstream := newHostedUpstream(t)
+// startHostedRuntime starts the runtime through its real start with one
+// hosted server, openrouter at base, whose credential this test program
+// holds. The credentials tool's output goes to transcript.
+func startHostedRuntime(t *testing.T, base string, transcript *strings.Builder) (runtimeFlags, string) {
+	t.Helper()
 	options, _ := isolatedRuntime(t)
 	// Give the fresh private state to the Rights owner before publishing the
 	// test registration, which creates evidence of prior provider use. A
@@ -1374,7 +1364,7 @@ func TestRuntimeInferenceAppliesAHostedCredential(t *testing.T) {
 	if fixtureRights.automaticReceipts.adoptionPending.Load() {
 		t.Fatal("fresh private state did not complete Rights adoption")
 	}
-	config := fmt.Sprintf(`{"local":[],"hosted":[{"name":"openrouter","base":%q,"wire":"openai-compatible","credential":"openrouter"}],"ceilings":{"openrouter":{"tokens_per_day":100000}}}`, upstream.URL+"/api/v1")
+	config := fmt.Sprintf(`{"local":[],"hosted":[{"name":"openrouter","base":%q,"wire":"openai-compatible","credential":"openrouter"}],"ceilings":{"openrouter":{"tokens_per_day":100000}}}`, base)
 	for _, file := range []struct{ path, body string }{
 		{filepath.Join(options.stateDir, "credentials", credentialsBackendFile), "file-0600\n"},
 		{filepath.Join(options.stateDir, "inference", inferenceHostsFile), config},
@@ -1416,7 +1406,6 @@ func TestRuntimeInferenceAppliesAHostedCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	exe = filepath.Clean(exe)
-	var transcript strings.Builder
 	out, diag, err := runCredentialsWithRuntimeProof(t, testCredentialSecret+"\n", "add", "openrouter", "--target", "127.0.0.1",
 		"--for", inference.Contract, "--for", "abstraction.router/router@1", "--from-stdin", "--use-by", exe, "--endpoint", options.endpoint, "--timeout", "30s")
 	transcript.WriteString(out + diag)
@@ -1426,6 +1415,21 @@ func TestRuntimeInferenceAppliesAHostedCredential(t *testing.T) {
 			t.Fatalf("private credential item files: got %d, want 1", count)
 		}
 	}
+	return options, exe
+}
+
+// The runtime publishes chat@1. A hosted host lists its models with the
+// registered credential; a program with a complete Block is not permitted
+// and nothing reaches the upstream; with the rule the reply streams, the
+// upstream sees the credential once, and the secret is in no reply, record,
+// log or state file. Revocation refuses another call before provider I/O.
+func TestRuntimeInferenceAppliesAHostedCredential(t *testing.T) {
+	if !statusTransportProvesProgram(t) {
+		t.Skip("Program proof unavailable on current shared transport")
+	}
+	upstream := newHostedUpstream(t)
+	var transcript strings.Builder
+	options, exe := startHostedRuntime(t, upstream.URL+"/api/v1", &transcript)
 
 	call, stop := runtimeTestContext(t, context.Background())
 	defer stop()
@@ -1557,5 +1561,79 @@ func TestRuntimeInferenceAppliesAHostedCredential(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// An OpenCode chat on a hosted model runs on chat@3 through the runtime's
+// real start: the facade resolves chat@3 at scope remote to the hosted
+// endpoint, the hosted server answers the request, and its thought comes
+// back as reasoning with an OpenAI-compatible seal. Before, the facade
+// offered chat@3 on the ordinary endpoint only, and OpenCode fell back to
+// chat@1 for every hosted model.
+func TestHostedChatV3ReachesTheHostAndItsThoughtComesBack(t *testing.T) {
+	if !statusTransportProvesProgram(t) {
+		t.Skip("Program proof unavailable on current shared transport")
+	}
+	upstream := newThinkingHostedUpstream(t, "Weighing it.")
+	var transcript strings.Builder
+	options, exe := startHostedRuntime(t, upstream.URL+"/api/v1", &transcript)
+	setCompleteRule(t, options.endpoint, exe, "openrouter", true)
+	call, stop := runtimeTestContext(t, context.Background())
+	defer stop()
+	const contract = "abstraction.inference/chat@3"
+	resolved, err := resolution.NewUnverifiedClient(options.endpoint, 2*time.Second).Resolve(call,
+		fwire.ResolveRequest{Capability: "abstraction.inference", Contracts: []string{contract}, Scope: fwire.ScopeRemote})
+	if err != nil || resolved.Status != fwire.ResolutionStatusResolved || resolved.Reference.Contract != contract {
+		t.Fatalf("resolve chat@3 at scope remote: %+v %v", resolved, err)
+	}
+	bound, err := resolution.BindLocal(call, *resolved.Reference, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat := iwire.NewChatV3Client(bound.WithDefaults(35*time.Second, 1<<20))
+	window, err := chat.GetHistoryWindow()
+	if err != nil || window.Window == nil {
+		t.Fatalf("history window: %+v %v", window, err)
+	}
+	accepted, err := chat.Start(iwire.RequestV3{Identity: acceptance.RequestIdentity{Key: "hosted-thought", HistoryEpoch: window.Window.HistoryEpoch},
+		Conversation: "hosted-session", Target: iwire.ChatTarget{Model: "anthropic/claude-sonnet-5"},
+		Content: iwire.ChatContent{Messages: []iwire.ChatMessage{{Role: iwire.RoleUser, Parts: []iwire.ChatInputPart{{Kind: iwire.PartKindText, Text: "hi"}}}},
+			Guarantees: []iwire.ChatGuarantee{iwire.ChatGuaranteeHostedAllowed}, Credential: "openrouter"}})
+	if err != nil || accepted.Outcome != iwire.ChatStartOutcomeAccepted || accepted.Server != "openrouter" {
+		t.Fatalf("hosted chat@3 Start: %+v %v", accepted, err)
+	}
+	var thought, text strings.Builder
+	var seals []iwire.ReasoningSeal
+	var end *iwire.ChatResult
+	for cursor, atEnd := int64(0), false; !atEnd; {
+		page, err := chat.Observe(accepted.Request, cursor, 256, 65536, 2000)
+		if err != nil || page.Outcome != iwire.PageOutcomePage {
+			t.Fatalf("observe: %+v %v", page, err)
+		}
+		for _, event := range page.Events {
+			if part := event.Part; part != nil {
+				switch {
+				case part.Seal != nil:
+					seals = append(seals, *part.Seal)
+				case part.Kind == iwire.ChatPartKindReasoning:
+					thought.WriteString(part.Text)
+				case part.Kind == iwire.ChatPartKindText:
+					text.WriteString(part.Text)
+				}
+			}
+			if event.End != nil {
+				end = event.End
+			}
+		}
+		cursor, atEnd = page.Next, page.AtEnd || end != nil
+	}
+	if end == nil || end.Outcome != iwire.ChatResultOutcomeCompleted || text.String() != "Hello!" || thought.String() != "Weighing it." {
+		t.Fatalf("hosted chat@3 answered %q thinking %q, end %+v", text.String(), thought.String(), end)
+	}
+	if len(seals) != 1 || seals[0].Origin != router.WireOpenAICompatible || string(seals[0].Bytes) != "Weighing it." {
+		t.Fatalf("the thought came back sealed as %+v", seals)
+	}
+	if got := upstream.authorizations(); len(got) != 1 || got[0] != "Bearer "+testCredentialSecret {
+		t.Fatalf("the hosted server received %q", got)
 	}
 }

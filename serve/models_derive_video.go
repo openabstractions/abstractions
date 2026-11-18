@@ -13,7 +13,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
 	"github.com/openabstractions/abstraction-facade/go/supervision"
 	"github.com/openabstractions/abstraction-provider-kit/go/sdcpp"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 )
 
 // convertTimeLimit bounds one sd-cli conversion: 109 s for the 26 GB Gemma 4
@@ -40,12 +40,12 @@ func convertEngine(dir string, pin modelhost.EnginePin) programfiles.Tree {
 // from (LTX addendum, amendment 1): from comes through a download job by
 // its SHA-256, with credential for a gated publisher; the staged sd-cli in
 // engine converts it on the CPU (`-M convert -m <from> --type q8_0 -o
-// <partial>`) inside a job object limited to memoryLimit, from a clean
+// <partial>`) with no memory limit of its own, from a clean
 // environment, in the engine folder; the output is kept at dest only when
 // its SHA-256 and size are f's. A differing output keeps nothing and fails
 // the step. The work folder, with the link to or copy of the source file,
 // is removed either way, and so are work folders a stopped command left.
-func (g setGetter) derive(f, from pinnedFile, dest string, engine programfiles.Tree, credential string, memoryLimit uint64) error {
+func (g setGetter) derive(f, from pinnedFile, dest string, engine programfiles.Tree, credential string) error {
 	folder := filepath.Dir(dest)
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		return &exitError{exitNotResolved, fmt.Errorf("%s: %w", g.command, err)}
@@ -66,7 +66,7 @@ func (g setGetter) derive(f, from pinnedFile, dest string, engine programfiles.T
 	if _, err := fmt.Fprintf(g.output, "converting %s to Q8_0\n", from.name); err != nil {
 		return err
 	}
-	if err := convertAndKeep(g.files, engine, input, work, dest, f, memoryLimit); err != nil {
+	if err := convertAndKeep(g.files, engine, input, work, dest, f); err != nil {
 		return &exitError{exitNotResolved, fmt.Errorf("%s: %w; nothing was kept", g.command, err)}
 	}
 	return nil
@@ -105,7 +105,7 @@ func removeStaleConvertWork(folder string, output io.Writer) {
 // input into work, then renames the output to dest only when its size and
 // SHA-256 are f's; any other output is removed. An engine folder that is
 // not the pinned one runs nothing.
-func convertAndKeep(files *programfiles.Verifier, engine programfiles.Tree, input, work, dest string, f pinnedFile, memoryLimit uint64) error {
+func convertAndKeep(files *programfiles.Verifier, engine programfiles.Tree, input, work, dest string, f pinnedFile) error {
 	// A record of its own makes the proof hash every file in full.
 	engine.Record = filepath.Join(work, "engine.files")
 	hold, err := files.Launch(context.Background(), engine)
@@ -116,7 +116,7 @@ func convertAndKeep(files *programfiles.Verifier, engine programfiles.Tree, inpu
 	defer func() { _ = hold.Release() }()
 	partial := filepath.Join(work, f.name+".partial")
 	defer os.Remove(partial)
-	if err := runConvert(filepath.Join(engine.Root, sdCLIName()), engine.Root, input, partial, work, memoryLimit); err != nil {
+	if err := runConvert(filepath.Join(engine.Root, sdCLIName()), engine.Root, input, partial, work); err != nil {
 		return fmt.Errorf("converting %s: %w", filepath.Base(input), err)
 	}
 	if info, err := os.Stat(partial); err != nil || info.Size() != f.size {
@@ -147,7 +147,9 @@ func convertArgs(input, output string) []string {
 // the per-process memory limit, a clean environment holding no GGML_, SD_,
 // VK_, HF_ or proxy variable, the engine folder as working directory and
 // convertTimeLimit, after which the tree is stopped.
-func runConvert(program, engineDir, input, output, temp string, memoryLimit uint64) error {
+// The set's memory figure is its expected peak, for admission; until the
+// resource service admits by it, the conversion runs without a cap.
+func runConvert(program, engineDir, input, output, temp string) error {
 	env, err := supervision.CleanEnvironment{Temp: temp, WindowsDefaultPath: true}.Build()
 	if err != nil {
 		return err
@@ -159,7 +161,7 @@ func runConvert(program, engineDir, input, output, temp string, memoryLimit uint
 		}
 	}
 	p, err := supervision.Start(context.Background(), supervision.Options{Executable: program, Args: convertArgs(input, output),
-		Env: env, Dir: engineDir, ProcessMemoryLimit: memoryLimit, ForceTimeout: 10 * time.Second})
+		Env: env, Dir: engineDir, ForceTimeout: 10 * time.Second})
 	if err != nil {
 		return err
 	}
@@ -171,9 +173,6 @@ func runConvert(program, engineDir, input, output, temp string, memoryLimit uint
 	code, err := p.Wait()
 	if err != nil {
 		return err
-	}
-	if exit, known := p.Exit(); known && exit.MemoryLimitHit {
-		return fmt.Errorf("sd-cli reached its memory limit of %d bytes", memoryLimit)
 	}
 	if code != 0 {
 		return fmt.Errorf("sd-cli exited with code %d", code)

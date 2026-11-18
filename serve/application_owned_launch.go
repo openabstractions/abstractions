@@ -20,6 +20,9 @@ type ownedApplicationImage struct {
 	pinned  bool
 	recheck func(context.Context) error
 	close   func() error
+	// started, when set, runs once the program has started from the held
+	// file; the hold then stops keeping the file from being moved aside.
+	started func()
 	// env is the started instance's environment.
 	env []string
 }

@@ -20,8 +20,7 @@ func TestAgentCLIConcreteSelectorFailureIsNilAtProductionPanelBoundary(t *testin
 	cancel()
 	p := new(servicePanel)
 	claude := p.claudeConnectionsForPanel()
-	codex := p.codexConnectionsForPanel()
-	for name, factory := range map[string]func(context.Context) (claudePanelCLI, error){"claude": claude.cli, "codex": codex.cli} {
+	for name, factory := range map[string]func(context.Context) (claudePanelCLI, error){"claude": claude.cli} {
 		t.Run(name, func(t *testing.T) {
 			cli, err := factory(selection)
 			if err == nil || cli != nil {
@@ -54,13 +53,6 @@ func TestAgentCLIConcreteSelectorFailureIsNilAtProductionPanelBoundary(t *testin
 		t.Fatal(view, err)
 	}
 	claude.close()
-	productionCodex := codex.cli
-	codex.cli = func(context.Context) (claudePanelCLI, error) { return productionCodex(selection) }
-	viewCodex, err := codex.read(context.Background())
-	if err == nil || viewCodex.Available || viewCodex.Reason != "cli_selection" {
-		t.Fatal(viewCodex, err)
-	}
-	codex.close()
 }
 
 func TestClaudeCLIClosedAppUsesFreshlyAuthenticatedOwnedLocator(t *testing.T) {

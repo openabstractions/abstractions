@@ -44,7 +44,7 @@ func TestUnreadableRemovalsRecordSweepsRulesOfUnregisteredSenders(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		questions, err := composeAsks(options, policy, func(error) {})
+		questions, err := composeOpenAsks(t, options, policy, func(error) {})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -97,8 +97,8 @@ func TestUnreadableRemovalsRecordSweepsRulesOfUnregisteredSenders(t *testing.T) 
 
 	policy, host = start()
 	t.Cleanup(func() { host.Close(); policy.close() })
-	if !policy.fullTools.recordLost() {
-		t.Fatal("the unreadable record was not noticed")
+	if policy.fullTools.recordLost() {
+		t.Fatal("a sweep that read every registration left the loss open")
 	}
 	found := func(resource string) bool {
 		return policy.policy.ReadRule(receiver, grants.ApplicationMessageFullToolsAction, resource).Outcome == rights.RuleReadOutcomeFound

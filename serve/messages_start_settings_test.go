@@ -151,7 +151,7 @@ func TestApplicationMessageStartSettingsRateSurvivesRestart(t *testing.T) {
 					t.Fatal("exceeded rate", ok, err)
 				}
 				if index == 0 {
-					d, err = openApplications(filepath.Dir(d.dir), d.owner, d.decide)
+					d, err = openTestApplications(filepath.Dir(d.dir), d.owner, d.decide)
 					if err != nil {
 						t.Fatal(err)
 					}

@@ -28,6 +28,17 @@ import (
 	routerservice "github.com/openabstractions/abstraction-router/go/service"
 )
 
+// grantVerb is the first-use verb the grants' definition gives an action,
+// so the Panel and the question read the same words from one place.
+func grantVerb(action string) string {
+	for _, resource := range []string{"", "abstraction.router/inventory"} {
+		if verb, _, ok := grants.FirstUseWords(action, resource); ok {
+			return verb
+		}
+	}
+	return action
+}
+
 // rightsActionPlain names every rights action a plain phrase, for the Status
 // page's "Show rules" list and its second list of actions no rule names yet
 // (task 2026-09-23, third first-time-visitor walkthrough: the list otherwise
@@ -51,7 +62,7 @@ var rightsActionPlain = map[string]string{
 	host.JobCancelAction:                         "cancel background work",
 	host.JobInventoryAction:                      "see all background work",
 	host.ModelLookupAction:                       "look up models",
-	routerservice.ActionInventory:                "see models and model servers",
+	routerservice.ActionInventory:                grantVerb(routerservice.ActionInventory),
 	routerservice.ActionRoute:                    "choose a model server",
 	host.ResourceTableReadAction:                 "see device resources",
 	resourceservice.ActionHold:                   "hold a device resource",
@@ -66,7 +77,7 @@ var rightsActionPlain = map[string]string{
 	inference.ActionHostManage:                   "manage model servers",
 	inference.ActionKeyIssue:                     "issue model keys",
 	inference.ActionAuditRead:                    "read model use history",
-	inference.ActionComplete:                     "use models",
+	inference.ActionComplete:                     grantVerb(inference.ActionComplete),
 	"abstraction.inference/selection.manage":     "choose models for its own requests",
 	"abstraction.inference/selection.manage_for": "choose models for other apps and the account default",
 	"abstraction.facade/application.manage":      "manage apps",

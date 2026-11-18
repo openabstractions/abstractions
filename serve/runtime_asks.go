@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"github.com/openabstractions/abstraction-identity/go/budget"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
+	"log"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -64,11 +65,14 @@ type runtimeAsks struct {
 	changedMu      sync.Mutex
 	changedReviews map[string]*changedReview
 	book           *asks.Book
-	endpoint       string
-	rights         *runtimeRights
-	report         func(error)
-	scope          string
-	display        string
+	// opened holds the questions openAfterRights withdrew, for withdrawStale
+	// to report.
+	opened   []asks.Record
+	endpoint string
+	rights   *runtimeRights
+	report   func(error)
+	scope    string
+	display  string
 	// launcherRefusals holds the diagnostic history across Wait connections.
 	launcherRefusals launcherRefusalLog
 	// boxes is the runtime's box root, where OA records every box and its
@@ -122,6 +126,8 @@ type appliedEffects struct {
 	keepAll bool
 	// setAsideSeen reports that an unreadable record was set aside.
 	setAsideSeen bool
+	// beforeSetAside runs before an unreadable record is set aside.
+	beforeSetAside func()
 }
 
 // maxAppliedEffectsBytes bounds the file: maxAppliedEffects ids of 32 hex
@@ -186,6 +192,9 @@ func (e *appliedEffects) change(edit func([]string) []string) error {
 	err := write()
 	if errors.Is(err, errCorruptEffects) || errors.Is(err, cas.ErrTooLarge) && !e.keepAll {
 		e.setAsideSeen = errors.Is(err, errCorruptEffects) || e.setAsideSeen
+		if e.beforeSetAside != nil {
+			e.beforeSetAside()
+		}
 		if err = e.setAside(err); err == nil {
 			err = write()
 		}
@@ -232,6 +241,57 @@ func asksEndpoint(options runtimeFlags) (string, error) {
 	return options.companionEndpoint("asks-application-v1", "asks", "asks")
 }
 
+// openAfterRights lets the Book decide once it is compared with the
+// configured rights state (asks.Book.OpenAfterRights). Each epoch read
+// takes the opening's own time, and a step that fails is tried again until
+// that time ends: a slow read at a cold logon or a file held for a moment
+// still opens the Book at this start. When the time ends the Book takes
+// no question and applies no answer for this start, the cause is
+// reported, and the runtime serves on. A rights state that is off for this
+// run is tried once.
+func (a *runtimeAsks) openAfterRights(ctx context.Context, policy *rights.DecisionPolicy, outage bool) {
+	if a == nil || a.book == nil || policy == nil {
+		return
+	}
+	open, cancel := context.WithTimeout(ctx, listen.IOIdle())
+	defer cancel()
+	epoch := func() (string, error) { return decisionEpoch(open, policy) }
+	receipted := func(id string) (bool, error) { return answerReceipted(policy, id) }
+	pause := openRetryFirst
+	for {
+		withdrawn, err := a.book.OpenAfterRights(epoch, receipted)
+		if err == nil {
+			a.opened = withdrawn
+			return
+		}
+		if outage || open.Err() != nil {
+			if a.report != nil {
+				a.report(fmt.Errorf("asks: the Book takes no question and applies no answer at this start: %w", err))
+			}
+			return
+		}
+		timer := time.NewTimer(pause)
+		select {
+		case <-open.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
+		pause = min(2*pause, openRetryMost)
+	}
+}
+
+// decisionEpoch reads the rights epoch for the opening; a test slows or
+// fails it.
+var decisionEpoch = func(ctx context.Context, policy *rights.DecisionPolicy) (string, error) {
+	return policy.DecisionEpochContext(ctx)
+}
+
+// The pauses between the opening's tries double from the first to the most.
+const (
+	openRetryFirst = 10 * time.Millisecond
+	openRetryMost  = 200 * time.Millisecond
+)
+
 // withdrawStale withdraws every pending question bound to the previous
 // runtime's memory (asks ASK-S1): a system-access question's ticket died with
 // that runtime, so it must never be answered after this start. The runtime
@@ -246,6 +306,8 @@ func (a *runtimeAsks) withdrawStale() error {
 	if err != nil {
 		return fmt.Errorf("asks: withdraw the questions the previous runtime left pending: %w", err)
 	}
+	withdrawn = append(a.opened, withdrawn...)
+	a.opened = nil
 	if len(withdrawn) > 0 && a.report != nil {
 		a.report(fmt.Errorf("asks: withdrew %d question(s) left pending by the previous runtime", len(withdrawn)))
 	}
@@ -269,11 +331,11 @@ func composeAsks(options runtimeFlags, r *runtimeRights, report func(error)) (*r
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	book, err := asks.LoadApplicationBook(filepath.Join(dir, "application.json"))
+	book, err := asks.OpenApplicationBook(dir)
 	if err != nil {
 		return nil, err
 	}
-	r.fullTools = &fullToolsRemovals{record: &appliedEffects{path: filepath.Join(dir, "full-tools-removals.json"), report: report, keepAll: true}}
+	r.fullTools = newFullToolsRemovals(filepath.Join(dir, "full-tools-removals.json"), report)
 	r.fullTools.load()
 	if err := keepOpenQuestions(book); err != nil {
 		return nil, err
@@ -308,7 +370,7 @@ func composeAsks(options runtimeFlags, r *runtimeRights, report func(error)) (*r
 	r.pairedInputWithContext = a.admitPairedInputWithContext
 	r.typedFirstUse = a.admitTypedService
 	if r.policy != nil {
-		r.policy.AskChangedProgram = a.askChangedProgram
+		a.bindChangedProgram(r)
 	}
 	return a, nil
 }
@@ -411,12 +473,13 @@ func (a *runtimeAsks) tryOperatorAllow(caller context.Context, by rwire.Subject,
 	result := rwire.PolicyEdit{Outcome: rwire.PolicyEditOutcomeInvalid}
 	// Meta-rule and native message permits need eligibility preparation. Identify that from
 	// the retained occurrence, release Book, then prepare before the pinned edit.
-	meta, hostBound := false, false
+	meta, hostBound, message := false, false, false
 	var providerPair *asks.PermissionRequest
 	_, err := a.book.WithApplicationRecordContext(caller, id, func(record asks.Record, scope string, _ []string) error {
 		if permission, ok := asks.PermissionForRecord(a.rights.owner, record); ok {
 			for _, target := range permission.Targets {
 				meta = meta || rights.IsMetaRule(target.Action, target.Resource) || target.Action == ActionApplicationMessage
+				message = message || target.Action == ActionApplicationMessage
 				hostBound = hostBound || scope == a.scope && !record.Pending() && record.Option == "allow" &&
 					record.AnsweredBy != asks.AnsweredByResponder && by.Account == a.rights.owner && strings.HasPrefix(target.Resource, "host:")
 			}
@@ -477,6 +540,15 @@ func (a *runtimeAsks) tryOperatorAllow(caller context.Context, by rwire.Subject,
 			return rwire.PolicyEdit{Outcome: rwire.PolicyEditOutcomeUnavailable}, provider, attempted, false, false, err
 		}
 	}
+	if message && a.rights.applications != nil {
+		// The message permit's admission checks facts prepared here, outside
+		// its locks: a registration write may clear the published ones.
+		facts, err := a.rights.applications.currentMessagingFacts(ctx)
+		if err != nil {
+			return rwire.PolicyEdit{Outcome: rwire.PolicyEditOutcomeUnavailable}, provider, attempted, false, false, err
+		}
+		ctx = withMessagingFacts(ctx, facts)
+	}
 	var providerGuardFailure error
 	unsaved, err = a.pinPermissionEdit(ctx, id, func(ctx context.Context, record asks.Record, scope string, retained []string) error {
 		if scope != a.scope || record.Pending() || record.Option != "allow" || record.AnsweredBy == asks.AnsweredByResponder || by.Account != a.rights.owner {
@@ -494,7 +566,7 @@ func (a *runtimeAsks) tryOperatorAllow(caller context.Context, by rwire.Subject,
 			return nil
 		}
 		permit := true
-		edit := rights.RuleEdit{Permit: &permit, By: by, Why: grants.FirstUseWhy, Exact: true}
+		edit := rights.RuleEdit{Permit: &permit, By: by, Why: grants.FirstUseWhy, Exact: true, Asker: record.AskerImage}
 		if len(rules) == 1 && rights.IsMetaRule(rules[0].Action, rules[0].Resource) {
 			// The enrollment asked at first use carries the operator UI's
 			// reason (ASK-R10, RIGHTS-R16).
@@ -518,6 +590,7 @@ func (a *runtimeAsks) tryOperatorAllow(caller context.Context, by rwire.Subject,
 			}
 			return authorize()
 		})
+		a.rights.noteAllowNotApplied(rules[0].Subject.Program, record.ID, err)
 		return err
 	})
 	if providerGuardFailure != nil && unsaved {
@@ -1036,6 +1109,7 @@ func (a *runtimeAsks) admitPermissionWith(ctx context.Context, subject rwire.Sub
 		if err == nil && outcome == "unknown" && unsavedReasks.held(unsavedTargetKey(permission)) {
 			return ""
 		}
+		joined := err == nil && outcome != "unknown"
 		if err == nil && outcome == "unknown" {
 			if guard == nil && publisher != nil {
 				evidence = publisher()
@@ -1075,10 +1149,27 @@ func (a *runtimeAsks) admitPermissionWith(ctx context.Context, subject rwire.Sub
 				proof.NoteStaleChatPermissionProof()
 				return ""
 			}
+			if joined {
+				noteJoinedAskerImage(record, publisher)
+			}
 			return record.ID
 		}
 	}
 	return ""
+}
+
+// noteJoinedAskerImage logs a caller that joins a pending first-use question
+// with another image than the one that asked. The first asker's image stands:
+// the Allow pins it, and the joiner's image meets AppContinues at its next
+// call.
+func noteJoinedAskerImage(record asks.Record, publisher func() asks.Publisher) {
+	if record.AskerImage == nil || publisher == nil {
+		return
+	}
+	if joined := publisher().Image; joined != nil && joined.Digest != record.AskerImage.Digest {
+		log.Printf("asks: %s joined question %s with another image (%.12s) than the one that asked (%.12s); the Allow pins the asking image",
+			joined.Program, record.ID, joined.Digest, record.AskerImage.Digest)
+	}
 }
 
 // firstUseAnswered reports whether the person answered subject's first-use
@@ -1135,6 +1226,8 @@ func (a *runtimeAsks) awaitQuestionsChecking(ctx context.Context, subject rwire.
 	}
 	stop := a.rights.policy.OnChange(signal)
 	defer stop()
+	// The decisions after the wait read the program files again.
+	defer identity.ForgetCallPrograms(ctx)
 	// Each wait also ends on a doubling recheck, so an answer whose change
 	// signal was missed is still read.
 	recheck := questionRecheckFirst
@@ -1352,8 +1445,9 @@ func (a *runtimeAsks) permissionWaitDecision(ctx context.Context, waiting rwire.
 }
 
 // requesterPublisher is the evidence of who signed the requesting program: the
-// code the runtime bound for peer (ASK-A6). A decision that carries no peer
-// records no publisher. The file at the program path is not evidence about
+// code the runtime bound for peer, and the image its process runs
+// (rights.ObserveAsker), which the Allow pins. A decision that carries no
+// peer records neither. The file at the program path is not evidence about
 // the caller, which can place a signed file there for the moment of its
 // refusal.
 func requesterPublisher(peer *identity.Peer) func() asks.Publisher {
@@ -1361,11 +1455,14 @@ func requesterPublisher(peer *identity.Peer) func() asks.Publisher {
 		if peer == nil {
 			return asks.Publisher{}
 		}
-		code, proof := peer.Code.Get()
-		if proof <= identity.ProofNone {
-			return asks.Publisher{}
+		var evidence asks.Publisher
+		if code, proof := peer.Code.Get(); proof > identity.ProofNone {
+			evidence = asks.CodePublisher(code)
 		}
-		return asks.CodePublisher(code)
+		if image, ok := rights.ObserveAsker(peer, time.Now()); ok {
+			evidence.Image = image
+		}
+		return evidence
 	}
 }
 
@@ -1502,6 +1599,9 @@ func (r *runtimeRights) decideAskingForQuestion(ctx context.Context, subject rwi
 	decision := r.decide(ctx, subject, action, resource)
 	if decision.Outcome == rwire.DecisionOutcomeNotGranted {
 		if caller, marked := ctx.(interface{ ChatDecisionCallerCurrent() bool }); marked && !caller.ChatDecisionCallerCurrent() {
+			return decision, ""
+		}
+		if r.silencedTurnedOff(ctx, subject.Program) {
 			return decision, ""
 		}
 		return decision, r.askFirstUse(ctx, subject, peer, action, resource)
@@ -1713,7 +1813,7 @@ func (a *runtimeAsks) bindFullToolsQuestions() {
 	if r.policy != nil {
 		r.policy.Revoking = func(subject rwire.Subject, action, resource string) bool {
 			return action == grants.ApplicationMessageFullToolsAction &&
-				(r.fullToolsPendingFor(subject.Account, resource) || r.receiverRemovalPending(subject.Program))
+				(r.fullToolsPendingFor(subject.Account, resource) || r.receiverRemovalPending(subject.Program) || r.fullTools.unreadProgram(subject.Program))
 		}
 	}
 	a.rights.fullToolsQuestions = func(match func(subject, resource string) bool) {

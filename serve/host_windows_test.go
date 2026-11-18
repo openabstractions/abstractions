@@ -32,6 +32,7 @@ const (
 
 // TestMain doubles as the supervised runtime child the host tests launch.
 func TestMain(m *testing.M) {
+	checkPackageStandIn()
 	if endpoint := os.Getenv(selfAllowClientEnv); endpoint != "" {
 		// runtime_gateway_scripthost_windows_test.go: a script host allowing itself.
 		os.Exit(selfAllowClientMain(endpoint))
@@ -59,6 +60,11 @@ func TestMain(m *testing.M) {
 	if mode := os.Getenv(crashChildVariable); mode != "" {
 		// runtime_crash_test.go: crash with this process's output captured.
 		crashChild(mode)
+	}
+	if len(os.Args) == 2 && os.Args[1] == integrationConnectionRemoveArgument {
+		// application_turn_off_remove_windows_test.go: an installed
+		// integration image taking its entry out.
+		connectionRemoveStandIn()
 	}
 	if len(os.Args) == 3 && os.Args[1] == runtimeStandInArg {
 		runtimeStandIn(os.Args[2])
@@ -118,9 +124,6 @@ func TestMain(m *testing.M) {
 			fmt.Print("READY 1\n")
 			io.Copy(io.Discard, os.Stdin)
 			os.Exit(0)
-		case "console-guest":
-			// opencode_console_windows_test.go runs this inside an AppContainer.
-			consoleTestGuest()
 		case "moved-read-child":
 			// application_agent_moved_read_windows_test.go moves this image
 			// aside, then asks for one enrollment read over os.Args[5].

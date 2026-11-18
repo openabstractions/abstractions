@@ -383,7 +383,7 @@ func TestPyTorchSameArtifactRetainsOwnershipAcrossOtherSetupChoices(t *testing.T
 	e.Phase = Installed
 	state.Effects["pytorch-engine"] = e
 	writePyTorchState(t, j, state)
-	combined, err := j.Catalog().Plan([]AppID{PyTorch, Lemonade})
+	combined, err := j.Catalog().Plan([]AppID{PyTorch, SelectionEngine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -391,7 +391,7 @@ func TestPyTorchSameArtifactRetainsOwnershipAcrossOtherSetupChoices(t *testing.T
 	if err != nil || next.Effects["pytorch-engine"].ComponentRootKey != e.ComponentRootKey {
 		t.Fatal("unrelated app setup lost/blocked ownership", err)
 	}
-	dropped, _ := j.Catalog().Plan([]AppID{Lemonade})
+	dropped, _ := j.Catalog().Plan([]AppID{SelectionEngine})
 	if _, err := j.SavePlan(context.Background(), dropped); err == nil {
 		t.Fatal("dropping native component lost removal proof")
 	}
@@ -404,7 +404,7 @@ func TestPyTorchSameArtifactRetainsOwnershipAcrossOtherSetupChoices(t *testing.T
 		}
 	}
 	j.catalogOverride = &changed
-	replacement, err := changed.Plan([]AppID{PyTorch, Lemonade})
+	replacement, err := changed.Plan([]AppID{PyTorch, SelectionEngine})
 	if err != nil {
 		t.Fatal(err)
 	}

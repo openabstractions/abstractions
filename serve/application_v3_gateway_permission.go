@@ -239,14 +239,14 @@ func (g *applicationV3Gateway) classAuthorization(ctx context.Context, c applica
 			return result
 		}
 	}
-	if call.RequireReadPermit != nil && *call.RequireReadPermit {
-		check := func(ctx context.Context) error {
-			return g.quiet(ctx, c, k, "abstraction.facade/command.read")
+	quietRead := func(ctx context.Context) error { return g.quietRead(ctx, c, k) }
+	if call.RequireReadPermit != nil && *call.RequireReadPermit ||
+		v.binding && v.class == appmodel.CommandClassRead && g.panelReads(ctx, c, k) {
+		if err := quietRead(ctx); err != nil {
+			outcome, reason := quietReadRefusal(err)
+			return applicationV3ConsentResult{outcome: outcome, reason: reason}
 		}
-		if err := check(ctx); err != nil {
-			return applicationV3ConsentResult{outcome: "not_permitted", reason: "rights:not_granted"}
-		}
-		return applicationV3ConsentResult{recheck: check}
+		return applicationV3ConsentResult{recheck: quietRead}
 	}
 	if !v.binding && keptClassCommand(k.manifest, call.Tool, v.class) {
 		return g.keptClassAuthorization(ctx, c, k, v, call, key, body, replay)

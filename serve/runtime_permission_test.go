@@ -644,7 +644,9 @@ func TestRuntimeTypedPermissionNativeRequestAllowAtomicRetryUndo(t *testing.T) {
 		t.Fatal(err)
 	}
 	edit, err := policyClient.ApplyPermissionAllowContext(ctx, revision, id)
-	if err != nil || edit.Outcome != rwire.PolicyEditOutcomeConflict {
+	// A replay of the applied Allow while it is in force reads applied and
+	// writes nothing.
+	if err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied || edit.Revision != revision {
 		t.Fatalf("receipt replay %+v %v", edit, err)
 	}
 	revision, _, _ = a.rights.policy.SelectorSnapshotContext(ctx)

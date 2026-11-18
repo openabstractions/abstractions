@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 
+	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	watch "github.com/openabstractions/abstraction-watch/go"
 )
 
@@ -27,6 +28,13 @@ func (h *applicationsHost) followMessageChanges(ctx context.Context) func() {
 		recheck.Request()
 		store.progress.publish(true, false)
 	})
+	// A moved image pin decides every waiting message again with a fresh
+	// reading of its sender. OnChange reports pin saves too, but its report
+	// is bounded in rounds and shared with every edit; PinMoved is called for
+	// each move, so a message waiting only for its sender's pin wakes for it.
+	removePinMoves := h.messageRights.pinMoves.follow(func(rights.Subject) {
+		store.progress.publish(true, false)
+	})
 	// A committed rights edit ends every retained agent admission inside the
 	// edit's own path (architect ruling 2026-11-28, agent admission reuse).
 	removeAdmissions := h.messageRights.policy.OnChangeChecked(func() error {
@@ -40,6 +48,7 @@ func (h *applicationsHost) followMessageChanges(ctx context.Context) func() {
 	return func() {
 		stopTurns()
 		removeAdmissions()
+		removePinMoves()
 		remove()
 		d.mu.Lock()
 		d.messageRecheck = nil

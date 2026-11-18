@@ -6,6 +6,7 @@
 // in where a page's source only carries the Go "` + serviceCommonScript + `"
 // glue, so every page still runs as the one script monitor/*_page_test.js
 // conventionally extracts.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs = require('fs'), vm = require('./panel_record_test_helper.js').vm, assert = require('assert');
 const { assertPanelRules } = require('./static/panel_rules.js');
 const { allowlistedClasses } = require('./panel_fake_dom_test_helper.js');
@@ -134,7 +135,7 @@ function withoutRegistrationSources(context) {
   registry={outcome:'page',cursor:'c2',entries:[]};held.resolve(registry);held=null;await until(()=>held);
   assert.equal(element('apps').children[0].className,'oa-empty');assert.equal(element('apps').children[0].textContent,'No apps yet.','an empty list shows one sentence');
   assert.equal(element('apps').children.length,1,'Install apps above the list already offers Setup');
-  assert.equal(element('apps-setup').href,'/setup?k=test%20key#setup-choices','Setup is permanently reachable with a direct path to app choices');
+  assert.equal(element('apps-setup').href,'/?k=test%20key#apps-more','Add more is reachable from Your apps');
   runtime={capabilities:[{name:'Work submission',contract:'abstraction.job/acceptance@1',status:'unavailable'}]};
   await context.appsCheckRuntime();
   assert.equal(element('apps-health').hidden,false,'a failing service shows the banner');

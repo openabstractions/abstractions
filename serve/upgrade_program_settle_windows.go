@@ -5,10 +5,25 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"golang.org/x/sys/windows"
 )
+
+// errUpgradeProgramsInUse reports a committed record whose earlier programs
+// still run. Their removal waits for a restart or the next update.
+var errUpgradeProgramsInUse = errors.New("earlier core programs are still running; their removal waits")
+
+// upgradeProgramsWaiting is errUpgradeProgramsInUse with the leftover paths
+// and the reasons they wait.
+type upgradeProgramsWaiting struct {
+	paths []string
+	notes []string
+}
+
+func (w *upgradeProgramsWaiting) Error() string        { return errUpgradeProgramsInUse.Error() }
+func (w *upgradeProgramsWaiting) Is(target error) bool { return target == errUpgradeProgramsInUse }
 
 // The scope owner has already authenticated the current installer, or proved
 // both earlier processes ended under the same lock. A record without its
@@ -48,17 +63,28 @@ func settleUpgradeProgramAside(tools *os.File, proof *upgradeProgramProof, ledge
 		proof = &committed
 	}
 	var incomplete error
+	waiting := &upgradeProgramsWaiting{}
 	for _, name := range upgradeProcessNames {
 		entry, found := proof.Programs[name]
 		if !found {
 			continue
 		}
-		if err := settleUpgradeProgramEntry(tools, aside, name, ledger.scope, entry, rollback, admit); err != nil {
+		err := settleUpgradeProgramEntry(tools, aside, name, ledger.scope, entry, rollback, admit)
+		var later *upgradeProgramLater
+		if proof.Committed && errors.As(err, &later) {
+			waiting.paths = append(waiting.paths, later.path)
+			waiting.notes = append(waiting.notes, later.note)
+			continue
+		}
+		if err != nil {
 			incomplete = errors.Join(incomplete, fmt.Errorf("%s could not be settled from its exact record", name))
 		}
 	}
 	if incomplete != nil {
 		return incomplete
+	}
+	if len(waiting.paths) != 0 {
+		return waiting
 	}
 	closeErr := aside.Close()
 	aside = nil
@@ -93,6 +119,9 @@ func settleUpgradeProgramAside(tools *os.File, proof *upgradeProgramProof, ledge
 
 func settleUpgradeProgramEntry(tools, aside *os.File, name, scope string, expected upgradeProgramEntry, rollback bool, admit func() error) (err error) {
 	source, old, err := openUpgradeProgramImage(aside, name, scope, true)
+	if !rollback && leftoverInUse(err) {
+		return laterUpgradeProgram(scope, filepath.Join(aside.Name(), name), err)
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		if !rollback {
 			// With the commit marker durable, an absent file needs no action.
@@ -134,7 +163,11 @@ func settleUpgradeProgramEntry(tools, aside *os.File, name, scope string, expect
 	if err := admit(); err != nil {
 		return err
 	}
-	return deleteUpgradeFile(source)
+	err = deleteUpgradeFile(source)
+	if leftoverInUse(err) {
+		return laterUpgradeProgram(scope, filepath.Join(aside.Name(), name), err)
+	}
+	return err
 }
 
 func removeEmptyUpgradeProgramFolder(parent *os.File, name, key, scope string, admit func() error) (bool, error) {
@@ -154,4 +187,40 @@ func removeEmptyUpgradeProgramFolder(parent *os.File, name, key, scope string, a
 		return false, held.Close()
 	}
 	return err == nil, errors.Join(err, held.Close())
+}
+
+// leftoverInUse reports an earlier program that a process still runs or holds
+// without delete sharing. After the commit mark its removal waits.
+func leftoverInUse(err error) bool {
+	return errors.Is(err, windows.STATUS_CANNOT_DELETE) || errors.Is(err, windows.STATUS_SHARING_VIOLATION) ||
+		errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_ACCESS_DENIED)
+}
+
+// upgradeProgramLater reports an earlier program whose removal waits.
+type upgradeProgramLater struct{ path, note string }
+
+func (l *upgradeProgramLater) Error() string { return l.note }
+
+func laterUpgradeProgram(_ string, path string, cause error) error {
+	return &upgradeProgramLater{path: path, note: fmt.Sprintf("earlier program %s is still in use (%v)", path, cause)}
+}
+
+// waitForUpgradeLeftovers logs each leftover once and, in machine scope,
+// schedules its removal at the next restart. The next update also removes it.
+// waitForUpgradeLeftoversHook observes the final waiting path in tests.
+var waitForUpgradeLeftoversHook = func([]string) {}
+
+func waitForUpgradeLeftovers(scope string, waiting *upgradeProgramsWaiting) {
+	waitForUpgradeLeftoversHook(waiting.paths)
+	for i, path := range waiting.paths {
+		note := waiting.notes[i] + "; the next update retries its removal"
+		if scope == "machine" {
+			if err := removeUpgradeLibraryAtRestart(path); err != nil {
+				note += fmt.Sprintf(" (restart removal: %v)", err)
+			} else {
+				note += " and removal waits for the next restart"
+			}
+		}
+		noteUpgradeLibraryLater(scope, note)
+	}
 }

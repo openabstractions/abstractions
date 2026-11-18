@@ -37,7 +37,7 @@ func (v reviewExamples) validateWithEndpoint(binding *explicitRuntime, panelProg
 	}
 	root := filepath.Dir(panelProgram)
 	if !filepath.IsAbs(root) || !identity.SameSubjectProgram(binding.Program, filepath.Join(root, "openabstractions.exe")) ||
-		!identity.SameSubjectProgram(v.Program, filepath.Join(root, "pretend-lemonade.exe")) ||
+		!identity.SameSubjectProgram(v.Program, filepath.Join(root, "pretend-engine.exe")) ||
 		!filepath.IsAbs(binding.StateDir) || filepath.Base(binding.StateDir) != "state" {
 		return errors.New("review examples require the review folder's exact runtime, example program and private state")
 	}
@@ -94,11 +94,11 @@ func populateReviewExamples(ctx context.Context, v reviewExamples) (string, erro
 }
 
 func registerReviewExample(ctx context.Context, v reviewExamples) (string, error) {
-	apps, err := (&servicePanel{}).nativeApplicationsForPanel(ctx, "pretend-lemonade")
+	apps, err := (&servicePanel{}).nativeApplicationsForPanel(ctx, "pretend-engine")
 	if err != nil {
 		return "Demonstration app registration is pending: OpenAbstractions cannot read apps right now.", nil
 	}
-	result, err := apps.Register(ctx, fwire.ApplicationDescriptor{Name: "pretend-lemonade", Program: identity.CanonicalProgramPath(v.Program)})
+	result, err := apps.Register(ctx, fwire.ApplicationDescriptor{Name: "pretend-engine", Program: identity.CanonicalProgramPath(v.Program)})
 	if err != nil {
 		return "Demonstration app registration is pending: the native application owner could not verify the example image.", nil
 	}

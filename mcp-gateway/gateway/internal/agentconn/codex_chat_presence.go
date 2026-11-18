@@ -85,19 +85,6 @@ func (b *messagesBackend) chatSource(ctx context.Context, prove bool) (nativeMes
 	return client, done, wire.OutcomeOpened, nil
 }
 
-func (b *messagesBackend) bindChat(thread string) error {
-	if !codexQueueThread.MatchString(thread) {
-		return errors.New("native host chat metadata unavailable")
-	}
-	if err := b.bindChatID(thread); err != nil {
-		return err
-	}
-	//unchecked: an unknown Codex folder reads as "", which names no rollout
-	home, _ := codexReceivingHome()
-	b.setChatPredecessor(codexRolloutPredecessor(home, thread))
-	return nil
-}
-
 func (b *messagesBackend) bindChatID(thread string) error {
 	b.chatMu.Lock()
 	defer b.chatMu.Unlock()
@@ -106,6 +93,13 @@ func (b *messagesBackend) bindChatID(thread string) error {
 	}
 	b.chatID = thread
 	return nil
+}
+
+// boundChatID is the chat this connection serves, or "".
+func (b *messagesBackend) boundChatID() string {
+	b.chatMu.Lock()
+	defer b.chatMu.Unlock()
+	return b.chatID
 }
 
 func (b *messagesBackend) newChatReceiver(ctx context.Context, configure ...func(*messagesBackend) error) (*messagesBackend, func(), error) {
@@ -172,7 +166,7 @@ func (b *messagesBackend) newChatReceiver(ctx context.Context, configure ...func
 	if expected != "" && expected != contextName {
 		return nil, nil, &chatpresence.TerminalError{Cause: chatpresence.ErrContextChanged}
 	}
-	status := &messagesInboxStatus{admission: newAgentToolAdmission(), chatReceiver: true, routingBound: true, chatSource: true, chatID: chatID, chatSourceInstance: b.inboxInstance, chatSourceContext: b.contextName}
+	status := &messagesInboxStatus{admission: newChatReceiverAdmission(), chatReceiver: true, routingBound: true, chatSource: true, chatID: chatID, chatSourceInstance: b.inboxInstance, chatSourceContext: b.contextName}
 	status.chatLaunch = launch
 	status.chatPredecessor = predecessor
 	status.chatSourceProof = b.chatSourceProof
@@ -198,13 +192,14 @@ func (b *messagesBackend) newChatReceiver(ctx context.Context, configure ...func
 	b.chatMu.Lock()
 	adapter := b.adapter
 	b.chatMu.Unlock()
-	receiver := &messagesBackend{Backend: b.Backend, application: b.application, contextName: contextName, native: b.native, codexHeaders: b.codexHeaders, status: status, chatID: chatID, adapter: adapter, replyOnly: b.replyOnly, decideFullTools: b.decideFullTools, unanswered: b.unansweredPages()}
+	receiver := &messagesBackend{Backend: b.Backend, application: b.app(), contextName: contextName, native: b.native, headerSessions: b.headerSessions, status: status, chatID: chatID, adapter: adapter, replyOnly: b.replyOnly, decideFullTools: b.decideFullTools, unanswered: b.unansweredPages()}
 	for _, prepare := range configure {
 		if err := prepare(receiver); err != nil {
 			return nil, nil, err
 		}
 	}
 	receiving, cancel := context.WithCancel(ctx)
+	receiver.chatLifetime = receiving
 	done := make(chan struct{})
 	// Its presence owner starts below. A tool call that finds the receiver
 	// first waits for that owner's admission instead of answering at once.
@@ -239,7 +234,7 @@ func (b *messagesBackend) newChatReceiver(ctx context.Context, configure ...func
 	}, nil
 }
 
-// followChatReceiver owns the Claude or OpenCode receiver for one host chat.
+// followChatReceiver owns the receiver for one host chat.
 // Each fresh inbox starts its own watches and wake receipts.
 func (b *messagesBackend) followChatReceiver(ctx context.Context, configure func(context.Context, *messagesBackend) error) (func(), error) {
 	return b.followChatReceiverFor(ctx, nil, configure)
@@ -365,22 +360,49 @@ func (b *messagesBackend) chatBody(ctx context.Context, awaitBinding bool) (*mes
 			return nil, false
 		}
 	}
-	for chatReceivingPresence(ctx, receiver) != nil {
-		if ctx.Err() != nil || !waits || receiver.status == nil || !receiver.status.admission.Await(ctx, until) {
-			return nil, false
-		}
+	if !waits && chatReceivingPresence(ctx, receiver) != nil || !awaitChatReceiving(ctx, receiver, until) {
+		return nil, false
 	}
 	return receiver, true
 }
 
+// awaitChatReceiving waits until receiver's chat admission is ready, as
+// while a receiver that has just opened admits its context, for as long as
+// until allows. It reports whether the receiver receives.
+func awaitChatReceiving(ctx context.Context, receiver *messagesBackend, until time.Time) bool {
+	for chatReceivingPresence(ctx, receiver) != nil {
+		if ctx.Err() != nil || receiver.status == nil || !receiver.status.admission.Await(ctx, until) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *messagesInboxStatus) setChatTitle(title string) {
 	s.routingMu.Lock()
-	s.chatTitle = hostChatTitle(title)
-	if s.routingChanged != nil {
+	title = hostChatTitle(title)
+	changed := s.chatTitle != title
+	s.chatTitle = title
+	if changed && s.titleChanged != nil {
 		select {
-		case s.routingChanged <- struct{}{}:
+		case s.titleChanged <- struct{}{}:
 		default:
 		}
 	}
 	s.routingMu.Unlock()
+}
+
+// titleChanges is the signal setChatTitle gives when the chat's title
+// changes. The presence opens the inbox again with the new title over its
+// held instance.
+func (s *messagesInboxStatus) titleChanges() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	s.routingMu.Lock()
+	defer s.routingMu.Unlock()
+	if s.titleChanged == nil {
+		s.titleChanged = make(chan struct{}, 1)
+	}
+	return s.titleChanged
 }

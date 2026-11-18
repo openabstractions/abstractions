@@ -304,7 +304,14 @@ func (h *applicationsHost) reconcileRemoteMessage(ctx context.Context, key strin
 	if pairState == msg.DeliveryObservationOutcomeUnavailable {
 		return state, false, errors.New("messages: current pairing unavailable")
 	}
-	targetCurrent := target.Enrollment != nil && target.Enrollment.State == applications.AgentEnrollmentStateEnrolled && samePrograms(image.Program, record.Receiver) && record.Actor.Remote.ReceiverKey == image.Key
+	targetCurrent := target.Enrollment != nil && target.Enrollment.State == applications.AgentEnrollmentStateEnrolled && record.Actor.Remote.ReceiverKey == image.Key
+	if targetCurrent {
+		receiverCounts, err := h.messages.inboxProgramCounts(ctx, record.Actor.Account, image.Program, request.Context, record.Receiver)
+		if err != nil {
+			return state, false, errors.New("messages: remote target unavailable")
+		}
+		targetCurrent = receiverCounts
+	}
 	current := targetCurrent && pairState == msg.DeliveryObservationOutcomeObserved
 	decision := h.messageRights.decide(ctx, rights.Subject{Account: record.Actor.Account, Program: record.Actor.Program}, ActionApplicationMessage, request.To)
 	if decision.Outcome == rights.DecisionOutcomeUnavailable {
@@ -526,7 +533,12 @@ func (r *messagesReceiver) sendPairedMessageWithChat(instance, contextName strin
 			return msg.SendResult{Outcome: msg.OutcomeForbidden}
 		}
 		question, qkey, err = r.host.messages.readByID(r.ctx, ref.MessageID)
-		if err != nil || question == nil || question.Actor.Account != actor.Account || question.Actor.Remote == nil || question.Actor.Remote.PeerKey != request.PeerKey || !samePrograms(question.Receiver, actor.Program) || question.Actor.Remote.ReceiverKey != info.Image.Key {
+		if err != nil || question == nil || question.Actor.Account != actor.Account || question.Actor.Remote == nil || question.Actor.Remote.PeerKey != request.PeerKey || question.Actor.Remote.ReceiverKey != info.Image.Key {
+			return msg.SendResult{Outcome: msg.OutcomeForbidden}
+		}
+		if answerer, e := r.host.messages.inboxProgramCounts(r.ctx, actor.Account, actor.Program, contextName, question.Receiver); e != nil {
+			return msg.SendResult{Outcome: msg.OutcomeUnavailable}
+		} else if !answerer {
 			return msg.SendResult{Outcome: msg.OutcomeForbidden}
 		}
 		original, e := decodeRetainedMessageRequest(question.Spec)
@@ -707,7 +719,7 @@ func (r *messagesReceiver) remoteInboxSnapshot(query msg.InboxQuery, captured *[
 		if err != nil {
 			continue
 		}
-		if info, ok, e := d.captureApplicationAgent(r.ctx, peer, row.application); e != nil {
+		if info, ok, e := d.captureChatHolder(r.ctx, peer, row.application); e != nil {
 			return messageEmptyInboxes(msg.OutcomeUnavailable)
 		} else if !ok || row.admission != nil && !sameNativeInboxAdmission(*row.admission, info) {
 			continue

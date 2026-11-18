@@ -134,7 +134,7 @@ func (p *servicePanel) activityAnswers(w http.ResponseWriter, r *http.Request) {
 }
 
 // answerOptionWords word a catalogue question's options.
-var answerOptionWords = map[string]string{"allow": "Allowed", "once": "Allowed once", "refuse": "Refused", "never": "Refused for good", "keep": "Kept", "remove": "Removed"}
+var answerOptionWords = map[string]string{"allow": "Allowed", "once": "Allowed once", "refuse": "Refused", "never": "Refused for good", "keep": "Kept", "remove": "Removed", "not_now": "Not now"}
 
 // answerEvent words one audited answer from its immutable retained content:
 // the app it concerns, what was asked,
@@ -195,7 +195,7 @@ func answerEvent(content askclient.AnswerContent, names *programTitler) activity
 					}
 				}
 			}
-		case a.Key == asks.SelfRegisteredKey:
+		case asks.IsSelfRegistered(a.Key):
 			if registered, _, ok := selfRegisteredTarget(a.Key, a.About, a.AskerProgram, content.Content); ok {
 				program = registered
 				e.What = "Added itself to OpenAbstractions"

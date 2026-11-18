@@ -100,16 +100,25 @@ func (r *runtimeRights) followIntegrationDeclaration(ctx context.Context, holder
 		slog.Info("applications: receiver name freed: the person blocked the newly declared host", "app", name, "from", holder.Program, "to", host.Program)
 		return
 	}
-	granted, err := r.installedHostAnswer(ctx, to, name, host, true)
-	if err != nil {
+	// The maker's update moves the name with no question: the old holder's
+	// permit went above, and the declared host is the one holder.
+	if err := r.setRuleOnce(to, installationRule{Action: grants.ApplicationReceiveAction, Resource: resource}, installedIntegrationHostWhy); err != nil {
 		slog.Warn("applications: the receiver name was freed but could not be given to the newly declared host", "app", name, "to", host.Program, "error", err)
 		return
 	}
-	if !granted {
-		slog.Info("applications: receiver name freed: the newly declared host's question decides", "app", name, "from", holder.Program, "to", host.Program)
-		return
-	}
 	slog.Info("applications: receiver name follows its integration's declaration", "app", name, "from", holder.Program, "to", host.Program)
+	r.writeActivity("application.integration.host.moved", receiverMovedLine(name, host.Title), map[string]string{
+		"app": name, "from": holder.Program, "program": host.Program, "integration": host.Integration,
+	})
+}
+
+// receiverMovedLine is the Activity line of a receiver name that moved to
+// another program.
+func receiverMovedLine(name, hostTitle string) string {
+	if hostTitle == "" {
+		hostTitle = "its newly declared program"
+	}
+	return activityTitle(name) + " now receives its messages in " + activityTitle(hostTitle)
 }
 
 // removeIntegrationRule removes holder's rule on resource only while the

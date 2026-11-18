@@ -20,7 +20,6 @@ require (
 	github.com/openabstractions/abstraction-config/go v0.9.0 // indirect
 	github.com/openabstractions/abstraction-facade/go-core v0.9.0 // indirect
 	github.com/openabstractions/abstraction-model/identity v0.9.0 // indirect
-	github.com/openabstractions/abstraction-provider-modelbridge/go v0.9.0 // indirect
 	github.com/openabstractions/abstraction-rights/go/abstraction/rights/refusal v0.9.0 // indirect
 	github.com/segmentio/asm v1.1.3 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
@@ -37,7 +36,6 @@ require (
 	github.com/openabstractions/abstraction-identity v0.9.0
 	github.com/openabstractions/abstraction-logging/go v0.9.0
 	github.com/openabstractions/abstraction-model/go v0.9.0
-	github.com/openabstractions/abstraction-provider-modelhost/go v0.9.0
 	github.com/openabstractions/abstraction-rights/go v0.9.0
 	github.com/openabstractions/abstraction-router/go v0.9.0
 	github.com/openabstractions/abstraction-storage/go v0.9.0

@@ -21,7 +21,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelpack"
 	"github.com/openabstractions/abstraction-provider-kit/go/modelplace"
-	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
+	"github.com/openabstractions/abstraction-storage/go/storeconfig"
 )
 
 // OA's picture store is OA's own picture model folder, <LocalAppData>\OA\m\pt,
@@ -60,17 +60,17 @@ func pictureStoreConfig(home Home) string {
 // every PyTorch image set Setup offers and of every model host picture set, at the path it is staged at below
 // the store root, with the engine table's size, SHA-256 and role, and each
 // set as a model made of its files.
-func pictureStoreCatalogue() ([]localsource.PinnedFile, []localsource.PinnedModel) {
+func pictureStoreCatalogue() ([]storeconfig.PinnedFile, []storeconfig.PinnedModel) {
 	stage := filepath.Base(pyTorchModelStage(Home{}))
-	var files []localsource.PinnedFile
-	var models []localsource.PinnedModel
+	var files []storeconfig.PinnedFile
+	var models []storeconfig.PinnedModel
 	seen := map[string]bool{}
 	for _, offer := range PictureModelOffers(PyTorch) {
 		set, ok := catalogOffer(pyTorchPackage, offer.Plan.Model)
 		if !ok || !slices.Contains(set.Modalities, "image") {
 			continue
 		}
-		model := localsource.PinnedModel{Name: set.Model}
+		model := storeconfig.PinnedModel{Name: set.Model}
 		for _, f := range set.Files {
 			p := path.Join(stage, f.Path)
 			model.Files = append(model.Files, p)
@@ -78,7 +78,7 @@ func pictureStoreCatalogue() ([]localsource.PinnedFile, []localsource.PinnedMode
 				continue
 			}
 			seen[p] = true
-			files = append(files, localsource.PinnedFile{Path: p, Size: f.Artifact.Size, SHA256: strings.TrimPrefix(f.Artifact.Digest, "sha256:"), Role: f.Role})
+			files = append(files, storeconfig.PinnedFile{Path: p, Size: f.Artifact.Size, SHA256: strings.TrimPrefix(f.Artifact.Digest, "sha256:"), Role: f.Role})
 		}
 		models = append(models, model)
 	}
@@ -101,7 +101,7 @@ func pictureStoreDeclaration(program, config string) fwire.DeclarationWithExtens
 	return fwire.DeclarationWithExtensions{Declaration: fwire.Declaration{Name: pictureStoreProvider, Program: program,
 		Arguments: []string{"serve", "--endpoint", "{endpoint}", "--config", config, "--config-roots-only"},
 		Endpoint:  pictureStoreEndpoint, Transport: fwire.DeclarationTransportNative,
-		Contracts: []string{pictureStoreContract}, Resources: []string{"store:" + localsource.SetupPictureStore},
+		Contracts: []string{pictureStoreContract}, Resources: []string{"store:" + storeconfig.SetupPictureStore},
 		Activation: fwire.ActivationOnDemand, Role: fwire.DeclarationRoleProvider}, SupportedExtensions: []fwire.DeclarationExtension{}}
 }
 
@@ -267,12 +267,12 @@ func refreshPictureStoreConfig(ctx context.Context, home Home) (string, error) {
 	if err != nil || !info.IsDir() {
 		return "", errPictureStoreConfigWrite
 	}
-	selected, err := localsource.NewSetupInventoryRoot(root, localsource.SetupPictureStore)
+	selected, err := setupStoreFolder(root, storeconfig.SetupPictureStore)
 	if err != nil {
 		return "", errPictureStoreConfigWrite
 	}
 	selected.Files, selected.Models = pictureStoreCatalogue()
-	config, err := localsource.SetupInventoryRootConfig(selected)
+	config, err := setupStoreDocument(selected)
 	if err != nil {
 		return "", errPictureStoreConfigWrite
 	}
@@ -283,7 +283,7 @@ func refreshPictureStoreConfig(ctx context.Context, home Home) (string, error) {
 		}
 		return "", errPictureStoreConfigWrite
 	}
-	KeepStoreRoot(ctx, localsource.SetupPictureStore, selected.Path)
+	KeepStoreRoot(ctx, storeconfig.SetupPictureStore, selected.Path)
 	return file, nil
 }
 
@@ -448,7 +448,7 @@ func acceptedPictureStore(page fwire.DeclarationListV2, wanted fwire.Declaration
 	if startingPictureStore(row.State.Readiness) {
 		return nil, errPictureStoreStarting
 	}
-	if !slices.Equal(row.State.Accepted, []string{"store:" + localsource.SetupPictureStore}) {
+	if !slices.Equal(row.State.Accepted, []string{"store:" + storeconfig.SetupPictureStore}) {
 		return nil, errPictureStoreInventory
 	}
 	return row, nil
@@ -645,8 +645,8 @@ func checkListedPyTorchRegistration(page fwire.DeclarationListV2, recorded fwire
 
 // picturesComplete is the pinned models every file of which lies beneath
 // root at its pinned size, or whose digest packaged holds.
-func picturesComplete(pinned localsource.Pinned, root string, packaged map[string]bool) []string {
-	placed := pinned.CompleteAt(root)
+func picturesComplete(pinned pictureCatalogue, root string, packaged map[string]bool) []string {
+	placed := pinned.completeAt(root)
 	if len(packaged) == 0 {
 		return placed
 	}
@@ -655,7 +655,7 @@ func picturesComplete(pinned localsource.Pinned, root string, packaged map[strin
 	if opened {
 		defer dir.Close()
 	}
-	return pinned.Complete(func(p string) (int64, bool) {
+	return pinned.complete(func(p string) (int64, bool) {
 		if opened {
 			if file, err := dir.Beneath(p, fileid.Options{}); err == nil {
 				info, err := file.File().Stat()
@@ -666,7 +666,7 @@ func picturesComplete(pinned localsource.Pinned, root string, packaged map[strin
 				}
 			}
 		}
-		if f, ok := pinned.Files[p]; ok && packaged["sha256:"+f.SHA256] {
+		if f, ok := pinned.files[p]; ok && packaged["sha256:"+f.SHA256] {
 			return f.Size, true
 		}
 		return 0, false
@@ -678,12 +678,12 @@ func picturesComplete(pinned localsource.Pinned, root string, packaged map[strin
 // plain copy the runtime removed (provider kit INF-MP16). A machine with no
 // store yet holds none; a store that cannot be read is the error. Tests
 // replace it.
-var picturePackaged = func() (map[string]bool, error) {
+var picturePackaged = func(ctx context.Context) (map[string]bool, error) {
 	store := modelplace.DefaultModelStore(os.Getenv)
 	if store == "" {
 		return nil, nil
 	}
-	loader, err := modelpack.OpenLoader(store, modelpack.LoaderOptions{Name: "setup", Logf: func(string, ...any) {}})
+	loader, err := modelpack.OpenLoader(store, modelpack.LoaderOptions{Context: ctx, Name: "setup", Logf: func(string, ...any) {}})
 	if errors.Is(err, modelpack.ErrNoStore) {
 		return nil, nil
 	}

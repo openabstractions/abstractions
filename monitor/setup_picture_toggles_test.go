@@ -19,7 +19,7 @@ import (
 func TestPictureModelTogglesSelectThePlansToPrepare(t *testing.T) {
 	ctx := context.Background()
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
-	plan, err := journal.Catalog().Plan([]setup.AppID{setup.ComfyUI, setup.PyTorch})
+	plan, err := journal.Catalog().Plan([]setup.AppID{setup.PyTorch})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,10 +105,10 @@ func TestPyTorchToggleChoicesAreTheEngineChoices(t *testing.T) {
 	if len(served) != 2 || served[0].ID != setup.PyTorchModelPlan().ID || served[1].ID != setup.PyTorchZImageModelPlan().ID {
 		t.Fatalf("choices beside the full Klein %v", served)
 	}
-	if !isEngineChoice(setup.PyTorch, choices[0].ID) || !isEngineChoice(setup.PyTorch, setup.PyTorchModelPlan().ID) || isEngineChoice(setup.PyTorch, "x") || isEngineChoice(setup.Lemonade, choices[0].ID) {
+	if !isEngineChoice(setup.PyTorch, choices[0].ID) || !isEngineChoice(setup.PyTorch, setup.PyTorchModelPlan().ID) || isEngineChoice(setup.PyTorch, "x") || isEngineChoice(setup.SelectionEngine, choices[0].ID) {
 		t.Fatal("choice membership")
 	}
-	if len(engineChoices(setup.Lemonade, "")) != len(setup.PictureModelChoices()) || engineChoices(setup.TheNoise, "") != nil {
+	if len(engineChoices(setup.SelectionEngine, "")) != len(setup.PictureModelChoices()) || engineChoices(setup.TheNoise, "") != nil {
 		t.Fatal("other engines' choices changed")
 	}
 }
@@ -124,7 +124,7 @@ func TestStepPicturesCountAPreparedFullKleinAsConfigured(t *testing.T) {
 	panel := &servicePanel{setupJournal: &journal}
 	offer := func() (setup.StepPictureOffer, string) {
 		t.Helper()
-		model, err := panel.stepPictureModel(setup.PyTorch)
+		model, err := panel.stepPictureModel(context.Background(), setup.PyTorch)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -161,7 +161,7 @@ func TestDefaultPictureSelectionSkipsAModelThatDoesNotFit(t *testing.T) {
 	t.Cleanup(func() { setupInstallDisk = old })
 	setupInstallDisk = func() (string, uint64, error) { return "C:", 2 << 30, nil }
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
-	plan, err := journal.Catalog().Plan([]setup.AppID{setup.ComfyUI, setup.PyTorch})
+	plan, err := journal.Catalog().Plan([]setup.AppID{setup.PyTorch})
 	if err != nil {
 		t.Fatal(err)
 	}

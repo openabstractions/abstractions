@@ -78,6 +78,19 @@ inline constexpr bool operator!=(OwnRegistrationState value, std::string_view na
 inline constexpr bool operator==(std::string_view name, OwnRegistrationState value)
 inline constexpr bool operator!=(std::string_view name, OwnRegistrationState value)
 inline const std::vector<std::string> kOwnRegistrationStateNames
+inline const std::vector<std::string> kConnectionStateNames
+inline constexpr std::string_view kConnectionStateConnected
+inline constexpr std::string_view kConnectionStateNeedsRestart
+inline constexpr std::string_view kConnectionStateConnecting
+inline constexpr std::string_view kConnectionStateCouldntCheck
+inline constexpr std::string_view kConnectionStateFailed
+inline constexpr std::string_view kConnectionStateTurnedOff
+inline constexpr std::string_view kConnectionStateNotTurnedOn
+inline constexpr std::string_view kConnectionStateAppMissing
+inline const std::vector<std::string> kConnectedByNames
+inline constexpr std::string_view kConnectedByYourInstall
+inline constexpr std::string_view kConnectedByInstall
+inline constexpr std::string_view kConnectedByTurnOn
 inline const std::vector<std::string> kServiceErrorCodeNames
 inline constexpr std::string_view kServiceErrorCodeHandlerError
 inline constexpr std::string_view kServiceErrorCodeInvalidResult
@@ -336,6 +349,10 @@ struct LocalHostObservation
   std::string cursor
   std::optional<LocalHost> host
   std::string reason
+struct FormerStartProfile
+  std::string name
+  bool chat_settings_wake
+  bool receives_before_chat_named
 struct Integration
   std::string name
   std::string title
@@ -346,6 +363,7 @@ struct Integration
   std::string core_min
   std::string core_below
   std::vector<std::string> labels
+  std::optional<FormerStartProfile> former_start_profile
 struct Integrations
   std::vector<Integration> integrations
 struct ModelOfferDownloadPlan
@@ -360,6 +378,26 @@ struct ModelOfferRow
   std::string engine
   std::string title
   std::int64_t total_size
+struct ApplicationConnection
+  std::string application
+  std::string title
+  std::string state
+  std::string revision
+  std::string reason
+  bool running
+  std::int32_t chats
+  std::string connected_at
+  std::string publisher
+  std::string installed_at
+  std::optional<std::string> connected_by
+  std::string integration_version
+  std::string app_version
+struct ApplicationConnectionPage
+  Outcome outcome
+  std::string cursor
+  std::vector<ApplicationConnection> applications
+  std::string reason
+  std::string next
 struct Removal
   std::string application
   std::string title
@@ -371,6 +409,14 @@ struct RemovalPage
   Outcome outcome
   std::string cursor
   std::vector<Removal> removals
+  std::string reason
+struct QuestionGrantLine
+  std::string words
+  std::string purpose
+struct QuestionGrants
+  Outcome outcome
+  std::string cursor
+  std::vector<QuestionGrantLine> lines
   std::string reason
 struct ModelOfferPage
   Outcome outcome
@@ -502,6 +548,8 @@ inline std::string to_json(const LocalHost& v)
 inline LocalHost from_json<LocalHost>(std::string_view data)
 inline std::string to_json(const LocalHostObservation& v)
 inline LocalHostObservation from_json<LocalHostObservation>(std::string_view data)
+inline std::string to_json(const FormerStartProfile& v)
+inline FormerStartProfile from_json<FormerStartProfile>(std::string_view data)
 inline std::string to_json(const Integration& v)
 inline Integration from_json<Integration>(std::string_view data)
 inline std::string to_json(const Integrations& v)
@@ -510,10 +558,18 @@ inline std::string to_json(const ModelOfferDownloadPlan& v)
 inline ModelOfferDownloadPlan from_json<ModelOfferDownloadPlan>(std::string_view data)
 inline std::string to_json(const ModelOfferRow& v)
 inline ModelOfferRow from_json<ModelOfferRow>(std::string_view data)
+inline std::string to_json(const ApplicationConnection& v)
+inline ApplicationConnection from_json<ApplicationConnection>(std::string_view data)
+inline std::string to_json(const ApplicationConnectionPage& v)
+inline ApplicationConnectionPage from_json<ApplicationConnectionPage>(std::string_view data)
 inline std::string to_json(const Removal& v)
 inline Removal from_json<Removal>(std::string_view data)
 inline std::string to_json(const RemovalPage& v)
 inline RemovalPage from_json<RemovalPage>(std::string_view data)
+inline std::string to_json(const QuestionGrantLine& v)
+inline QuestionGrantLine from_json<QuestionGrantLine>(std::string_view data)
+inline std::string to_json(const QuestionGrants& v)
+inline QuestionGrants from_json<QuestionGrants>(std::string_view data)
 inline std::string to_json(const ModelOfferPage& v)
 inline ModelOfferPage from_json<ModelOfferPage>(std::string_view data)
 inline std::string to_json(const EndpointRefusalDetail& v)
@@ -629,6 +685,8 @@ struct ApplicationsOperator
   virtual ConnectResult connect(const ChangeRequest& request)
   virtual Change remove_for_person(const ChangeRequest& request)
   virtual RemovalPage removals_for_person(const std::string& cursor)
+  virtual ApplicationConnectionPage observe_connections(const std::string& cursor, const std::int64_t& wait_ms)
+  virtual QuestionGrants read_question_grants(const std::string& question_id, const std::string& cursor, const std::int64_t& limit)
   virtual ApplicationBox read_box(const std::string& application)
   virtual ApplicationBox set_box(const std::string& application, const bool& boxed)
   virtual PanelReading read_panel(const std::string& application)
@@ -643,11 +701,14 @@ template<class Transport>struct ApplicationsOperatorClient : ApplicationsOperato
   ConnectResult connect(const ChangeRequest& request) override
   Change remove_for_person(const ChangeRequest& request) override
   RemovalPage removals_for_person(const std::string& cursor) override
+  ApplicationConnectionPage observe_connections(const std::string& cursor, const std::int64_t& wait_ms) override
+  QuestionGrants read_question_grants(const std::string& question_id, const std::string& cursor, const std::int64_t& limit) override
   ApplicationBox read_box(const std::string& application) override
   ApplicationBox set_box(const std::string& application, const bool& boxed) override
   PanelReading read_panel(const std::string& application) override
   BoxGrants read_box_grants(const std::string& application) override
   BoxGrants grant_box_folder(const std::string& application, const std::string& workspace, const std::string& folder, const bool& read) override
+  auto observe_connections_pages(const std::string& cursor, const std::int64_t& wait_ms)
 struct ApplicationsOperatorService
   inline static constexpr std::string_view kWireName
   inline static constexpr std::string_view kCapability
@@ -751,6 +812,8 @@ inline std::string encode_local_host(const LocalHost& v)
 inline LocalHost decode_local_host(std::string_view in)
 inline std::string encode_local_host_observation(const LocalHostObservation& v)
 inline LocalHostObservation decode_local_host_observation(std::string_view in)
+inline std::string encode_former_start_profile(const FormerStartProfile& v)
+inline FormerStartProfile decode_former_start_profile(std::string_view in)
 inline std::string encode_integration(const Integration& v)
 inline Integration decode_integration(std::string_view in)
 inline std::string encode_integrations(const Integrations& v)
@@ -759,10 +822,18 @@ inline std::string encode_model_offer_download_plan(const ModelOfferDownloadPlan
 inline ModelOfferDownloadPlan decode_model_offer_download_plan(std::string_view in)
 inline std::string encode_model_offer_row(const ModelOfferRow& v)
 inline ModelOfferRow decode_model_offer_row(std::string_view in)
+inline std::string encode_application_connection(const ApplicationConnection& v)
+inline ApplicationConnection decode_application_connection(std::string_view in)
+inline std::string encode_application_connection_page(const ApplicationConnectionPage& v)
+inline ApplicationConnectionPage decode_application_connection_page(std::string_view in)
 inline std::string encode_removal(const Removal& v)
 inline Removal decode_removal(std::string_view in)
 inline std::string encode_removal_page(const RemovalPage& v)
 inline RemovalPage decode_removal_page(std::string_view in)
+inline std::string encode_question_grant_line(const QuestionGrantLine& v)
+inline QuestionGrantLine decode_question_grant_line(std::string_view in)
+inline std::string encode_question_grants(const QuestionGrants& v)
+inline QuestionGrants decode_question_grants(std::string_view in)
 inline std::string encode_model_offer_page(const ModelOfferPage& v)
 inline ModelOfferPage decode_model_offer_page(std::string_view in)
 inline std::string encode(const HostActivationResult& v)

@@ -66,6 +66,7 @@ dataclass ChatInboxChange
   revision: str
   holder: str
   opened_unix_ms: int
+  reason: str
 dataclass ChatLaunch
   session: str
   origin: ChatOrigin | str
@@ -82,6 +83,11 @@ enum ChatOrigin
 dataclass ChatSendRequest
   request: SendRequest
   return_context: str
+dataclass ChatsRequest
+  cursor: str
+dataclass ChatsResult
+  chats: list[ListedChat]
+  cursor: str
 enum Delivery
   QUEUED = 'queued'
   DELIVERED = 'delivered'
@@ -208,6 +214,7 @@ dataclass InboxChange
   revision: str
   holder: str
   opened_unix_ms: int
+  reason: str
 dataclass InboxPage
   outcome: Outcome | None
   cursor: str
@@ -228,6 +235,10 @@ enum Kind
   NOTE = 'note'
   QUESTION = 'question'
   REPLY = 'reply'
+dataclass ListedChat
+  chat: ChatBinding
+  updated_unix_ms: int
+  cwd: str
 dataclass LoopEditResult
   outcome: Outcome | None
 dataclass LoopPage
@@ -468,6 +479,8 @@ def decode_chat_binding(data)
 def decode_chat_inbox_change(data)
 def decode_chat_launch(data)
 def decode_chat_send_request(data)
+def decode_chats_request(data)
+def decode_chats_result(data)
 def decode_full_tools_request(data)
 def decode_full_tools_result(data)
 def decode_header(data)
@@ -475,6 +488,7 @@ def decode_inbox(data)
 def decode_inbox_change(data)
 def decode_inbox_page(data)
 def decode_inbox_query(data)
+def decode_listed_chat(data)
 def decode_loop_edit_result(data)
 def decode_loop_page(data)
 def decode_loop_pair(data)
@@ -505,6 +519,8 @@ def encode_chat_binding(v)
 def encode_chat_inbox_change(v)
 def encode_chat_launch(v)
 def encode_chat_send_request(v)
+def encode_chats_request(v)
+def encode_chats_result(v)
 def encode_full_tools_request(v)
 def encode_full_tools_result(v)
 def encode_header(v)
@@ -512,6 +528,7 @@ def encode_inbox(v)
 def encode_inbox_change(v)
 def encode_inbox_page(v)
 def encode_inbox_query(v)
+def encode_listed_chat(v)
 def encode_loop_edit_result(v)
 def encode_loop_page(v)
 def encode_loop_pair(v)

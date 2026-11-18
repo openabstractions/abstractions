@@ -138,7 +138,7 @@ func emitIncluded(b backend, s *Definition) (string, error) {
 		body = imports.String() + body
 	case "python":
 		body = strings.Replace(body, "import enum\n", "import enum\n\n"+imports.String(), 1)
-		body = strings.Replace(body, `("buf", "pos", "depth")`, `("buf", "pos", "depth", "limit")`, 1)
+		body = strings.Replace(body, `("buf", "pos", "depth", "proven", "proven_end")`, `("buf", "pos", "depth", "proven", "proven_end", "limit")`, 1)
 		body = strings.Replace(body, "self.depth = 0", "self.depth = 0\n        self.limit = _DEPTH_LIMIT", 1)
 		body = strings.ReplaceAll(body, "self.depth > _DEPTH_LIMIT", "self.depth > self.limit")
 	}
@@ -246,7 +246,6 @@ def _encode_%[1]s_at(v, depth):
     _check_%[1]s(v, depth, _DEPTH_LIMIT)
     out = bytearray()
     _write_%[1]s(out, v, depth)
-    _decode_%[1]s_at(out, depth, _DEPTH_LIMIT)
     return bytes(out)
 
 

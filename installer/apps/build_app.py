@@ -206,6 +206,13 @@ def main(argv: list[str] | None = None) -> int:
     print(" ".join(command))
     if subprocess.run(command, cwd=out).returncode:
         return 1
+    sys.path.insert(0, str(HERE.parent))
+    from package_restart import never_restarts_windows  # noqa: PLC0415
+    try:
+        never_restarts_windows(msi)
+    except ValueError as error:
+        print("FAIL ", error)
+        return 1
     print(f"ok    {msi.name} {msi.stat().st_size} bytes, {files} files, UNSIGNED")
     return 0
 

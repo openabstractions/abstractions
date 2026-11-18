@@ -82,7 +82,7 @@ func TestCompleteSendsReasoningAndAnImageOnChat3(t *testing.T) {
 		t.Fatalf("identity %+v", request.Identity)
 	}
 	options := request.Content.Options
-	if options == nil || options.Reasoning == nil || options.Reasoning.Effort != wire.ChatReasoningEffortLow || options.Reasoning.Budget == nil || *options.Reasoning.Budget != 512 {
+	if options == nil || options.Reasoning == nil || options.Reasoning.Level != wire.ChatReasoningLevelLow || options.Reasoning.Budget == nil || *options.Reasoning.Budget != 512 {
 		t.Fatalf("options %+v", options)
 	}
 	parts := request.Content.Messages[0].Parts
@@ -163,5 +163,76 @@ func TestCompleteImagePathReadsOnlyARegularFile(t *testing.T) {
 	}
 	if len(f.starts) != 1 || len(f.starts[0].Content.Guarantees) != 1 || f.starts[0].Content.Guarantees[0] != wire.ChatGuaranteeLocalOnly || f.starts[0].Content.Credential != "" {
 		t.Fatalf("local image call guarantees %+v", f.starts)
+	}
+}
+
+// TestCompleteSendsMaxAndOnUnchanged sends the levels max and on through the
+// tool; chat@4 carries each word as it is.
+func TestCompleteSendsMaxAndOnUnchanged(t *testing.T) {
+	for _, word := range []string{"max", "on"} {
+		o := chat3CompletionOwner(t)
+		f := &chat3CompleteFixture{epoch: "epoch", admission: wire.ChatAdmission{Outcome: wire.ChatStartOutcomeAccepted, Request: "operation"}, pages: []wire.ChatPage{chat3CompletionPage(0)}}
+		in := CompleteInput{Model: "gemma", Prompt: "Think.", Hosting: "local", ReasoningEffort: word}
+		if _, err := o.completeWithChat3(context.Background(), f, in); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.starts) != 1 || f.starts[0].Content.Options == nil || f.starts[0].Content.Options.Reasoning == nil ||
+			string(f.starts[0].Content.Options.Reasoning.Level) != word {
+			t.Fatalf("%s travelled as %+v", word, f.starts)
+		}
+	}
+}
+
+// steppedWriter hashes what the store would write, a step at a time, and
+// keeps none of it.
+type steppedWriter struct {
+	digest, sum string
+	size        int64
+}
+
+func (w *steppedWriter) Write(_ context.Context, _, digest string, content io.ReaderAt, size int64) (storageclient.Stored, error) {
+	w.digest, w.size = digest, size
+	sum := sha256.New()
+	buffer := make([]byte, 1<<20)
+	for at := int64(0); at < size; at += int64(len(buffer)) {
+		n, err := content.ReadAt(buffer[:min(int64(len(buffer)), size-at)], at)
+		if err != nil && err != io.EOF {
+			return storageclient.Stored{}, err
+		}
+		sum.Write(buffer[:n])
+	}
+	w.sum = "sha256:" + hex.EncodeToString(sum.Sum(nil))
+	return storageclient.Stored{}, nil
+}
+
+// TestCompleteImagePathOfAnySizeReachesTheStore names a 30 MiB picture by
+// path. The gateway sets no size of its own: the store receives the whole
+// file from the open handle, under the digest of its bytes.
+func TestCompleteImagePathOfAnySizeReachesTheStore(t *testing.T) {
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	data := append(encoded.Bytes(), make([]byte, 30<<20)...)
+	path := filepath.Join(t.TempDir(), "large.png")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	digest := "sha256:" + hex.EncodeToString(sum[:])
+	data = nil
+	o := chat3CompletionOwner(t)
+	stored := &steppedWriter{}
+	o.imageWriter = func(context.Context) (contentWriter, error) { return stored, nil }
+	f := &chat3CompleteFixture{epoch: "epoch", admission: wire.ChatAdmission{Outcome: wire.ChatStartOutcomeAccepted, Request: "operation"}, pages: []wire.ChatPage{chat3CompletionPage(0)}}
+	if _, err := o.completeWithChat3(t.Context(), f, CompleteInput{Model: "gemma", Prompt: "p", Hosting: "local", ImagePath: path}); err != nil {
+		t.Fatal(err)
+	}
+	if stored.digest != digest || stored.sum != digest || stored.size != int64(encoded.Len())+30<<20 {
+		t.Fatalf("stored %s of %d bytes, read as %s", stored.digest, stored.size, stored.sum)
+	}
+	parts := f.starts[0].Content.Messages[0].Parts
+	if parts[len(parts)-1].Digest != digest {
+		t.Fatalf("parts %+v", parts)
 	}
 }

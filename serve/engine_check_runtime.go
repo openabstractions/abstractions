@@ -20,6 +20,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go-core/protected"
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 )
 
@@ -419,4 +420,31 @@ func logTail(path string) string {
 		lines = lines[len(lines)-8:]
 	}
 	return "; its output ends:\n  " + strings.Join(lines, "\n  ")
+}
+
+// instance reads the process serving the runtime's endpoint and returns it
+// when it is the process this check started.
+func (rt *checkRuntime) instance() (identity.Process, error) {
+	conn, err := listen.Dial(rt.endpoint)
+	if err != nil {
+		return identity.Process{}, err
+	}
+	defer conn.Close()
+	b, err := identity.BindServerConn(conn, &identity.Options{SkipCodeSignature: true})
+	if err != nil {
+		return identity.Process{}, err
+	}
+	defer b.Close()
+	peer, err := b.Peer()
+	if err != nil {
+		return identity.Process{}, err
+	}
+	process, err := peer.Process.AtLeast(identity.ProofKernel)
+	if err != nil {
+		return identity.Process{}, err
+	}
+	if process.PID != rt.process.pid() {
+		return identity.Process{}, fmt.Errorf("pid %d serves %s; the check started pid %d", process.PID, rt.endpoint, rt.process.pid())
+	}
+	return process, nil
 }

@@ -70,11 +70,24 @@ func (r *messagesReceiver) projectSendReceipt(result msg.SendResult) msg.SendRes
 	if original.Actor.Remote != nil {
 		result.Refused = state.Refused
 	}
-	launcherTarget := requestToLauncherChat(request)
+	// A marker that does not read keeps the stricter launcher rule.
+	launcherTarget, err := store.recordToLauncherChat(r.ctx, key, original, request)
+	if err != nil {
+		launcherTarget = true
+	}
 	canObserve := !launcherTarget || currentPermit && !state.Held && !state.Refused
-	if launcherTarget && canObserve && original.Actor.Remote == nil &&
-		(original.Actor.Application == messageRosterHelper || samePrograms(original.Actor.Program, original.Receiver)) {
-		canObserve = r.host.messageSameAppInProject(r.ctx, original.Actor, original.Receiver, request.Context)
+	if launcherTarget && canObserve && original.Actor.Remote == nil {
+		sameApp := original.Actor.Application == strings.TrimPrefix(request.To, "app:")
+		if !sameApp {
+			sameApp, err = store.inboxProgramCounts(r.ctx, original.Actor.Account, original.Receiver, request.Context, original.Actor.Program)
+			if err != nil {
+				result.ReceiverWatching = false
+				return result
+			}
+		}
+		if sameApp {
+			canObserve = r.host.messageSameAppInProject(r.ctx, original.Actor, original.Receiver, request.Context)
+		}
 	}
 	// Every known, unretired chat sees the message at its next turn, so
 	// messages@1 answers receiver_watching true for it. reason says when no inbox of that chat is live, so
@@ -89,9 +102,9 @@ func (r *messagesReceiver) projectSendReceipt(result msg.SendResult) msg.SendRes
 		}
 	}
 	if result.Reason == "" && launcherTarget && canObserve && original.Actor.Remote == nil && request.Withdraw == "" && r.host.directory != nil {
-		if open, err := r.host.directory.messageContextOpen(r.ctx, messageRosterHelper, request.Context); err == nil && !open {
+		if open, err := r.host.directory.messageContextOpen(r.ctx, strings.TrimPrefix(request.To, "app:"), request.Context); err == nil && !open {
 			if row, err := store.launcherDeliveryTarget(r.ctx, original.Actor.Account, original.Receiver, request.Context); err == nil && row.Box != "" {
-				result.Reason, result.ChatTitle = "opencode_closed", row.Title
+				result.Reason, result.ChatTitle = "receiver_closed", row.Title
 			}
 		}
 	}
@@ -105,6 +118,11 @@ func (r *messagesReceiver) projectSendReceipt(result msg.SendResult) msg.SendRes
 		result.WakeBlocked = store.chatWakeBlocked(r.ctx, receiving.Account, receiving.Program, receiving.Context)
 		if result.WakeBlocked != nil {
 			result.ReceiverWatching = false
+		}
+		// The chat's last wake started no turn: the message waits for the
+		// chat until a later wake is accepted.
+		if result.WakeBlocked == nil && store.chatNotStarted(r.ctx, receiving.Account, receiving.Program, receiving.Context) {
+			result.Reason, result.ReceiverWatching = "receiver_closed", false
 		}
 	}
 	// A local sent result names the chat it reached (architect ruling

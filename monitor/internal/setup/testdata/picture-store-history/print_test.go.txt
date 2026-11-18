@@ -1,0 +1,43 @@
+// Copy this file into monitor/internal/setup/ of a detached worktree at a
+// release's commit (0.9.0: 5cb45882b3, preview .4: 7641e3c4e0) and run
+//   go test ./monitor/internal/setup -run TestPrintPictureStoreHistory -count=1 -v
+// It prints the picture store document and declaration that release's Setup
+// wrote, with the folder as {root}, its file key as {key}, inventoryd as
+// {program} and the document's file as {config}, as <release>.json in this
+// folder records them.
+package setup
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	identity "github.com/openabstractions/abstraction-identity"
+	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
+)
+
+func TestPrintPictureStoreHistory(t *testing.T) {
+	root := t.TempDir()
+	key, err := identity.FileKey(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, err := localsource.NewSetupInventoryRoot(root, localsource.SetupPictureStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected.Files, selected.Models = pictureStoreCatalogue()
+	document, err := localsource.SetupInventoryRootConfig(selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quote := func(s string) string { b, _ := json.Marshal(s); return string(b[1 : len(b)-1]) }
+	text := strings.ReplaceAll(string(document), quote(selected.Path), "{root}")
+	text = strings.ReplaceAll(text, quote(key), "{key}")
+	declaration, err := json.MarshalIndent(pictureStoreDeclaration("{program}", "{config}"), "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _ := json.MarshalIndent(map[string]any{"document": text, "declaration": json.RawMessage(declaration)}, "", "  ")
+	t.Logf("\n%s", out)
+}

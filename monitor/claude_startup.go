@@ -265,9 +265,6 @@ func (c *claudePanelConnections) changeStartup(ctx context.Context, edit claudeS
 		if edit.OutputBytes == 0 {
 			edit.OutputBytes = startprofile.MaxOutputBytes
 		}
-		if edit.MemoryBytes == 0 {
-			edit.MemoryBytes = startprofile.MaxMemoryBytes
-		}
 		if c.startupCLI == nil || c.state == nil || !capture.folder.IsDir() {
 			return errors.New("choose a working folder and explicit limits")
 		}

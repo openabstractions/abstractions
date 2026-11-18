@@ -155,7 +155,7 @@ py -3.12 -I adopters/llamacpp/build_native.py repin --work WORK --runtime VC_RED
   stored, 1980 times) and writes its receipt. In the release build each PE is
   signed with OA's certificate before this phase.
 - `repin` writes the build receipt into ModelHost's chat engine package
-  (`go/host/packages/llama.cpp-vulkan/oa-engine.json`): version, archive,
+  (`go/reviewed/packages/llama.cpp-vulkan/oa-engine.json`): version, archive,
   files, and the installer bundle `llama-b13171-oa.3-win-vulkan-x64.zip` that
   `installer/modelhost_engine.py derive` makes from the build ZIP and the
   package's pinned Visual C++ runtime (`--runtime`, the toolchain's

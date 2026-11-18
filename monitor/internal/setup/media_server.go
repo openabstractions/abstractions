@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstraction-storage/go/storeconfig"
 	"io"
 	"log"
 	"os"
@@ -14,9 +15,8 @@ import (
 	"runtime"
 
 	jobapi "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 	router "github.com/openabstractions/abstraction-router/go"
-	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
 	"github.com/openabstractions/abstraction-storage/go/layout"
 )
 
@@ -31,13 +31,13 @@ var ErrMediaBundleMissing = errors.New("the model host's picture package is not 
 // mediaCatalogue is the picture store's catalogue of set: each file at its
 // staged path below the store root with its manifest role, and the set as a
 // model made of them.
-func mediaCatalogue(set modelhost.ModelSet) ([]localsource.PinnedFile, localsource.PinnedModel) {
-	model := localsource.PinnedModel{Name: set.Name}
-	var files []localsource.PinnedFile
+func mediaCatalogue(set modelhost.ModelSet) ([]storeconfig.PinnedFile, storeconfig.PinnedModel) {
+	model := storeconfig.PinnedModel{Name: set.Name}
+	var files []storeconfig.PinnedFile
 	for _, f := range set.Files {
 		p := path.Join(mediaStage, set.Name, f.Name)
 		model.Files = append(model.Files, p)
-		files = append(files, localsource.PinnedFile{Path: p, Size: f.Size, SHA256: f.SHA256, Role: modelhost.ManifestRole(f.Role)})
+		files = append(files, storeconfig.PinnedFile{Path: p, Size: f.Size, SHA256: f.SHA256, Role: modelhost.ManifestRole(f.Role)})
 	}
 	return files, model
 }
@@ -57,6 +57,9 @@ type MediaServer struct {
 	Run func(ctx context.Context, args ...string) ([]byte, error)
 	// Register writes the registration document declare wrote.
 	Register func(ctx context.Context, spec []byte) error
+	// Inventory and Changes read OA's picture store; nil binds the runtime's.
+	Inventory pictureInventoryReader
+	Changes   pictureChangeObserver
 	// Held reports a file the download archive holds; with Held set, a set
 	// with a file it does not hold is left for the person's own setup.
 	Held func(PinnedDownload) bool
@@ -72,18 +75,18 @@ func MediaSets() []modelhost.ModelSet { return modelhost.ModelSetsFor(router.Pro
 // Setup installs the package, fetches the set's files and declares the
 // server for the set's manifest.
 func (m MediaServer) Setup(ctx context.Context) error {
-	pkg, err := modelhost.MediaPackage(runtime.GOOS, runtime.GOARCH)
+	pin, err := modelhost.MediaPin(runtime.GOOS, runtime.GOARCH)
 	if err != nil {
 		return err
 	}
-	bundle := filepath.Join(filepath.Dir(m.ModelHost), "engines", pkg.Pin.Archive)
+	bundle := filepath.Join(filepath.Dir(m.ModelHost), "engines", pin.Archive)
 	if info, err := os.Stat(bundle); err != nil || !info.Mode().IsRegular() {
 		return ErrMediaBundleMissing
 	}
 	if _, err := m.Run(ctx, "engine", "install", "--media-package", "--archive", bundle, "--state", m.State); err != nil {
 		return fmt.Errorf("installing the picture package: %w", err)
 	}
-	files, model := mediaCatalogue(m.Set)
+	files, _ := mediaCatalogue(m.Set)
 	placed, _ := modelhost.PlacedSetFiles(m.State, m.Set)
 	for _, f := range m.Set.Files {
 		dest := filepath.Join(m.Root, mediaStage, m.Set.Name, f.Name)
@@ -129,9 +132,16 @@ func (m MediaServer) Setup(ctx context.Context) error {
 			return fmt.Errorf("placing %s: the download service answered %v", f.Name, outcome)
 		}
 	}
-	id, ok := localsource.SetupPictureManifestID(localsource.NewPinned(files, []localsource.PinnedModel{model}), m.Set.Name)
-	if !ok {
-		return fmt.Errorf("the picture set %s has no manifest", m.Set.Name)
+	inventory, changes := m.Inventory, m.Changes
+	if inventory == nil {
+		var err error
+		if inventory, changes, err = runtimePictureStore(ctx); err != nil {
+			return fmt.Errorf("reading OA's picture store: %w", err)
+		}
+	}
+	id, err := pictureStoreManifestID(ctx, inventory, changes, m.Set.Name)
+	if err != nil {
+		return fmt.Errorf("the picture set %s: %w", m.Set.Name, err)
 	}
 	args := append([]string{"declare", "--media-package", "--endpoint", "modelhost-media", "--model", m.Set.Name,
 		"--state", m.State, "--set", id}, parts...)

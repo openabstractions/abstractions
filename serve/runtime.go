@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -42,6 +43,9 @@ import (
 )
 
 type runtimeFlags struct {
+	// applications are the options of the applications directory this
+	// runtime opens; the command line sets none.
+	applications                               []applicationsOption
 	endpoint, logEndpoint, configEndpoint, out string
 	// crashOutput and crashReport come from the supervisor (LOG-S18):
 	// the inherited handles of the file this run sends its fatal output to
@@ -57,7 +61,10 @@ type runtimeFlags struct {
 	executeDownloads               bool
 	downloadBackend                string
 	isolated                       string
-	gateway                        string
+	// integrationsFolder is --integrations-folder: the one integrations
+	// folder an isolated runtime reads in place of the computer's.
+	integrationsFolder string
+	gateway            string
 	// Only the in-process isolated test fixture sets this; no CLI/config field.
 	// The state guard must prove private ownership before composition can bind.
 	gatewayEphemeral bool
@@ -129,6 +136,9 @@ install or register itself with the OS.
                             admit this executable as an operator, such
                             as a Panel built from source; the installed
                             runtime refuses it
+  --integrations-folder DIR  with --isolated and --state-dir only: read
+                            installed integrations from DIR alone, in
+                            place of the computer's
   --engine-check             with --isolated and --state-dir only, and no
                             listener, --out, --gateway, --xpc or
                             --operator-program option: serve engine
@@ -202,6 +212,7 @@ func parseRuntimeWithEndpoints(args []string, output io.Writer, endpointFor, ins
 	flags.StringVar(&options.downloadBackend, "jobs-download-backend", "", "download provider: native (managed jobs only)")
 	flags.StringVar(&options.gateway, "gateway", "", "open the inference gateway window on 127.0.0.1:<port> for programs holding a local key (default: closed)")
 	flags.StringVar(&options.operatorProgram, "operator-program", "", "with --isolated and --state-dir only: also admit this executable as an operator, such as a Panel built from source; the installed runtime refuses it")
+	flags.StringVar(&options.integrationsFolder, "integrations-folder", "", "with --isolated and --state-dir only: read installed integrations from this absolute folder alone, in place of the computer's")
 	flags.BoolVar(&options.engineCheck, "engine-check", false, "with --isolated and --state-dir only: serve engine packages by path, as engine check's own runtime does")
 	if err := flags.Parse(args); err != nil {
 		return options, badFlag(flags, output, "serve runtime", runtimeUsage, args, err)
@@ -242,6 +253,9 @@ func parseRuntimeWithEndpoints(args []string, output io.Writer, endpointFor, ins
 		return options, err
 	}
 	if err := engineCheckFlags(options); err != nil {
+		return options, err
+	}
+	if err := integrationsFolderFlag(options); err != nil {
 		return options, err
 	}
 	if options.isolated != "" {
@@ -421,6 +435,9 @@ func serveRuntime(args []string) error {
 		if err := refuseVirtualizedProfile("serve runtime", bootstrap.CurrentProfileView); err != nil {
 			return err
 		}
+	}
+	if options.integrationsFolder != "" {
+		isolateIntegrations(options.integrationsFolder)
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -635,6 +652,16 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 		JobOfferRequestLookup: func(lookup func(context.Context, string) ([]byte, bool, error)) {
 			chosenKeeps.accepted = lookup
 		},
+		JobSuccessor: func(submit func(context.Context, string, map[string]json.RawMessage) (string, jobapi.AcceptanceOutcome, error)) {
+			if packing != nil {
+				packing.refetch.ready(submit)
+			}
+		},
+		JobOperationProgram: func(program func(string) (string, bool)) {
+			if packing != nil {
+				packing.refetch.programs(program)
+			}
+		},
 		OnError: func(err error) { runtimeDiagnostic(logstore.LevelWarn, "runtime: "+err.Error()) },
 	}
 	hostOptions.ConfigStore, hostOptions.ConfigUserKey = isolatedConfigStore(options.stateDir)
@@ -814,6 +841,9 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 			changes.presenter = applications.setup.watching
 			changes.title = applications.directory.applicationDisplayTitleForProgram
 		}
+		if options.endpoint == "" && options.isolated == "" && options.endpointFor == nil && options.installedEndpointFor == nil {
+			watchPresenterHeard(ctx, presenterHeardWithin, presenterClaimHeld, applications.setup.asked, logPresenterHeard)
+		}
 	}
 	configureApplications(&hostOptions, applications, applicationsEndpoint)
 	if inference != nil {
@@ -823,6 +853,7 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 		}
 	}
 	var registrationQuestions *selfRegisteredQuestions
+	followDiscovery := func() {}
 	if applications != nil {
 		// A program that registered itself is asked about in the native
 		// prompt (runtime_self_registered.go).
@@ -839,7 +870,13 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 			inference.providers.followInstallationDiscovery(ctx)
 		}
 		if applications.v3 != nil {
-			applications.directory.followIntegrationDiscovery(ctx)
+			applications.directory.afterDiscovery = applications.checkInstalledIntegrations
+			applications.directory.connectionsOpened = applications.pageOpened
+			applications.directory.integrationEvent = applications.connectionEvent
+			// Discovery starts once the rights know the composed actions,
+			// the apps the runtime starts receive its endpoint and that
+			// endpoint listens: a helper the start check starts reaches it.
+			followDiscovery = func() { applications.directory.followIntegrationDiscovery(ctx) }
 		} else {
 			slog.Warn("applications: integration discovery off: applications@3 is not attached")
 		}
@@ -873,6 +910,11 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 	if err := rightsState.configure(&hostOptions, composedActions); err != nil {
 		return err
 	}
+	if questions != nil && rightsState != nil && rightsState.policy != nil {
+		// The configured rights state has its final epoch: the Book is
+		// compared with it before anything can decide.
+		questions.openAfterRights(ctx, rightsState.policy, rightsState.policyOutage)
+	}
 	if rightsState != nil && hostOptions.RightsPolicy != nil && inference != nil && inference.provenance != nil {
 		borrow := &runtimeBorrow{rights: rightsState, providers: inference.providers}
 		inference.provenance.borrow = borrow
@@ -888,6 +930,11 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 		if applications != nil && applications.directory != nil && applications.messages != nil {
 			if err := applications.directory.upgradeReceiverGrants(ctx, rightsState.permitReceiverOnUpgrade); err != nil {
 				complain("runtime receiver names:", err)
+			}
+			// Start permits an earlier release stored are carried to the
+			// receivers' current start resources before discovery runs.
+			if err := applications.directory.translateStartPermits(ctx, rightsState, ""); err != nil {
+				complain("runtime start permits:", err)
 			}
 			// Receiver names the installed integrations granted follow
 			// their declarations as they stand now.
@@ -923,6 +970,8 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 			}
 		}
 	}
+	// Moved install rules are copied once the start permits are carried.
+	rightsState.finishStartupCarry()
 	// Catalogue lookup and receiving policy are configured above; the exact
 	// action is registered before existing kept-provider grants are reconciled.
 	if applications != nil && applications.directory != nil {
@@ -968,6 +1017,10 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 		return err
 	}
 	defer runtime.Close()
+	if inference != nil && inference.content != nil {
+		servicesFor := runtime.StorageServicesFor
+		inference.content.storageFor.Store(&servicesFor)
+	}
 	if applications != nil {
 		// The Panel's offer reservation uses this host's Job owner (AL, AM).
 		admit := offerAdmission(runtime.OfferDownload)
@@ -1078,6 +1131,10 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 			return adoptErr
 		}
 	}
+	// Discovery starts once the endpoint listens and startup adoption of
+	// the host permissions is over: the start check it runs reaches the
+	// registration store, which refuses while adoption runs.
+	followDiscovery()
 	registrationQuestions.resumeProgramRemovalsAfter(startupProviders.hostRightsReadyAfter(hostBindingsReady), startupProviders.startupHostViewLive)
 	if ready != nil {
 		address := ""
@@ -1091,20 +1148,41 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 	if downloadArchive != nil {
 		defer downloadArchive.startWorkers(ctx, runtime.ConfigInvalidated, accountArchive)()
 	}
-	if options.endpoint == "" && options.stateDir == "" {
-		endpoint, err := options.defaultEndpoint("runtime-v1")
+	{
+		// The ready signal goes out on the channel of the endpoint this
+		// runtime serves.
+		endpoint, err := readyEndpoint(options)
 		if err != nil {
 			report(fmt.Errorf("runtime readiness notification: %w", err))
 		} else {
 			// Publication is a wake hint. A busy marker cannot delay service.
+			// A change of the registration enrollments publishes it again,
+			// so parked chats of an app turned on meanwhile admit again.
 			publication, cancel := context.WithCancel(ctx)
 			published := make(chan struct{})
+			again := make(chan struct{}, 1)
 			go func() {
 				defer close(published)
-				if err := readyhint.PublishRuntimeReady(publication, endpoint); err != nil && publication.Err() == nil {
-					report(fmt.Errorf("runtime readiness notification: %w", err))
+				for {
+					if err := readyhint.PublishRuntimeReady(publication, endpoint); err != nil && publication.Err() == nil {
+						report(fmt.Errorf("runtime readiness notification: %w", err))
+					}
+					select {
+					case <-again:
+					case <-publication.Done():
+						return
+					}
 				}
 			}()
+			if agentDirectory != nil {
+				wake := func() {
+					select {
+					case again <- struct{}{}:
+					default:
+					}
+				}
+				agentDirectory.enrollmentsChanged.Store(&wake)
+			}
 			defer func() { cancel(); <-published }()
 		}
 	}
@@ -1115,6 +1193,15 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 	default:
 		return err
 	}
+}
+
+// readyEndpoint is the runtime endpoint this runtime serves: the one it was
+// given, else its default.
+func readyEndpoint(options runtimeFlags) (string, error) {
+	if options.endpoint != "" {
+		return options.endpoint, nil
+	}
+	return options.defaultEndpoint("runtime-v1")
 }
 
 // isolatedConfigStore selects the configuration file an isolated runtime

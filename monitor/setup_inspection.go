@@ -21,6 +21,10 @@ const setupInspectionBudget = 45 * time.Second
 // with no wait.
 const appsRegistrationsInspection = "/apps/registrations?source=applications&wait_ms=0"
 
+// appsRowsInspection is the Apps page's rows: Your apps and Add more, read
+// from the installed list of things to add.
+const appsRowsInspection = "/apps/rows"
+
 func validSetupInspectionFlags(view string, engine bool, flags []string) bool {
 	switch view {
 	case "component":
@@ -52,10 +56,11 @@ func inspectInstalledSetup(ctx context.Context, out io.Writer, p *servicePanel, 
 		// Apps lists the integration rows and then the registered apps; an
 		// app an earlier release registered shows through the second read
 		// (ruling 2026-11-28 adopters-declared-only 1.6).
-		routes = []string{"/setup/catalog", "/setup/integrations", appsRegistrationsInspection}
+		routes = []string{"/setup/catalog", "/setup/integrations", appsRegistrationsInspection, appsRowsInspection}
 		mux.HandleFunc("/setup/catalog", guard(key, p.setupCatalog))
 		mux.HandleFunc("/setup/integrations", guard(key, p.setupIntegrationsView))
 		mux.HandleFunc("/apps/registrations", guard(key, p.appsRegistrations))
+		mux.HandleFunc(appsRowsInspection, guard(key, p.appsRows))
 	case view == "component" && engine != "":
 		if _, err := fixedSetupEngine(setup.AppID(engine)); err != nil {
 			return err

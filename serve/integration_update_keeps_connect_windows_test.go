@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -26,7 +27,7 @@ func integrationUpdateSources(t *testing.T) map[string]string {
 	t.Helper()
 	return map[string]string{
 		updateClaudeHelper:   privateInput(t, "..", "adopters", "claude", "cmd", "oa-claude-integration"),
-		updateOpenCodeHelper: privateInput(t, "..", "installer", "integrations", "opencode"),
+		updateOpenCodeHelper: privateInput(t, "..", "adopters", "opencode", "integration", "cmd", "oa-opencode-integration"),
 	}
 }
 
@@ -134,12 +135,13 @@ func TestIntegrationUpdateKeepsTheConnectAndSavedMessagePermissions(t *testing.T
 	// Rights decides whether the new image continues the app; this says what
 	// it answers for a test folder.
 	continues, asked := true, map[string]int{}
+	var continuesErr error
 	run.d.imageContinues = func(_ context.Context, subject rwire.Subject, name, key, digest string) (bool, error) {
 		if subject != subjects[name] || key == "" || digest == "" {
 			t.Errorf("Rights was asked about %+v %q %q %q", subject, name, key, digest)
 		}
 		asked[name]++
-		return continues, nil
+		return continues, continuesErr
 	}
 	keeps := map[string]string{}
 	places := map[string]enrollmentPlace{}
@@ -218,6 +220,23 @@ func TestIntegrationUpdateKeepsTheConnectAndSavedMessagePermissions(t *testing.T
 	}
 	if !agentRulePermitted(t, run, subjects[updateOpenCodeHelper], ActionApplicationMessage, "app:"+updateClaudeHelper) {
 		t.Fatal("OpenCode lost its saved permission to message Claude across the update")
+	}
+	// An image Rights could not check now answers unavailable and keeps the
+	// Connect: the next reading, once Rights decides, has it enrolled.
+	continuesErr = errors.New("the signer record could not be read now")
+	if err := os.RemoveAll(filepath.Join(root, updateOpenCodeHelper)); err != nil {
+		t.Fatal(err)
+	}
+	writeAgentHelperFolder(t, root, updateOpenCodeHelper, true)
+	if unread := run.d.registerApplicationV3(run.ctx, subjects[updateOpenCodeHelper], fileid.Self, filepath.Join(root, updateOpenCodeHelper, updateOpenCodeHelper+".exe"), ""); unread.Outcome != wire.ApplicationOutcomeApplied {
+		t.Fatalf("the image Rights could not check did not register: %+v", unread)
+	}
+	if read := run.d.currentAgentEnrollment(run.ctx, updateOpenCodeHelper); read.Outcome != applications.OutcomeUnavailable || read.Reason != "rights" {
+		t.Fatalf("an enrollment Rights could not check: %+v", read)
+	}
+	continuesErr = nil
+	if state := agentEnrollmentState(t, run, updateOpenCodeHelper); state != applications.AgentEnrollmentStateEnrolled {
+		t.Fatalf("the next reading after Rights decides: %s", state)
 	}
 	// An image Rights does not accept registers, and it gets neither the
 	// Connect nor the Keep identity.

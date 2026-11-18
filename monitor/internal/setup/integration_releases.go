@@ -3,8 +3,10 @@ package setup
 import (
 	"context"
 	"fmt"
-	"strconv"
+	"log"
 	"strings"
+
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations/releases"
 )
 
 // IntegrationRelease is one catalog entry for a released app integration:
@@ -19,6 +21,11 @@ type IntegrationRelease struct {
 	Version     string `json:"version"`
 	MinCore     string `json:"min_core"`
 	CoreBelow   string `json:"core_below,omitempty"`
+	// Contracts are the contracts the release's own provider declaration
+	// serves, copied by the build from the package it pins.
+	Contracts []string `json:"contracts,omitempty"`
+	// Title is the app's title from the integration's application manifest.
+	Title       string `json:"title,omitempty"`
 	File        string `json:"file,omitempty"`
 	SHA256      string `json:"sha256,omitempty"`
 	Bytes       int64  `json:"bytes,omitempty"`
@@ -40,9 +47,14 @@ func (r IntegrationRelease) validate() error {
 	return nil
 }
 
-// worksWith is whether the release works with core version core.
-func (r IntegrationRelease) worksWith(core string) bool {
-	return !coreVersionBelow(core, r.MinCore) && (r.CoreBelow == "" || coreVersionBelow(core, r.CoreBelow))
+// shared is the release table in the shared reader's form.
+func sharedReleases(rs []IntegrationRelease) []releases.Release {
+	out := make([]releases.Release, len(rs))
+	for i, r := range rs {
+		out[i] = releases.Release{UpgradeCode: r.UpgradeCode, App: string(r.App), Version: r.Version, MinCore: r.MinCore,
+			CoreBelow: r.CoreBelow, Contracts: r.Contracts, Title: r.Title, Installable: r.File != ""}
+	}
+	return out
 }
 
 // IntegrationUpdate is what Setup does for the installed release of one
@@ -50,38 +62,16 @@ func (r IntegrationRelease) worksWith(core string) bool {
 // release that works with core, or nil. needed reports whether the installed
 // release no longer works with core; with no release to install it then
 // needs an update the catalog cannot give yet.
-func IntegrationUpdate(releases []IntegrationRelease, upgradeCode, installed, core string) (target *IntegrationRelease, needed bool) {
-	for _, release := range releases {
-		if release.UpgradeCode == upgradeCode && release.Version == installed {
-			needed = !release.worksWith(core)
-		}
+func IntegrationUpdate(rs []IntegrationRelease, upgradeCode, installed, core string) (target *IntegrationRelease, needed bool) {
+	i, needed := releases.Update(sharedReleases(rs), upgradeCode, installed, core)
+	if i >= 0 {
+		target = &rs[i]
 	}
-	if !needed {
-		return nil, false
-	}
-	for i, release := range releases {
-		if release.UpgradeCode != upgradeCode || release.File == "" || !release.worksWith(core) || !coreVersionBelow(installed, release.Version) {
-			continue
-		}
-		if target == nil || coreVersionBelow(target.Version, release.Version) {
-			target = &releases[i]
-		}
-	}
-	return target, true
+	return target, needed
 }
 
 // coreVersionBelow compares two X.Y.Z versions.
-func coreVersionBelow(a, b string) bool {
-	as, bs := strings.Split(a, "."), strings.Split(b, ".")
-	for i := 0; i < 3 && i < len(as) && i < len(bs); i++ {
-		x, _ := strconv.Atoi(as[i])
-		y, _ := strconv.Atoi(bs[i])
-		if x != y {
-			return x < y
-		}
-	}
-	return false
-}
+func coreVersionBelow(a, b string) bool { return releases.VersionBelow(a, b) }
 
 // integrationPackage is the release's package as Setup installs it, with
 // the official program of its app when the app declares one.
@@ -114,7 +104,11 @@ func (m IntegrationMaintenance) Ready() bool { return m.NeedsUpdate && m.Target 
 // The installed release and the update of one integration package; tests
 // replace them.
 var (
-	installedIntegration   = installedIntegrationPackage
+	installedIntegration releases.InstalledFunc = releases.Installed
+	placedIntegration    releases.PlacedFunc    = func(ctx context.Context, app string) (string, bool, error) {
+		return releases.PlacedEnrolled(AgentEnrollment)(ctx, app)
+	}
+	markPlacedPackaged     = releases.MarkPlacedPackaged
 	applyIntegrationUpdate = func(ctx context.Context, p DesktopIntegration, transfer Transfer) error {
 		return p.ApplyIntegrationUpdate(ctx, transfer)
 	}
@@ -122,27 +116,22 @@ var (
 
 // PendingIntegrationUpdates is every installed integration whose installed
 // release does not work with core, with the release Setup would install.
-// It changes nothing.
-func (c Catalog) PendingIntegrationUpdates(core string) []IntegrationMaintenance {
+// A helper an earlier core placed in this account counts as its integration
+// installed while its agent enrollment names it. It changes nothing.
+func (c Catalog) PendingIntegrationUpdates(ctx context.Context, core string) []IntegrationMaintenance {
 	var results []IntegrationMaintenance
-	seen := map[string]bool{}
-	for _, release := range c.IntegrationReleases {
-		if seen[release.UpgradeCode] {
+	table := sharedReleases(c.IntegrationReleases)
+	installed := releases.InstalledOrPlaced(ctx, table, installedIntegration, placedIntegration)
+	for _, p := range releases.Pendings(table, core, installed) {
+		if p.Err != nil {
+			results = append(results, IntegrationMaintenance{Title: p.Title, Err: p.Err})
 			continue
 		}
-		seen[release.UpgradeCode] = true
-		installed, title, ok, err := installedIntegration(release.UpgradeCode)
-		if err != nil {
-			results = append(results, IntegrationMaintenance{Title: release.UpgradeCode, Err: err})
-			continue
+		m := IntegrationMaintenance{Title: p.Title, App: AppID(p.App), Installed: p.Installed, NeedsUpdate: true}
+		if p.Target >= 0 {
+			m.Target = &c.IntegrationReleases[p.Target]
 		}
-		if !ok {
-			continue
-		}
-		target, needed := IntegrationUpdate(c.IntegrationReleases, release.UpgradeCode, installed, core)
-		if needed {
-			results = append(results, IntegrationMaintenance{Title: title, App: release.App, Installed: installed, Target: target, NeedsUpdate: true})
-		}
+		results = append(results, m)
 	}
 	return results
 }
@@ -151,23 +140,54 @@ func (c Catalog) PendingIntegrationUpdates(core string) []IntegrationMaintenance
 // integration whose installed release does not work with core, from the
 // release's pinned package, and asks nothing. An integration the person
 // removed is no longer installed and stays removed. An update whose app is
-// running fails with ErrDesktopIntegrationRunning and changes nothing.
+// running fails with ErrDesktopIntegrationRunning and changes nothing. After
+// the package of a helper copy an earlier core placed is installed, the copy
+// no longer counts as installed; the runtime connects the app to the
+// installed helper and moves the copy aside.
 func (c Catalog) MaintainIntegrations(ctx context.Context, core string, transfer Transfer) []IntegrationMaintenance {
-	results := c.PendingIntegrationUpdates(core)
+	notePlacedPackages(ctx, sharedReleases(c.IntegrationReleases))
+	results := c.PendingIntegrationUpdates(ctx, core)
 	for i, result := range results {
 		if result.Target != nil {
 			result.Err = applyIntegrationUpdate(ctx, c.integrationPackage(*result.Target, result.Title), transfer)
 			result.Updated, result.NeedsUpdate = result.Err == nil, result.Err != nil
+			if result.Updated && result.Installed == releases.PlacedRelease {
+				notePlacedPackage(ctx, string(result.App))
+			}
 			results[i] = result
 		}
 	}
 	return results
 }
 
+// notePlacedPackages notes, beside the helper copy an earlier core placed
+// for each app whose integration package is installed, that the package is
+// installed. A pass that stopped between an install and its note ends here.
+func notePlacedPackages(ctx context.Context, table []releases.Release) {
+	seen := map[string]bool{}
+	for _, release := range table {
+		if release.App == "" || seen[release.UpgradeCode] {
+			continue
+		}
+		seen[release.UpgradeCode] = true
+		if _, _, ok, err := installedIntegration(release.UpgradeCode); ok && err == nil {
+			notePlacedPackage(ctx, release.App)
+		}
+	}
+}
+
+// notePlacedPackage writes the package note of app's placed copy, once its
+// package is installed.
+func notePlacedPackage(ctx context.Context, app string) {
+	if err := markPlacedPackaged(ctx, app); err != nil {
+		log.Printf("setup: integration %s: the package note beside the earlier helper copy was not written: %v", app, err)
+	}
+}
+
 // WaitIntegrationApps waits until no app of a pending integration update
 // runs, or ctx ends. It returns at once when none runs.
 func (c Catalog) WaitIntegrationApps(ctx context.Context, core string) error {
-	for _, result := range c.PendingIntegrationUpdates(core) {
+	for _, result := range c.PendingIntegrationUpdates(ctx, core) {
 		if result.Target == nil {
 			continue
 		}

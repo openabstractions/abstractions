@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -80,18 +81,18 @@ func stopUpgradeProcesses(ctx context.Context, folders []string, census func([]s
 			// A cooperative close may be unavailable for a console helper. The
 			// same retained handle is the only permitted fallback target.
 			_ = process.requestClose()
-			exited, err := process.wait(upgradeWait(ctx, 2*time.Second))
+			exited, err := process.wait(upgradeWait(ctx, upgradeCloseWait))
 			if err == nil && !exited && ctx.Err() == nil {
 				err = process.terminate()
 				if err == nil {
-					exited, err = process.wait(upgradeWait(ctx, 5*time.Second))
+					exited, err = process.wait(upgradeWait(ctx, upgradeExitWait))
 				} else if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 					// Windows refuses termination of a process that is already
 					// exiting. A process with open pipes to agents can take seconds
 					// to finish its exit, so await the exit signal on this same
 					// retained handle within the termination budget.
 					var waitErr error
-					exited, waitErr = process.wait(upgradeWait(ctx, 5*time.Second))
+					exited, waitErr = process.wait(upgradeWait(ctx, upgradeExitWait))
 					if exited && waitErr == nil {
 						err = nil
 					} else {
@@ -111,16 +112,26 @@ func stopUpgradeProcesses(ctx context.Context, folders []string, census func([]s
 	return errors.New("installed OA processes kept restarting during upgrade exclusion")
 }
 
+// upgradeCloseWait is the longest wait for a program asked to close, and
+// upgradeExitWait the longest wait for one ended to exit; a caller's
+// deadline cuts both.
+const (
+	upgradeCloseWait = 2 * time.Second
+	upgradeExitWait  = 5 * time.Second
+)
+
+// upgradeWait is maximum, cut to the time left on ctx and never negative.
 func upgradeWait(ctx context.Context, maximum time.Duration) time.Duration {
 	if deadline, ok := ctx.Deadline(); ok {
-		if left := time.Until(deadline); left < maximum {
-			if left < 0 {
-				return 0
-			}
-			return left
-		}
+		maximum = min(maximum, time.Until(deadline))
 	}
-	return maximum
+	return max(0, maximum)
+}
+
+// waitMilliseconds is budget as Windows takes it. A negative budget is no
+// wait; converted unchanged it would be one of about 49 days.
+func waitMilliseconds(budget time.Duration) uint32 {
+	return uint32(max(0, budget) / time.Millisecond)
 }
 
 func installedUpgradeImage(image string, folders []string) (bool, error) {
@@ -130,20 +141,62 @@ func installedUpgradeImage(image string, folders []string) (bool, error) {
 	}
 	for _, folder := range folders {
 		for _, name := range upgradeProcessNames {
-			expected := filepath.Join(folder, "tools", name)
-			expectedKey, err := fileid.FileKey(expected)
-			if errors.Is(err, os.ErrNotExist) {
-				continue // Optional or predecessor component absent.
-			}
-			if err != nil {
-				return false, fmt.Errorf("read installed file identity %q: %w", expected, err)
-			}
-			if key == expectedKey {
-				return true, nil
+			for _, expected := range upgradeProgramHomes(folder, name) {
+				expectedKey, err := fileid.FileKey(expected)
+				if errors.Is(err, os.ErrNotExist) {
+					continue // Optional or predecessor component absent.
+				}
+				if err != nil {
+					return false, fmt.Errorf("read installed file identity %q: %w", expected, err)
+				}
+				if key == expectedKey {
+					return true, nil
+				}
 			}
 		}
 	}
 	return false, nil
+}
+
+// movedUpgradeImage reports whether image is one of our programs in a
+// program aside folder of folders, by file identity.
+func movedUpgradeImage(image string, folders []string) (bool, error) {
+	key, err := fileid.FileKey(image)
+	if err != nil {
+		return false, fmt.Errorf("read candidate file identity %q: %w", image, err)
+	}
+	for _, folder := range folders {
+		for _, name := range movedStoppablePrograms {
+			for _, moved := range upgradeProgramHomes(folder, name)[1:] {
+				movedKey, err := fileid.FileKey(moved)
+				if err != nil {
+					continue
+				}
+				if key == movedKey {
+					return true, nil
+				}
+			}
+		}
+	}
+	return false, nil
+}
+
+// upgradeProgramHomes lists where an installed program of folder may run
+// from: its tools name and each program aside folder an update moved it to.
+func upgradeProgramHomes(folder, name string) []string {
+	tools := filepath.Join(folder, "tools")
+	homes := []string{filepath.Join(tools, name)}
+	root := filepath.Join(tools, upgradeProgramAsideFolder)
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return homes
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && entry.Type()&fs.ModeSymlink == 0 && validUpgradeAsideRecord(entry.Name()) {
+			homes = append(homes, filepath.Join(root, entry.Name(), name))
+		}
+	}
+	return homes
 }
 
 type nativeUpgradeProcess struct {
@@ -170,7 +223,7 @@ func (p *nativeUpgradeProcess) terminate() error {
 	return p.problem("terminate-owned", windows.TerminateProcess(p.handle, 0))
 }
 func (p *nativeUpgradeProcess) wait(budget time.Duration) (bool, error) {
-	status, err := windows.WaitForSingleObject(p.handle, uint32(budget/time.Millisecond))
+	status, err := windows.WaitForSingleObject(p.handle, waitMilliseconds(budget))
 	if err != nil {
 		return false, p.problem("wait-owned", err)
 	}

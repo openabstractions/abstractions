@@ -22,7 +22,7 @@ import (
 // conditionally on the exact descriptor read. A saved recipe is kept, and an
 // unenrolled connection gets none.
 func TestAgentStartRecipeRegistersDefaultOnce(t *testing.T) {
-	for _, kind := range []string{"claude-v1", "codex-v1"} {
+	for _, kind := range []string{"claude-v1"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := context.Background()
 			command := filepath.Join(t.TempDir(), "agent.exe")
@@ -121,43 +121,9 @@ func TestAgentStartRecipeRegistersDefaultOnce(t *testing.T) {
 	}
 }
 
-// codexStartRecipeFixture is a saved, enrolled Codex connection whose
-// registration holds activation; saves count in sets.
-func codexStartRecipeFixture(t *testing.T, activation *wire.ApplicationActivationRecipe) (*codexPanelConnections, *[]applications.ActivationConfiguration) {
-	t.Helper()
-	command := filepath.Join(t.TempDir(), "codex.exe")
-	if err := os.WriteFile(command, []byte("never executed"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	id, err := fileid.Resolve(t.Context(), fileid.Self, command, fileid.Options{Links: fileid.RefuseLinks})
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := codexPanelFixture(t)
-	helper := filepath.Join(t.TempDir(), connectorImageLeaf(t, "oa-codex-integration"))
-	c.cli = func(context.Context) (claudePanelCLI, error) {
-		return &claudePanelFixtureCLI{claudePanelFixtureImage{program: command, key: id.Key()}}, nil
-	}
-	c.command = func(_ context.Context, _ string, args ...string) ([]byte, error) {
-		return json.Marshal(codexConnectionView{Outcome: "page", Scope: "user", Registration: "saved", Owned: true, Name: "OpenAbstractions", Program: helper})
-	}
-	descriptor := wire.ApplicationDescriptor{Name: "oa-codex-integration", Program: helper, Title: "Codex", Activation: activation}
-	sets := new([]applications.ActivationConfiguration)
-	c.startupRead = func(context.Context, string, string) (wire.ApplicationDescriptor, applications.AgentEnrollmentResult, error) {
-		return descriptor, applications.AgentEnrollmentResult{Outcome: applications.OutcomePage, Enrollment: &applications.AgentEnrollment{Application: descriptor.Name, Program: descriptor.Program, State: applications.AgentEnrollmentStateEnrolled}}, nil
-	}
-	c.startupSet = func(_ context.Context, request applications.ActivationConfiguration) (wire.ApplicationChange, error) {
-		*sets = append(*sets, request)
-		descriptor.Activation = request.Activation
-		return wire.ApplicationChange{Outcome: wire.ApplicationOutcomeApplied}, nil
-	}
-	return c, sets
-}
-
 // Reading a connection view writes nothing: the recipe is registered when
 // the person saves the connection and at sign-in, never from a GET.
 func TestConnectionViewsRegisterNoStartRecipe(t *testing.T) {
-	codex, sets := codexStartRecipeFixture(t, nil)
 	claudeSets := 0
 	claude, _ := backgroundFixture(t)
 	project := t.TempDir()
@@ -173,11 +139,10 @@ func TestConnectionViewsRegisterNoStartRecipe(t *testing.T) {
 		claudeSets++
 		return wire.ApplicationChange{}, nil
 	}
-	p := &servicePanel{codexConnections: codex, claudeConnections: claude}
+	p := &servicePanel{claudeConnections: claude}
 	mux := http.NewServeMux()
-	p.codexConnectionRoutes(mux, "k")
 	p.claudeConnectionRoutes(mux, "k")
-	for _, path := range []string{"/connections/codex/state", "/connections/claude/state"} {
+	for _, path := range []string{"/connections/claude/state"} {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest("GET", path, nil)
 		r.Header.Set("X-Panel-Key", "k")
@@ -190,50 +155,33 @@ func TestConnectionViewsRegisterNoStartRecipe(t *testing.T) {
 		}
 	}
 	time.Sleep(100 * time.Millisecond)
-	if len(*sets) != 0 || claudeSets != 0 {
-		t.Fatal("a GET registered a start recipe", len(*sets), claudeSets)
-	}
-}
-
-// At sign-in a saved connection whose recipe names a command the agent
-// replaced by updating itself is re-pinned once; a current one is kept.
-func TestSavedConnectionStartRecipeRepinsAtSignIn(t *testing.T) {
-	gone := filepath.Join(t.TempDir(), "codex-old.exe")
-	if err := os.WriteFile(gone, []byte("old"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	oldID, err := fileid.Resolve(t.Context(), fileid.Self, gone, fileid.Options{Links: fileid.RefuseLinks})
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldStored, err := oldID.Stored()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(gone); err != nil {
-		t.Fatal(err)
-	}
-	state := t.TempDir()
-	stale := startprofile.Profile{Name: "codex-v1", Context: "receiver-kept", Folder: state, StateDir: state, CLIFileID: oldStored.String(), Model: "default", TimeoutMS: 120000, OutputBytes: 65536, MemoryBytes: 2 << 30, BudgetCents: 100}
-	codex, sets := codexStartRecipeFixture(t, &wire.ApplicationActivationRecipe{Arguments: stale.Arguments(), Readiness: wire.ApplicationInterface{Name: "messages", Protocol: "mcp", Contract: "abstraction.facade/messages@1"}, ReadinessTimeoutMs: 30000})
-	p := &servicePanel{codexConnections: codex, claudeConnections: &claudePanelConnections{}}
-	_ = ensureSavedAgentStartRecipes(t.Context(), p)
-	if len(*sets) != 1 {
-		t.Fatal("stale pin not re-registered once", len(*sets))
-	}
-	repinned, err := startprofile.Parse((*sets)[0].Activation.Arguments)
-	if err != nil || repinned.Context != stale.Context || repinned.CLIFileID == stale.CLIFileID {
-		t.Fatal("re-pin", repinned, err)
-	}
-	_ = ensureSavedAgentStartRecipes(t.Context(), p)
-	if len(*sets) != 1 {
-		t.Fatal("a current pin was registered again", len(*sets))
+	if claudeSets != 0 {
+		t.Fatal("a GET registered a start recipe", claudeSets)
 	}
 }
 
 // Claude Code keeps the previous version folder after updating itself. A
 // recipe pinned to that kept version is stale and is re-pinned to the newest.
 func TestClaudeStartRecipeRepinsFromKeptOlderVersion(t *testing.T) {
+	repinFromKeptOlderVersion(t, agentStartRecipeMemoryBytes, 1000)
+}
+
+// A recipe this Panel saved with its earlier memory figure is saved again
+// with none; the same figure saved by the startup settings stays (unix
+// supervision ruling 8400ced86e, 1a).
+func TestPanelRecipeLosesOnlyItsOwnEarlierMemoryFigure(t *testing.T) {
+	if got := repinFromKeptOlderVersion(t, earlierPanelMemoryBytes, agentStartRecipeReadinessMS); got.MemoryBytes != 0 {
+		t.Fatalf("the Panel's earlier recipe keeps %d bytes", got.MemoryBytes)
+	}
+	if got := repinFromKeptOlderVersion(t, earlierPanelMemoryBytes, 15000); got.MemoryBytes != earlierPanelMemoryBytes {
+		t.Fatalf("a limit the startup settings saved became %d bytes", got.MemoryBytes)
+	}
+}
+
+// repinFromKeptOlderVersion saves a recipe pinned to a kept older Claude
+// Code with memory and readiness, re-pins it and answers the saved profile.
+func repinFromKeptOlderVersion(t *testing.T, memory uint64, readinessMS int64) startprofile.Profile {
+	t.Helper()
 	ctx := context.Background()
 	root := t.TempDir()
 	write := func(version, build string) fileid.FileID {
@@ -259,12 +207,12 @@ func TestClaudeStartRecipeRepinsFromKeptOlderVersion(t *testing.T) {
 		t.Fatal("kept older version counted current")
 	}
 	state := t.TempDir()
-	pinned := startprofile.Profile{Name: "claude-v1", Context: "receiver-0123456789", Folder: state, StateDir: state, CLIFileID: olderStored.String(), Model: agentStartRecipeModel, TimeoutMS: agentStartRecipeTimeoutMS, OutputBytes: agentStartRecipeOutputBytes, MemoryBytes: agentStartRecipeMemoryBytes, BudgetCents: agentStartRecipeBudgetCents}
+	pinned := startprofile.Profile{Name: "claude-v1", Context: "receiver-0123456789", Folder: state, StateDir: state, CLIFileID: olderStored.String(), Model: agentStartRecipeModel, TimeoutMS: agentStartRecipeTimeoutMS, OutputBytes: agentStartRecipeOutputBytes, MemoryBytes: memory, BudgetCents: agentStartRecipeBudgetCents}
 	if _, err := startprofile.Parse(pinned.Arguments()); err != nil {
 		t.Fatal(err)
 	}
 	descriptor := wire.ApplicationDescriptor{Name: "oa-agent-integration", Program: `C:\oa\oa-agent-integration.exe`, Title: "Agent",
-		Activation: &wire.ApplicationActivationRecipe{Arguments: pinned.Arguments(), Readiness: wire.ApplicationInterface{Contract: "abstraction.facade/messages@1"}, ReadinessTimeoutMs: 1000}}
+		Activation: &wire.ApplicationActivationRecipe{Arguments: pinned.Arguments(), Readiness: wire.ApplicationInterface{Contract: "abstraction.facade/messages@1"}, ReadinessTimeoutMs: readinessMS}}
 	enrollment := applications.AgentEnrollmentResult{Outcome: applications.OutcomePage, Enrollment: &applications.AgentEnrollment{Application: descriptor.Name, Program: descriptor.Program, State: applications.AgentEnrollmentStateEnrolled}}
 	var saved []applications.ActivationConfiguration
 	owner := agentStartRecipeOwner{profile: "claude-v1",
@@ -286,6 +234,7 @@ func TestClaudeStartRecipeRepinsFromKeptOlderVersion(t *testing.T) {
 	if err != nil || repinned.CLIFileID != newestStored.String() {
 		t.Fatal("re-pin did not name the newest version", repinned, err)
 	}
+	return repinned
 }
 
 // A registration that fails after its connection was saved reaches its

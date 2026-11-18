@@ -1,4 +1,4 @@
-# MATRIX  produced by scripts/matrix.sh on 2026-12-23, commit 6cd7f6643c
+# MATRIX  produced by scripts/matrix.sh on 2026-12-23, commit 2ca7a3f15c
 # measures  openabstractions-flat/abstraction-asks openabstractions-flat/abstraction-cas openabstractions-flat/abstraction-config openabstractions-flat/abstraction-credentials openabstractions-flat/abstraction-download openabstractions-flat/abstraction-facade openabstractions-flat/abstraction-identity openabstractions-flat/abstraction-inference openabstractions-flat/abstraction-job openabstractions-flat/abstraction-logging openabstractions-flat/abstraction-model openabstractions-flat/abstraction-provider-kit openabstractions-flat/abstraction-provider-lemonade openabstractions-flat/abstraction-provider-localai openabstractions-flat/abstraction-provider-modelbridge openabstractions-flat/abstraction-provider-modelhost openabstractions-flat/abstraction-provider-pytorch openabstractions-flat/abstraction-provider-thenoise openabstractions-flat/abstraction-resource openabstractions-flat/abstraction-rights openabstractions-flat/abstraction-router openabstractions-flat/abstraction-storage openabstractions-flat/abstraction-storage-over-local-stores openabstractions-flat/abstraction-watch
 # regenerate  sh scripts/matrix.sh   (--check refuses a grid the evidence no longer produces)
 # scope     this tree only. It reads what is committed here and the transcripts
@@ -96,7 +96,7 @@ logging | cpp | available | - | - | GATE UNPROVEN 2026-11-25 at tree none; sourc
 logging | rust | available | - | - | 1 test file; no gate runs them
 logging | javascript | available | - | - | GATE PASS 2026-11-25 at tree none; source changed since
 storage | go | available | - | - | GATE PASS 2026-11-25 at tree e97f1c0; source changed since
-storage | python | available | - | - | no module tests
+storage | python | available | - | - | 1 test file; no gate runs them
 storage | cpp | available | - | - | GATE PASS 2026-11-25 at tree e97f1c0; source changed since
 storage | rust | available | - | - | no module tests
 storage | javascript | available | - | - | GATE PASS 2026-11-25 at tree none; source changed since
@@ -124,7 +124,7 @@ inference | go | available | - | - | GATE PASS 2026-11-25 at tree none; source c
 inference | python | available | - | - | no module tests
 inference | cpp | available | - | - | no module tests
 inference | rust | available | - | - | no module tests
-inference | javascript | available | - | - | 1 test file; no gate runs them
+inference | javascript | available | - | - | 3 test files; no gate runs them
 model | go | available | - | - | GATE PASS 2026-11-25 at tree 7cf857e; source changed since
 model | python | available | - | - | GATE PASS 2026-11-25 at tree none; source changed since
 model | cpp | available | - | - | GATE UNPROVEN 2026-11-25 at tree none; source changed since
@@ -167,6 +167,7 @@ INFERENCE MODALITIES (source API; each provider declares the modalities it serve
 abstraction.inference/chat@1 | Start, Observe, Cancel
 abstraction.inference/chat@2 | StartWithGuarantees, Start, Observe, Cancel
 abstraction.inference/chat@3 | GetHistoryWindow, Start, Observe, Cancel
+abstraction.inference/chat@4 | GetHistoryWindow, Start, Observe, Cancel
 abstraction.inference/preload@1 | Preload
 abstraction.inference/embed@1 | Embed
 abstraction.inference/transcription@1 | Start, StartByPolicy, Observe, Cancel
@@ -232,7 +233,7 @@ why each cell reads as it does
   abstraction-inference                 python     UNPROVEN  unreached   openabstractions-flat/abstraction-inference/py exists with 0 test files and nothing the gate runs names it
   abstraction-inference                 cpp        UNPROVEN  unreached   openabstractions-flat/abstraction-inference/cpp exists with 0 test files and nothing the gate runs names it
   abstraction-inference                 rust       UNPROVEN  unreached   openabstractions-flat/abstraction-inference/rust exists with 0 test files and nothing the gate runs names it
-  abstraction-inference                 javascript UNPROVEN  unreached   openabstractions-flat/abstraction-inference/javascript exists with 1 test file and nothing the gate runs names it
+  abstraction-inference                 javascript UNPROVEN  unreached   openabstractions-flat/abstraction-inference/javascript exists with 3 test files and nothing the gate runs names it
   abstraction-job                       go         UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-job@30ffc73; the tree has changed since
   abstraction-job                       python     UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-job@c51885e06d; the tree has changed since
   abstraction-job                       cpp        UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-job@30ffc73; the tree has changed since
@@ -299,7 +300,7 @@ why each cell reads as it does
   abstraction-router                    rust       UNPROVEN  unreached   openabstractions-flat/abstraction-router/rust exists with 0 test files and nothing the gate runs names it
   abstraction-router                    javascript UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-router@none; the tree has changed since
   abstraction-storage                   go         UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-storage@e97f1c0; the tree has changed since
-  abstraction-storage                   python     UNPROVEN  unreached   openabstractions-flat/abstraction-storage/py exists with 0 test files and nothing the gate runs names it
+  abstraction-storage                   python     UNPROVEN  unreached   openabstractions-flat/abstraction-storage/py exists with 1 test file and nothing the gate runs names it
   abstraction-storage                   cpp        UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-storage@e97f1c0; the tree has changed since
   abstraction-storage                   rust       UNPROVEN  unreached   openabstractions-flat/abstraction-storage/rust exists with 0 test files and nothing the gate runs names it
   abstraction-storage                   javascript UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-storage@none; the tree has changed since

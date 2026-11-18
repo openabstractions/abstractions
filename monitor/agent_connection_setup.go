@@ -127,7 +127,7 @@ func agentEnrollmentMatchesImage(ctx context.Context, program string, image clau
 // The enrollment wait ends when the person answers the Keep question, the
 // question ends, or the caller ends the Connect.
 func waitClaudeEnrollment(ctx context.Context, image claudePanelImage, client claudeEnrollmentClient, pending applications.AgentEnrollment) error {
-	return waitCodexEnrollment(ctx, pending, func(poll context.Context) (applications.AgentEnrollmentResult, error) {
+	return waitAgentEnrollment(ctx, pending, func(poll context.Context) (applications.AgentEnrollmentResult, error) {
 		if err := image.Check(poll); err != nil {
 			return applications.AgentEnrollmentResult{}, err
 		}

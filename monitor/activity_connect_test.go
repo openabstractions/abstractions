@@ -70,3 +70,25 @@ func TestConnectActivityRequiresTheCompleteUndo(t *testing.T) {
 		t.Fatalf("overflow returned %d keys, %q", len(keys), reason)
 	}
 }
+
+// Activity offers Undo only on an app's latest Connect: a later Connect
+// replaced the earlier one's receipt.
+func TestActivityOffersUndoOnlyOnTheStandingConnect(t *testing.T) {
+	history := newConnectUndoHistory()
+	at := time.Now().UTC()
+	refs := map[string]connectUndoRef{}
+	for i, receipt := range []string{strings.Repeat("a", 48), strings.Repeat("b", 48)} {
+		when := at.Add(time.Duration(i) * time.Second)
+		history.observe(logwire.Record{Time: when.Format(time.RFC3339Nano), Attrs: map[string]string{
+			"oa_event": grants.ConnectActivityEvent, "line": receipt, "count": "1",
+			grants.ConnectActivityOrigin: "editor/" + receipt, grants.ConnectActivityDigest: "digest",
+		}})
+		refs[receipt[:1]] = connectUndoRef{at: when.UnixMilli(), line: receipt}
+	}
+	if _, reason := history.keys(refs["a"]); reason != connectUndoReplaced {
+		t.Fatalf("the replaced Connect's Undo: %q", reason)
+	}
+	if _, reason := history.keys(refs["b"]); reason == connectUndoReplaced {
+		t.Fatal("the standing Connect's Undo was refused as replaced")
+	}
+}

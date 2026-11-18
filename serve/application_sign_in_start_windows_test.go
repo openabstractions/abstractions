@@ -19,7 +19,7 @@ func TestWindowsSignInStartFollowsConfirmedRegistration(t *testing.T) {
 	ctx := context.Background()
 	f := newLogonFixture(t, true)
 	account := f.selection.Server.Principal.SID
-	d, err := openApplications(t.TempDir(), account, func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+	d, err := openTestApplications(t.TempDir(), account, func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestWindowsSignInStartFollowsConfirmedRegistration(t *testing.T) {
 // TestIsolatedRuntimeBindsNoSignInRead keeps an isolated runtime out of the
 // installed sign-in integration.
 func TestIsolatedRuntimeBindsNoSignInRead(t *testing.T) {
-	d, err := openApplications(t.TempDir(), "S-1-5-21-123", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+	d, err := openTestApplications(t.TempDir(), "S-1-5-21-123", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

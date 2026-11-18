@@ -36,6 +36,7 @@ const DownloadOperatorContract
 const InferenceChatContract
 const InferenceChatV2Contract
 const InferenceChatV3Contract
+const InferenceChatV4Contract
 const InferencePreloadContract
 const InferenceEmbedContract
 const InferenceTranscriptionContract
@@ -119,6 +120,7 @@ func (Machine) ResolveDownloadOperator(ctx context.Context, need Requirements) (
 func (Machine) ResolveInferenceChat(ctx context.Context, need Requirements) (*inferenceclient.Chat, error)
 func (Machine) ResolveInferenceChatV2(ctx context.Context, need Requirements) (*inferenceclient.ChatV2, error)
 func (Machine) ResolveInferenceChatV3(ctx context.Context, need Requirements) (*inferenceclient.ChatV3, error)
+func (Machine) ResolveInferenceChatV4(ctx context.Context, need Requirements) (*inferenceapiwire.ChatV4Client, error)
 func (Machine) ResolveInferencePreload(ctx context.Context, need Requirements) (*inferenceapiwire.PreloaderClient, error)
 func (Machine) ResolveInferenceEmbed(ctx context.Context, need Requirements) (*inferenceclient.Embeddings, error)
 func (Machine) ResolveInferenceTranscription(ctx context.Context, need Requirements) (*inferenceclient.Transcriptions, error)

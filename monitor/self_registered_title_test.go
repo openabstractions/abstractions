@@ -19,7 +19,7 @@ func selfRegisteredRecord(t *testing.T, program, title string) askclient.RecordM
 	if !ok {
 		t.Fatal("no catalogue question")
 	}
-	text, err := question.Render(asks.Ask{Key: asks.SelfRegisteredKey, Slots: map[string]string{"program": program, "title": title}})
+	text, err := question.Render(asks.Ask{Key: asks.SelfRegisteredKey, Slots: map[string]string{"program": program, "title": title, "requests": "Ask you questions", "purposes": "Ask you questions: To check with you"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,8 +28,8 @@ func selfRegisteredRecord(t *testing.T, program, title string) askclient.RecordM
 }
 
 // The runtime's question about an app that added itself, asked only after
-// the person acts on it in Apps, shows Keep and Remove, names no default
-// (closing answers nothing) and names the app by its title. The program's
+// the person acts on it in Apps, shows Allow and Not now, defaults to Not
+// now (closing allows nothing) and names the app by its title. The program's
 // path and the publisher bound from the registration are in the details
 // (architect ruling 2026-11-10, rows 9 and 10).
 func TestTheSelfRegisteredQuestionPrompt(t *testing.T) {
@@ -43,7 +43,8 @@ func TestTheSelfRegisteredQuestionPrompt(t *testing.T) {
 	for _, choice := range view.Choices {
 		labels = append(labels, choice.Label)
 	}
-	if strings.Join(labels, "|") != "Allow|Don't allow" || view.Default != "" {
+	// Allow and Not now; Not now, which gives nothing, is the default.
+	if strings.Join(labels, "|") != "Allow|Not now" || view.Default != "not_now" {
 		t.Fatalf("choices %v default %q", labels, view.Default)
 	}
 	if view.Title != "OpenAbstractions" || view.Instruction != "Let Editor work with OpenAbstractions?" || view.Content != "" || view.Dismiss != trayNotNow {
@@ -116,7 +117,7 @@ func TestTheSelfRegisteredPopupAndQuestionsShareRecordedSlots(t *testing.T) {
 	book, _, _ := panelFirstUseRuntime(t, "abstraction.model/lookup")
 	program := `C:\Apps\editor.exe`
 	question, _, err := book.AskApplicationFrom("runtime-scope", "OpenAbstractions", "registration-content", asks.SelfRegisteredKey,
-		map[string]string{"program": program, "title": "Recorded Editor"}, listen.Seen{}, asks.Publisher{})
+		map[string]string{"program": program, "title": "Recorded Editor", "requests": "Ask you questions", "purposes": "Ask you questions: To check with you"}, listen.Seen{}, asks.Publisher{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +126,7 @@ func TestTheSelfRegisteredPopupAndQuestionsShareRecordedSlots(t *testing.T) {
 	}
 	response := panelRequest(t, (&servicePanel{}).handler("test-key"), "/questions?cursor=", nil)
 	page := decodePanel[questionPage](t, response.Code, response.Body.Bytes())
-	want := "Let Recorded Editor work with OpenAbstractions?"
+	want := "Let Recorded Editor use OpenAbstractions?"
 	if page.Sentences[question.ID] != want {
 		t.Fatalf("question sentence %q, want %q", page.Sentences[question.ID], want)
 	}
@@ -137,13 +138,15 @@ func TestTheSelfRegisteredPopupAndQuestionsShareRecordedSlots(t *testing.T) {
 		presenter := questionPresenter{session: unlockedSession(), surface: surface, operator: defaultPresenterOperator, account: probe.Self().Account}
 		result := presenter.present(t.Context(), record)
 		// The recorded registration names no trusted publisher: the popup
-		// asks in the unsigned Keep words from the same recorded slots.
+		// asks in the catalogue words from the same recorded slots, with the
+		// unsigned warning before the app's own sentences.
 		if result.Outcome != presentClosed || len(surface.shown) != 1 ||
-			surface.shown[0].Content != "" {
+			surface.shown[0].Content != "Recorded Editor will be able to:\nAsk you questions\n\nYou can turn it off on the Apps page in OpenAbstractions." {
 			t.Fatalf("popup %+v, shown %+v", result, surface.shown)
 		}
 		shown := surface.shown[0]
-		if shown.Instruction != "Let Recorded Editor work with OpenAbstractions?" || shown.Details != "Program: "+program+"\n"+unsignedKeepWhy || strings.Contains(shown.Details, "app added itself") {
+		if shown.Instruction != "Let Recorded Editor use OpenAbstractions?" ||
+			shown.Details != "Program: "+program+"\n"+unsignedKeepWhy+"\nRecorded Editor will be able to:\nAsk you questions: \u201cTo check with you\u201d" || strings.Contains(shown.Details, "app added itself") {
 			t.Fatalf("shared native PROGRAM rendering invents provenance/effects: %+v", shown)
 		}
 		return

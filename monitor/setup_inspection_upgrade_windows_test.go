@@ -43,7 +43,7 @@ func TestSetupInspectionShowsAppsAnEarlierReleaseRegistered(t *testing.T) {
 		t.Fatal(err)
 	}
 	var reply map[string]json.RawMessage
-	if err := json.Unmarshal(output.Bytes(), &reply); err != nil || len(reply) != 3 {
+	if err := json.Unmarshal(output.Bytes(), &reply); err != nil || len(reply) != 4 {
 		t.Fatalf("integrations readback %s: %v", output.Bytes(), err)
 	}
 	var integrations struct {
@@ -57,5 +57,9 @@ func TestSetupInspectionShowsAppsAnEarlierReleaseRegistered(t *testing.T) {
 	if err := json.Unmarshal(reply[appsRegistrationsInspection], &apps); err != nil || apps.Outcome != "page" ||
 		!slices.ContainsFunc(apps.Entries, func(e appsRegistration) bool { return e.Name == "opencode" && e.Title == "OpenCode with OA" }) {
 		t.Fatalf("registered apps: %+v, %v", apps, err)
+	}
+	var rows appsRowsPage
+	if err := json.Unmarshal(reply[appsRowsInspection], &rows); err != nil {
+		t.Fatalf("Apps rows: %s, %v", reply[appsRowsInspection], err)
 	}
 }

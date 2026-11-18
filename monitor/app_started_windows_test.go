@@ -38,8 +38,8 @@ func filetimeOf(t *testing.T, pid int) string {
 	return strconv.FormatUint(uint64(creation.HighDateTime)<<32|uint64(creation.LowDateTime), 10)
 }
 
-// comfyStopSchema is ComfyUI's backend.stop input_schema
-// (adopters/comfyui/node/oa_native_host.py).
+// comfyStopSchema is the backend.stop input_schema the ComfyUI adopter's
+// native host declares.
 const comfyStopSchema = `{"type":"object","properties":{"reason":{"type":"string","enum":["task_done","next_job"]}},"required":["reason"],"additionalProperties":false}`
 
 // appStopGateway stands in for the runtime's applications@3 gateway behind

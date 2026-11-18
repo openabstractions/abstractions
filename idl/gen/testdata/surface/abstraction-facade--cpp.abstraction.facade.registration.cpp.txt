@@ -318,6 +318,7 @@ struct PanelSection
   std::optional<PanelPane> pane
   std::vector<PanelInput> inputs
   std::vector<std::string> commands
+  std::string description
 struct PanelDeclaration
   std::vector<PanelSection> sections
 struct TestedVersions
@@ -330,6 +331,7 @@ struct AgentHost
   std::optional<TestedVersions> tested
   std::string package_family
   std::string bundle_id
+  std::vector<std::string> programs
 struct BoxWidening
   std::string kind
   std::string reason

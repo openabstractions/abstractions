@@ -28,3 +28,12 @@ func TestRegisteredProfileCanonical(t *testing.T) {
 		}
 	}
 }
+
+func TestZeroMemoryIsNoLimit(t *testing.T) {
+	folder := t.TempDir()
+	p := Profile{Name: "claude-v1", Context: "inbox", Folder: folder, StateDir: filepath.Join(folder, "state"), CLIFileID: "held-native-file-id", Model: "default", TimeoutMS: 1000, OutputBytes: 4096, BudgetCents: 100}
+	got, err := Parse(p.Arguments())
+	if err != nil || got != p || got.MemoryBytes != 0 {
+		t.Fatal(got, err)
+	}
+}

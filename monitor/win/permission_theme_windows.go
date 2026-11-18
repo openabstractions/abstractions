@@ -3,13 +3,8 @@
 package win
 
 import (
-	"runtime"
 	"strings"
-	"syscall"
-	"time"
 	"unsafe"
-
-	identity "github.com/openabstractions/abstraction-identity"
 )
 
 // COLORREF values (0x00BBGGRR). The palette is presentation only: the
@@ -85,21 +80,10 @@ func permissionDefaultButton(prompt QuestionPrompt, result bool) int32 {
 }
 
 var (
-	permissionExtractIcon = shell32.NewProc("SHDefExtractIconW")
-	permissionScaledIcon  = comctl32.NewProc("LoadIconWithScaleDown")
-	permissionDrawIcon    = user32.NewProc("DrawIconEx")
-	permissionDestroyIcon = user32.NewProc("DestroyIcon")
-	permissionRectangle   = gdi32.NewProc("Rectangle")
-	permissionRedraw      = user32.NewProc("RedrawWindow")
+	permissionScaledIcon = comctl32.NewProc("LoadIconWithScaleDown")
+	permissionRectangle  = gdi32.NewProc("Rectangle")
+	permissionRedraw     = user32.NewProc("RedrawWindow")
 )
-
-// permissionIconDeadline bounds how long the dialog waits for the requester's
-// icon before it shows the generic one.
-const permissionIconDeadline = 750 * time.Millisecond
-
-// permissionExtract reads one icon resource from a local file; tests count
-// its calls.
-var permissionExtract = extractPermissionIcon
 
 // permissionRequesterIcon returns the requester's own icon at size pixels, or
 // the generic application icon when program is empty or carries no icon.
@@ -112,10 +96,8 @@ var permissionExtract = extractPermissionIcon
 // data, never executes the requester, and cannot upgrade the retained
 // verification. An owned icon is destroyed by the caller.
 func permissionRequesterIcon(program string, size int) (icon uintptr, owned, fromProgram bool) {
-	if program != "" && size > 0 && identity.LocalPath(program) == nil {
-		if icon = permissionExtractWithin(program, size, permissionIconDeadline); icon != 0 {
-			return icon, true, true
-		}
+	if icon = programIcon(program, size); icon != 0 {
+		return icon, true, true
 	}
 	if size > 0 && permissionScaledIcon.Find() == nil {
 		if hr, _, _ := permissionScaledIcon.Call(0, idiApplication, uintptr(size), uintptr(size), uintptr(unsafe.Pointer(&icon))); hr == 0 && icon != 0 {
@@ -125,45 +107,4 @@ func permissionRequesterIcon(program string, size int) (icon uintptr, owned, fro
 	}
 	icon, _, _ = loadIcon.Call(0, idiApplication) // shared generic application icon
 	return icon, false, false
-}
-
-// permissionExtractWithin runs permissionExtract on its own thread and gives
-// up after wait; an icon that arrives later is destroyed. The extractor is
-// read before the thread starts, so a late thread never reads the variable.
-func permissionExtractWithin(path string, size int, wait time.Duration) uintptr {
-	done := make(chan uintptr, 1)
-	extract := permissionExtract
-	go func() {
-		runtime.LockOSThread()
-		defer runtime.UnlockOSThread()
-		done <- extract(path, size)
-	}()
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case icon := <-done:
-		return icon
-	case <-timer.C:
-		go func() {
-			if late := <-done; late != 0 {
-				permissionDestroyIcon.Call(late)
-			}
-		}()
-		return 0
-	}
-}
-
-func extractPermissionIcon(program string, size int) uintptr {
-	path, err := syscall.UTF16FromString(program)
-	if err != nil {
-		return 0
-	}
-	var icon uintptr
-	// SHDefExtractIconW(path, index 0, flags 0, large, no small, large size).
-	hr, _, _ := permissionExtractIcon.Call(uintptr(unsafe.Pointer(&path[0])), 0, 0, uintptr(unsafe.Pointer(&icon)), 0, uintptr(size&0xffff))
-	if hr != 0 && icon != 0 {
-		permissionDestroyIcon.Call(icon)
-		icon = 0
-	}
-	return icon
 }

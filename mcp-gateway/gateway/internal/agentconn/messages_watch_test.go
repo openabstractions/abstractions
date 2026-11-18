@@ -111,7 +111,7 @@ func TestMessagesNativeWatchRetainsOwnHeadersAndNoBody(t *testing.T) {
 func TestMessagesNativeHintsReplyCompletionAndAcknowledgmentAcrossHosts(t *testing.T) {
 	for _, application := range []string{"oa-claude-integration", "oa-codex-integration"} {
 		t.Run(application, func(t *testing.T) {
-			binding := codexReceiverTestBinding(t)
+			binding := receiverTestBinding(t)
 			at := time.Now()
 			completed := wire.TaskStateCompleted
 			reply := wire.Header{MessageID: "reply-140", From: "app:peer", FromContext: "source", ContextID: "thread", Subject: "reply", To: "app:" + application, Context: binding.context, Kind: wire.KindReply, ExpiresUnixMs: at.Add(time.Hour).UnixMilli()}
@@ -153,13 +153,13 @@ func TestMessagesNativeHintsReplyCompletionAndAcknowledgmentAcrossHosts(t *testi
 				return // The Claude host submission path is exercised by register.test.mjs.
 			}
 			reads, queues := 0, 0
-			watch := codexReceiverTestWatch(func(ctx context.Context, in gateway.MessagesWatchInput) (gateway.MessagesWatchResult, error) {
+			watch := receiverTestWatch(func(ctx context.Context, in gateway.MessagesWatchInput) (gateway.MessagesWatchResult, error) {
 				probe.page = pages[reads]
 				reads++
 				return backend.MessagesWatch(ctx, in)
 			})
 			stop := errors.New("corpus complete")
-			err := runCodexInboxReceiver(context.Background(), binding, watch, func(context.Context, string, string, []string) (cliResult, error) {
+			err := runInboxReceiver(context.Background(), binding, watch, func(context.Context, string, string, []string) (cliResult, error) {
 				queues++ // Host acceptance can outlive the reply being acknowledged.
 				return cliResult{}, nil
 			}, func() time.Time { return at }, func(context.Context, time.Duration) error {
@@ -176,61 +176,13 @@ func TestMessagesNativeHintsReplyCompletionAndAcknowledgmentAcrossHosts(t *testi
 	}
 }
 
-func TestCodexNativeWakeOutsideBoundedHeadersIgnoresRevisionChanges(t *testing.T) {
-	binding := codexReceiverTestBinding(t)
-	at := time.Now()
-	probe := &messagesProbe{page: wire.Page{Outcome: wire.OutcomePage, Revision: "eligible-outside-rows", Wake: "0001", ReplyUntilUnixMs: at.Add(time.Hour).UnixMilli()}}
-	for n := 0; n < 50; n++ {
-		probe.page.Headers = append(probe.page.Headers, wire.Header{MessageID: strings.Repeat("n", n+1), From: "app:oa-codex-integration", FromContext: binding.context, To: "app:peer", Context: "source", ContextID: "thread", Subject: "outgoing note", Kind: wire.KindNote, ExpiresUnixMs: probe.page.ReplyUntilUnixMs})
-	}
-	backend := &messagesBackend{application: "oa-codex-integration", instance: "native-instance", contextName: binding.context, native: func(context.Context) (nativeMessages, error) {
-		return wire.NewMessagesClient(&wire.MessagesDispatcher{Handler: probe}), nil
-	}}
-	reads, queues := 0, 0
-	watch := codexReceiverTestWatch(func(ctx context.Context, in gateway.MessagesWatchInput) (gateway.MessagesWatchResult, error) {
-		reads++
-		if reads == 3 {
-			// Aggregate hints cannot identify whether the unseen reply changed.
-			probe.page.Revision = "unrelated-outgoing-revision"
-		}
-		if reads == 4 {
-			probe.page.ReplyUntilUnixMs = 0
-		}
-		out, err := backend.MessagesWatch(ctx, in)
-		if reads == 1 && out.Wake != "0001" {
-			t.Fatal("authoritative wake lost outside bounded projection", out)
-		}
-		return out, err
-	})
-	stop := errors.New("bounded corpus complete")
-	err := runCodexInboxReceiver(context.Background(), binding, watch, func(context.Context, string, string, []string) (cliResult, error) {
-		queues++
-		// The queue runner records the wake in the chat's record, which
-		// covers it in later headers.
-		_, _ = probe.TurnWake("", "", "0001")
-		return cliResult{}, nil
-	}, func() time.Time { return at }, func(context.Context, time.Duration) error {
-		if reads == 2 && queues != 1 {
-			t.Fatal("unchanged revision repeated or eligible hint was suppressed", queues)
-		}
-		at = at.Add(time.Minute)
-		if reads == 4 {
-			return stop
-		}
-		return nil
-	})
-	if !errors.Is(err, stop) || queues != 1 {
-		t.Fatal("unrelated revision repeated authoritative wake", err, queues)
-	}
-}
-
 // Notes and terminal events can change a header revision while one question
 // remains pending. That question gets one wake through completion and ack.
 func TestMessagesNativeWatchOneQuestionIgnoresUnrelatedRevisionChurn(t *testing.T) {
-	binding := codexReceiverTestBinding(t)
+	binding := receiverTestBinding(t)
 	at := time.Now()
 	submitted, completed := wire.TaskStateSubmitted, wire.TaskStateCompleted
-	question := wire.Header{MessageID: "question-91", From: "app:peer", FromContext: "other", To: "app:oa-codex-integration", Context: binding.context, ContextID: "thread", Kind: wire.KindQuestion, TaskState: &submitted, ExpiresUnixMs: at.Add(time.Hour).UnixMilli(), AnswerByUnixMs: at.Add(time.Hour).UnixMilli()}
+	question := wire.Header{MessageID: "question-91", From: "app:peer", FromContext: "other", To: "app:example-integration", Context: binding.context, ContextID: "thread", Kind: wire.KindQuestion, TaskState: &submitted, ExpiresUnixMs: at.Add(time.Hour).UnixMilli(), AnswerByUnixMs: at.Add(time.Hour).UnixMilli()}
 	note := question
 	note.MessageID, note.Kind, note.TaskState = "unrelated-note", wire.KindNote, nil
 	terminal := question
@@ -240,7 +192,7 @@ func TestMessagesNativeWatchOneQuestionIgnoresUnrelatedRevisionChurn(t *testing.
 		return wire.NewMessagesClient(&wire.MessagesDispatcher{Handler: probe}), nil
 	}}
 	reads, queues := 0, 0
-	watch := codexReceiverTestWatch(func(ctx context.Context, in gateway.MessagesWatchInput) (gateway.MessagesWatchResult, error) {
+	watch := receiverTestWatch(func(ctx context.Context, in gateway.MessagesWatchInput) (gateway.MessagesWatchResult, error) {
 		reads++
 		probe.page = wire.Page{Outcome: wire.OutcomePage, Revision: strings.Repeat("r", reads), Wake: "0001", Headers: []wire.Header{question}, PendingUntilUnixMs: question.AnswerByUnixMs}
 		switch reads {
@@ -263,7 +215,7 @@ func TestMessagesNativeWatchOneQuestionIgnoresUnrelatedRevisionChurn(t *testing.
 		return out, err
 	})
 	stop := errors.New("sequence complete")
-	err := runCodexInboxReceiver(context.Background(), binding, watch, func(context.Context, string, string, []string) (cliResult, error) {
+	err := runInboxReceiver(context.Background(), binding, watch, func(context.Context, string, string, []string) (cliResult, error) {
 		queues++
 		_, _ = probe.TurnWake("", "", "0001")
 		return cliResult{}, nil
@@ -288,7 +240,7 @@ func TestMessagesNativeWatchSuspensionCancelsReadAndBlocksNewReads(t *testing.T)
 	calls := 0
 	b := &messagesBackend{application: "oa-codex-integration", instance: "original", contextName: "native-11111111111111111111111111111111", status: &messagesInboxStatus{admission: a}, native: func(call context.Context) (nativeMessages, error) {
 		calls++
-		return &codexConcurrentNativeProbe{messagesProbe: &messagesProbe{}, ctx: call, entered: entered}, nil
+		return &concurrentNativeProbe{messagesProbe: &messagesProbe{}, ctx: call, entered: entered}, nil
 	}}
 	done := make(chan gateway.MessagesWatchResult, 1)
 	go func() { out, _ := b.MessagesWatch(ctx, gateway.MessagesWatchInput{WaitMs: 25000}); done <- out }()
@@ -327,7 +279,7 @@ func TestMessagesNativeWatchNestedAdmissionRetainsActualCallerCancellation(t *te
 			entered, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			var reads atomic.Int32
 			b := &messagesBackend{application: "oa-claude-integration", instance: "original", contextName: "native-11111111111111111111111111111111", status: &messagesInboxStatus{admission: a}, native: func(call context.Context) (nativeMessages, error) {
-				return &codexSuspensionWatchPeer{statusMessagesProbe: new(statusMessagesProbe), ctx: call, reads: &reads, entered: entered, cancelled: cancelled, release: release}, nil
+				return &suspensionWatchPeer{statusMessagesProbe: new(statusMessagesProbe), ctx: call, reads: &reads, entered: entered, cancelled: cancelled, release: release}, nil
 			}}
 			done := make(chan gateway.MessagesWatchResult, 1)
 			go func() { out, _ := b.MessagesWatch(outer, gateway.MessagesWatchInput{WaitMs: 25000}); done <- out }()
@@ -405,7 +357,7 @@ func TestMessagesNativeWatchReservesOnlyCurrentOwnedWakeForAdapters(t *testing.T
 func TestMessagesNativeWatchBoundsAndRefusals(t *testing.T) {
 	p := &messagesProbe{page: wire.Page{Outcome: wire.OutcomeForbidden}}
 	b := &messagesBackend{application: "own", instance: "i", contextName: "native-11111111111111111111111111111111", native: func(context.Context) (nativeMessages, error) { return p, nil }}
-	for _, in := range []gateway.MessagesWatchInput{{WaitMs: -1}, {WaitMs: 25001}, {Revision: strings.Repeat("a", 257)}, {Revision: strings.Repeat("a", 129)}, {Revision: strings.Repeat("é", 65)}} {
+	for _, in := range []gateway.MessagesWatchInput{{WaitMs: -1}, {WaitMs: maxWatchWaitMs + 1}, {Revision: strings.Repeat("a", 257)}, {Revision: strings.Repeat("a", 129)}, {Revision: strings.Repeat("é", 65)}} {
 		out, _ := b.MessagesWatch(context.Background(), in)
 		if out.Outcome.String() != "invalid" || p.calls != 0 {
 			t.Fatal("invalid dispatched", out)

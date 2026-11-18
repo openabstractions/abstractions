@@ -1,5 +1,6 @@
 // Execute the actual Questions renderer with an inert DOM. No browser, native
 // dialog, runtime or model is started.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const source=fs.readFileSync(__dirname+'/rights_page.go','utf8');
 const start=source.indexOf('async function questionsPass(){'),end=source.indexOf("\nel('questions-next').onclick",start);

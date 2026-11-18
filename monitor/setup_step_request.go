@@ -131,6 +131,12 @@ func (s setupRequestSession) ExchangeFrame(frame []byte) ([]byte, error) {
 	return s.session.ExchangeFrameContext(s.ctx, frame)
 }
 
+// ExchangeFrameTimed carries the caller's remaining time to a server that
+// reads timeout_ms.
+func (s setupRequestSession) ExchangeFrameTimed(frame []byte, timed func(int64) ([]byte, error)) ([]byte, error) {
+	return s.session.ExchangeFrameTimedContext(s.ctx, frame, timed)
+}
+
 func (s setupRequestSession) ExchangeFrameParked(frame []byte, timed func(int64) ([]byte, error), parked func(*int64) ([]byte, error)) ([]byte, bool, error) {
 	return s.session.ExchangeFrameParkedContext(s.ctx, frame, timed, parked)
 }

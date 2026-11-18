@@ -1,5 +1,7 @@
 package product
 
+import "github.com/openabstractions/abstractions/mcp-gateway/gateway"
+
 // GatewayEngines lends this package's engine tables to the gateway library
 // (gateway.EngineFacts), which phrases refusals and setup offers with them.
 type GatewayEngines struct{}
@@ -19,6 +21,12 @@ func (GatewayEngines) PictureSetupModel() (name, title, engine string, ok bool) 
 }
 
 func (GatewayEngines) PictureSetupNeeds() (download, lease int64) { return PictureSetupNeeds() }
+
+func (GatewayEngines) VideoSetupModel() (name, title string, ok bool) { return videoSetupModel() }
+
+func (GatewayEngines) VideoSetupNeeds() (download, need int64, presets []gateway.PresetTime) {
+	return videoSetupNeeds()
+}
 
 // Runtime is the installed product as the openabstractions-mcp program reads
 // it: the engine tables and the signer checks on program files.

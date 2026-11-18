@@ -87,16 +87,25 @@ func messages1608CallImage(t *testing.T, selected string) (*listen.FramedCall, f
 	if err != nil {
 		t.Fatal(err)
 	}
+	output := &lockedBuffer{}
+	cmd.Stdout, cmd.Stderr = output, output
 	if err = cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	exited := make(chan struct{})
+	var exitErr error
+	go func() {
+		exitErr = cmd.Wait()
+		close(exited)
+	}()
 	stopped := false
 	stop := func() {
 		if !stopped {
 			stopped = true
 			in.Close()
-			if e := cmd.Wait(); e != nil {
-				t.Error(e)
+			<-exited
+			if exitErr != nil {
+				t.Errorf("child: %v\n%s", exitErr, output.String())
 			}
 		}
 	}
@@ -106,9 +115,12 @@ func messages1608CallImage(t *testing.T, selected string) (*listen.FramedCall, f
 		t.Cleanup(func() { call.Close() })
 		return call, stop
 	case err := <-failed:
-		t.Fatal(err)
+		t.Fatalf("%v\nchild output:\n%s", err, output.String())
+	case <-exited:
+		stopped = true
+		t.Fatalf("the child ended before its call was accepted: %v\n%s", exitErr, output.String())
 	case <-ctx.Done():
-		t.Fatal(ctx.Err())
+		t.Fatalf("%v\nchild output so far:\n%s", ctx.Err(), output.String())
 	}
 	return nil, nil
 }
@@ -665,7 +677,7 @@ func TestMessagesPinnedSenderProgress(t *testing.T) {
 		hash  string
 		bytes int64
 	}{{"", size}, {digest, size + 1}} {
-		if got := policy.policy.DecideRetainedMessageContext(run.ctx, subject, target, image.hash, image.bytes); got.Outcome == rights.DecisionOutcomePermitted {
+		if got, _ := policy.policy.DecideRetainedMessageContext(run.ctx, subject, target, image.hash, image.bytes); got.Outcome == rights.DecisionOutcomePermitted {
 			t.Fatal("different enrollment matched the pin")
 		}
 	}

@@ -16,7 +16,7 @@ var rawActionID = regexp.MustCompile(`abstraction\.[a-z][a-z0-9_-]*/[a-z][a-zA-Z
 // Complete covers model modalities and preload; its saved-access label must
 // preserve that breadth wherever the shared table is presented.
 func TestRightsActionPlainModelAccess(t *testing.T) {
-	if rightsActionPlain[inference.ActionComplete] != "use models" {
+	if rightsActionPlain[inference.ActionComplete] != "use AI models" {
 		t.Fatal("model access label lost the shared action's scope")
 	}
 }

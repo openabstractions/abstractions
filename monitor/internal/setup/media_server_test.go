@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
+	"github.com/openabstractions/abstraction-storage/go/storeconfig"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,9 +16,8 @@ import (
 	"testing"
 
 	jobapi "github.com/openabstractions/abstraction-job/go/abstraction/job/acceptance"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 	router "github.com/openabstractions/abstraction-router/go"
-	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
 )
 
 // linkingTransfer completes every download at once and links its bytes at
@@ -46,7 +47,7 @@ func (t linkingTransfer) Link(_ context.Context, _ WorkIdentity, dest string) (j
 // files in OA's picture store through download jobs and declares the server
 // for the set's manifest id, each part's file beside it.
 func TestMediaServerSetupDeclaresTheSetManifest(t *testing.T) {
-	pkg, err := modelhost.MediaPackage(runtime.GOOS, runtime.GOARCH)
+	pin, err := modelhost.MediaPin(runtime.GOOS, runtime.GOARCH)
 	if err != nil {
 		t.Skip(err)
 	}
@@ -67,14 +68,15 @@ func TestMediaServerSetupDeclaresTheSetManifest(t *testing.T) {
 			ran = append(ran, args)
 			return []byte("spec"), nil
 		},
-		Register: func(_ context.Context, spec []byte) error { registered = spec; return nil }}
+		Register:  func(_ context.Context, spec []byte) error { registered = spec; return nil },
+		Inventory: listedPictureStore{name: set.Name, id: "sha256:" + strings.Repeat("7", 64)}}
 	if err := m.Setup(context.Background()); !errors.Is(err, ErrMediaBundleMissing) {
 		t.Fatalf("without the bundle: %v", err)
 	}
 	if err := os.MkdirAll(filepath.Join(tools, "engines"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	bundle := filepath.Join(tools, "engines", pkg.Pin.Archive)
+	bundle := filepath.Join(tools, "engines", pin.Archive)
 	if err := os.WriteFile(bundle, []byte("zip"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -84,8 +86,7 @@ func TestMediaServerSetupDeclaresTheSetManifest(t *testing.T) {
 	if len(ran) != 2 || !slices.Equal(ran[0], []string{"engine", "install", "--media-package", "--archive", bundle, "--state", m.State}) {
 		t.Fatalf("modelhostd ran %q", ran)
 	}
-	files, model := mediaCatalogue(set)
-	id, _ := localsource.SetupPictureManifestID(localsource.NewPinned(files, []localsource.PinnedModel{model}), set.Name)
+	id := "sha256:" + strings.Repeat("7", 64)
 	declare := strings.Join(ran[1], " ")
 	if !strings.Contains(declare, "declare --media-package --endpoint modelhost-media --model test-picture") ||
 		!strings.Contains(declare, "--set "+id) || !strings.Contains(declare, "--part diffusion_model="+filepath.Join(m.Root, "sd", "test-picture", "t.safetensors")) ||
@@ -98,7 +99,7 @@ func TestMediaServerSetupDeclaresTheSetManifest(t *testing.T) {
 			t.Fatalf("%s placed as %q: %v", f.Name, got, err)
 		}
 	}
-	if files[0].Role != "weights" || files[1].Role != "text_encoder" || files[2].Role != "vae" {
+	if files, _ := mediaCatalogue(set); files[0].Role != "weights" || files[1].Role != "text_encoder" || files[2].Role != "vae" {
 		t.Fatalf("catalogue roles %+v", files)
 	}
 }
@@ -113,7 +114,7 @@ func (noTransfer) Reserve(context.Context, PinnedDownload, string) (WorkIdentity
 // A set an earlier models install placed is adopted into OA's picture store
 // by a second name for each proven file, with no download and no copy.
 func TestMediaServerAdoptsASetPlacedEarlier(t *testing.T) {
-	pkg, err := modelhost.MediaPackage(runtime.GOOS, runtime.GOARCH)
+	pin, err := modelhost.MediaPin(runtime.GOOS, runtime.GOARCH)
 	if err != nil {
 		t.Skip(err)
 	}
@@ -133,13 +134,14 @@ func TestMediaServerAdoptsASetPlacedEarlier(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(tools, "engines"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(tools, "engines", pkg.Pin.Archive), []byte("zip"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(tools, "engines", pin.Archive), []byte("zip"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	m := MediaServer{Set: set, ModelHost: filepath.Join(tools, "modelhostd.exe"), State: state, Root: t.TempDir(), Transfer: noTransfer{},
-		Run:      func(context.Context, ...string) ([]byte, error) { return []byte("spec"), nil },
-		Register: func(context.Context, []byte) error { return nil },
-		Held:     func(PinnedDownload) bool { return false }}
+		Run:       func(context.Context, ...string) ([]byte, error) { return []byte("spec"), nil },
+		Register:  func(context.Context, []byte) error { return nil },
+		Held:      func(PinnedDownload) bool { return false },
+		Inventory: listedPictureStore{name: set.Name, id: "sha256:" + strings.Repeat("7", 64)}}
 	if err := m.Setup(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -153,4 +155,14 @@ func TestMediaServerAdoptsASetPlacedEarlier(t *testing.T) {
 			t.Fatalf("%s was not adopted as a second name of the placed file", f.Name)
 		}
 	}
+}
+
+// listedPictureStore is a picture store whose listing holds one complete set.
+type listedPictureStore struct{ name, id string }
+
+func (s listedPictureStore) ListStore(_ context.Context, store, _ string, _ int64) (content.InventoryPage, error) {
+	return content.InventoryPage{Outcome: content.InventoryOutcomePage, Complete: true, Cursor: "1",
+		Stores: []content.Store{{Name: store, Present: true}},
+		Manifests: []content.ManifestHolders{{Manifest: content.Manifest{ID: s.id,
+			Names: []content.Name{{Scheme: storeconfig.SetupPictureStore, Name: s.name}}}}}}, nil
 }

@@ -22,7 +22,7 @@ func TestApplicationStartLogPagesToTheOperatorOnly(t *testing.T) {
 	operator := rights.Subject{Account: "account", Program: filepath.Join(state, "panel.exe")}
 	app := rights.Subject{Account: "account", Program: filepath.Join(state, "editor.exe")}
 	open := func() *applicationDirectory {
-		d, err := openApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+		d, err := openTestApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -102,7 +102,7 @@ func TestApplicationStartLogPagesToTheOperatorOnly(t *testing.T) {
 func TestApplicationStartLogRecoversFromAStaleBase(t *testing.T) {
 	ctx := context.Background()
 	state := t.TempDir()
-	d, err := openApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+	d, err := openTestApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestApplicationStartLogRecoversFromAStaleBase(t *testing.T) {
 	}
 	v := wire.ApplicationDescriptor{Name: "editor", Program: filepath.Join(state, "editor.exe"), Title: "Editor", StartGuidance: "Open"}
 	d.recordStartLocked(ctx, "editor", "test", "", v)
-	reopened, err := openApplications(state, "account", d.decide)
+	reopened, err := openTestApplications(state, "account", d.decide)
 	if err != nil || len(reopened.starts) != 1 || reopened.starts[0].Application != "editor" {
 		t.Fatalf("the start was not written over a stale base: %+v %v", reopened.starts, err)
 	}
@@ -126,7 +126,7 @@ func TestRunningApplicationReannouncementAfterRestartIsOnlyPresenceEvidence(t *t
 	operator := rights.Subject{Account: "account", Program: filepath.Join(state, "panel.exe")}
 	app := rights.Subject{Account: "account", Program: filepath.Join(state, "editor.exe")}
 	open := func() *applicationDirectory {
-		d, err := openApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+		d, err := openTestApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -163,7 +163,7 @@ func TestApplicationStartLogBoundAndLaunchedStarts(t *testing.T) {
 	ctx := context.Background()
 	state := t.TempDir()
 	operator := rights.Subject{Account: "account", Program: filepath.Join(state, "panel.exe")}
-	d, err := openApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+	d, err := openTestApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

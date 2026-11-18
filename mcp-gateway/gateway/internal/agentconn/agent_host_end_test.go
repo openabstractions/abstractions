@@ -13,7 +13,7 @@ import (
 // would otherwise run for the life of the process.
 func TestAgentHelperExitsWhenHostStdioCloses(t *testing.T) {
 	fromHost, hostWriter := io.Pipe()
-	stdio := newAgentStdio(fromHost, io.Discard, nil, nil, false, nil)
+	stdio := newAgentStdio(fromHost, io.Discard, nil, nil, nil)
 	ctx := endWithAgentHost(context.Background(), stdio)
 
 	served := make(chan struct{})

@@ -1,4 +1,4 @@
-//go:build windows && oa_identitytest
+//go:build oa_identitytest && windows
 
 package main
 
@@ -116,7 +116,7 @@ func TestOAUpgradeCarriesTheKeptAndWaitingProviderAcross(t *testing.T) {
 				t.Fatal("a restart turned the Keep question into a grouped review")
 			}
 			question := programKeepQuestion(t, run, key)
-			if question.ID != first.ID || question.Key != asks.SelfRegisteredKey {
+			if question.ID != first.ID || question.Key != first.Key || question.Key != asks.SelfRegisteredNoRequestsKey {
 				t.Fatal("unexpected question after upgrade", question.ID, question.Key)
 			}
 			answer(t, run.f, question.ID, "keep")

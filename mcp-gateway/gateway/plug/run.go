@@ -21,6 +21,7 @@ import (
 // also limits your program's own tools. A nil Host serves OpenAbstractions'
 // tools to any MCP client; its chats are never woken.
 func Run(ctx context.Context, host Host, panel registration.PanelManifest) error {
+	declareAgent(panel.AgentHost)
 	state, err := stateFolder()
 	if err != nil {
 		return err

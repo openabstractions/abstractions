@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"os"
 
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
@@ -18,6 +19,11 @@ type heldApplicationManifest struct {
 	ImageSHA256 string
 	ImageSize   int64
 	Pinned      bool
+	// file, program and image are the trust check's hold on systems
+	// whose manifests are not read.
+	file    *os.File
+	program string
+	image   fileid.Handle
 }
 
 func (*heldApplicationManifest) Close() error { return nil }

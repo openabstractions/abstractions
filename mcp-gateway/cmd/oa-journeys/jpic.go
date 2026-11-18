@@ -49,11 +49,11 @@ func runPicture(ctx context.Context, e *env, o *options, r *result) {
 			return
 		}
 	}
-	a, err := e.enrollAgent(ctx, "oa-opencode-integration", "OpenCode")
+	a, err := e.enrollAgent(ctx, plugBase, "Agent Plug")
 	if !r.check("agent app kept", err == nil, "%v", err) {
 		return
 	}
-	s, err := e.connect(ctx, a, []string{"OA_OPENCODE_HOST_CHAT_ID=" + newUUID()})
+	s, err := e.connectChat(ctx, a)
 	if !r.check("agent connected", err == nil, "%v", err) {
 		return
 	}

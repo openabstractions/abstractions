@@ -5,6 +5,7 @@
 // so the server's own mark (panelNav's "active" class on load) is what
 // navScript preserves across a reload or a hashchange it does not otherwise
 // touch.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs = require('fs'), vm = require('vm'), assert = require('assert');
 const go = fs.readFileSync(__dirname + '/panel_shell.go', 'utf8');
 const marker = 'const navScript = `';

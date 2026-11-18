@@ -217,3 +217,35 @@ func TestNativeAsksBridgeFailsClosedWithoutSessionAndOnMalformedChannel(t *testi
 		t.Fatalf("open=%q error=%v", opened, err)
 	}
 }
+
+// The presenter records the window's own words, as the person reads them,
+// beside the runtime's record of the question (asks.popup.window): the
+// plain heading and the buttons, never the record's raw text.
+func TestPresenterRecordsTheWindowsWords(t *testing.T) {
+	book, operator := trayTestBook(t)
+	ask(t, book, "window-words", `C:\Users\person\AppData\Local\Temp\cli\opencode.exe`, "abstraction.router/inventory.read", "abstraction.router/inventory")
+	page, err := operator.ListQuestionsContext(context.Background(), "", 64)
+	if err != nil || len(page.Records) != 1 {
+		t.Fatalf("question: %+v %v", page, err)
+	}
+	bridge, frames := nativeBridgeFixture(t)
+	bridge.session(true)
+	recorded := make(chan map[string]string, 1)
+	presenter := &questionPresenter{session: bridge, surface: bridge,
+		operator: func(context.Context) (presenterOperator, error) { return operator, nil },
+		account:  probe.Self().Account, rules: func() grants.RuleOperator { return &fakeRules{} }, budget: time.Second,
+		shown: func(_ context.Context, attrs map[string]string) { recorded <- attrs }}
+	done := make(chan presentResult, 1)
+	go func() { done <- presenter.present(context.Background(), page.Records[0]) }()
+	shown := nextNativeFrame(t, frames, "question")
+	attrs := <-recorded
+	if attrs["popup.heading"] != shown.Prompt.Instruction || attrs["popup.heading"] != "Allow opencode to list available AI models?" ||
+		attrs["popup.buttons"] != "Allow, Not now, Never allow" || attrs["question.key"] != page.Records[0].Key ||
+		strings.Contains(attrs["popup.heading"]+attrs["popup.body"], "abstraction.") {
+		t.Fatalf("the window's record %+v; the window showed %q", attrs, shown.Prompt.Instruction)
+	}
+	if err := bridge.accept(nativeAsksReply{Kind: "answer", ID: shown.ID, Option: "refuse"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+}

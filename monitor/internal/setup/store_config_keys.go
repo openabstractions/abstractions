@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstraction-storage/go/storeconfig"
 	"slices"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-identity/fileid"
-	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
 )
 
 // StoreRegistry is the registry@3 reading and editing Setup uses to keep an
@@ -28,7 +28,9 @@ var SetupStoreRegistry = func(ctx context.Context) (StoreRegistry, error) {
 	return storeRegistryV3{c}, nil
 }
 
-type storeRegistryV3 struct{ c *registration.RegistryV3Client }
+type storeRegistryV3 struct {
+	c *registration.RegistryV3Client
+}
 
 func (r storeRegistryV3) Registrations(ctx context.Context, cursor string) (registration.Page, error) {
 	return r.c.WithContext(ctx).Registrations(cursor, 64)
@@ -49,7 +51,7 @@ var errStoreRegistrationMissing = errors.New("the store provider has no registra
 // adds the keys to it in place, keeping every other field. A registration
 // that already lists the keys is left unchanged.
 func EnsureStoreConfigKeys(ctx context.Context, registry StoreRegistry, program, facet string) error {
-	want := localsource.ConfigKeys()
+	want := storeconfig.ConfigKeys()
 	cursor := ""
 	for {
 		page, err := registry.Registrations(ctx, cursor)

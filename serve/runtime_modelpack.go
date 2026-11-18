@@ -42,6 +42,9 @@ const packQueueLength = 256
 // runtimePacking is the runtime's side of pack on ingest: the download
 // service's Proven hook and the packer it feeds.
 type runtimePacking struct {
+	// refetch downloads OA's own damaged models again; the job host hands
+	// it its successor submission once it listens.
+	refetch *modelRefetch
 	// links is the catalogue's reading of the links in other programs'
 	// folders; each removal pass starts it afresh.
 	links *linkCache
@@ -85,7 +88,7 @@ func (p *runtimePacking) packageRecordDirs() [2]string {
 }
 
 func newRuntimePacking(logf func(string, ...any)) *runtimePacking {
-	return &runtimePacking{queue: make(chan download.ProvenDelivery, packQueueLength),
+	return &runtimePacking{refetch: &modelRefetch{}, queue: make(chan download.ProvenDelivery, packQueueLength),
 		named: make(chan string, packQueueLength), recorded: make(chan struct{}, 1), settleWake: make(chan struct{}, 1),
 		readerPass: make(chan struct{}, 1), logf: logf}
 }
@@ -237,6 +240,9 @@ func (o *ownRequests) is(account, program string) bool {
 // readings, lease and policy a test injects (nil reads the machine).
 type packingSetup struct {
 	state string
+	// ctx is the packer's lifetime; a catalogue write held by another
+	// program waits within it. serve sets it.
+	ctx context.Context
 	// damage tells each damaged model once; nil tells nothing.
 	damage *modelDamage
 	// jobs is the runtime's job store, whose results are OA's own names of
@@ -257,14 +263,16 @@ type packingSetup struct {
 	readPublished func(context.Context) ([]string, error)
 }
 
-// runtimePackFolders are the packer's folders under the runtime's state.
-type runtimePackFolders struct{ spans, admissions, catalogue, packages string }
+// runtimePackFolders are the model store under the runtime's state and the
+// packer's folders in it.
+type runtimePackFolders struct{ store, spans, admissions, catalogue, packages string }
 
 // The provider hosts load through the same store (provider kit INF-MP17,
 // modelplace.DefaultModelStore).
 func packFolders(state string) runtimePackFolders {
-	f := modelpack.Folders(modelplace.ModelStoreIn(state))
-	return runtimePackFolders{spans: f.Spans, admissions: f.Admissions, catalogue: f.Catalogue, packages: f.Packages}
+	store := modelplace.ModelStoreIn(state)
+	f := modelpack.Folders(store)
+	return runtimePackFolders{store: store, spans: f.Spans, admissions: f.Admissions, catalogue: f.Catalogue, packages: f.Packages}
 }
 
 // serve opens the packer under s.state and runs it until ctx ends; the
@@ -272,19 +280,43 @@ func packFolders(state string) runtimePackFolders {
 // the queue is then drained so no proven file waits on it.
 func (p *runtimePacking) serve(ctx context.Context, s packingSetup) (wait func()) {
 	var wg sync.WaitGroup
+	s.ctx = ctx
 	packer, catalogue, err := p.open(s)
 	if err != nil {
 		p.logf("runtime: model packing is off: %v", err)
 	}
 	var waiting []string
+	if s.damage != nil && p.refetch != nil {
+		p.refetch.jobs, p.refetch.checkSpace, p.refetch.operator = s.jobs, s.checkSpace, s.operator
+		if p.refetch.jobs == "" && s.state != "" {
+			p.refetch.jobs = modelplace.JobStoreIn(s.state)
+		}
+		s.damage.refetch = p.refetch.fetch
+		if records, err := modelfiles.OpenSpanRecords(packFolders(s.state).spans); err == nil {
+			s.damage.records = records
+		} else {
+			p.logf("runtime: model damage: the span records could not be opened; no damaged file is replaced: %v", err)
+		}
+	}
+	// A pass runs after the start, when a new download of a damaged model is
+	// recorded, and after a settle that changed the damage the catalogue
+	// records, a new damage; its own writes start no pass. A name a loader
+	// held when a pass ran is replaced at the next of these.
 	damagePass := func() {
 		if s.damage != nil && catalogue != nil {
 			s.damage.pass(ctx, catalogue)
 			p.heldChanged()
 		}
 	}
-	damagePass()
+	damageChanged := func() {
+		if s.damage != nil && catalogue != nil && s.damage.passOnChange(ctx, catalogue) {
+			p.heldChanged()
+		}
+	}
 	wg.Go(func() {
+		// The start's pass runs behind the start: a loader chooses no
+		// damaged file meanwhile, and nothing in the start reads its result.
+		damagePass()
 		for {
 			select {
 			case <-ctx.Done():
@@ -328,6 +360,9 @@ func (p *runtimePacking) serve(ctx context.Context, s packingSetup) (wait func()
 				// only where the policy replaces plain files.
 				if err := catalogue.RecordPlain(d.Path, d.Digest, d.Size); err != nil {
 					p.logf("runtime: model packing: %s is not recorded: %v", d.Path, err)
+				} else if catalogue.Damaged(d.Digest) {
+					// A new download of a damaged model replaces its file.
+					damagePass()
 				}
 				p.heldChanged()
 				if packer != nil && s.packPolicy().ReplacePlain {
@@ -341,7 +376,7 @@ func (p *runtimePacking) serve(ctx context.Context, s packingSetup) (wait func()
 		wg.Go(func() {
 			settleCatalogue(ctx, catalogue, catalogueSettleSources{
 				dirs: p.packageRecordDirs(), wake: p.settleWake, readers: s.readerEvents,
-				retryAfter: s.settleEvery(), afterPass: damagePass,
+				retryAfter: s.settleEvery(), afterPass: damageChanged,
 			}, p.logf, func() func() {
 				release, _ := p.prepareCatalogueReaders(ctx)
 				return release
@@ -467,7 +502,7 @@ func (p *runtimePacking) open(s packingSetup) (*modelpack.Packer, *modelpack.Cat
 		readers.published = p.published.get
 	}
 	catalogue, err := modelpack.OpenCatalogue(modelpack.CatalogueOptions{Dir: folders.catalogue, Policy: s.policy,
-		PathReaders: readers.reads, Admissions: admissions, Logf: p.logf})
+		PathReaders: readers.reads, Admissions: admissions, Logf: p.logf, Context: s.ctx})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -572,7 +607,8 @@ func runtimePackingSetup(options runtimeFlags, inference *runtimeInference, righ
 	s := packingSetup{checkSpace: checkLocalDownloadSpace, jobs: options.jobRoot}
 	if state, err := credentialsState(options); err == nil {
 		s.state = state
-		s.damage = &modelDamage{told: filepath.Join(modelplace.ModelStoreIn(state), "damage-told"), notify: questions.askNotifier(), logf: packingLog}
+		s.damage = &modelDamage{told: damageNotes(state), notify: questions.askNotifier(), logf: packingLog}
+		removeOldDamageNotes(packFolders(state).store, packingLog)
 	}
 	// Before the inventory is read, and without one, every plain file
 	// counts as read.

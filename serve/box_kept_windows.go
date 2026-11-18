@@ -43,12 +43,12 @@ func holdKeptBox(ctx context.Context, state, app, program string) (*heldApplicat
 	if err != nil {
 		return nil, keptBox{}, errKeptBoxImage
 	}
-	runtime, key, err := holdRunningImageSigner(ctx, currentImageName, true)
+	runtime, authority, err := holdRuntimeAuthority(ctx)
 	if err != nil {
 		return nil, keptBox{}, errKeptBoxImage
 	}
-	if key != "" {
-		return holdDeclaredBoxProgram(ctx, state, app, program, entry, stored, index, runtime, key)
+	if authority.trustsDeclarations() {
+		return holdDeclaredBoxProgram(ctx, state, app, program, entry, stored, index, runtime, authority)
 	}
 	if err := runtime.Close(); err != nil {
 		return nil, keptBox{}, errKeptBoxImage
@@ -93,8 +93,8 @@ func holdKeptBox(ctx context.Context, state, app, program string) (*heldApplicat
 // holdDeclaredBoxProgram proves the kept declaring image against the
 // running runtime's release key, reads its box, and holds box.host. The
 // launch holds the declaration again through its start (holdBoxDeclaration).
-func holdDeclaredBoxProgram(ctx context.Context, state, app, program string, entry applicationV3Registration, stored applicationV3ManifestFile, index []byte, runtime *runningImageHold, key string) (_ *heldApplicationManifest, _ keptBox, err error) {
-	declaring, err := holdPanelAdopterDeclaration(ctx, stored, key)
+func holdDeclaredBoxProgram(ctx context.Context, state, app, program string, entry applicationV3Registration, stored applicationV3ManifestFile, index []byte, runtime *runningImageHold, authority runtimeAuthority) (_ *heldApplicationManifest, _ keptBox, err error) {
+	declaring, err := holdPanelAdopterDeclaration(ctx, stored, authority)
 	err = errors.Join(err, runtime.Close())
 	if err != nil {
 		if declaring != nil {
@@ -177,10 +177,10 @@ func (p keptBox) withCurrent(ctx context.Context, state string, image *heldAppli
 		if err != nil || entry.Revision != p.revision || entry.FileHash != p.record || image.Recheck(ctx) != nil {
 			return errKeptBoxImage
 		}
-		if runtime != nil && (runtime.Signed && !bytes.Equal(p.index, index) || runtime.Recheck(ctx) != nil) {
+		if runtime != nil && ((runtime.Signed || p.declared) && !bytes.Equal(p.index, index) || runtime.Recheck(ctx) != nil) {
 			return errKeptBoxImage
 		}
-		if declaring != nil && declaring.Recheck(ctx) != nil || p.declared && (runtime == nil || !runtime.Signed || declaring == nil) && effect != nil {
+		if declaring != nil && declaring.Recheck(ctx) != nil || p.declared && (runtime == nil || declaring == nil) && effect != nil {
 			return errKeptBoxImage
 		}
 		if effect != nil && ctx.Err() == nil {
@@ -255,23 +255,23 @@ func (h *heldBoxDeclaration) close() error {
 }
 
 func (p keptBox) holdBoxDeclaration(ctx context.Context, image *heldApplicationManifest) (_ heldBoxDeclaration, err error) {
-	runtime, key, err := holdRunningImageSigner(ctx, currentImageName, true)
+	runtime, authority, err := holdRuntimeAuthority(ctx)
 	if err != nil {
 		return heldBoxDeclaration{}, errKeptBoxImage
 	}
-	if key == "" && p.declared || key != "" && !p.declared {
+	if authority.trustsDeclarations() != p.declared {
 		return heldBoxDeclaration{}, errors.Join(errKeptBoxImage, runtime.Close())
 	}
-	if key == "" {
-		complain("box open: this runtime is unsigned, so the box of", p.app, "takes its compiled preview widenings in place of the kept declaration")
-		return heldBoxDeclaration{app: p.app, widenings: previewBoxes[p.app], runtime: runtime}, nil
+	if !authority.trustsDeclarations() {
+		complain("box open: this runtime trusts no app's declaration, so the box of", p.app, "opens with no widening")
+		return heldBoxDeclaration{app: p.app, runtime: runtime}, nil
 	}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, runtime.Close())
 		}
 	}()
-	declaring, err := holdPanelAdopterDeclaration(ctx, p.file, key)
+	declaring, err := holdPanelAdopterDeclaration(ctx, p.file, authority)
 	if err != nil {
 		return heldBoxDeclaration{}, errKeptBoxImage
 	}

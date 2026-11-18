@@ -1,4 +1,5 @@
 // Receives the real page script with inert public replies and a minimal DOM.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const source=fs.readFileSync(__dirname+'/machines_panel.go','utf8');
 const script=source.split('<script>')[1].split('</script>')[0];

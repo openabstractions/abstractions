@@ -12,7 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// J-MSG: the person tells OpenCode to message Claude. OpenCode's agent sends
+// J-MSG: the person tells Agent Plug to message Claude. Agent Plug's agent sends
 // with one call naming the receiver and the body, the person allows the
 // direction once, and Claude's chat receives it. While that Send is in
 // flight the runtime stops answering past the presence renewal's budget, as a
@@ -20,7 +20,7 @@ import (
 func init() { register(20, "J-MSG", runMessages) }
 
 func runMessages(ctx context.Context, e *env, o *options, r *result) {
-	a, err := e.enrollAgent(ctx, "oa-opencode-integration", "OpenCode")
+	a, err := e.enrollAgent(ctx, plugBase, "Agent Plug")
 	if !r.check("sender app kept", err == nil, "%v", err) {
 		return
 	}
@@ -49,17 +49,17 @@ func runMessages(ctx context.Context, e *env, o *options, r *result) {
 	}
 	r.check("receiver inbox open", opened, "after %d calls: %s", tries, clip(firstNonEmpty(text, errString(err)), 300))
 
-	sender, err := e.connect(ctx, a, []string{"OA_OPENCODE_HOST_CHAT_ID=" + newUUID()})
+	sender, err := e.connectChat(ctx, a)
 	if !r.check("sender connected", err == nil, "%v", err) {
 		return
 	}
 	defer sender.Close()
 	defer func() { r.Calls = sender.calls }()
-	// The OpenCode plugin announces its session on the helper it hosts.
+	// The Agent Plug plugin announces its chat on the plug it starts.
 	bound := false
 	var startText string
 	for i := 0; i < 20 && !bound; i++ {
-		_, startText, _, err = sender.call(ctx, "oa_opencode_session_start", map[string]any{"chat_title": "Journey build"})
+		_, startText, _, err = sender.call(ctx, "oa_chat_start", map[string]any{"chat_title": "Journey build"})
 		bound = err == nil && strings.Contains(startText, `"observed"`)
 		if !bound {
 			time.Sleep(500 * time.Millisecond)
@@ -176,9 +176,9 @@ func runMessages(ctx context.Context, e *env, o *options, r *result) {
 		// Grant the reverse direction through the isolated Panel before restart.
 		// The runtime must preserve both permissions along with both inboxes.
 		_, text, out, err := receiver.call(ctx, "oa_messages_request_access", map[string]any{
-			"receiver": "OpenCode", "idempotency_key": "journey-reverse-" + newID(),
+			"receiver": "Agent Plug", "idempotency_key": "journey-reverse-" + newID(),
 		})
-		if !r.check("the isolated Panel allowed Claude to message OpenCode", err == nil && out["outcome"] == "permitted", "%s", clip(firstNonEmpty(text, errString(err)), 350)) {
+		if !r.check("the isolated Panel allowed Claude to message Agent Plug", err == nil && out["outcome"] == "permitted", "%s", clip(firstNonEmpty(text, errString(err)), 350)) {
 			return
 		}
 		checkMessagesRestart(ctx, e, r, sender, receiver)
@@ -196,7 +196,7 @@ func checkMessagesRestart(ctx context.Context, e *env, r *result, sender, receiv
 	}
 	senderContext, senderBefore := watch(ctx, sender)
 	receiverContext, receiverBefore := watch(ctx, receiver)
-	if !r.check("both chat inboxes are live before restart", senderContext != "" && receiverContext != "", "OpenCode: %s; Claude: %s", clip(senderBefore, 300), clip(receiverBefore, 300)) {
+	if !r.check("both chat inboxes are live before restart", senderContext != "" && receiverContext != "", "Agent Plug: %s; Claude: %s", clip(senderBefore, 300), clip(receiverBefore, 300)) {
 		return
 	}
 	err := e.restartRuntime(ctx)
@@ -230,7 +230,7 @@ func checkMessagesRestart(ctx context.Context, e *env, r *result, sender, receiv
 		from *session
 		to   string
 		want string
-	}{{sender, "Claude", receiverContext}, {receiver, "OpenCode", senderContext}} {
+	}{{sender, "Claude", receiverContext}, {receiver, "Agent Plug", senderContext}} {
 		var found bool
 		var last string
 		for recovery.Err() == nil {

@@ -85,6 +85,12 @@ func waitingBudget(name string, raw json.RawMessage) (time.Duration, bool) {
 			return wait + callStartRoom + videoFinishRoom, true
 		}
 		return 0, false
+	case ToolMessagesWatch:
+		// A watch past the native bound waits for a change up to wait_ms.
+		if wait := waitArgument(raw, 0); wait > watchNativeWait {
+			return wait + callStartRoom, true
+		}
+		return 0, false
 	case ToolApplicationsCall:
 		// An application command is one synchronous call: wait_ms is its
 		// whole budget, two minutes unless the agent sets it.

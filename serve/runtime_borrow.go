@@ -13,11 +13,11 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-provider-kit/go/residency"
 	rightsservice "github.com/openabstractions/abstraction-rights/go/authorization"
-	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
 	storage "github.com/openabstractions/abstraction-storage/go"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	"github.com/openabstractions/abstraction-storage/go/modelfiles"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
+	"github.com/openabstractions/abstraction-storage/go/storeconfig"
 )
 
 type runtimeBorrow struct {
@@ -75,8 +75,8 @@ func (b *runtimeBorrow) authorize(ctx context.Context, peer *identity.Peer, acti
 	// retires meanwhile designates nothing.
 	observed := b.models.Load()
 	unhashed := !observed.containsCurrent(resource)
-	subject, err := identity.SubjectOf(peer, listen.Program)
-	if err != nil || subject.Account != b.rights.owner {
+	subject, admission := identity.AdmitOwner(peer, listen.Program, b.rights.owner)
+	if admission != identity.OwnerAdmitted {
 		return false
 	}
 	process, err := peer.Process.AtLeast(identity.ProofKernel)
@@ -372,7 +372,7 @@ func lentDigests(m content.Manifest) ([]string, bool) {
 	var lent []string
 	digested := true
 	for _, e := range m.Entries {
-		if e.Locator == "" || !slices.Contains(localsource.LentRoles, e.Role) {
+		if e.Locator == "" || !slices.Contains(storeconfig.LentRoles, e.Role) {
 			continue
 		}
 		lent = append(lent, e.Role+" "+e.Digest)

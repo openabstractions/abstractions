@@ -116,7 +116,7 @@ func TestOpenCodeAsksObserveConfirmsBeforeHint(t *testing.T) {
 				negotiated:              mode != "cap-only",
 			}
 			owner, stop := context.WithCancel(t.Context())
-			observer := &openCodeAsksObserver{session: session, owner: owner, stop: stop}
+			observer := &asksObserver{session: session, owner: owner, stop: stop}
 			defer observer.Close()
 			var err error
 			observer.cursor, err = observer.seed(owner)
@@ -186,7 +186,7 @@ func TestOpenCodeChoiceObserveUpdatesExistingWakeAndHintsCurrentRelay(t *testing
 		ResponderWaitDispatcher: &waitwire.ResponderWaitDispatcher{HandlerFor: func(context.Context) waitwire.ResponderWait { return handler }},
 		negotiated:              true,
 	}
-	observer := &openCodeAsksObserver{session: session, owner: owner, stop: stop}
+	observer := &asksObserver{session: session, owner: owner, stop: stop}
 	defer observer.Close()
 	var err error
 	observer.cursor, err = observer.seed(owner)
@@ -194,10 +194,10 @@ func TestOpenCodeChoiceObserveUpdatesExistingWakeAndHintsCurrentRelay(t *testing
 		t.Fatal(err)
 	}
 	host := &bytes.Buffer{}
-	watch := &openCodeHeadersWatch{key: watchKey, stop: stop}
-	stdio := newAgentStdio(eofReader{}, host, nil, nil, false, nil)
+	watch := &headersWatch{key: watchKey, stop: stop}
+	stdio := newAgentStdio(eofReader{}, host, nil, nil, nil)
 	stdio.headersWatch = watch
-	if err := backend.relayOpenCodeAsksChanges(observer, stdio, watch); err == nil || !strings.Contains(err.Error(), "forbidden") {
+	if err := backend.relayAsksChanges(observer, stdio, watch); err == nil || !strings.Contains(err.Error(), "forbidden") {
 		t.Fatalf("the revoked observer did not end: %v", err)
 	}
 	if backend.asksWake.seen["choice:"+choiceID] == 0 || len(handler.steps) != 0 {
@@ -206,7 +206,7 @@ func TestOpenCodeChoiceObserveUpdatesExistingWakeAndHintsCurrentRelay(t *testing
 	var hint handover.RPC
 	var fields map[string]string
 	if bytes.Contains(host.Bytes(), []byte(choiceID)) || json.Unmarshal(host.Bytes(), &hint) != nil ||
-		hint.Method != openCodeHeadersMethod || len(hint.ID) != 0 ||
+		hint.Method != headersMethod || len(hint.ID) != 0 ||
 		json.Unmarshal(hint.Params, &fields) != nil || len(fields) != 2 || fields["watch"] != watchKey || fields["state"] != "changed" {
 		t.Fatal("choice event did not produce exactly one content-free hint")
 	}

@@ -12,7 +12,7 @@ import (
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
-// J-COLD-CHAT (owner, R29/R30, 2026-11-11): OpenCode asked the local Qwen
+// J-COLD-CHAT (owner, R29/R30, 2026-11-11): Agent Plug asked the local Qwen
 // through oa_inference_complete while it was not loaded. The call answered
 // working after its wait; the agent came back more than 10 s later and the
 // operation had been cancelled as idle. A Qwen answer also carried its
@@ -58,11 +58,11 @@ func runColdChat(ctx context.Context, e *env, o *options, r *result) {
 		return
 	}
 	r.Note = fmt.Sprintf("%s (%.1f GiB) on %s", chat.file, float64(chat.bytes)/(1<<30), o.tools)
-	a, err := e.enrollAgent(ctx, "oa-opencode-integration", "OpenCode")
+	a, err := e.enrollAgent(ctx, plugBase, "Agent Plug")
 	if !r.check("agent app kept", err == nil, "%v", err) {
 		return
 	}
-	s, err := e.connect(ctx, a, []string{"OA_OPENCODE_HOST_CHAT_ID=" + newUUID()})
+	s, err := e.connectChat(ctx, a)
 	if !r.check("agent connected", err == nil, "%v", err) {
 		return
 	}

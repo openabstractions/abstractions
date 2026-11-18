@@ -1,30 +1,28 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
+	"io"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/openabstractions/abstraction-facade/go-core/childproc"
 	"github.com/openabstractions/abstraction-facade/go/client"
-	"github.com/openabstractions/abstraction-facade/go/programfiles"
 	identity "github.com/openabstractions/abstraction-identity"
 	inference "github.com/openabstractions/abstraction-inference/go"
-	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
-	inferenceclient "github.com/openabstractions/abstraction-inference/go/client"
 	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
-	"github.com/openabstractions/abstraction-provider-kit/go/engineproc"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
-	modelhostservice "github.com/openabstractions/abstraction-provider-modelhost/go/service"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 	resourceclient "github.com/openabstractions/abstraction-resource/go/client"
-	"github.com/openabstractions/abstraction-resource/go/holder"
-	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 )
 
 // caseShare is the engine-control demo on one machine (ENGINE-CONTROL-DEMO).
@@ -40,9 +38,9 @@ type engineShare struct {
 }
 
 // share is the engine-control demo between two programs on one card. The
-// checked package's engine holds the card under modelhostd's lease. This
-// command then hosts the second package's engine under a lease of its own,
-// through the holder every OA provider uses, and asks for more than is free
+// checked package's engine holds the card under modelhostd's lease. The
+// modelhostd beside this command then hosts the second package's engine
+// under a second lease, through the holder every OA provider uses, and asks for more than is free
 // beside the first engine and no more than its yield frees. The broker asks
 // modelhostd to yield (RES-L9) and confirms the bytes freed; the second
 // engine draws a picture. The card's holders before and after, measured by
@@ -58,18 +56,13 @@ func (c *engineCheck) share() {
 	}
 	// The command's budget bounds the case.
 	ctx := c.w.ctx
-	second, err := modelhost.OpenIPCPackage(c.shared.dir, runtime.GOOS, runtime.GOARCH)
+	second, err := modelhost.ReadEnginePackage(c.shared.dir)
 	if err != nil {
 		c.set(caseShare, engineFail, "the second package: %v", err)
 		return
 	}
-	if !slices.Contains(second.Manifest.Serves, imageContract) {
-		c.set(caseShare, engineIncomplete, "the second package %s serves no %s", second.Name(), imageContract)
-		return
-	}
-	engine, err := c.shareEngine(ctx, second)
-	if err != nil {
-		c.set(caseShare, engineIncomplete, "the second package's engine: %v", err)
+	if !slices.Contains(second.Serves, imageContract) {
+		c.set(caseShare, engineIncomplete, "the second package %s serves no %s", second.Name, imageContract)
 		return
 	}
 	if _, _, err := c.chat(ctx, "Are you loaded?"); err != nil {
@@ -79,10 +72,6 @@ func (c *engineCheck) share() {
 	first, err := c.engineLease(ctx)
 	if err != nil || first == "" {
 		c.set(caseShare, engineFail, "the checked engine holds no lease on %s (%v)", c.resource, err)
-		return
-	}
-	if err := c.permit(c.self, resourceservice.ActionHold, c.resource); err != nil {
-		c.set(caseShare, engineIncomplete, "the rule for this command: %v", err)
 		return
 	}
 	table, err := c.machine.ResolveResourceTable(ctx, client.Requirements{Scope: client.ScopeLocal})
@@ -102,41 +91,18 @@ func (c *engineCheck) share() {
 			before.Instrument, before.Capacity, first, heldBy(before, first), grant)
 		return
 	}
-	leases, err := c.machine.ResolveResourceLeases(ctx, client.Requirements{Scope: client.ScopeLocal})
+	drawn, err := c.startShareEngine(ctx, amount)
 	if err != nil {
-		c.set(caseShare, engineIncomplete, "the runtime's leases: %v", err)
+		var incomplete shareIncomplete
+		if errors.As(err, &incomplete) {
+			c.set(caseShare, engineIncomplete, "%v", err)
+		} else {
+			c.set(caseShare, engineFail, "%s asked for %d bytes of %s beside the checked engine's %d: %v", second.Name, amount, c.resource, heldBy(before, first), err)
+		}
 		return
 	}
-	h, err := holder.New(holder.Options{Leases: leases, Resource: c.resource, Idle: time.Hour, Wait: time.Minute,
-		OnError: c.diagnose, Label: func(string) string { return second.Name() }})
-	if err != nil {
-		c.set(caseShare, engineIncomplete, "the second engine's holder: %v", err)
-		return
-	}
-	runCtx, stopRun := context.WithCancel(ctx)
-	ran := make(chan struct{})
-	go func() {
-		defer close(ran)
-		h.Run(runCtx)
-	}()
-	defer func() {
-		h.Unload(second.Name(), "share case done")
-		stopRun()
-		<-ran
-		h.Close()
-	}()
-	err = h.Ensure(ctx, second.Name(), func() (holder.Component, error) {
-		return holder.Component{Amount: amount, Start: engine.Start}, nil
-	})
-	if err != nil {
-		c.set(caseShare, engineFail, "the second engine asked for %d bytes of %s beside the checked engine's %d: %v", amount, c.resource, heldBy(before, first), err)
-		return
-	}
-	picture, err := c.sharePicture(ctx, engine, second.Name())
-	if err != nil {
-		c.set(caseShare, engineFail, "the second engine's picture: %v", err)
-		return
-	}
+	defer drawn.release(c.diagnose)
+	picture := drawn.picture
 	after, err := table.HoldersContext(ctx, c.resource, true)
 	if err != nil {
 		c.set(caseShare, engineIncomplete, "the resource table: %v", err)
@@ -144,7 +110,7 @@ func (c *engineCheck) share() {
 	}
 	granted := ""
 	for _, row := range after.Holders {
-		if row.Evidence == resourceclient.EvidenceClaimed && row.Lease != "" && identity.SameSubjectProgram(row.Program, c.self) {
+		if row.Evidence == resourceclient.EvidenceClaimed && row.Lease != "" && row.Lease != first && identity.SameSubjectProgram(row.Program, c.modelhost) {
 			granted = row.Lease
 		}
 	}
@@ -167,8 +133,8 @@ func (c *engineCheck) share() {
 		where = "; the records are in " + c.shared.evidence
 	}
 	c.set(caseShare, enginePass, "%s measured %s's lease %s at %d bytes before and %d after; %s asked for %d bytes, the broker asked modelhostd to yield and recorded the memory freed at %s, and %s drew a %d-byte picture under lease %s, measured at %d bytes%s",
-		before.Instrument, c.manifest.Name, first, heldBy(before, first), heldBy(after, first), second.Name(), amount, freed.Time,
-		second.Name(), len(picture), granted, heldBy(after, granted), where)
+		before.Instrument, c.manifest.Name, first, heldBy(before, first), heldBy(after, first), second.Name, amount, freed.Time,
+		second.Name, len(picture), granted, heldBy(after, granted), where)
 }
 
 // diagnose writes one diagnostic line; the check goes on.
@@ -177,62 +143,108 @@ func (c *engineCheck) diagnose(err error) {
 	fmt.Fprintf(c.diagnostics, "engine check: %v\n", err)
 }
 
-// shareEngine installs and proves the second package in the check's scratch
-// folder and returns its engine, not yet started.
-func (c *engineCheck) shareEngine(ctx context.Context, pkg *modelhost.IPCPackage) (*modelhost.IPCEngine, error) {
+// shareIncomplete is a share case modelhostd could not run.
+type shareIncomplete struct{ error }
+
+// sharedDrawing is the second engine modelhostd hosts under its own lease
+// on the check's runtime, after its picture.
+type sharedDrawing struct {
+	picture []byte
+	release func(report func(error))
+}
+
+// startShareEngine has the modelhostd beside this command host the second
+// package's engine against the check's runtime: it installs the package in
+// the scratch folder, leases amount bytes of the checked resource, draws one
+// picture and holds its lease until release.
+func (c *engineCheck) startShareEngine(ctx context.Context, amount int64) (*sharedDrawing, error) {
 	state := filepath.Join(c.scratch, "share")
-	files := programfiles.NewVerifier(programfiles.Options{})
-	tree, err := pkg.Install(ctx, files, pkg.InstallRoot(state), pkg.InstallRecord(state))
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		return nil, shareIncomplete{err}
+	}
+	picturePath := filepath.Join(state, "picture.png")
+	process, err := c.runtime.instance()
 	if err != nil {
-		return nil, err
+		return nil, shareIncomplete{fmt.Errorf("the check's runtime: %w", err)}
 	}
-	temp := filepath.Join(state, "temp")
-	if err := os.MkdirAll(temp, 0o700); err != nil {
-		return nil, err
+	args := []string{"check-share", "--runtime", c.runtime.endpoint, "--runtime-program", c.self, "--runtime-pid", strconv.Itoa(process.PID)}
+	if process.Generation != 0 {
+		args = append(args, "--runtime-generation", strconv.FormatUint(uint64(process.Generation), 10))
+	} else {
+		args = append(args, "--runtime-started", process.StartTime.Format(time.RFC3339Nano))
 	}
-	parts := map[string]modelhost.PartSource{}
-	for role, path := range c.shared.parts {
-		parts[role] = modelhost.PartSource{Path: path}
+	args = append(args, "--package", c.shared.dir,
+		"--state", state, "--resource", c.resource, "--amount", strconv.FormatInt(amount, 10), "--picture", picturePath)
+	for _, role := range slices.Sorted(maps.Keys(c.shared.parts)) {
+		args = append(args, "--part", role+"="+c.shared.parts[role])
 	}
-	for _, role := range pkg.RequiredParts() {
-		if _, ok := parts[role]; !ok {
-			return nil, fmt.Errorf("%s needs its %s part: give --share-part", pkg.Name(), role)
+	for _, name := range slices.Sorted(maps.Keys(c.shared.options)) {
+		args = append(args, "--option", name+"="+c.shared.options[name])
+	}
+	cmd := childproc.Hidden(exec.CommandContext(ctx, c.modelhost, args...))
+	var stderr strings.Builder
+	last := &lastLines{into: &stderr}
+	cmd.Stderr = io.MultiWriter(c.diagnostics, last)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, shareIncomplete{err}
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, shareIncomplete{err}
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, shareIncomplete{fmt.Errorf("starting %s: %w", c.modelhost, err)}
+	}
+	line, readErr := bufio.NewReader(stdout).ReadString('\n')
+	if readErr != nil || !strings.HasPrefix(line, "drawn ") {
+		//unchecked: the exit status below carries the outcome
+		_ = stdin.Close()
+		waitErr := cmd.Wait()
+		why := strings.TrimSpace(stderr.String())
+		if why == "" {
+			why = fmt.Sprint(errors.Join(readErr, waitErr))
+		}
+		var exit *exec.ExitError
+		if errors.As(waitErr, &exit) && exit.ExitCode() == 2 && last.olderModelhost {
+			return nil, shareIncomplete{fmt.Errorf("%s is older than this command and has no share case; update OpenAbstractions to run it", c.modelhost)}
+		}
+		if errors.As(waitErr, &exit) && exit.ExitCode() == 3 {
+			return nil, shareIncomplete{errors.New(why)}
+		}
+		return nil, errors.New(why)
+	}
+	picture, err := os.ReadFile(picturePath)
+	release := func(report func(error)) {
+		//unchecked: closing standard input asks modelhostd to release its lease
+		_ = stdin.Close()
+		if err := cmd.Wait(); err != nil {
+			report(fmt.Errorf("modelhostd check-share: %w", err))
 		}
 	}
-	logger := slog.New(slog.NewTextHandler(c.diagnostics, nil))
-	return modelhost.NewIPCEngine(modelhost.IPCEngineOptions{Package: pkg, Tree: tree, Files: files, Temp: temp,
-		Logger: logger, Ready: modelhost.DefaultReady, Report: c.diagnose, Exited: engineproc.Report(logger, c.diagnostics, "engine check"),
-		Watch: 30 * time.Second, Parts: parts, Options: c.shared.options})
-}
-
-// sharePicture draws one picture on the second engine over its own OA IPC
-// connection and returns its bytes.
-func (c *engineCheck) sharePicture(ctx context.Context, engine *modelhost.IPCEngine, model string) ([]byte, error) {
-	connection, ok := engine.Client()
-	if !ok {
-		return nil, errors.New("the engine is not running")
-	}
-	results, reply, err := inferenceclient.NewImageWithTransport(connection).Generate(ctx, iwire.ImageRequest{Model: model,
-		Mode: iwire.ImageModeGenerate, Prompt: "A red apple on a white table.", Size: "256x256", Count: 1,
-		Guarantees: []iwire.RequestGuarantee{iwire.RequestGuaranteeLocalOnly}})
 	if err != nil {
-		return nil, fmt.Errorf("image@1: %w", err)
+		release(c.diagnose)
+		return nil, fmt.Errorf("the second engine's picture: %w", err)
 	}
-	if reply.Outcome != iwire.ReplyOutcomeCompleted || len(results) != 1 {
-		return nil, fmt.Errorf("%s with %d pictures: %s", reply.Outcome, len(results), reply.Reason)
-	}
-	var picture bytesWriter
-	if err := modelhostservice.ReadEngineMedia(ctx, connection, results[0].Delivery, &picture); err != nil {
-		return nil, fmt.Errorf("content-reader@1: %w", err)
-	}
-	return picture, nil
+	return &sharedDrawing{picture: picture, release: release}, nil
 }
 
-// bytesWriter collects what is written to it.
-type bytesWriter []byte
+// lastLines keeps the last line written through it, and notes a modelhostd
+// that does not know the check-share command.
+type lastLines struct {
+	into           *strings.Builder
+	olderModelhost bool
+}
 
-func (b *bytesWriter) Write(p []byte) (int, error) {
-	*b = append(*b, p...)
+func (l *lastLines) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), `unknown command "check-share"`) {
+		l.olderModelhost = true
+	}
+	if text := strings.TrimSpace(string(p)); text != "" {
+		lines := strings.Split(text, "\n")
+		l.into.Reset()
+		l.into.WriteString(lines[len(lines)-1])
+	}
 	return len(p), nil
 }
 
@@ -242,16 +254,12 @@ func (b *bytesWriter) Write(p []byte) (int, error) {
 // the person's own log viewer (logging LOG-P12); where they are present they
 // must name lease yielding for granted.
 func (c *engineCheck) freedRecord(ctx context.Context, lease, granted, from, to string) (logwire.Record, error) {
-	if err := c.permitLogRead(c.self); err != nil {
-		return logwire.Record{}, fmt.Errorf("the rule to read the runtime's records: %w", err)
-	}
 	reader, err := c.machine.ResolveLoggingReaderV2(ctx, client.Requirements{Scope: client.ScopeLocal})
 	if err != nil {
 		return logwire.Record{}, err
 	}
 	bound := reader.WithContext(ctx)
-	target := logwire.ApplicationLogTarget{Selection: logwire.ApplicationLogSelectionOneApp, Program: identity.NormalizeSubjectProgram(c.self)}
-	records, err := readApplicationRecords(bound, bound, target)
+	records, err := readApplicationRecords(bound, bound, c.modelhostTarget())
 	if err != nil {
 		return logwire.Record{}, err
 	}

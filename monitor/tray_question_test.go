@@ -20,7 +20,7 @@ func firstUseFixture(id, program, action, resource string) askclient.RecordMetad
 func TestPermissionInventoryQuestionLeadsWithBoundAppAndEffect(t *testing.T) {
 	record := firstUseFixture("inventory", `C:\apps\opencode.exe`, "abstraction.router/inventory.read", "abstraction.router/inventory")
 	view := trayQuestionView(record, trayPublisher{Trusted: true, Subject: "Recorded Signer", Description: "OpenCode"})
-	if view.Permission.Question != "Allow OpenCode to list available models?" {
+	if view.Permission.Question != "Allow OpenCode to list available AI models?" {
 		t.Fatal(view.Permission.Question)
 	}
 	visible := view.Permission.Question + view.Permission.Requester + view.Permission.Publisher + view.Permission.Content + view.Permission.Scope + view.Permission.Effects + view.Permission.Footer
@@ -117,10 +117,10 @@ func TestTrayQuestionViewNamesApplicationPublisherAndPlainAction(t *testing.T) {
 	program := `C:\apps\opencode\opencode.exe`
 	record := firstUseFixture("0123456789abcdef0123456789abcdef", program, "abstraction.inference/complete", "host:lemonade")
 	prompt := trayQuestionView(record, trayPublisher{Subject: "OpenAbstractions Test Signer", Trusted: true})
-	if prompt.Title != "OpenAbstractions" || prompt.Instruction != "Allow opencode (not registered) to use models?" {
+	if prompt.Title != "OpenAbstractions" || prompt.Instruction != "Allow opencode (not registered) to use AI models?" {
 		t.Fatalf("prompt should be branded and name the application and action: %+v", prompt)
 	}
-	if prompt.Content != "" || !strings.Contains(prompt.Details, "Request: use models.") ||
+	if prompt.Content != "" || !strings.Contains(prompt.Details, "Request: use AI models.") ||
 		!strings.Contains(prompt.Details, "Publisher: OpenAbstractions Test Signer (verified)") {
 		t.Fatalf("a verified prompt has no body; the details name the resource and publisher: %+v", prompt)
 	}
@@ -203,7 +203,7 @@ func TestTrayQuestionViewNamesASignedProgramByItsDescription(t *testing.T) {
 	}
 	editor := trayQuestionView(firstUseFixture("q14", `C:\Program Files\Editor\editor.exe`, "abstraction.inference/complete", "host:lemonade"),
 		trayPublisher{Subject: "Editor Inc", Trusted: true, Description: "Editor", OriginalName: "editor.exe"})
-	if editor.Instruction != "Allow Editor to use models?" || strings.Contains(editor.Content, "script") {
+	if editor.Instruction != "Allow Editor to use AI models?" || strings.Contains(editor.Content, "script") {
 		t.Fatalf("an ordinary signed program's model question: %+v", editor)
 	}
 
@@ -282,8 +282,8 @@ func TestTrayQuestionViewWordsAPairedInputQuestion(t *testing.T) {
 
 func TestTrayQuestionViewWordsALendQuestion(t *testing.T) {
 	prompt := trayQuestionView(firstUseFixture("q6", `C:\a\app.exe`, "abstraction.storage/lend", "engine:lmstudio"), trayPublisher{})
-	if prompt.Instruction != "Allow app (not registered) to run its models in Lmstudio?" ||
-		!strings.Contains(prompt.Details, "Request: run its models in Lmstudio.") ||
+	if prompt.Instruction != "Allow app (not registered) to run its models in \u201clmstudio\u201d?" ||
+		!strings.Contains(prompt.Details, "Request: run its models in \u201clmstudio\u201d.") ||
 		!strings.Contains(prompt.Details, "Resource: engine:lmstudio") {
 		t.Fatalf("lend prompt = %+v", prompt)
 	}
@@ -341,10 +341,10 @@ func TestWindowsPermissionViewKeepsQualifiedScopeAndRecordedEffects(t *testing.T
 	for _, publisher := range []trayPublisher{{}, {Trusted: true}, {Trusted: true, Subject: "Recorded Signer"}} {
 		prompt := trayQuestionView(record, publisher)
 		view := prompt.Permission
-		if view == nil || view.Instruction != "Allow requester (not registered) to use models?" || !strings.Contains(view.Details, "Resource: host:lemonade") {
+		if view == nil || view.Instruction != "Allow requester (not registered) to use AI models?" || !strings.Contains(view.Details, "Resource: host:lemonade") {
 			t.Fatalf("typed permission must keep its resource in details: %+v", view)
 		}
-		if strings.Count(view.Instruction+view.Content, "use models") != 1 {
+		if strings.Count(view.Instruction+view.Content, "use AI models") != 1 {
 			t.Fatalf("visible request repeats its action: %+v", view)
 		}
 		for _, effect := range []string{"ongoing permission", "ongoing block", "Not now saves no permission."} {

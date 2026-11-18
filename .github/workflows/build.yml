@@ -146,7 +146,11 @@ jobs:
               # the root step (tools/linux_root_step.sh).
               rootstep=
               if [ "$RUNNER_OS" = Linux ] && [ "$module" = examples/agent-plug ]; then rootstep="bash $GITHUB_WORKSPACE/tools/linux_root_step.sh --"; fi
-              cd "$module" && go build ./... && $unelevated $rootstep go test -count=1 -timeout=10m ./...
+              # The reference plug's Panel manifest names a signer for its agent
+              # programs; an oa_identitytest build counts the test's stand-ins as them.
+              tags=
+              if [ "$module" = examples/agent-plug ]; then tags="-tags oa_identitytest"; fi
+              cd "$module" && go build ./... && $unelevated $rootstep go test $tags -count=1 -timeout=10m ./...
             ); then
               status=1
               printf '%s: %s FAILED (build or Go tests)\n' "$RUNNER_OS" "$module" >> "$GITHUB_STEP_SUMMARY"

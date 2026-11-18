@@ -123,7 +123,7 @@ func TestSetupStepPictureOfferRunsNoDeepCheck(t *testing.T) {
 	o := stepPictureOwners{model: &pictureModelFake{status: ready, configureTo: ready}}
 	checks := 0
 	o.check = func(context.Context, setup.AppID) error { checks++; return nil }
-	if offer, err := o.offerModel(ctx, setup.StepPictureOffer{Engine: setup.Lemonade}); err != nil || !offer.Configured || checks != 0 {
+	if offer, err := o.offerModel(ctx, setup.StepPictureOffer{Engine: setup.SelectionEngine}); err != nil || !offer.Configured || checks != 0 {
 		t.Fatalf("offer = %+v, %v, checks %d", offer, err, checks)
 	}
 	if err := o.prepare(ctx); err != nil || checks != 1 {

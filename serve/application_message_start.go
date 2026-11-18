@@ -6,6 +6,7 @@ import (
 	"errors"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -75,26 +76,56 @@ type applicationMessageStartRequest struct {
 	// Delivered receives how an addressed session received the turn, as
 	// the launcher reports it on the private owned-start channel.
 	Delivered func(string)
+	// Launched receives the app process the start launched, as soon as the
+	// launcher has it, so a runtime that restarts before the outcome sees it.
+	Launched func(pid int, started time.Time)
 	// Integration is the receiver's kept wake declaration when its chats
 	// are woken through its own wake verb; nil for a recipe start.
 	Integration *integrationWakeDeclaration
 }
 
 func (d *applicationDirectory) prepareMessageStart(ctx context.Context, application string) (applicationMessageStartRequest, error) {
-	wake, integration := d.keptIntegrationWake(ctx, application)
-	if d.messageStartProfile == nil && !integration {
+	if d.messageStartProfile == nil {
+		if _, integration := d.keptIntegrationWake(ctx, application); !integration {
+			return applicationMessageStartRequest{}, errMessageStartIneligible
+		}
+	}
+	base, wake, integration, err := d.messageStartBase(ctx, application)
+	if err != nil {
+		return applicationMessageStartRequest{}, err
+	}
+	var r applicationMessageStartRequest
+	if integration {
+		r, err = d.integrationWakeStart(application, wake)
+	} else if d.messageStartProfile != nil {
+		r, err = d.messageStartProfile(ctx, base.Descriptor)
+	} else {
+		err = errMessageStartIneligible
+	}
+	if err != nil {
+		return applicationMessageStartRequest{}, err
+	}
+	if r.Session == "" || r.Context == "" || r.ProfileFingerprint == "" || r.Validate == nil {
 		return applicationMessageStartRequest{}, errMessageStartIneligible
 	}
+	return withMessageStartBase(r, base), nil
+}
+
+// messageStartBase reads the enrolled receiver's identity facts a start
+// binds: its image, enrollment and registration, and its kept wake
+// declaration when it is woken through its own wake verb.
+func (d *applicationDirectory) messageStartBase(ctx context.Context, application string) (applicationMessageStartRequest, integrationWakeDeclaration, bool, error) {
+	wake, integration := d.keptIntegrationWake(ctx, application)
 	var image applicationAgentImage
 	view := d.currentAgentEnrollmentImage(ctx, application, &image)
 	if view.Outcome == applications.OutcomeUnavailable {
-		return applicationMessageStartRequest{}, errors.New("message start: enrollment unavailable")
+		return applicationMessageStartRequest{}, wake, false, errMessageStartEnrollmentUnavailable
 	}
 	if view.Outcome != applications.OutcomePage || view.Enrollment == nil || view.Enrollment.State != applications.AgentEnrollmentStateEnrolled {
-		return applicationMessageStartRequest{}, errMessageStartIneligible
+		return applicationMessageStartRequest{}, wake, false, errMessageStartIneligible
 	}
 	if !d.lock(ctx) {
-		return applicationMessageStartRequest{}, ctx.Err()
+		return applicationMessageStartRequest{}, wake, false, ctx.Err()
 	}
 	var descriptor wire.ApplicationDescriptor
 	var binding string
@@ -108,24 +139,19 @@ func (d *applicationDirectory) prepareMessageStart(ctx context.Context, applicat
 	})
 	d.unlock()
 	if err != nil {
-		return applicationMessageStartRequest{}, err
+		return applicationMessageStartRequest{}, wake, false, err
 	}
-	var r applicationMessageStartRequest
-	if integration {
-		r, err = d.integrationWakeStart(application, wake)
-	} else {
-		r, err = d.messageStartProfile(ctx, descriptor)
-	}
-	if err != nil {
-		return applicationMessageStartRequest{}, err
-	}
-	if r.Session == "" || r.Context == "" || r.ProfileFingerprint == "" || r.Validate == nil {
-		return applicationMessageStartRequest{}, errMessageStartIneligible
-	}
-	r.Application, r.Program, r.ProgramKey, r.Account = application, image.Program, image.Key, d.owner
-	r.RegistrationBinding, r.EnrollmentRevision, r.Descriptor = binding, view.Enrollment.Revision, descriptor
-	r.PermitRegistration = messageStartPermitRegistration(descriptor)
-	return r, nil
+	return applicationMessageStartRequest{Application: application, Program: image.Program, ProgramKey: image.Key, Account: d.owner,
+		RegistrationBinding: binding, EnrollmentRevision: view.Enrollment.Revision, Descriptor: descriptor,
+		PermitRegistration: messageStartPermitRegistration(descriptor)}, wake, integration, nil
+}
+
+// withMessageStartBase is r bound to base's receiver.
+func withMessageStartBase(r, base applicationMessageStartRequest) applicationMessageStartRequest {
+	r.Application, r.Program, r.ProgramKey, r.Account = base.Application, base.Program, base.ProgramKey, base.Account
+	r.RegistrationBinding, r.EnrollmentRevision, r.Descriptor = base.RegistrationBinding, base.EnrollmentRevision, base.Descriptor
+	r.PermitRegistration = base.PermitRegistration
+	return r
 }
 
 type applicationMessageStartResult struct {
@@ -133,6 +159,14 @@ type applicationMessageStartResult struct {
 	// Unsupported is set when the chat's agent program has no way to start
 	// a turn.
 	Unsupported bool
+	// Busy: the program refused before any turn started, being open or
+	// running a turn.
+	Busy bool
+	// NoStart: the program could not prepare the turn now, and none began.
+	NoStart bool
+	// Unreached: the chat's helper did not get ready within its readiness
+	// deadline, so the wake request was never written to it. No turn began.
+	Unreached bool
 	// ChatGone is set when the integration answered that the agent program
 	// no longer has the chat.
 	ChatGone bool
@@ -145,6 +179,13 @@ type applicationMessageStartResult struct {
 	// reached, when it knows one.
 	HostPID     int
 	HostStarted time.Time
+	// HeldUntil is when the kept attempt behind a "starting" refusal
+	// expires; zero when it is not known.
+	HeldUntil time.Time
+	// TurnEnd, set for an integration wake whose helper offers wake_end,
+	// waits until the started turn ends and reports whether it ended with
+	// success.
+	TurnEnd func(context.Context) bool
 }
 
 func (d *applicationDirectory) messageStartBindingLocked(ctx context.Context, r applicationMessageStartRequest, legacy map[string]wire.ApplicationDescriptor) error {
@@ -263,9 +304,38 @@ func (d *applicationDirectory) startMessageReceiver(ctx context.Context, r appli
 	// inbox is closed or whose context differs from the approved routing label.
 	d.expireLocked()
 	d.expireAttemptsLocked()
-	if d.attempts[r.Application] != nil {
+	// A start of the receiver still in flight is waited for, and its outcome
+	// decides this one. A kept attempt whose outcome is unknown holds this
+	// start until it expires; the result names that time.
+	for held := d.attempts[r.Application]; held != nil; held = d.attempts[r.Application] {
+		if held.completed {
+			d.unlock()
+			out := refuse("starting")
+			out.HeldUntil = held.expires
+			return out
+		}
 		d.unlock()
-		return refuse("starting")
+		if d.messageStartHeldWait != nil {
+			d.messageStartHeldWait()
+		}
+		select {
+		case <-held.done:
+		case <-ctx.Done():
+			return refuse("starting")
+		}
+		// The receiver may have been turned off or its consent changed
+		// during the wait.
+		if err := d.recheckMessageStart(ctx, r); err != nil {
+			if ctx.Err() != nil {
+				return refuse("starting")
+			}
+			return refuse("authorization")
+		}
+		if !d.lock(ctx) {
+			return refuse("starting")
+		}
+		d.expireLocked()
+		d.expireAttemptsLocked()
 	}
 	if r.Target != "" && (!validMessageStartSelectedTarget(r) || d.messageContextOpenLocked(r.Application, r.Target)) {
 		d.unlock()
@@ -506,6 +576,28 @@ func messageStartPermitRegistration(descriptor wire.ApplicationDescriptor) strin
 	descriptor.Activation = nil
 	raw, _ := json.Marshal(descriptor)
 	return applicationV3Hash(raw)
+}
+
+// returnMessageStart removes the reservation of a start the program refused
+// before any turn began, so it never counts against the receiver's hour.
+func (d *applicationDirectory) returnMessageStart(ctx context.Context, attempt string) error {
+	if !d.lock(ctx) {
+		return ctx.Err()
+	}
+	defer d.unlock()
+	return d.withRegistrationStorageLocked(ctx, func(map[string]wire.ApplicationDescriptor) error {
+		return cas.ChangeLimitContext(ctx, filepath.Join(d.dir, applicationMessageStartsFile), applicationMessageStartsLimit, func(raw []byte) ([]byte, error) {
+			if raw == nil {
+				return nil, nil
+			}
+			v, err := decodeApplicationMessageStarts(raw)
+			if err != nil {
+				return nil, err
+			}
+			v.Reservations = slices.DeleteFunc(v.Reservations, func(r applicationMessageStartReservation) bool { return r.Attempt == attempt })
+			return json.Marshal(v)
+		})
+	})
 }
 
 // releaseMessageStart forgets the reservation of a start that ended without

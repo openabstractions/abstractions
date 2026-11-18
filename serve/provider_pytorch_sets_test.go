@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -9,7 +10,6 @@ import (
 
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-identity/listen"
-	torch "github.com/openabstractions/abstraction-provider-pytorch/go/torch"
 	router "github.com/openabstractions/abstraction-router/go"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
@@ -31,7 +31,7 @@ func pyTorchImageHost(t *testing.T, models ...string) *router.Host {
 // pictureStoreHolds is the composed inventory of OA's picture store holding
 // files by hashed evidence, as inventoryd reports a Setup store's pinned
 // catalogue files.
-func pictureStoreHolds(files []torch.VideoModelFile, evidence content.Evidence) storageservice.ComposedInventory {
+func pictureStoreHolds(files []catalogSetFile, evidence content.Evidence) storageservice.ComposedInventory {
 	var composed storageservice.ComposedInventory
 	for _, f := range files {
 		composed.Objects = append(composed.Objects, content.ObjectHolders{Store: "oa-picture",
@@ -48,7 +48,7 @@ func pictureStoreHolds(files []torch.VideoModelFile, evidence content.Evidence) 
 func TestPyTorchImageSetListedOnlyWhileItsFilesAreHeld(t *testing.T) {
 	models := []string{"image:flux2-klein-4b-compact", "image:z-image-turbo"}
 	host := pyTorchImageHost(t, models...)
-	if len(host.EngineObjects) != len(torch.Flux2Klein4BCompactTorch.Files)+len(torch.ZImageTurboTorch.Files) {
+	if len(host.EngineObjects) != len(flux2Klein4BCompactSet.Files)+len(zImageTurboSet.Files) {
 		t.Fatalf("projected %d files", len(host.EngineObjects))
 	}
 	routes := router.New(host)
@@ -64,7 +64,7 @@ func TestPyTorchImageSetListedOnlyWhileItsFilesAreHeld(t *testing.T) {
 	}
 
 	// Z-Image's files held; the compact Klein's transformer is not.
-	held := pictureStoreHolds(torch.ZImageTurboTorch.Files, content.EvidenceHashed)
+	held := pictureStoreHolds(zImageTurboSet.Files, content.EvidenceHashed)
 	routes.SetHeld(heldObjects(held))
 	if got := offeredNames(t, routes, router.ProfileImage); !slices.Equal(got, []string{"z-image-turbo"}) {
 		t.Fatalf("image offers %v", got)
@@ -75,8 +75,8 @@ func TestPyTorchImageSetListedOnlyWhileItsFilesAreHeld(t *testing.T) {
 	}
 
 	// Every compact Klein file is held too, in another store.
-	both := pictureStoreHolds(torch.ZImageTurboTorch.Files, content.EvidenceHashed)
-	for _, o := range pictureStoreHolds(torch.Flux2Klein4BCompactTorch.Files, content.EvidenceHashed).Objects {
+	both := pictureStoreHolds(zImageTurboSet.Files, content.EvidenceHashed)
+	for _, o := range pictureStoreHolds(flux2Klein4BCompactSet.Files, content.EvidenceHashed).Objects {
 		o.Store = "comfyui"
 		both.Objects = append(both.Objects, o)
 	}
@@ -88,7 +88,7 @@ func TestPyTorchImageSetListedOnlyWhileItsFilesAreHeld(t *testing.T) {
 	// The Z-Image transformer leaves: Z-Image is hidden.
 	gone := both
 	gone.Objects = slices.DeleteFunc(slices.Clone(both.Objects), func(o content.ObjectHolders) bool {
-		return o.Object.Digest == "sha256:"+torch.ZImageTurboTorch.Files[0].SHA256
+		return o.Object.Digest == "sha256:"+zImageTurboSet.Files[0].SHA256
 	})
 	routes.SetHeld(heldObjects(gone))
 	if got := offeredNames(t, routes, router.ProfileImage); !slices.Equal(got, []string{"flux2-klein-4b-compact"}) {
@@ -96,7 +96,7 @@ func TestPyTorchImageSetListedOnlyWhileItsFilesAreHeld(t *testing.T) {
 	}
 
 	// Named evidence establishes nothing.
-	routes.SetHeld(heldObjects(pictureStoreHolds(torch.ZImageTurboTorch.Files, content.EvidenceNamed)))
+	routes.SetHeld(heldObjects(pictureStoreHolds(zImageTurboSet.Files, content.EvidenceNamed)))
 	if got := offeredNames(t, routes, router.ProfileImage); len(got) != 0 {
 		t.Fatalf("named evidence offered %v", got)
 	}
@@ -138,8 +138,32 @@ func TestPyTorchSetsRequireShippedImageOrExplicitRecipe(t *testing.T) {
 	typed.Engines = nil
 	attachPyTorchRecipes(&facet)
 	projectProviderEngineGuide(typed, &facet, engineSource(typed.BindingID))
-	if len(typed.EngineObjects) != len(torch.ZImageTurboTorch.Files) ||
+	if len(typed.EngineObjects) != len(zImageTurboSet.Files) ||
 		!reflect.DeepEqual(typed.EngineObjects, legacy.EngineObjects) || !slices.Equal(typed.Engines, legacy.Engines) {
 		t.Fatalf("typed recipes differ from installed projection: %+v %+v", typed.EngineObjects, typed.Engines)
+	}
+}
+
+// The video set the PyTorch package runs without offering it resolves from
+// the package's data: its recipe and keep pins come from model_sets.json,
+// and neither page list of offers names it.
+func TestPyTorchSetNotOfferedResolvesFromPackageData(t *testing.T) {
+	recipe, ok := pyTorchRecipe("hummingbird-xt-i2v", "video")
+	if !ok || len(recipe.Objects) != 10 || recipe.Objects[0].Role != "transformer" ||
+		recipe.Objects[0].Digest != "sha256:6937e10a78a130d5f3a4d44705db476d98af5932b3cad1e011180294ca2b8291" {
+		t.Fatalf("hummingbird-xt-i2v recipe %+v %v", recipe, ok)
+	}
+	if !compiledArchiveModelPins()[recipe.Objects[0].Digest] {
+		t.Fatal("the set's transformer is no keep pin")
+	}
+	for _, offer := range product.CatalogEngineOffers(pyTorchPackage) {
+		if offer.Model == "hummingbird-xt-i2v" {
+			t.Fatal("the catalog's offers list the set not offered")
+		}
+	}
+	for _, offer := range product.EngineOffers(t.Context(), pyTorchPackage) {
+		if offer.Model == "hummingbird-xt-i2v" {
+			t.Fatal("the installed or catalog offers list the set not offered")
+		}
 	}
 }

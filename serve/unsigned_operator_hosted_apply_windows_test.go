@@ -35,7 +35,10 @@ func TestUpdatedUnsignedRuntimeRestoresHostedApplyPermit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The runtime lies in a folder only machine owners can change, as
+	// Program Files is on a real installation.
 	tools := filepath.Join(t.TempDir(), "Tools")
+	rights.RightsTestMachineOwnedFolder(t, tools)
 	runtimePath, otherPath := filepath.Join(tools, "openabstractions.exe"), filepath.Join(tools, "Other.exe")
 	installPublisherApp(t, runtimePath, publisherAppBuild(t, self, "runtime-1"))
 	installPublisherApp(t, otherPath, publisherAppBuild(t, self, "other-1"))
@@ -111,6 +114,30 @@ func TestUpdatedUnsignedRuntimeRestoresHostedApplyPermit(t *testing.T) {
 			t.Fatalf("runtime operator not allowed credentials/apply: %v", err)
 		}
 	}
+
+	t.Run("first check after update cannot read", func(t *testing.T) {
+		state := t.TempDir()
+		holder := newHolder(t)
+		p := providers(state)
+		r, op := start(state, p, holder)
+		saveKey(t, r, op, holder)
+		checkApply(t, r)
+		r.close()
+
+		installPublisherApp(t, runtimePath, publisherAppBuild(t, self, "runtime-2"))
+		r, _ = start(state, p, holder)
+		defer r.close()
+		identity.IdentityTestFailCodeCheck(t, runtimePath, 1)
+		peer, stop := connectPublisherApp(t, runtimePath)
+		err := r.Require(asServing(context.Background()), peer, credentials.ActionApply, resource)
+		stop()
+		// The start settled the pin to the updated file, so the same bytes
+		// hold the pin although this check's signature reading failed.
+		if err != nil || identity.IdentityTestCodeCheckFailuresLeft(runtimePath) != 0 {
+			t.Fatalf("a first check that could not read the program: %v", err)
+		}
+		checkApply(t, r)
+	})
 
 	t.Run("restored after update", func(t *testing.T) {
 		state := t.TempDir()

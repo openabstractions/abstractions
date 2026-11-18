@@ -44,12 +44,16 @@ const (
 // surfaces, and the browsers.
 var gpuQuiet = map[string]bool{"dwm.exe": true, "csrss.exe": true, "msedge.exe": true, "msedgewebview2.exe": true, "chrome.exe": true, "firefox.exe": true}
 
+// gpuModelLoaderPrefixes are the image name prefixes of programs that load
+// models; a journey file adds the programs of the app it drives.
+var gpuModelLoaderPrefixes = []string{"python", "llama", "modelhost", "pytorchd", "sd", "stable-diffusion", "ollama", "lemonade", "koboldcpp", "lms", "whisper", "vllm"}
+
 // gpuModelLoader is whether a process image name is one that loads models:
 // Python, the llama.cpp and stable-diffusion engines, OA's model host and
 // PyTorch service, and the other local engines.
 func gpuModelLoader(name string) bool {
 	name = strings.TrimSuffix(strings.ToLower(name), ".exe")
-	for _, prefix := range []string{"python", "llama", "modelhost", "pytorchd", "sd", "stable-diffusion", "ollama", "lemonade", "koboldcpp", "lms", "comfyui", "whisper", "vllm"} {
+	for _, prefix := range gpuModelLoaderPrefixes {
 		if strings.HasPrefix(name, prefix) {
 			return true
 		}

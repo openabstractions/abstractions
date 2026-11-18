@@ -52,26 +52,3 @@ func (c *claudePanelConnections) declareCompanion(ctx context.Context, target cl
 	}
 	return declarePanelCompanion(ctx, manager, target, cli, state, "claude", requirement, name, project, c.command)
 }
-func (c *codexPanelConnections) declareCompanion(ctx context.Context, target claudePanelImage) (err error) {
-	manager, err := c.manager(ctx)
-	if err != nil {
-		return err
-	}
-	if manager == nil {
-		return errors.New("installed companion producer unavailable")
-	}
-	defer func() { err = errors.Join(err, manager.Close()) }()
-	cli, err := c.cli(ctx)
-	if err != nil {
-		return err
-	}
-	if cli == nil {
-		return errors.New("vendor CLI unavailable")
-	}
-	defer func() { err = errors.Join(err, cli.Close()) }()
-	state, err := c.state()
-	if err != nil {
-		return err
-	}
-	return declarePanelCompanion(ctx, manager, target, cli, state, "codex", "required", "OpenAbstractions", "", c.command)
-}

@@ -128,7 +128,7 @@ const rsPreserve = `
 fn extra_fields(out: &mut ::std::vec::Vec<u8>, extras: &::std::collections::BTreeMap<::std::string::String, Raw>, known: &[&str], depth: i32, mut first: bool) -> bool {
     for (key,value) in extras {
         assert!(!known.contains(&key.as_str()), "duplicate_field");
-        let mut r=Reader{buf:value,pos:0,depth};
+        let mut r=Reader{buf:value,pos:0,depth, proven: Default::default()};
         r.enter().unwrap(); r.skip_ws(); r.skip_value().unwrap(); r.skip_ws();
         if r.pos!=r.buf.len() {r.refuse::<()>("trailing_bytes").unwrap();}
         if !first {out.push(b',');} first=false;

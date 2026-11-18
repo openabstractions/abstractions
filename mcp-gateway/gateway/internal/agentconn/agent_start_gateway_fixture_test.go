@@ -3,6 +3,7 @@ package agentconn
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/diagnostic"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
@@ -35,9 +37,13 @@ func TestAgentStartGatewayFixture(t *testing.T) {
 		ColdBinding, ColdCwdKey, ColdContext  string
 		// ChatServer serves through the dedicated chat server main uses
 		// (runNativeMCPServerTransport): the host binds the chat with its
-		// session-start call or chat environment, and the chat's receiving
-		// inbox opens. Codex wakes queue to a stand-in CLI.
+		// chat start or a call's thread, and the chat's receiving inbox
+		// opens. Wakes start turns in a stand-in host.
 		ChatServer bool
+		// PlugWithoutOpenTurns serves the plug with a host that runs no turns
+		// for open chats, as the OpenCode plug: an idle chat is woken through
+		// the wake ticket its adapter reserves.
+		PlugWithoutOpenTurns bool
 	}
 	if json.Unmarshal([]byte(raw), &cfg) != nil || cfg.Endpoint == "" || cfg.State == "" {
 		fixtureFatal(t, "fixture configuration")
@@ -78,6 +84,17 @@ func TestAgentStartGatewayFixture(t *testing.T) {
 	messages, err := newMessagesBackendWithStatus(base, machine, cfg.Application, "", cfg.Context, status)
 	if err != nil {
 		fixtureFatal(t, err)
+	}
+	// A plug's chats are its calls' threads. The plug is hosted before its
+	// presence starts, as ServeHostChatOn does: the presence reads the
+	// hosted agent when it opens the context.
+	plug := cfg.ChatServer && cold == nil && agentFor(cfg.Application) == nil
+	var plugHost HostChat = fixtureHost{}
+	if cfg.PlugWithoutOpenTurns {
+		plugHost = fixtureIdleHost{}
+	}
+	if plug {
+		hosted.Store(&hostedAgent{application: cfg.Application, agent: agentValue{serve: hostChatServe(plugHost, nil), personTurn: true}})
 	}
 	var ticks chan time.Time
 	if cfg.ManualPresenceRenewal {
@@ -144,18 +161,15 @@ func TestAgentStartGatewayFixture(t *testing.T) {
 			ss.Close()
 		}
 		if cold != nil {
-			return runNativeMCPServerTransport(ctx, server, b, cfg.State, nil, nil, &mcp.StdioTransport{MaxLineLength: 1 << 20})
+			return runNativeMCPServerTransport(ctx, server, b, cfg.State, &mcp.StdioTransport{MaxLineLength: 1 << 20})
+		}
+		if plug {
+			// Each turn the plug starts is one line on stderr, so a journey
+			// test counts the wakes the chat received.
+			return runNativeMCPServerTransport(ctx, server, b, cfg.State, &mcp.StdioTransport{MaxLineLength: 1 << 20})
 		}
 		if cfg.ChatServer {
-			// Each queued pointer is one line on stderr, so a journey test
-			// counts the wakes the chat received.
-			queued := func(context.Context, string, string, []string) (cliResult, error) {
-				fmt.Fprintln(os.Stderr, "OA_FIXTURE_CODEX_QUEUED")
-				return cliResult{}, nil
-			}
-			return runNativeMCPServerTransport(ctx, server, b, cfg.State, queued, func(context.Context, func(context.Context, string) ([]byte, error)) (codexReceiverCLI, func() error, error) {
-				return chaosCLI{}, func() error { return nil }, nil
-			}, &mcp.StdioTransport{MaxLineLength: 1 << 20})
+			return runNativeMCPServerTransport(ctx, server, b, cfg.State, &mcp.StdioTransport{MaxLineLength: 1 << 20})
 		}
 		return server.Run(ctx, &mcp.StdioTransport{MaxLineLength: 1 << 20})
 	})
@@ -185,4 +199,35 @@ func protocolFixtureExit(t *testing.T) {
 		os.Exit(1)
 	}
 	os.Exit(0)
+}
+
+// fixtureHost is the stand-in plug program of the gateway fixture: a call's
+// "threadId" metadata names its chat, and each turn it starts is one line on
+// stderr.
+type fixtureHost struct{}
+
+func (fixtureHost) ChatOf(_ context.Context, meta []byte) (wire.ChatBinding, error) {
+	var m struct {
+		Thread string `json:"threadId"`
+		Title  string `json:"chatTitle"`
+	}
+	if json.Unmarshal(meta, &m) != nil || m.Thread == "" {
+		return wire.ChatBinding{}, errors.New("the call names no thread")
+	}
+	return wire.ChatBinding{ChatID: m.Thread, ChatTitle: m.Title}, nil
+}
+
+func (fixtureHost) StartsOpenTurns() bool { return true }
+
+func (fixtureHost) StartTurn(context.Context, string, string, string, WakeIssued) (bool, error) {
+	fmt.Fprintln(os.Stderr, "OA_FIXTURE_CODEX_QUEUED")
+	return true, nil
+}
+
+// fixtureIdleHost is fixtureHost without turns of its own: it reads the chat
+// from the call's metadata and leaves idle chats to the adapter's wake.
+type fixtureIdleHost struct{}
+
+func (fixtureIdleHost) ChatOf(ctx context.Context, meta []byte) (wire.ChatBinding, error) {
+	return fixtureHost{}.ChatOf(ctx, meta)
 }

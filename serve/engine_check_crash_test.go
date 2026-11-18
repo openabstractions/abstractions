@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstraction-identity/go/trustedpath/trustedpathtest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +16,6 @@ import (
 	inference "github.com/openabstractions/abstraction-inference/go"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )
 
 // buildEngineCheckTools builds this checkout's openabstractions into a folder
@@ -26,10 +25,7 @@ import (
 func buildEngineCheckTools(t *testing.T, modelhostd string) string {
 	t.Helper()
 	dir := t.TempDir()
-	exe, host := "openabstractions", "modelhostd"
-	if runtime.GOOS == "windows" {
-		exe, host = exe+".exe", host+".exe"
-	}
+	exe, host := programFileName("openabstractions.exe"), programFileName("modelhostd.exe")
 	target := filepath.Join(dir, exe)
 	module, err := filepath.Abs(".")
 	if err != nil {
@@ -46,7 +42,7 @@ func buildEngineCheckTools(t *testing.T, modelhostd string) string {
 	if err := os.WriteFile(filepath.Join(dir, host), data, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return filepath.Join(plugtest.PlaceTree(t, dir), exe)
+	return filepath.Join(trustedpathtest.PlaceTree(t, dir), exe)
 }
 
 // storedPolicyRule is one rule of a runtime's rights/decisions.json.
@@ -97,7 +93,7 @@ func TestEngineCheckKilledAfterItsGrantsLeavesNoRule(t *testing.T) {
 	if !statusTransportProvesProgram(t) {
 		t.Skip("Program proof unavailable on current shared transport")
 	}
-	fake := fakeModelhostd(t)
+	fake := modelhostdStandIn(t)
 	tools := buildEngineCheckTools(t, fake)
 	modelhostd := identity.CanonicalProgramPath(filepath.Join(filepath.Dir(tools), filepath.Base(fake)))
 	person, _ := isolatedRuntime(t)
@@ -216,4 +212,33 @@ func TestEngineCheckKilledAfterItsGrantsLeavesNoRule(t *testing.T) {
 	for _, entry := range left {
 		t.Errorf("the sweep left %s", entry.Name())
 	}
+}
+
+// checkPackageStandIn makes the test binary answer as modelhostd's
+// check-package: the package opens. engine check runs it before any runtime
+// starts.
+func checkPackageStandIn() {
+	if len(os.Args) > 1 && os.Args[1] == "check-package" {
+		os.Exit(0)
+	}
+}
+
+// modelhostdStandIn is the test binary under modelhostd's name, a program the
+// system starts, which answers check-package through checkPackageStandIn.
+func modelhostdStandIn(t *testing.T) string {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := programFileName("modelhostd.exe")
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return identity.CanonicalProgramPath(filepath.Clean(trustedpathtest.PlaceFile(t, path)))
 }

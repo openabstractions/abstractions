@@ -1,18 +1,21 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
 
 	localcas "github.com/openabstractions/abstraction-cas/go"
 	cas "github.com/openabstractions/abstraction-cas/go/api"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	identity "github.com/openabstractions/abstraction-identity"
-	"github.com/openabstractions/abstraction-provider-kit/go/box"
 )
 
 // An app's box state decides whether OA starts it in its box (ruling
@@ -35,14 +38,6 @@ const appBoxFileLimit = 64 << 10
 
 // maxAppBoxChoices bounds the person's recorded choices.
 const maxAppBoxChoices = 1024
-
-// previewBoxes holds compiled box widenings by box app name. An unsigned
-// runtime, such as an owner preview, cannot prove an adopter's declaration
-// (ruling 2026-11-30 proofs-and-sources 4.1), and uses these in its place
-// until adopters-declared-only step 10 removes them. An adopter launcher's
-// own file adds its entry. A signed runtime reads only the kept, OA-signed
-// Panel manifest's box (adopters-declared-only 2.4).
-var previewBoxes = map[string][]box.Widening{}
 
 // appBoxChoices is box.json.
 type appBoxChoices struct {
@@ -78,25 +73,144 @@ func appBoxIn(choices map[string]bool, app string, declared bool) (bool, wire.Bo
 }
 
 // declaresBox reports whether app declares a box: its kept Panel manifest's
-// box member with current OA release proof, as ReadPanel answers it, or, on
-// an unsigned runtime, a compiled preview entry. The answer is shown only;
-// each launcher proves the declaration again for itself.
+// box member with the runtime's proof, as ReadPanel answers it. The answer is
+// shown only; each launcher proves the declaration again for itself.
 func (d *applicationDirectory) declaresBox(ctx context.Context, app string) bool {
-	if reading := d.readPanel(ctx, app); reading.Outcome == wire.OutcomePage && reading.Manifest != nil && reading.Manifest.Box != nil {
-		return true
-	}
-	if _, preview := previewBoxes[app]; !preview {
+	reading := d.readPanel(ctx, app)
+	return reading.Outcome == wire.OutcomePage && reading.Manifest != nil && reading.Manifest.Box != nil
+}
+
+// ownBoxProof holds the images that prove a kept box declaration; tests
+// stand in for the release signature.
+var ownBoxProof = holdPanelAdopterImages
+
+// ownBoxView is the directory's registrations that declare a box, as one
+// write left them: each app's stored registration snapshot, and the apps
+// whose proof held since. A failed proof is read again at the next ask.
+type ownBoxView struct {
+	// from names the registrations the view was built from.
+	from     string
+	declared map[string]*panelAdopterSnapshot
+	proven   sync.Map
+}
+
+// registersOwnBox reports whether app's own enabled registration keeps a
+// Panel manifest that declares a box with its current release proof, as
+// ReadPanel shows it. A registration that ended or that the person turned
+// off declares none. It never takes the directory lock: the view the last
+// write published names the registration, and the proof is read once per
+// published registration.
+func (d *applicationDirectory) registersOwnBox(ctx context.Context, app string) bool {
+	if d == nil {
 		return false
 	}
-	unsigned, err := runtimeUnsigned(ctx)
+	view := d.ownBoxes.Load()
+	if view == nil || view.declared[app] == nil {
+		return false
+	}
+	if proven, ok := view.proven.Load(app); ok {
+		return proven.(bool)
+	}
+	proof, err := ownBoxProof(ctx, view.declared[app].file)
+	proven := err == nil && proof.Recheck(ctx) == nil
+	if err == nil {
+		proof.Close()
+	}
+	if ctx.Err() != nil {
+		return proven
+	}
+	if !proven {
+		log.Printf("applications: the kept box declaration of %s has no current OA release proof, so its chats are ordinary chats", app)
+		return false
+	}
+	view.proven.Store(app, true)
+	return true
+}
+
+// registersOwnBoxLocked is registersOwnBox for a caller that holds the
+// directory: it reads app's registration itself, and takes the proof answer
+// of the published view while the registration snapshot is unchanged. A
+// declared box whose proof could not be read is an error; a proof that was
+// read and does not hold is no box.
+func (d *applicationDirectory) registersOwnBoxLocked(ctx context.Context, app string) (bool, error) {
+	if d == nil || !identity.ValidBoxApp(app) {
+		return false, nil
+	}
+	v, _ := d.keptPanelLocked(app)
+	if v == nil || v.Box == nil {
+		return false, nil
+	}
+	snapshot := d.panelAdopterSnapshotLocked(ctx, app)
+	if snapshot == nil {
+		return false, errors.New("applications: the kept box registration did not read")
+	}
+	if view := d.ownBoxes.Load(); view != nil && sameAdopterSnapshot(view.declared[app], snapshot) {
+		if proven, ok := view.proven.Load(app); ok {
+			return proven.(bool), nil
+		}
+	}
+	proof, err := ownBoxProof(ctx, snapshot.file)
 	if err != nil {
-		log.Printf("applications: the runtime's signer did not read, so %s shows no declared box: %v", app, err)
-		return false
+		if errors.Is(err, errImageUntrusted) {
+			return false, nil
+		}
+		return false, err
 	}
-	if unsigned {
-		log.Printf("applications: this runtime is unsigned, so %s shows its compiled preview box", app)
+	defer proof.Close()
+	return proof.Recheck(ctx) == nil, nil
+}
+
+func sameAdopterSnapshot(a, b *panelAdopterSnapshot) bool {
+	return a != nil && b != nil && a.dir == b.dir && bytes.Equal(a.index, b.index) && bytes.Equal(a.record, b.record)
+}
+
+// publishOwnBoxesLocked replaces the view registersOwnBox reads with the
+// enabled registrations whose kept Panel manifest declares a box. A proof
+// answer carries over while its registration snapshot is unchanged. The
+// caller holds the directory for writing.
+func (d *applicationDirectory) publishOwnBoxesLocked() {
+	var from strings.Builder
+	if d.v3 != nil {
+		names := make([]string, 0, len(d.v3.entries))
+		for name := range d.v3.entries {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			e := d.v3.entries[name]
+			fmt.Fprintf(&from, "%s\x00%s\x00%s\x00%s\x00", name, e.State, e.Revision, e.FileRevision)
+		}
 	}
-	return unsigned
+	old := d.ownBoxes.Load()
+	if old != nil && old.from == from.String() {
+		return
+	}
+	next := &ownBoxView{from: from.String(), declared: map[string]*panelAdopterSnapshot{}}
+	if d.v3 != nil {
+		for name, entry := range d.v3.entries {
+			if entry.State != "enabled" || !identity.ValidBoxApp(name) {
+				continue
+			}
+			v, _ := d.keptPanelLocked(name)
+			if v == nil || v.Box == nil {
+				continue
+			}
+			snapshot := d.panelAdopterSnapshotLocked(context.Background(), name)
+			if snapshot == nil {
+				continue
+			}
+			next.declared[name] = snapshot
+			if old == nil {
+				continue
+			}
+			if sameAdopterSnapshot(old.declared[name], snapshot) {
+				if proven, ok := old.proven.Load(name); ok {
+					next.proven.Store(name, proven)
+				}
+			}
+		}
+	}
+	d.ownBoxes.Store(next)
 }
 
 // appBoxPath is box.json under the runtime state folder state.

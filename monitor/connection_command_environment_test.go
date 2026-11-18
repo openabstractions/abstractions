@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/openabstractions/abstraction-facade/go/supervision"
-	"github.com/openabstractions/abstraction-storage/go/layout"
 )
 
 func TestPanelConfigurationFailureExplainsStageWithoutVendorData(t *testing.T) {
@@ -103,76 +101,5 @@ func TestPanelConfigurationRunnerPreservesOnlySelectedVendorHome(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", "relative-config")
 	if _, err := panelConfigurationEnvironment(t.TempDir(), false); err == nil {
 		t.Fatal("relative Claude configuration directory admitted")
-	}
-}
-
-func TestCodexConnectionFailureReasonIsBoundedAndActionable(t *testing.T) {
-	c := codexPanelFixture(t)
-	c.cli = func(context.Context) (claudePanelCLI, error) {
-		return nil, fmt.Errorf("private/path/secret: selection failed")
-	}
-	view, err := c.read(context.Background())
-	if err == nil || view.Available || view.Reason != "cli_selection" || view.Outcome != "unavailable" {
-		t.Fatal(view, err)
-	}
-	raw, _ := json.Marshal(view)
-	if strings.Contains(string(raw), "secret") || strings.Contains(string(raw), "private/path") {
-		t.Fatal("raw selection error exposed", string(raw))
-	}
-	c.cli = func(context.Context) (claudePanelCLI, error) {
-		return nil, &panelConfigurationError{stage: "command_tmp_root", cause: fmt.Errorf("private/path/secret")}
-	}
-	view, err = c.read(context.Background())
-	if err == nil || view.Reason != "command_tmp_root" || view.Available {
-		t.Fatal(view, err)
-	}
-	var output bytes.Buffer
-	if code := reportCodexConnectionAvailability(context.Background(), &output, c.read); code != 1 || !strings.Contains(output.String(), "command_tmp_root") || strings.Contains(output.String(), "private") {
-		t.Fatal(code, output.String())
-	}
-	c.cli = func(context.Context) (claudePanelCLI, error) {
-		return nil, &panelConfigurationError{stage: "command_layout", cause: &layout.Refusal{Reason: layout.VirtualizedProfile, Path: "private/path", Detail: "private package"}}
-	}
-	output.Reset()
-	if code := reportCodexConnectionAvailability(context.Background(), &output, c.read); code != 1 || !strings.Contains(output.String(), "command_virtualized_profile") || strings.Contains(output.String(), "private") {
-		t.Fatal(code, output.String())
-	}
-}
-
-func TestCodexConnectionDiagnosticUsesUIReadOnlyPath(t *testing.T) {
-	c := codexPanelFixture(t)
-	calls := 0
-	c.prepare = func(context.Context) (claudePanelImage, error) { t.Fatal("diagnostic prepared image"); return nil, nil }
-	c.enroll = func(context.Context, claudePanelImage) (string, error) {
-		t.Fatal("diagnostic requested permission")
-		return "", nil
-	}
-	c.command = func(_ context.Context, _ string, args ...string) ([]byte, error) {
-		calls++
-		if args[0] != "connections" {
-			t.Fatal("mutating command", args)
-		}
-		return json.Marshal(codexConnectionView{Outcome: "page", Scope: "user", Registration: "absent", Program: "private vendor record"})
-	}
-	var output bytes.Buffer
-	if code := reportCodexConnectionAvailability(context.Background(), &output, c.read); code != 0 || calls != 1 {
-		t.Fatal(code, calls, output.String())
-	}
-	if strings.Contains(output.String(), "private") || strings.Contains(output.String(), "program") {
-		t.Fatal("vendor record exposed", output.String())
-	}
-	if !strings.Contains(output.String(), `"available":true`) {
-		t.Fatal(output.String())
-	}
-	c.cli = func(context.Context) (claudePanelCLI, error) { return nil, fmt.Errorf("private failure") }
-	output.Reset()
-	if code := reportCodexConnectionAvailability(context.Background(), &output, c.read); code != 1 || calls != 1 || !strings.Contains(output.String(), "cli_selection") || strings.Contains(output.String(), "private") {
-		t.Fatal(code, calls, output.String())
-	}
-	output.Reset()
-	if code := reportCodexConnectionAvailability(context.Background(), &output, func(context.Context) (codexConnectionView, error) {
-		return codexConnectionView{Outcome: "private result", Reason: "private path"}, nil
-	}); code != 1 || strings.Contains(output.String(), "private") {
-		t.Fatal(code, output.String())
 	}
 }

@@ -179,6 +179,9 @@ func (b *ownedMessageStarts) run(wait context.Context, request applicationMessag
 	// started, and stops them at its deadline.
 	b.attachLaunch(turn, session.launch)
 	b.noteHost(request.Attempt, session.bindingValue())
+	if host := session.bindingValue(); request.Launched != nil && host.pid > 0 && !host.started.IsZero() {
+		request.Launched(host.pid, host.started)
+	}
 	row := &ownedMessageStart{ctx: lifetime, request: request, authority: authority}
 	b.mu.Lock()
 	b.rows[session] = row

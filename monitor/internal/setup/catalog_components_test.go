@@ -115,7 +115,7 @@ func TestEngineInstallersMatchTheAdaptersSetupReads(t *testing.T) {
 // A missing adapter's status names its own installer and carries the release
 // page that publishes it; an installed one, and TheNoise, carry none.
 func TestAMissingAdapterCarriesItsInstallerDownload(t *testing.T) {
-	for _, engine := range []AppID{Lemonade, PyTorch} {
+	for _, engine := range []AppID{SelectionEngine, PyTorch} {
 		installer, _ := EngineInstallerOf(engine)
 		missing := withEngineDownload(engine, FeatureStatus{Reason: adapterRestoreSentence(installer.Title)})
 		if missing.Download != installer.Download || !strings.HasPrefix(missing.Download, "https://github.com/openabstractions/abstraction-provider-") {
@@ -133,8 +133,8 @@ func TestAMissingAdapterCarriesItsInstallerDownload(t *testing.T) {
 	}
 	runner := NewRunner(Journal{Path: filepath.Join(t.TempDir(), "plan.json")}, nil)
 	runner.featureCheck = func() (FeatureStatus, error) { return FeatureStatus{}, nil }
-	status, err := runner.AddEngineFeature(context.Background(), Lemonade)
-	installer, _ := EngineInstallerOf(Lemonade)
+	status, err := runner.AddEngineFeature(context.Background(), SelectionEngine)
+	installer, _ := EngineInstallerOf(SelectionEngine)
 	if err == nil || status.Download != installer.Download {
 		t.Fatalf("AddEngineFeature for a missing Lemonade = %+v, %v", status, err)
 	}
@@ -145,7 +145,7 @@ func TestPreviewCoreNamesTheMissingEngineWithoutADownload(t *testing.T) {
 	t.Cleanup(func() { previewCore = saved })
 	previewCore = "1"
 
-	for _, engine := range []AppID{Lemonade, PyTorch} {
+	for _, engine := range []AppID{SelectionEngine, PyTorch} {
 		installer, ok := EngineInstallerOf(engine)
 		if !ok {
 			t.Fatalf("%s installer is missing from the shared roster", engine)
@@ -159,7 +159,7 @@ func TestPreviewCoreNamesTheMissingEngineWithoutADownload(t *testing.T) {
 
 	runner := NewRunner(Journal{Path: filepath.Join(t.TempDir(), "plan.json")}, nil)
 	runner.featureCheck = func() (FeatureStatus, error) { return FeatureStatus{}, nil }
-	status, err := runner.AddEngineFeature(context.Background(), Lemonade)
+	status, err := runner.AddEngineFeature(context.Background(), SelectionEngine)
 	if err == nil || status.Reason != "Install OpenAbstractions for Lemonade Image from its own installer." || status.Download != "" {
 		t.Fatalf("AddEngineFeature for a missing preview Lemonade = %+v, %v", status, err)
 	}

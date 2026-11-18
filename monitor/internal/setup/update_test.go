@@ -56,7 +56,7 @@ func choicesFor(componentID string) []AppID {
 	case fixtureComponent:
 		return []AppID{fixtureApp}
 	}
-	return []AppID{Lemonade}
+	return []AppID{SelectionEngine}
 }
 
 // newUpdateFixture installs version 1.0.0 of a package under one release and
@@ -606,7 +606,7 @@ func TestPackageUpdateProviderFollowsCompiledComponentOwnership(t *testing.T) {
 		provider  string
 		checked   bool
 	}{
-		{"lemonade-engine", lemonadeProviderID, true},
+		{"lemonade-engine", selectionProviderID, true},
 		{"thenoise-engine", theNoiseProviderID, true},
 		{"pytorch-engine", pyTorchProviderID, true},
 		{OpenCodeOfficialComponent, "", false},
@@ -759,7 +759,7 @@ func TestJournalOwnsTheUpdateFields(t *testing.T) {
 
 	fresh := fixtureCatalog()
 	journal := Journal{Path: filepath.Join(t.TempDir(), "plan.json"), catalogOverride: &fresh}
-	plan := mustPlan(t, fresh, Lemonade)
+	plan := mustPlan(t, fresh, SelectionEngine)
 	saved, err := journal.SavePlan(f.ctx, plan)
 	if err != nil {
 		t.Fatal(err)

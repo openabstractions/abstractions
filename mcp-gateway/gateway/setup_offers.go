@@ -3,13 +3,11 @@ package gateway
 import (
 	"context"
 	"fmt"
-	goruntime "runtime"
 	"slices"
 	"strings"
 
 	facade "github.com/openabstractions/abstraction-facade/go/client"
 	model "github.com/openabstractions/abstraction-model/go/client"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
 )
 
 // setupOffer is one reviewed model OpenAbstractions Setup sets up for a use:
@@ -31,19 +29,14 @@ type PresetTime struct {
 }
 
 // setupOffers are the reviewed sets Setup sets up beside the catalogue's
-// chat models: LTX-2.5 for video, on this platform's reviewed engine, and
-// the host's picture offer (EngineFacts.PictureSetupModel), whose download
-// and lease come from the host's catalog offer.
+// chat models: the host's video offer (EngineFacts.VideoSetupModel) and its
+// picture offer (EngineFacts.PictureSetupModel), whose download and lease
+// come from the host's catalog offer.
 func setupOffers() []setupOffer {
 	var offers []setupOffer
-	if _, engine := modelhost.PinnedVideoEngine(goruntime.GOOS, goruntime.GOARCH); engine {
-		ltx := modelhost.LTX25
-		title, _, _ := strings.Cut(ltx.DisplayTitle(), " (")
-		offer := setupOffer{name: ltx.Name, title: title, profile: "video", use: "video", download: ltx.Size(), need: ltx.PeakBytes}
-		for _, run := range ltx.Timings {
-			offer.presets = append(offer.presets, PresetTime{Size: fmt.Sprintf("%dx%d", run.Width, run.Height), Frames: run.Frames, Seconds: run.Seconds})
-		}
-		offers = append(offers, offer)
+	if name, title, ok := engineFacts().VideoSetupModel(); ok {
+		download, need, presets := engineFacts().VideoSetupNeeds()
+		offers = append(offers, setupOffer{name: name, title: title, profile: "video", use: "video", download: download, need: need, presets: presets})
 	}
 	name, title, _, ok := engineFacts().PictureSetupModel()
 	if !ok {

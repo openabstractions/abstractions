@@ -116,3 +116,24 @@ func catalogueMaintenanceSource(update *applicationAgentUpdate, capture agentUpd
 		update.SourceRelease.provenFor(update.Source) && update.SourceRelease.Origin == agentReleaseOriginInstalled &&
 		capture.Release.provenFor(capture.Staged) && agentReleaseSameContent(update.SourceRelease, capture.Release)
 }
+
+// carryCatalogueCompanionLocked stages the catalogue host record of name's
+// enrollment for next, the mark a carried update writes in place of old. The
+// record keeps its host; the next binding replaces the host with the one the
+// update declares once that host's signer is proven. Another app, or a mark
+// with no record, stages nothing. The caller holds the descriptor CAS and
+// commits next after this returns.
+func (d *applicationDirectory) carryCatalogueCompanionLocked(ctx context.Context, name string, old, next selfMark) error {
+	if name != catalogueAgentApplication || catalogueHostParty == "" {
+		return nil
+	}
+	value, err := loadCatalogueCompanion(ctx, d.dir, name, old)
+	if err != nil || !value.matches(name, old) {
+		return err
+	}
+	value.Revision, value.Question, value.Image = next.RegistrationRevision, next.Question, next.ProgramKey
+	if value.Revision == "" {
+		value.Revision = old.RegistrationRevision
+	}
+	return writeCatalogueCompanion(ctx, d.dir, value, old)
+}

@@ -124,7 +124,7 @@ function createLocalRow(item){const row=localRow();if(item.key==='unavailable');
     r=>r.staged?'llama.cpp package verified.':'Setup could not verify the llama.cpp package.','Setting up llama.cpp…');
   });
   row.parts.prepare=prepare;
-  const recovery=node('a',null,'Open Catalog');recovery.href='/setup?k='+encodeURIComponent(key)+'#setup-modelhost';
+  const recovery=node('a',null,'Set up engines');recovery.href='/setup?k='+encodeURIComponent(key)+'#setup-modelhost';
   row.parts.control.append(prepare,recovery);
  }
  else if(item.key==='folder')row.parts.control.append(button('Choose folder…',()=>chooseFolder(row)));

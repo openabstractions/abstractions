@@ -1,8 +1,9 @@
+import '../../../../../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 const moduleSource = await readFile(new URL('./register.js', import.meta.url), 'utf8');
-const wakeTemplates = JSON.parse(await readFile(new URL('./messages-tools.json', import.meta.url), 'utf8')).wake_prompt;
+const wakeTemplates = JSON.parse(await readFile(new URL('../../../catalogue/messages-tools.json', import.meta.url), 'utf8')).wake_prompt;
 async function projectedRegister(disabled) {
   const source = moduleSource.replace('__OA_MESSAGES_WAKE_PROMPT__', JSON.stringify(wakeTemplates)).replace('const backgroundDisabled = {messages: false, asks: false};', `const backgroundDisabled = ${JSON.stringify(disabled)};`);
   return (await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)).register;
@@ -71,10 +72,10 @@ function fixture(registrar = register, stored = new Map()) {
   const hooks = new Map(), timers = new Set(), calls = [], submitted = [], entered = [], checks = [], statuses = [];
   let session = 'vendor-owned-session', now = 1000;
   const nativeSlots=stored.nativeSlots??(stored.nativeSlots=new Map());
-  const f = {hooks, timers, calls, submitted, entered, checks, statuses, permission: {decision: 'allow'},asksChecks:[],asksCalls:[],
+  const f = {stored, hooks, timers, calls, submitted, entered, checks, statuses, permission: {decision: 'allow'},asksChecks:[],asksCalls:[],
     page: {outcome: 'page', context: nativeContext, revision: 'r1', pending_until_unix_ms: 1000000, reply_until_unix_ms: 0, wake_sender:'Codex'},
     beforePrompt: null, defer: null, childInstance:'fixture-child-0', lifecycleEnds:[], lifecycleStarts:[], nativeAdvertised:false, gatewayTools, turns:[], turnAt:[], turnChecks:[]};
-  const $ = {fs: {stat: async path => fixtureStat(f, path)}, store: {get: async key => { if (f.storeReadFailure) throw Error('durable store unreadable'); return stored.get(key); }, set: async (key,value) => {if(f.storeFailure)throw Error('durable store unavailable');stored.set(key,value);}}, session: {cwd: async () => {if(f.hostAPIUnavailable) throw Error('unsupported'); return f.hostCwd ?? 'C:/fixture';}, surfaces: async () => f.hostSurfaces ?? ['desktop'], id: async () => { if (f.idFailure) throw new Error('native ID unavailable'); const id = session; if (f.beforeID) await f.beforeID(); return id; }}, clock: {
+  const $ = {fs: {stat: async path => fixtureStat(f, path)}, store: {get: async key => { const read = stored.get(key); if (f.afterStoreRead) await f.afterStoreRead(key); if (f.storeReadFailure) throw Error('durable store unreadable'); return read; }, set: async (key,value) => {if(f.storeFailure)throw Error('durable store unavailable');stored.set(key,value);}}, session: {cwd: async () => {if(f.hostAPIUnavailable) throw Error('unsupported'); return f.hostCwd ?? 'C:/fixture';}, surfaces: async () => f.hostSurfaces ?? ['desktop'], id: async () => { if (f.idFailure) throw new Error('native ID unavailable'); const id = session; if (f.beforeID) await f.beforeID(); return id; }}, clock: {
     now: async () => { if (f.clockError) throw new Error('clock unavailable'); return now; },
     after(ms, fn) { assert.ok(Number.isSafeInteger(ms) && ms >= 1000 && ms <= 30000); const timer = {ms, fn, cancel() { timers.delete(timer); }}; timers.add(timer); return timer; },
   }, ui: {status: text => statuses.push(text), log: (text, options) => { assert.equal(options?.to, 'debug'); (f.logs ??= []).push(text); }}, tool: {check: async args => {
@@ -320,6 +321,217 @@ test('startup retries MCP readiness without a typed turn and classic lifecycle a
   assert.equal(f.entered.length,1); await f.event('session.end');
 });
 
+// Claude can connect the helper long after the session starts (18.8 s after a
+// restart). The start's deadline ends only the session start's wait: the
+// binding call that answers later still binds the chat, with no typed turn.
+test('a binding that answers after the startup deadline still binds the chat', async () => {
+  const f=fixture();
+  let connected;
+  f.beforeBinding=()=>new Promise(resolve=>{connected=resolve;});
+  await f.event('classic.SessionStart',{source:'resume'});
+  const deadline=[...f.timers].find(timer=>timer.ms===5000);
+  assert.ok(deadline,'the session start has no deadline');
+  f.timers.delete(deadline); deadline.fn(); await f.settle();
+  assert.equal(f.nativeAdvertised,false);
+  f.beforeBinding=null; connected(); await f.settle(); await f.settle();
+  assert.equal(f.nativeAdvertised,true,'the late binding was dropped');
+  await f.tick();
+  assert.ok(f.calls.some(call=>call.tool==='oa_messages_watch'),'the bound chat did not observe its inbox');
+  await f.event('session.end');
+});
+
+// A session start called before Claude connected the helper may never
+// settle. After the start's deadline a prompt, an offered OA tool or two
+// prompts at once start one fresh attempt that binds the chat.
+async function hungFirstBinding(f) {
+  let release;
+  f.beforeBinding=()=>{ f.beforeBinding=null; return new Promise(resolve=>{release=resolve;}); };
+  await f.event('classic.SessionStart',{source:'startup'});
+  const deadline=[...f.timers].find(timer=>timer.ms===5000);
+  assert.ok(deadline,'the session start has no deadline');
+  f.timers.delete(deadline); deadline.fn(); await f.settle();
+  assert.equal(f.lifecycleStarts.length,1); assert.equal(f.nativeAdvertised,false);
+  return () => release();
+}
+for (const [name, trigger] of [
+  ['a prompt', f => f.event('classic.UserPromptSubmit',{})],
+  ['an offered OA tool', f => f.rawEvent('tool.offer',{tool:'mcp__OpenAbstractions__oa_messages_inbox_open'})],
+  ['two prompts at once', f => Promise.all([f.event('classic.UserPromptSubmit',{}), f.event('classic.UserPromptSubmit',{})])],
+]) {
+  test(`a session start that never settles is replaced after its deadline by ${name}`, async () => {
+    const f=fixture();
+    await hungFirstBinding(f);
+    await trigger(f); await f.settle(); await f.settle();
+    assert.equal(f.lifecycleStarts.length,2,'the trigger did not start exactly one fresh attempt');
+    assert.equal(f.nativeAdvertised,true,'the fresh attempt did not bind the chat');
+    assert.ok(f.logs?.some(line=>/replaces one whose session start did not answer/.test(line)),'the replacement was not logged');
+    await f.tick();
+    assert.ok(f.calls.some(call=>call.tool==='oa_messages_watch'),'the bound chat did not observe its inbox');
+    await f.event('session.end');
+  });
+}
+
+// The replaced attempt answers after the fresh one bound: its child is ended,
+// the bound chat keeps its own, and the session has one adapter key.
+test('a late answer of a replaced session start ends its child and leaves one adapter key', async () => {
+  const f=fixture(); f.adapterSupported=true;
+  const release=await hungFirstBinding(f);
+  await f.event('classic.UserPromptSubmit',{}); await f.settle(); await f.settle();
+  assert.equal(f.nativeAdvertised,true);
+  const bound=f.childInstance;
+  f.childInstance='stale-child'; release(); await f.settle(); await f.settle();
+  assert.ok(f.lifecycleEnds.some(end=>end.child_instance==='stale-child'&&end.retire===false),'the late child was left open');
+  assert.ok(!f.lifecycleEnds.some(end=>end.child_instance===bound),'the late answer ended the bound chat');
+  const keys=new Set(f.lifecycleStarts.filter(start=>start.adapter_key).map(start=>start.adapter_key));
+  assert.ok(keys.size<=1,'the session carried two adapter keys');
+  f.childInstance=bound; await f.tick();
+  assert.ok(f.calls.some(call=>call.tool==='oa_messages_watch'),'the bound chat stopped observing');
+  await f.event('session.end');
+});
+
+// The helper answers every start of one session with the same child. The
+// replaced attempt's late answer, before or after the fresh one, never ends
+// the child the chat is bound to.
+for (const order of ['before', 'after']) {
+  test(`a late answer with the same child ${order} the fresh attempt's answer keeps the chat bound`, async () => {
+    const f=fixture(); f.adapterSupported=true;
+    const release=await hungFirstBinding(f);
+    let fresh;
+    if (order==='before') f.beforeBinding=()=>{ f.beforeBinding=null; return new Promise(resolve=>{fresh=resolve;}); };
+    await f.event('classic.UserPromptSubmit',{}); await f.settle();
+    release(); await f.settle(); await f.settle();
+    if (order==='before') { fresh(); await f.settle(); await f.settle(); }
+    assert.equal(f.lifecycleEnds.length,0,'a late answer ended the shared child');
+    assert.equal(f.nativeAdvertised,true,'the chat lost its binding');
+    await f.tick();
+    assert.ok(f.calls.some(call=>call.tool==='oa_messages_watch'),'the bound chat stopped observing');
+    await f.event('session.end');
+  });
+}
+
+// A replaced attempt that resumes inside the adapter key's store read writes
+// no key: the session keeps the key the fresh attempt stored and latched.
+test('a replaced attempt resuming at the key store leaves the fresh key in place', async () => {
+  const f=fixture(); f.adapterSupported=true;
+  let resume, held=true;
+  f.afterStoreRead=async ()=>{ if(held){ held=false; await new Promise(r=>{resume=r;}); } };
+  await f.event('classic.SessionStart',{source:'startup'}); await f.settle();
+  const deadline=[...f.timers].find(timer=>timer.ms===5000);
+  f.timers.delete(deadline); deadline.fn(); await f.settle();
+  await f.event('classic.UserPromptSubmit',{}); await f.settle(); await f.settle();
+  assert.equal(f.nativeAdvertised,true);
+  const latched=f.adapterLatch;
+  assert.match(latched,/^[0-9a-f]{32}$/);
+  resume(); await f.settle(); await f.settle();
+  assert.equal(f.stored.get('oa.messages.adapter.v1:'+JSON.stringify(['vendor-owned-session'])),latched,'the replaced attempt overwrote the session key');
+  await f.event('session.end');
+});
+
+// The replacing start never answers. The first start's late answer shows
+// the host answers again: one fresh attempt binds the chat on that child.
+test('a late answer while the replacing start never answers binds the chat', async () => {
+  const f=fixture();
+  const release=await hungFirstBinding(f);
+  let starts=0;
+  f.beforeBinding=()=>{ if(++starts===1) return new Promise(()=>{}); };
+  await f.event('classic.UserPromptSubmit',{}); await f.settle();
+  const deadline=[...f.timers].find(timer=>timer.ms===5000);
+  f.timers.delete(deadline); deadline.fn(); await f.settle();
+  release(); await f.settle(); await f.settle(); await f.settle();
+  assert.equal(f.lifecycleStarts.length,3,'the late answer did not start one fresh attempt');
+  assert.equal(f.lifecycleEnds.length,0,'the shared child was ended');
+  assert.equal(f.nativeAdvertised,true);
+  await f.tick();
+  assert.ok(f.calls.some(call=>call.tool==='oa_messages_watch'),'the chat does not watch');
+  await f.event('session.end');
+});
+
+// A late reply from the first session's child after /clear gives the key to
+// no chat: the stale child is retired, and the new session binds once.
+test('a late binding after the session changed retires the stale child and binds the new session once', async () => {
+  const f=fixture(); f.adapterSupported=true;
+  let release;
+  f.beforeBinding=()=>new Promise(resolve=>{release=resolve;});
+  await f.event('classic.SessionStart',{source:'startup'});
+  const deadline=[...f.timers].find(timer=>timer.ms===5000);
+  f.timers.delete(deadline); deadline.fn(); await f.settle();
+  f.bindingSession='vendor-owned-session'; f.changeSession('second-session');
+  f.beforeBinding=null; release(); await f.settle(); await f.settle();
+  assert.equal(f.lifecycleStarts.length,1,'the stale child received the adapter key');
+  assert.ok(f.lifecycleEnds.some(end=>end.retire===true&&end.session_id==='vendor-owned-session'),'the stale child was not retired');
+  assert.equal(f.timers.size,0,'a stale reply armed an observer');
+  f.retired=false; f.bindingSession=null; f.childInstance='fixture-child-s2';
+  const before=f.lifecycleStarts.length;
+  await f.event('classic.SessionStart',{source:'clear'}); await f.settle();
+  assert.equal(f.lifecycleStarts.length-before,2,'the new session did not bind once (start and key)');
+  assert.equal(f.nativeAdvertised,true);
+  await f.event('session.end');
+});
+
+// A late reply after the session ended leaves no observer, no timer and no
+// bound child.
+test('a late binding after the session ended ends its child and arms nothing', async () => {
+  const f=fixture(); f.adapterSupported=true;
+  let release;
+  f.beforeBinding=()=>new Promise(resolve=>{release=resolve;});
+  await f.event('classic.SessionStart',{source:'startup'});
+  const deadline=[...f.timers].find(timer=>timer.ms===5000);
+  f.timers.delete(deadline); deadline.fn(); await f.settle();
+  await f.event('session.end');
+  f.beforeBinding=null; release(); await f.settle(); await f.settle();
+  assert.equal(f.timers.size,0,'a late reply after the end armed a timer');
+  assert.equal(f.lifecycleEnds.at(-1)?.retire,false,'the late child binding was not ended');
+  assert.equal(f.nativeAdvertised,false);
+});
+
+// Two windows of one chat: the window that lost the chat stays quiet on
+// offered OA tools until the person types in it.
+test('the window that lost its chat stays quiet until the person types', async () => {
+  const f=fixture();
+  await f.event('session.start'); await f.tick();
+  assert.equal(f.nativeAdvertised,true);
+  // The other window's newer claim ends this window's hold on the chat.
+  const kept=f.page;
+  f.page={outcome:'forbidden',context:'',revision:'',pending_until_unix_ms:0,reply_until_unix_ms:0};
+  await f.tick(); await f.settle();
+  f.page=kept;
+  const before=f.lifecycleStarts.length;
+  await f.rawEvent('tool.offer',{tool:'mcp__OpenAbstractions__oa_messages_inbox_open'}); await f.settle();
+  await f.rawEvent('tool.call',{tool:'mcp__OpenAbstractions__oa_messages_inbox_open'}).catch(()=>{}); await f.settle();
+  assert.equal(f.lifecycleStarts.length,before,'the losing window took the chat back by itself');
+  await f.event('classic.UserPromptSubmit',{}); await f.settle();
+  assert.ok(f.lifecycleStarts.length>before,'the person\'s prompt did not bind the chat again');
+  await f.event('session.end');
+});
+
+// OpenAbstractions restarts under a bound chat: the chat binds again on the
+// next offered OA tool, with no typed prompt.
+test('a chat binds again without a prompt after OpenAbstractions restarts', async () => {
+  const f=fixture();
+  await f.event('session.start'); await f.tick();
+  const watches=()=>f.calls.filter(call=>call.tool==='oa_messages_watch').length;
+  f.nativeError=new Error('OpenAbstractions closed the connection');
+  await f.tick(); await f.settle();
+  assert.ok(f.timers.size>=1,'the lost chat stopped recovering');
+  f.nativeError=null;
+  const before=watches();
+  await f.rawEvent('tool.offer',{tool:'mcp__OpenAbstractions__oa_messages_inbox_open'}); await f.settle(); await f.settle();
+  assert.ok(watches()>before,'the offered OA tool did not bind the chat again');
+  await f.event('session.end');
+});
+
+// A chat left unbound binds again when the host offers or calls an OA tool,
+// the sign that the helper's connection is up.
+test('an unbound chat binds again when an OA tool is offered', async () => {
+  const f=fixture(); f.bindingUnavailable=true;
+  await f.event('classic.SessionStart',{source:'startup'});
+  f.bindingUnavailable=false;
+  const before=f.lifecycleStarts.length;
+  await f.rawEvent('tool.offer',{tool:'mcp__OpenAbstractions__oa_messages_inbox_open'}); await f.settle(); await f.settle();
+  assert.ok(f.lifecycleStarts.length>before && f.nativeAdvertised,'the offer did not bind the chat');
+  await f.event('session.end');
+});
+
 test('a held background Watch opens the next one at once and an immediate answer keeps the timer', async () => {
   const f = fixture(); f.page = {...f.page, pending_until_unix_ms: 0};
   const settle = async () => { for (let n = 0; n < 20; n++) await new Promise(resolve => setImmediate(resolve)); };
@@ -372,7 +584,7 @@ test('session and prompt startup forward even when host discovery never settles'
   }
 });
 
-test('one detached binding owns startup and expiry fences its late reply', async () => {
+test('one detached binding owns startup and its late reply still binds', async () => {
   const f = fixture(); f.adapterSupported = true;
   let resume;
   f.beforeBinding = () => new Promise(resolve => { resume = resolve; });
@@ -386,11 +598,11 @@ test('one detached binding owns startup and expiry fences its late reply', async
   await f.tick();
   assert.equal(f.logs?.length, 1);
   assert.match(f.statuses.at(-1), /background messages unavailable/);
-  f.beforeBinding = null; resume(); await f.settle();
-  assert.equal(f.lifecycleStarts.length, 1, 'an expired negotiation cannot send the adapter key');
-  assert.equal(f.timers.size, 0, 'a late reply cannot arm the observer');
-  await f.event('classic.UserPromptSubmit');
-  assert.ok(f.lifecycleStarts.length > 1, 'a later prompt can recover after settlement');
+  f.beforeBinding = null; resume(); await f.settle(); await f.settle();
+  // The deadline ended only the session start's wait: the same attempt
+  // completes its negotiation and arms the observer.
+  assert.equal(f.lifecycleStarts.length, 2, 'the late reply did not complete the negotiation');
+  assert.equal(f.timers.size, 1, 'the late reply did not arm the observer');
   await f.event('session.end');
 });
 

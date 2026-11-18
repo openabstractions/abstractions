@@ -36,6 +36,16 @@ func TestOpenCodeRenameReachesTheListedChatAndPopupWords(t *testing.T) {
 		oldTitle    = "New session - 2026-12-18T23:22:51.934Z"
 		newTitle    = "Agent 1"
 	)
+	// The stand-in is a plug whose chats are its calls' threads; no box
+	// launches them.
+	savedBoxOf := catalogueBoxOf
+	catalogueBoxOf = func(helper string) (string, bool) {
+		if helper == opencodeApp {
+			return "", false
+		}
+		return savedBoxOf(helper)
+	}
+	t.Cleanup(func() { catalogueBoxOf = savedBoxOf })
 	helpers := map[string]string{}
 	programs := map[string]string{}
 	for _, agent := range []struct{ name, title string }{{codexApp, "Codex"}, {opencodeApp, "OpenCode"}} {
@@ -120,14 +130,15 @@ func TestOpenCodeRenameReachesTheListedChatAndPopupWords(t *testing.T) {
 			Endpoint, State, Application, Context string
 			Server                                listen.ServerExpectation
 			ChatServer                            bool
-		}{opts.Endpoint, t.TempDir(), g.application, "rename-" + g.name, runtimeExpectation(t), true})
+			PlugWithoutOpenTurns                  bool
+		}{opts.Endpoint, t.TempDir(), g.application, "rename-" + g.name, runtimeExpectation(t), true, g.application == opencodeApp})
 		if err != nil {
 			t.Fatal(err)
 		}
 		cmd := exec.CommandContext(ctx, helpers[g.application], "-test.run=^TestAgentStartGatewayFixture$", "-test.count=1")
 		cmd.Env = append(os.Environ(), "OA_RECEIVER_START_GATEWAY_FIXTURE="+string(config))
 		if g.application == opencodeApp {
-			cmd.Env = append(cmd.Env, "OA_OPENCODE_HOST_CHAT_ID="+g.chat, "OA_OPENCODE_HOST_CHAT_TITLE="+g.title, "OA_OPENCODE_ADAPTER_KEY="+adapterKey)
+			g.meta = mcp.Meta{"threadId": g.chat, "chatTitle": g.title}
 		} else {
 			g.meta = mcp.Meta{"threadId": g.chat}
 		}
@@ -160,9 +171,9 @@ func TestOpenCodeRenameReachesTheListedChatAndPopupWords(t *testing.T) {
 	}
 	for _, g := range gateways {
 		if g.application == opencodeApp {
-			g.start(t, ctx, "oa_opencode_session_start", map[string]any{})
+			g.start(t, ctx, "oa_chat_start", map[string]any{"adapter_key": adapterKey})
 		} else {
-			g.start(t, ctx, "oa_codex_session_start", map[string]any{})
+			g.start(t, ctx, "oa_chat_start", map[string]any{})
 		}
 		for deadline := testWaitDeadline(t); g.context == ""; {
 			run.d.mu.Lock()
@@ -216,7 +227,9 @@ func TestOpenCodeRenameReachesTheListedChatAndPopupWords(t *testing.T) {
 
 	renameTo := func(t *testing.T, title string) {
 		t.Helper()
-		out, err := opencode.session.CallTool(ctx, &mcp.CallToolParams{Name: "oa_opencode_session_start", Arguments: map[string]any{"chat_title": title}})
+		// The host names the chat's current title on every call.
+		opencode.meta = mcp.Meta{"threadId": opencode.chat, "chatTitle": title}
+		out, err := opencode.session.CallTool(ctx, &mcp.CallToolParams{Meta: opencode.meta, Name: "oa_chat_start", Arguments: map[string]any{"chat_title": title}})
 		if err != nil {
 			t.Fatal("rename call", err, opencode.diagnostics.String())
 		}

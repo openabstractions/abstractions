@@ -26,6 +26,7 @@ func (d *applicationDirectory) recordPresenceEndLocked(l applicationLease, kind 
 	if d.presenceEnds == nil {
 		d.presenceEnds = map[string]applicationPresenceEnd{}
 	}
+	d.movedHelperPresenceEndedLocked(l, kind)
 	at := d.now()
 	for _, c := range l.value.Contexts {
 		d.presenceEnds[l.application+"\x00"+c.Name] = applicationPresenceEnd{Kind: kind, Application: l.application, Context: c.Name, At: at}

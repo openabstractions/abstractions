@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -79,23 +77,6 @@ func TestConnectFailureSaysTheCommandsReason(t *testing.T) {
 	}
 	if op, _ := panelPluginDiagnostic([]byte("OA_AGENT_SETUP_ERROR claude private-value")); op != "" {
 		t.Fatal("an unknown reason was accepted")
-	}
-	missing := fmt.Errorf("helper: %w at a folder; install it", setup.ErrNoInstalledAgentImage)
-	p := &servicePanel{}
-	t.Cleanup(func() { noteAgentAttention("codex", "") })
-	p.codexConnections = codexPanelFixture(t)
-	p.codexConnections.prepare = func(context.Context) (claudePanelImage, error) { return nil, missing }
-	mux := http.NewServeMux()
-	p.codexConnectionRoutes(mux, "key")
-	request := httptest.NewRequest(http.MethodPost, "/connections/codex/add", strings.NewReader(`{"revision":"1"}`))
-	request.Header.Set("X-Panel-Key", "key")
-	answer := httptest.NewRecorder()
-	mux.ServeHTTP(answer, request)
-	if first, _, _ := strings.Cut(answer.Body.String(), "\n"); answer.Code != http.StatusServiceUnavailable || first != "OpenAbstractions for Codex isn't installed. Install it from the Catalog, then connect." {
-		t.Fatalf("Codex without its integration: %d %s", answer.Code, answer.Body)
-	}
-	if agentAttentionFor("codex") == "" {
-		t.Fatal("the Apps row keeps no reason")
 	}
 }
 

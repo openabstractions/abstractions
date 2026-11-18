@@ -270,6 +270,7 @@ pub struct PanelSection
   pane: ::std::option::Option<PanelPane>
   inputs: ::std::vec::Vec<PanelInput>
   commands: ::std::vec::Vec<::std::string::String>
+  description: ::std::string::String
 pub struct PanelDeclaration
   sections: ::std::vec::Vec<PanelSection>
 pub struct TestedVersions
@@ -282,6 +283,7 @@ pub struct AgentHost
   tested: ::std::option::Option<TestedVersions>
   package_family: ::std::string::String
   bundle_id: ::std::string::String
+  programs: ::std::vec::Vec<::std::string::String>
 pub struct BoxWidening
   kind: ::std::string::String
   reason: ::std::string::String

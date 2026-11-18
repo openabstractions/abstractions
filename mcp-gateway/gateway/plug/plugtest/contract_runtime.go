@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -34,13 +35,15 @@ type RuntimeStart struct {
 var endpointLine = regexp.MustCompile(`^\s*ABSTRACTION_RUNTIME_ENDPOINT=(.+)$`)
 
 // StartRuntime starts s's isolated runtime and returns its process and the
-// endpoint it printed. It waits for the endpoint until ctx ends; the
-// process outlives ctx and the caller stops it.
+// endpoint it printed. It waits for the endpoint until ctx ends, or until
+// the runtime ends first, which it reports with the exit status and the
+// last lines of the runtime's standard error. The process outlives ctx and
+// the caller stops it.
 func StartRuntime(ctx context.Context, s RuntimeStart) (*exec.Cmd, string, error) {
 	cmd := exec.Command(s.Program, "serve", "runtime", "--isolated", s.Isolated, "--state-dir", s.StateDir, "--operator-program", s.Operator)
-	if len(s.Env) > 0 {
-		cmd.Env = append(os.Environ(), s.Env...)
-	}
+	// The runtime and every program it starts take the endpoint it prints,
+	// never one this process carries.
+	cmd.Env = append(environWithoutEndpoint(), s.Env...)
 	if s.Prepare != nil {
 		s.Prepare(cmd)
 	}
@@ -53,13 +56,19 @@ func StartRuntime(ctx context.Context, s RuntimeStart) (*exec.Cmd, string, error
 		return nil, "", err
 	}
 	found := make(chan string, 1)
+	// ended receives the last lines of standard error once it closes.
+	ended := make(chan []string, 1)
 	go func() {
+		var last []string
 		scan := bufio.NewScanner(errPipe)
 		scan.Buffer(make([]byte, 64<<10), 1<<20)
 		for scan.Scan() {
 			line := scan.Text()
 			if s.Stderr != nil {
 				_, _ = io.WriteString(s.Stderr, line+"\n")
+			}
+			if last = append(last, line); len(last) > runtimeEndLines {
+				last = last[1:]
 			}
 			if m := endpointLine.FindStringSubmatch(line); m != nil {
 				select {
@@ -68,13 +77,51 @@ func StartRuntime(ctx context.Context, s RuntimeStart) (*exec.Cmd, string, error
 				}
 			}
 		}
+		ended <- last
 	}()
 	select {
 	case endpoint := <-found:
+		started.Store(endpoint, cmd)
 		return cmd, endpoint, nil
+	case last := <-ended:
+		// A line printed just before the end still counts.
+		select {
+		case endpoint := <-found:
+			started.Store(endpoint, cmd)
+			return cmd, endpoint, nil
+		default:
+		}
+		waitErr := cmd.Wait()
+		return nil, "", fmt.Errorf("the runtime ended before it printed ABSTRACTION_RUNTIME_ENDPOINT (%v); its last lines:\n%s", exitOf(waitErr), strings.Join(last, "\n"))
 	case <-ctx.Done():
 		_ = cmd.Process.Kill()
 		_, _ = cmd.Process.Wait()
 		return nil, "", errors.Join(errors.New("the runtime printed no ABSTRACTION_RUNTIME_ENDPOINT"), ctx.Err())
 	}
+}
+
+// runtimeEndLines is how many of the runtime's last lines of standard error
+// an early end reports.
+const runtimeEndLines = 20
+
+// exitOf names how a process ended.
+func exitOf(err error) string {
+	if err == nil {
+		return "exit status 0"
+	}
+	return err.Error()
+}
+
+// environWithoutEndpoint is this process's environment without
+// ABSTRACTION_RUNTIME_ENDPOINT, which a test process may set to an endpoint
+// nothing serves.
+func environWithoutEndpoint() []string {
+	out := []string{}
+	for _, v := range os.Environ() {
+		name, _, _ := strings.Cut(strings.ToUpper(v), "=")
+		if name != "ABSTRACTION_RUNTIME_ENDPOINT" {
+			out = append(out, v)
+		}
+	}
+	return out
 }

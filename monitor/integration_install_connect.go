@@ -70,7 +70,7 @@ func installedHostDescriptor(ctx context.Context, party setup.AgentParty) (_ fwi
 	if err != nil {
 		return zero, nil, fmt.Errorf("the declared host %s or its app manifest is not on this computer: %w", host, err)
 	}
-	descriptor, err := readApplicationManifest(path)
+	descriptor, err := readApplicationManifest(ctx, path)
 	if err == nil && (descriptor.Name != name || descriptor.Activation != nil || !identity.SameSubjectProgram(descriptor.Program, host)) {
 		err = fmt.Errorf("the installed %s app manifest names another program than its integration declares", name)
 	}

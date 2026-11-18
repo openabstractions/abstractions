@@ -76,6 +76,26 @@ dataclass ApplicationBox
   boxed: bool
   source: BoxSource | str
   reason: str
+dataclass ApplicationConnection
+  application: str
+  title: str
+  state: ConnectionState | str
+  revision: str
+  reason: str
+  running: bool
+  chats: int
+  connected_at: str
+  publisher: str
+  installed_at: str
+  connected_by: ConnectedBy | None
+  integration_version: str
+  app_version: str
+dataclass ApplicationConnectionPage
+  outcome: Outcome | None
+  cursor: str
+  applications: list[ApplicationConnection]
+  reason: str
+  next: str
 class Applications
   find_agent_update(request: AgentUpdateRequest) -> AgentUpdateResult
   prepare_agent_update(request: AgentUpdateRequest) -> AgentUpdateResult
@@ -153,6 +173,8 @@ class ApplicationsOperator
   connect(request: ChangeRequest) -> ConnectResult
   remove_for_person(request: ChangeRequest) -> Change
   removals_for_person(cursor: str) -> RemovalPage
+  observe_connections(cursor: str, wait_ms: int) -> ApplicationConnectionPage
+  read_question_grants(question_id: str, cursor: str, limit: int) -> QuestionGrants
   read_box(application: str) -> ApplicationBox
   set_box(application: str, boxed: bool) -> ApplicationBox
   read_panel(application: str) -> PanelReading
@@ -167,6 +189,9 @@ class ApplicationsOperatorClient(ApplicationsOperator)
   connect(request: ChangeRequest) -> ConnectResult
   remove_for_person(request: ChangeRequest) -> Change
   removals_for_person(cursor: str) -> RemovalPage
+  observe_connections(cursor: str, wait_ms: int) -> ApplicationConnectionPage
+  observe_connections_pages(cursor: str, wait_ms: int)
+  read_question_grants(question_id: str, cursor: str, limit: int) -> QuestionGrants
   read_box(application: str) -> ApplicationBox
   set_box(application: str, boxed: bool) -> ApplicationBox
   read_panel(application: str) -> PanelReading
@@ -241,6 +266,19 @@ dataclass ConnectResult
   outcome: ConnectOutcome | None
   revision: str
   reason: str
+enum ConnectedBy
+  YOUR_INSTALL = 'your_install'
+  INSTALL = 'install'
+  TURN_ON = 'turn_on'
+enum ConnectionState
+  CONNECTED = 'connected'
+  NEEDS_RESTART = 'needs_restart'
+  CONNECTING = 'connecting'
+  COULDNT_CHECK = 'couldnt_check'
+  FAILED = 'failed'
+  TURNED_OFF = 'turned_off'
+  NOT_TURNED_ON = 'not_turned_on'
+  APP_MISSING = 'app_missing'
 dataclass DeclareLocalHostResult
   outcome: Outcome | None
   reason: str
@@ -250,6 +288,10 @@ dataclass DescribeResult
   reason: str
 class DispatchError(ValueError)
   __init__(code)
+dataclass FormerStartProfile
+  name: str
+  chat_settings_wake: bool
+  receives_before_chat_named: bool
 enum HostActivationOutcome
   APPLIED = 'applied'
   REFUSED = 'refused'
@@ -267,6 +309,7 @@ dataclass Integration
   core_min: str
   core_below: str
   labels: list[str]
+  former_start_profile: FormerStartProfile | None
 dataclass Integrations
   integrations: list[Integration]
 dataclass LocalHost
@@ -354,6 +397,14 @@ dataclass Query
   cursor: str
   limit: int
   wait_ms: int
+dataclass QuestionGrantLine
+  words: str
+  purpose: str
+dataclass QuestionGrants
+  outcome: Outcome | None
+  cursor: str
+  lines: list[QuestionGrantLine]
+  reason: str
 class Refusal(ValueError)
   __init__(word, offset)
 dataclass RegisterRequest
@@ -434,6 +485,8 @@ def decode_agent_update_member(data)
 def decode_agent_update_request(data)
 def decode_agent_update_result(data)
 def decode_application_box(data)
+def decode_application_connection(data)
+def decode_application_connection_page(data)
 def decode_box_grant(data)
 def decode_box_grants(data)
 def decode_box_workspace(data)
@@ -447,6 +500,7 @@ def decode_connect_expectation(data)
 def decode_connect_result(data)
 def decode_declare_local_host_result(data)
 def decode_describe_result(data)
+def decode_former_start_profile(data)
 def decode_host_activation_result(data)
 def decode_integration(data)
 def decode_integrations(data)
@@ -465,6 +519,8 @@ def decode_own_registration_page(data)
 def decode_page(data)
 def decode_panel_reading(data)
 def decode_query(data)
+def decode_question_grant_line(data)
+def decode_question_grants(data)
 def decode_register_request(data)
 def decode_removal(data)
 def decode_removal_page(data)
@@ -488,6 +544,8 @@ def encode_agent_update_member(v)
 def encode_agent_update_request(v)
 def encode_agent_update_result(v)
 def encode_application_box(v)
+def encode_application_connection(v)
+def encode_application_connection_page(v)
 def encode_box_grant(v)
 def encode_box_grants(v)
 def encode_box_workspace(v)
@@ -501,6 +559,7 @@ def encode_connect_expectation(v)
 def encode_connect_result(v)
 def encode_declare_local_host_result(v)
 def encode_describe_result(v)
+def encode_former_start_profile(v)
 def encode_host_activation_result(v)
 def encode_integration(v)
 def encode_integrations(v)
@@ -519,6 +578,8 @@ def encode_own_registration_page(v)
 def encode_page(v)
 def encode_panel_reading(v)
 def encode_query(v)
+def encode_question_grant_line(v)
+def encode_question_grants(v)
 def encode_register_request(v)
 def encode_removal(v)
 def encode_removal_page(v)

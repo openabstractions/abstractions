@@ -408,12 +408,14 @@ type InboxChange struct
   Revision string
   Holder string
   OpenedUnixMs int64
+  Reason string
 type ChatInboxChange struct
   Outcome Outcome
   Context string
   Revision string
   Holder string
   OpenedUnixMs int64
+  Reason string
 type Inbox struct
   Program string
   Context string
@@ -526,6 +528,15 @@ type WakeRequest struct
 type WakeResult struct
   Outcome WakeOutcome
   Reason string
+type ListedChat struct
+  Chat ChatBinding
+  UpdatedUnixMs int64
+  Cwd string
+type ChatsRequest struct
+  Cursor string
+type ChatsResult struct
+  Chats []ListedChat
+  Cursor string
 type EndpointRefusalDetail struct
   Source EndpointRefusalSource
   Decision EndpointRefusalDecision
@@ -831,3 +842,15 @@ func DecodeWakeResultAt(in []byte, depth, limit int) (*WakeResult, int, error)
 func EncodeWakeResultAt(v *WakeResult, depth int) []byte
 func EncodeWakeResult(v *WakeResult) []byte
 func DecodeWakeResult(in []byte) (*WakeResult, error)
+func DecodeListedChatAt(in []byte, depth, limit int) (*ListedChat, int, error)
+func EncodeListedChatAt(v *ListedChat, depth int) []byte
+func EncodeListedChat(v *ListedChat) []byte
+func DecodeListedChat(in []byte) (*ListedChat, error)
+func DecodeChatsRequestAt(in []byte, depth, limit int) (*ChatsRequest, int, error)
+func EncodeChatsRequestAt(v *ChatsRequest, depth int) []byte
+func EncodeChatsRequest(v *ChatsRequest) []byte
+func DecodeChatsRequest(in []byte) (*ChatsRequest, error)
+func DecodeChatsResultAt(in []byte, depth, limit int) (*ChatsResult, int, error)
+func EncodeChatsResultAt(v *ChatsResult, depth int) []byte
+func EncodeChatsResult(v *ChatsResult) []byte
+func DecodeChatsResult(in []byte) (*ChatsResult, error)

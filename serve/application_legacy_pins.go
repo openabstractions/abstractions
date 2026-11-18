@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"reflect"
+	"runtime"
 
 	rawcas "github.com/openabstractions/abstraction-cas/go"
 	cas "github.com/openabstractions/abstraction-cas/go/api"
@@ -76,6 +78,12 @@ func applicationLegacyImagePin(ctx context.Context, program string) (_ applicati
 		return applicationLegacyPin{}, err
 	}
 	defer func() { err = errors.Join(err, held.Close()) }()
+	return applicationLegacyHeldPin(ctx, held, program)
+}
+
+// applicationLegacyHeldPin reads the pin of the image held holds, and
+// rechecks the hold after it.
+func applicationLegacyHeldPin(ctx context.Context, held *heldApplicationManifest, program string) (applicationLegacyPin, error) {
 	code, proof, err := identity.VerifyFile(applicationV3HeldProgram(held), nil)
 	if err != nil {
 		return applicationLegacyPin{}, err
@@ -96,6 +104,55 @@ func applicationLegacyImagePin(ctx context.Context, program string) (_ applicati
 		return applicationLegacyPin{}, errors.New("applications: incomplete program pin")
 	}
 	return pin, nil
+}
+
+// legacyHeldPin reads a held image's pin; tests replace it.
+var legacyHeldPin = applicationLegacyHeldPin
+
+// observeLegacyPinAdmitted is observeLegacyPin for a registration of name:
+// one hold of the image answers both whether name may be held and the pin,
+// and the hold is rechecked after both, so a file swapped between the two
+// reads is refused. An image that cannot be held is judged by its path and
+// proves no continuity.
+func (d *applicationDirectory) observeLegacyPinAdmitted(ctx context.Context, program, name string) (*applicationLegacyPin, error) {
+	if d.legacyPin != nil {
+		if err := d.protectedLegacyNameAdmits(ctx, program, name); err != nil {
+			return nil, err
+		}
+		return d.observeLegacyPin(ctx, program), nil
+	}
+	held, err := openHeldApplicationImage(ctx, fileid.Self, program)
+	if err != nil {
+		if !protectedName(name) {
+			return nil, nil
+		}
+		// On Linux the hold takes only machine-owned paths; a per-account
+		// copy's bytes are vouched through their own held descriptor. A
+		// directory's own imageTrust answers before any hold.
+		if runtime.GOOS == "linux" || d.imageTrust != nil {
+			return nil, d.protectedLegacyNameAdmits(ctx, program, name)
+		}
+		// Elsewhere a protected name is judged only on the held image:
+		// without a hold its trust is not known yet.
+		if decided, placed := placementDecides(program, name); decided {
+			return nil, placed
+		}
+		return nil, fmt.Errorf("trust of %s %w: the image could not be held: %v", program, errTrustNotRead, err)
+	}
+	defer func() { _ = held.Close() }()
+	if err := d.protectedNameAdmits(ctx, held, program, name); err != nil {
+		return nil, err
+	}
+	pin, err := legacyHeldPin(ctx, held, program)
+	if err != nil || !pin.valid() {
+		if protectedName(name) {
+			if recheck := held.Recheck(ctx); recheck != nil {
+				return nil, fmt.Errorf("trust of %s %w: the image changed while read: %v", program, errTrustNotRead, recheck)
+			}
+		}
+		return nil, nil
+	}
+	return &pin, nil
 }
 
 // observeLegacyPin reads the incoming program's pin before the directory

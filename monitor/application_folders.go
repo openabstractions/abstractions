@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"strings"
 
-	asks "github.com/openabstractions/abstraction-asks/go"
 	identity "github.com/openabstractions/abstraction-identity"
 )
 
@@ -94,34 +93,31 @@ func (f manifestFolders) place(value string, program bool) (path, root string, l
 	return path, root, false, nil
 }
 
-// officialProgram is the official program OA's compiled Setup catalog names
-// for the app a manifest registers (catalogOfficialProgram): its path for
-// this account and the signer its file must carry. It is the only trust
-// anchor for a program outside {app}; an install record is no anchor, since
-// any process of the account can write one.
+// officialProgram is the official program the app a manifest registers
+// declares in its kept Panel manifest (declaredHostOf): its path for this
+// account and the P-06 publisher key its file must carry. The runtime keeps
+// that declaration only from an image OA's release signer signed, which
+// makes it the only trust anchor for a program outside {app}; an install
+// record is no anchor, since any process of the account can write one.
 type officialProgram struct {
 	Program string
 	Signer  string
 }
 
-// officialSigner is the Authenticode signer the Panel verifies on program
-// itself (identity.VerifyFile, asks.CodePublisher); ok is false for a file
-// without a trusted signature. Tests stand in for it.
-var officialSigner = func(program string) (subject string, ok bool) {
-	code, _, err := identity.VerifyFile(program, nil)
-	if err != nil {
-		return "", false
-	}
-	publisher := asks.CodePublisher(code)
-	return publisher.Subject, publisher.Trusted && publisher.Subject != ""
+// officialSigner is the P-06 publisher key the Panel verifies on program
+// itself (identity.VerifyFilePublisher); ok is false for a file without a
+// trusted signature. Tests stand in for it.
+var officialSigner = func(program string) (key string, ok bool) {
+	_, _, key, err := identity.VerifyFilePublisher(program, nil)
+	return key, err == nil && key != ""
 }
 
 // resolveProgram resolves the manifest's program with the one exception to
 // "the program lies inside {app}" (P-J1a, coordinator ruling 2026-11-01): an
 // integration manifest may name the official app's program outside {app}
-// only when OA's compiled catalog names that official program for the app,
+// only when the app's kept Panel manifest declares that official program,
 // the manifest's program is that program (identity.SameSubjectProgram), and
-// its file carries the catalog's signer, verified here. A placeholder path
+// its file carries the declared publisher key, verified here. A placeholder path
 // must still stay inside its own folder, and a script host is never an app.
 // Any other program outside {app} is refused.
 func (f manifestFolders) resolveProgram(value string, official officialProgram) (string, error) {

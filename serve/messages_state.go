@@ -211,6 +211,10 @@ func messageNextState(current messageState, r *messageRecord, request msg.SendRe
 				}
 			}
 		}
+	case "hold":
+		if !current.Refused && !r.Acked {
+			next.Held = true
+		}
 	case "refuse":
 		if !r.Acked {
 			next.Held, next.Refused = false, true
@@ -382,7 +386,7 @@ func (s *messageStore) checkScopedEvent(ctx context.Context, ref messageEventRef
 	receiver := false
 	if actor != nil {
 		var e error
-		receiver, e = messageEventReceiverFor(r, *actor)
+		receiver, e = s.messageEventReceiverFor(ctx, r, *actor)
 		if e != nil {
 			return messageEventPending, e
 		}

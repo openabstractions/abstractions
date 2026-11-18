@@ -27,7 +27,7 @@ func claudeColdResumeVersion(version string) bool { return claudeProfileVersionA
 // accepts that session and reads the original chat's inbox.
 func coldClaudeResumeArguments(launch *msg.ChatLaunch, cwdKey, version, helper, state, inbox string, budgetCents uint64, copy ...string) ([]string, string, error) {
 	refuse := func() ([]string, string, error) { return nil, "", errors.New("cold_resume_capability_unavailable") }
-	if launch == nil || !claudeColdResumeVersion(version) || !claudeStartProfileVersion(version) || !claudeSessionProfileVersion(version) || !codexQueueThread.MatchString(launch.Session) || !chatpresence.RoutingContext.MatchString(inbox) || budgetCents == 0 {
+	if launch == nil || !claudeColdResumeVersion(version) || !claudeStartProfileVersion(version) || !claudeSessionProfileVersion(version) || !hostThreadID.MatchString(launch.Session) || !chatpresence.RoutingContext.MatchString(inbox) || budgetCents == 0 {
 		return refuse()
 	}
 	switch launch.Origin {

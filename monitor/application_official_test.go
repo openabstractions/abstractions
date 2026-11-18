@@ -1,26 +1,30 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
-// officialFixture stands in OA's compiled catalog, this account's folders and
-// the signature check: the catalog names an official program for "example"
-// below local app data with the signer "Example Corp", and signers maps each
-// fixture program to the signer its file carries ("" for unsigned).
+// officialFixture stands in the app's kept declaration, this account's
+// folders and the signature check: the declaration names an official program
+// for "example" below local app data with the signer "Example Corp", and
+// signers maps each fixture program to the signer its file carries ("" for
+// unsigned).
 func officialFixture(t *testing.T, root string, signers map[string]string, catalog *setup.OfficialProgram) {
 	t.Helper()
-	savedFolders, savedCatalog, savedSigner := manifestAccountFolders, catalogOfficialProgram, officialSigner
+	savedFolders, savedCatalog, savedSigner := manifestAccountFolders, declaredHostOf, officialSigner
 	t.Cleanup(func() {
-		manifestAccountFolders, catalogOfficialProgram, officialSigner = savedFolders, savedCatalog, savedSigner
+		manifestAccountFolders, declaredHostOf, officialSigner = savedFolders, savedCatalog, savedSigner
 	})
 	manifestAccountFolders = func() (string, string, error) { return root, filepath.Join(root, "Pictures"), nil }
-	catalogOfficialProgram = func(app setup.AppID) (setup.OfficialProgram, bool) {
+	declaredHostOf = func(_ context.Context, app setup.AppID) (setup.OfficialProgram, bool) {
 		if app != "example" || catalog == nil {
 			return setup.OfficialProgram{}, false
 		}
@@ -47,15 +51,16 @@ func fixtureProgram(t *testing.T, path string) string {
 	return path
 }
 
-// The one exception to "the program lies inside {app}" is anchored in OA's
-// compiled catalog, never in an install record any process of the account
-// can write: a manifest may name the catalog's official program outside
-// {app} only when the Panel itself verifies the catalog's signer on it. A
-// forged manifest naming a script host such as PowerShell, which a
-// verified publisher signs, is refused with or without any record; so are
-// another program, the official program with another or no signature, an app
-// the catalog names no program for, and a script host inside {app}.
-func TestOnlyTheCatalogsOfficialProgramMayLieOutsideTheAppFolder(t *testing.T) {
+// The one exception to "the program lies inside {app}" is anchored in the
+// app's kept, OA-signed declaration, never in an install record any process
+// of the account can write: a manifest may name the declared official
+// program outside {app} only when the Panel itself verifies the declared
+// signer on it. A forged manifest naming a script host such as PowerShell,
+// which a verified publisher signs, is refused with or without any record;
+// so are another program, the official program with another or no
+// signature, an app that declares no program, and a script host inside
+// {app}.
+func TestOnlyTheDeclaredOfficialProgramMayLieOutsideTheAppFolder(t *testing.T) {
 	root := t.TempDir()
 	official := fixtureProgram(t, filepath.Join(root, "Programs", "official", "Official.exe"))
 	shell := fixtureProgram(t, filepath.Join(root, "Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"))
@@ -76,15 +81,15 @@ func TestOnlyTheCatalogsOfficialProgramMayLieOutsideTheAppFolder(t *testing.T) {
 		catalog       *setup.OfficialProgram
 		accepted      bool
 	}{
-		{"the catalog's official program with its signer", "{local_app_data}/Programs/official/Official.exe", signed, catalog, true},
+		{"the declared official program with its signer", "{local_app_data}/Programs/official/Official.exe", signed, catalog, true},
 		{"the same program as an absolute path", official, signed, catalog, true},
 		{"a forged manifest naming PowerShell", shell, signed, catalog, false},
 		{"a forged manifest naming Node", node, signed, catalog, false},
-		{"a catalog naming a script host", shell, signed, &setup.OfficialProgram{LocalAppData: "Windows/System32/WindowsPowerShell/v1.0/powershell.exe", Signer: "Microsoft Windows"}, false},
+		{"a declaration naming a script host", shell, signed, &setup.OfficialProgram{LocalAppData: "Windows/System32/WindowsPowerShell/v1.0/powershell.exe", Signer: "Microsoft Windows"}, false},
 		{"another program the same publisher signs", other, signed, catalog, false},
 		{"the official program with another signer", official, map[string]string{official: "Someone Else"}, catalog, false},
 		{"the official program unsigned", official, map[string]string{official: ""}, catalog, false},
-		{"an app the catalog names no program for", official, signed, nil, false},
+		{"an app that declares no program", official, signed, nil, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			officialFixture(t, root, test.signers, test.catalog)
@@ -94,7 +99,7 @@ func TestOnlyTheCatalogsOfficialProgramMayLieOutsideTheAppFolder(t *testing.T) {
 			if err := os.WriteFile(manifest, []byte(manifestText(test.program, "Example")), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			descriptor, err := readApplicationManifest(manifest)
+			descriptor, err := readApplicationManifest(context.Background(), manifest)
 			if test.accepted {
 				if err != nil || !identity.SameSubjectProgram(descriptor.Program, official) {
 					t.Fatalf("refused the official program: %+v %v", descriptor, err)
@@ -107,7 +112,7 @@ func TestOnlyTheCatalogsOfficialProgramMayLieOutsideTheAppFolder(t *testing.T) {
 		})
 	}
 	// A script host is never an app's program, inside {app} as well; an
-	// ordinary program inside {app} needs no catalog entry.
+	// ordinary program inside {app} needs no declaration.
 	officialFixture(t, root, signed, nil)
 	for program, accepted := range map[string]bool{
 		fixtureProgram(t, filepath.Join(appFolder, "bin", "powershell.exe")): false,
@@ -116,7 +121,7 @@ func TestOnlyTheCatalogsOfficialProgramMayLieOutsideTheAppFolder(t *testing.T) {
 		if err := os.WriteFile(manifest, []byte(manifestText(program, "Example")), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := readApplicationManifest(manifest); (err == nil) != accepted {
+		if _, err := readApplicationManifest(context.Background(), manifest); (err == nil) != accepted {
 			t.Fatalf("%s inside the app folder: %v", program, err)
 		}
 	}
@@ -124,18 +129,29 @@ func TestOnlyTheCatalogsOfficialProgramMayLieOutsideTheAppFolder(t *testing.T) {
 
 // The OpenCode integration's manifest, in its own install root, names the
 // official Desktop program outside {app}; the Panel reader accepts it through
-// the real compiled catalog when the file carries the catalog's signer, and
-// refuses it with another signer or none. testdata holds a copy of the
-// adopter's manifest, and the adopter's own test keeps the copy equal.
+// the agent_host the adopter's Panel manifest declares when the file carries
+// the declared publisher key, and refuses it with another signer or none.
+// testdata holds a copy of the adopter's manifest, and the adopter's own test
+// keeps the copy equal.
 func TestOpenCodeInstallerManifestThroughActualPanelReader(t *testing.T) {
 	source, err := os.ReadFile(filepath.Join("testdata", "opencode-application-manifest.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	official, ok := catalogOfficialProgram(setup.OpenCode)
-	if !ok {
-		t.Fatal("the catalog names no official OpenCode program")
+	panel, err := os.ReadFile(privateInput(t, "..", "adopters", "opencode", "connector", "panel-manifest.json"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	var declared struct {
+		AgentHost struct {
+			Program, Signer string
+			UninstallKey    string `json:"uninstall_key"`
+		} `json:"agent_host"`
+	}
+	if err := json.Unmarshal(panel, &declared); err != nil || declared.AgentHost.Program == "" || declared.AgentHost.Signer == "" {
+		t.Fatalf("the adopter declares no host: %v", err)
+	}
+	official := setup.OfficialProgram{LocalAppData: declared.AgentHost.Program, Signer: declared.AgentHost.Signer, UninstallKey: declared.AgentHost.UninstallKey}
 	root := t.TempDir()
 	desktop := fixtureProgram(t, filepath.Join(root, filepath.FromSlash(official.LocalAppData)))
 	integration := filepath.Join(root, "Programs", "OpenAbstractions", "apps", "opencode")
@@ -146,38 +162,26 @@ func TestOpenCodeInstallerManifestThroughActualPanelReader(t *testing.T) {
 	if err := os.WriteFile(manifest, source, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	savedFolders, savedSigner := manifestAccountFolders, officialSigner
-	t.Cleanup(func() { manifestAccountFolders, officialSigner = savedFolders, savedSigner })
+	savedFolders, savedSigner, savedHost := manifestAccountFolders, officialSigner, declaredHostOf
+	t.Cleanup(func() { manifestAccountFolders, officialSigner, declaredHostOf = savedFolders, savedSigner, savedHost })
 	manifestAccountFolders = func() (string, string, error) { return root, filepath.Join(root, "Pictures"), nil }
-	for signer, accepted := range map[string]bool{official.Signer: true, "Someone Else": false, "": false} {
+	declaredHostOf = func(_ context.Context, app setup.AppID) (setup.OfficialProgram, bool) {
+		return official, app == "opencode"
+	}
+	for signer, accepted := range map[string]bool{official.Signer: true, "authenticode-dn-sha256:" + strings.Repeat("0", 64): false, "": false} {
 		officialSigner = func(program string) (string, bool) {
 			if !identity.SameSubjectProgram(program, desktop) {
 				return "", false
 			}
 			return signer, signer != ""
 		}
-		descriptor, err := readApplicationManifest(manifest)
+		descriptor, err := readApplicationManifest(context.Background(), manifest)
 		if accepted {
 			if err != nil || descriptor.Name != "opencode" || !identity.SameSubjectProgram(descriptor.Program, desktop) {
 				t.Fatalf("the signed official Desktop: %+v %v", descriptor, err)
 			}
 		} else if err == nil {
 			t.Fatalf("accepted the Desktop signed by %q", signer)
-		}
-	}
-}
-
-// The compiled catalog names the official program only for an integrated app
-// that has one, below local app data, with a signer.
-func TestTheCatalogNamesOfficialProgramsOnlyWithASigner(t *testing.T) {
-	for _, choice := range setup.NewCatalog().Choices {
-		official, ok := catalogOfficialProgram(choice.ID)
-		if !ok {
-			continue
-		}
-		if !choice.Application || official.Signer == "" || official.LocalAppData == "" || filepath.IsAbs(official.LocalAppData) ||
-			identity.SharedInterpreterFileName(official.LocalAppData) {
-			t.Fatalf("%s: official program %+v", choice.ID, official)
 		}
 	}
 }

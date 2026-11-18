@@ -36,7 +36,7 @@ func TestAgentRuntimeRecoveryStartsAnAbsentInstalledRuntime(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), testBound(t))
 	defer cancel()
-	changes := startAgentRuntimeChanges(ctx)
+	changes := startAgentRuntimeChanges(ctx, nil)
 	select {
 	case chosen := <-started:
 		if chosen.Endpoint != selection.Endpoint {
@@ -69,5 +69,5 @@ func TestAgentRuntimeRecoveryLeavesAnEnvironmentEndpointAlone(t *testing.T) {
 		t.Error("an endpoint the environment names started the installed runtime")
 		return nil
 	}
-	startAbsentAgentRuntime(t.Context(), selection)
+	(&agentRuntimeChanges{selectRuntime: agentRuntimeSelect}).startAbsent(t.Context(), selection)
 }

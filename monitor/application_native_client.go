@@ -249,6 +249,9 @@ func (n *nativeApplications) ExpectConnect(ctx context.Context, name, program, s
 }
 
 func (n *nativeApplications) connect(ctx context.Context, revision string) (applications.ConnectResult, error) {
+	// Connect starts the app's helper; it waits as the page's Open does.
+	ctx, cancel := context.WithTimeout(ctx, appOpenBudget)
+	defer cancel()
 	return applications.NewApplicationsOperatorClient(n.transport(ctx)).Connect(applications.ChangeRequest{
 		Application: n.application, ExpectedRevision: revision,
 	})

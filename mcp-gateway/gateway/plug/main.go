@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"time"
 
 	facade "github.com/openabstractions/abstraction-facade/go"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
@@ -19,16 +20,60 @@ import (
 // Main checks your two documents, the application manifest and the Panel
 // manifest (JSON, as oatest/agent.CheckDocuments accepts them), registers
 // the plug with OpenAbstractions on its first start, calls Run, and returns
-// the process exit code. It knows two command lines besides an empty one:
-// InstanceArgument from OpenAbstractions, and "--state-dir <folder>" from the
-// entry OpenAbstractions saves in an agent's settings. Any other command line
+// the process exit code. It knows three command lines besides an empty one:
+// InstanceArgument from OpenAbstractions, ConnectionRemoveArgument from the
+// integration's uninstaller, and "--state-dir <folder>" from the entry
+// OpenAbstractions saves in an agent's settings, and the setup command
+// lines of an earlier Panel (former_setup.go). Any other command line
 // prints one line and returns 2.
 func Main(host Host, application, panel []byte) int {
+	// Every command line runs under the checked Panel manifest's
+	// declaration: RunCommand and DeclaredProgram read it. Documents that do
+	// not check declare nothing, and RunCommand then starts nothing.
+	docs, docsErr := agent.CheckDocuments(application, panel)
+	checked := docsErr == nil && docs.Panel != nil
+	if checked {
+		declareAgent(docs.Panel.AgentHost)
+		if s, ok := parseFormerSetup(docs.Panel.Name, os.Args[1:]); ok {
+			return formerSetupMain(host, s)
+		}
+	}
 	if !knownArguments(os.Args[1:]) {
 		fmt.Fprintf(os.Stderr, "%s does not know the command %q. It is started by an agent app or by OpenAbstractions.\n", filepath.Base(os.Args[0]), os.Args[1])
 		return 2
 	}
+	if len(os.Args) == 2 && os.Args[1] == ConnectionRemoveArgument {
+		if !checked {
+			fmt.Fprintf(os.Stderr, "agent plug: its documents do not pass the agent contract, so the removal finds no program and the app's settings may still start this helper: %v\n", docsErr)
+			return 1
+		}
+		return removeConnection(host)
+	}
+	if len(os.Args) == 2 && os.Args[1] == boxChatArgument {
+		boxed, ok := boxChatOf(host)
+		if host == nil || !ok {
+			fmt.Fprintln(os.Stderr, "agent plug: a box chat start needs its chat and its key")
+			return 2
+		}
+		host = boxed
+	}
 	return main(host, application, panel)
+}
+
+// removeConnection takes the helper's entry out of the app's settings and
+// returns the exit code: 0 when it is out, 1 with one line otherwise.
+func removeConnection(host Host) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if host == nil {
+		fmt.Fprintln(os.Stderr, "agent plug: no app to take the connection out of")
+		return 1
+	}
+	if err := host.RemoveConnection(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "agent plug: the app's settings still start this helper: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 // knownArguments reports a command line Main serves.
@@ -37,7 +82,7 @@ func knownArguments(args []string) bool {
 	case 0:
 		return true
 	case 1:
-		return args[0] == InstanceArgument
+		return args[0] == InstanceArgument || args[0] == ConnectionRemoveArgument || args[0] == boxChatArgument
 	case 2:
 		return args[0] == "--state-dir" && filepath.IsAbs(args[1])
 	}
@@ -51,6 +96,10 @@ func main(host Host, application, panel []byte) int {
 	if err != nil || docs.Panel == nil {
 		fmt.Fprintln(os.Stderr, "agent plug: its documents do not pass the agent contract:", err)
 		return 2
+	}
+	if docs.Application != nil {
+		agentconn.SetApplicationTitle(docs.Application.Title)
+		agentconn.SetHandoverReadiness(time.Duration(docs.Application.Host.ReadinessDeadlineMs) * time.Millisecond)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()

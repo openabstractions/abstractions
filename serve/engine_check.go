@@ -8,14 +8,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/openabstractions/abstraction-facade/go-core/childproc"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/client"
 	identity "github.com/openabstractions/abstraction-identity"
@@ -27,7 +28,7 @@ import (
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	"github.com/openabstractions/abstraction-provider-kit/go/abstraction/provider/engine"
 	"github.com/openabstractions/abstraction-provider-kit/go/enginelaunch"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 	resourceclient "github.com/openabstractions/abstraction-resource/go/client"
 	"github.com/openabstractions/abstraction-resource/go/instrument"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
@@ -80,7 +81,9 @@ type engineCheck struct {
 	w        *waiting
 	machine  *client.Machine
 	manifest *engine.EngineManifest
-	pkg      *modelhost.IPCPackage
+	// engineProgram is the installed engine's program, as modelhostd's
+	// install record names it inside its state folder.
+	engineProgram string
 
 	modelhost string
 	// self is this command's own program: the isolated runtime's program,
@@ -303,12 +306,6 @@ func (c *engineCheck) loans() {
 // command's own program and account and the modelhostd beside it, before
 // any runtime starts.
 func (c *engineCheck) prepare() bool {
-	var err error
-	c.pkg, err = modelhost.OpenIPCPackage(c.dir, runtime.GOOS, runtime.GOARCH)
-	if err != nil {
-		c.set(caseInstall, engineFail, "%v", err)
-		return false
-	}
 	if self, err := os.Executable(); err == nil {
 		c.self = identity.CanonicalProgramPath(filepath.Clean(self))
 	}
@@ -325,8 +322,41 @@ func (c *engineCheck) prepare() bool {
 		return false
 	}
 	c.modelhost = identity.CanonicalProgramPath(filepath.Clean(c.modelhost))
+	if err := c.openPackage(); err != nil {
+		if c.w.ctx.Err() != nil {
+			c.set(caseInstall, engineIncomplete, "the check's time ended while %s opened the package", modelHostProgram)
+			return false
+		}
+		c.set(caseInstall, engineFail, "%v", err)
+		return false
+	}
 	c.resource = enginePackageResource(c.manifest)
 	return true
+}
+
+// openPackage has modelhostd open this platform's build of the package, as
+// serve-package would, before any runtime starts. A modelhostd without the
+// check-package command leaves the check to the install case.
+func (c *engineCheck) openPackage() error {
+	cmd := childproc.Hidden(exec.CommandContext(c.w.ctx, c.modelhost, "check-package", "--package", c.dir))
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	why := strings.TrimSpace(stderr.String())
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &exit) && exit.ExitCode() == 2 && strings.Contains(why, `unknown command "check-package"`):
+		//unchecked: a diagnostic line; the install case still checks the package
+		fmt.Fprintf(c.diagnostics, "engine check: %s has no check-package command; the install case opens the package\n", c.modelhost)
+		return nil
+	case errors.As(err, &exit) && exit.ExitCode() == 1 && why != "":
+		return errors.New(strings.TrimPrefix(why, "modelhostd check-package: "))
+	case why != "":
+		return fmt.Errorf("%s check-package: %s", c.modelhost, why)
+	}
+	return fmt.Errorf("%s check-package: %w", c.modelhost, err)
 }
 
 // startRuntime makes the scratch folder and starts the check's own isolated
@@ -830,13 +860,21 @@ func (c *engineCheck) install() {
 	}
 	for _, r := range records {
 		msg, attrs := recordFields(r)
-		if msg == "engine package installed" && attrs["engine"] == c.manifest.Name && attrs["folder"] == c.pkg.InstallRoot(c.hostState) {
+		if msg == "engine package installed" && attrs["engine"] == c.manifest.Name && engineInsideFolder(c.hostState, attrs["folder"]) {
+			if program := filepath.Join(attrs["folder"], filepath.FromSlash(attrs["program"])); attrs["program"] != "" && engineInsideFolder(attrs["folder"], program) {
+				c.engineProgram = program
+			}
 			c.set(caseInstall, enginePass, "the runtime started modelhostd serve-package, which installed and proved %s %s in its engine folder (record at %s); %s describes %s",
 				c.manifest.Name, attrs["build"], r.Time, c.provider, strings.Join(described, ", "))
 			return
 		}
 	}
-	c.set(caseInstall, engineFail, "%s is ready, and modelhostd recorded no installed build of %s in %s (%s)", c.provider, c.manifest.Name, c.pkg.InstallRoot(c.hostState), recordsSeen(records))
+	lastLine := "none"
+	if len(records) > 0 {
+		msg, _ := recordFields(records[len(records)-1])
+		lastLine = strconv.Quote(msg)
+	}
+	c.set(caseInstall, engineFail, "%s is ready, and modelhostd recorded no installed build of %s in %s (%s; its last line: %s)", c.provider, c.manifest.Name, c.hostState, recordsSeen(records), lastLine)
 }
 
 // modelhostRecords reads modelhostd's own records through the runtime's
@@ -881,7 +919,20 @@ func (c *engineCheck) modelhostRecordAfter(ctx context.Context, cursor string, w
 
 // enginePrograms names the installed engine's running processes.
 func (c *engineCheck) engineProcesses() (map[int]time.Time, error) {
-	return engineTree(filepath.Join(c.pkg.InstallRoot(c.hostState), c.pkg.Pin.Program))
+	if c.engineProgram == "" {
+		return nil, errors.New("modelhostd's install record names no engine program")
+	}
+	return engineTree(c.engineProgram)
+}
+
+// engineInsideFolder reports whether path lies inside folder, by file
+// identity (identity.Within); a folder that cannot be read answers false.
+func engineInsideFolder(folder, path string) bool {
+	if folder == "" || path == "" {
+		return false
+	}
+	inside, err := identity.Within(path, folder)
+	return err == nil && inside
 }
 
 // sockets is the socket check (INF-EL2): the engine's process tree, each
@@ -897,7 +948,7 @@ func (c *engineCheck) sockets() {
 		return
 	}
 	if len(tree) == 0 {
-		c.set(caseSockets, engineIncomplete, "no process runs %s", filepath.Join(c.pkg.InstallRoot(c.hostState), c.pkg.Pin.Program))
+		c.set(caseSockets, engineIncomplete, "no process runs %s", c.engineProgram)
 		return
 	}
 	for pid, started := range tree {

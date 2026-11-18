@@ -3,6 +3,7 @@
 // monitor/panel_shell.go (SPEC §6): after load it sets data-ready="load"
 // unless the parsed page declares data-ready-owner="page" or already called
 // oaReady (data-ready="1").
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs = require('fs'), vm = require('vm'), assert = require('assert'), test = require('node:test');
 const go = fs.readFileSync(__dirname + '/panel_shell.go', 'utf8');
 const marker = 'const readyScript = `';

@@ -9,11 +9,28 @@ const HEX = "0123456789abcdef";
 const ENC = new TextEncoder();
 const SHORT = { 0x22: '\\"', 0x5c: "\\\\", 0x08: "\\b", 0x0c: "\\f", 0x0a: "\\n", 0x0d: "\\r", 0x09: "\\t" };
 
+// Out writes into one growing byte buffer; b is a view of the bytes written.
 class Out {
-  constructor() { this.b = []; }
-  byte(c) { this.b.push(c); }
-  ascii(s) { for (let i = 0; i < s.length; i++) this.b.push(s.charCodeAt(i)); }
-  bytes() { return Uint8Array.from(this.b); }
+  constructor() { this.buf = new Uint8Array(256); this.n = 0; }
+  get b() { return this.buf.subarray(0, this.n); }
+  room(k) {
+    if (this.n + k <= this.buf.length) return;
+    let size = this.buf.length * 2;
+    while (size < this.n + k) size *= 2;
+    const grown = new Uint8Array(size);
+    grown.set(this.buf.subarray(0, this.n));
+    this.buf = grown;
+  }
+  byte(c) { this.room(1); this.buf[this.n++] = c; }
+  ascii(s) { this.room(s.length); for (let i = 0; i < s.length; i++) this.buf[this.n++] = s.charCodeAt(i); }
+  // utf8 writes s as UTF-8 and returns the offset where it starts.
+  utf8(s) {
+    this.room(s.length * 3);
+    const at = this.n;
+    this.n += ENC.encodeInto(s, this.buf.subarray(at)).written;
+    return at;
+  }
+  bytes() { return this.buf.slice(0, this.n); }
 }
 
 function escByte(out, c) {
@@ -82,7 +99,14 @@ function rawmap(out, m, depth) {
 
 function esc(out, s) {
   out.byte(0x22);
-  for (const c of ENC.encode(s)) escByte(out, c);
+  const at = out.utf8(s), end = out.n;
+  let i = at;
+  while (i < end) { const c = out.buf[i]; if (c < 0x20 || c === 0x22 || c === 0x5c) break; i++; }
+  if (i < end) {
+    const rest = out.buf.slice(i, end);
+    out.n = i;
+    for (const c of rest) escByte(out, c);
+  }
   out.byte(0x22);
 }
 
@@ -1447,6 +1471,8 @@ function writePanelSection(out, v, depth) {
   if (Array.isArray(v.commands)) { for (const oaElement of v.commands) { if (typeof oaElement === "string") {
   if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw new Refusal("bad_value",0);
   } } }
+  { const n = ENC.encode(v.description).length; if (n !== 0 && (n < 1 || n > 200)) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.description)) throw new Refusal("bad_value",0);
     if (typeof v.kind !== "string") throw new Refusal("wrong_type",0);
   out.byte(0x7b);
   out.byte(0x0a);
@@ -1514,6 +1540,14 @@ function writePanelSection(out, v, depth) {
     out.ascii(": ");
     strs(out, v.commands, depth + 1);
   }
+  if (v.description !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "description");
+    out.ascii(": ");
+    esc(out, v.description);
+  }
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1565,6 +1599,10 @@ function writeAgentHost(out, v, depth) {
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.packageFamily)) throw new Refusal("bad_value",0);
   { const n = ENC.encode(v.bundleId).length; if (n !== 0 && (n < 1 || n > 255)) throw new Refusal("bad_value",0); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.bundleId)) throw new Refusal("bad_value",0);
+  { const n = v.programs.length; if (n > 8) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.programs)) { for (const oaElement of v.programs) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 255) throw new Refusal("bad_value",0); }
+  } } }
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -1608,6 +1646,14 @@ function writeAgentHost(out, v, depth) {
     esc(out, "bundle_id");
     out.ascii(": ");
     esc(out, v.bundleId);
+  }
+  if (v.programs.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "programs");
+    out.ascii(": ");
+    strs(out, v.programs, depth + 1);
   }
   out.byte(0x0a);
   pad(out, depth);
@@ -2780,6 +2826,8 @@ export function encode(v) {
 
 // A BOM inside a JSON string is data, not a stream signature.
 const DEC = new TextDecoder("utf-8", {ignoreBOM: true});
+// STRICT refuses every byte sequence that is not well-formed UTF-8.
+const STRICT = new TextDecoder("utf-8", {ignoreBOM: true, fatal: true});
 const DEPTH_LIMIT = 1000;
 const I64_DIGITS = 19;
 const UNESCAPE = { 0x22: 0x22, 0x5c: 0x5c, 0x2f: 0x2f, 0x62: 0x08, 0x66: 0x0c, 0x6e: 0x0a, 0x72: 0x0d, 0x74: 0x09 };
@@ -2824,7 +2872,7 @@ function validUtf8(b) {
 }
 
 class Reader {
-  constructor(buf) { this.buf = buf; this.pos = 0; this.depth = 0; this.limit = DEPTH_LIMIT; }
+  constructor(buf) { this.buf = buf; this.pos = 0; this.depth = 0; this.limit = DEPTH_LIMIT; this.proven = 0; this.provenEnd = 0; }
 
   refuse(word) { return new Refusal(word, this.pos); }
 
@@ -2842,7 +2890,22 @@ class Reader {
   string() {
     if (this.at() !== 0x22) throw this.refuse("wrong_type");
     this.pos++;
-    const out = [];
+    // A run without escapes or control bytes decodes in place.
+    const start = this.pos;
+    let end = start;
+    while (end < this.buf.length) {
+      const c = this.buf[end];
+      if (c === 0x22 || c === 0x5c || c < 0x20) break;
+      end++;
+    }
+    if (end < this.buf.length && this.buf[end] === 0x22) {
+      let text;
+      try { text = STRICT.decode(this.buf.subarray(start, end)); } catch { this.pos = end + 1; throw this.refuse("bad_string"); }
+      this.pos = end + 1;
+      return text;
+    }
+    const out = Array.from(this.buf.subarray(start, end));
+    this.pos = end;
     for (;;) {
       if (this.pos >= this.buf.length) throw this.refuse("malformed");
       const c = this.buf[this.pos];
@@ -3196,6 +3259,7 @@ class CompactEncodedCounter {
 }
 
 function checkEncodedSize(r, limit) {
+  if (r.proven > 0 && limit >= r.proven && r.pos < r.provenEnd) return;
   let depth = r.depth, quoted = false, escaped = false, count = 0;
   for (let i = r.pos; i < r.buf.length; i++) {
     if (i-r.pos >= 1048576) throw r.refuse("encoded_size");
@@ -3208,7 +3272,7 @@ function checkEncodedSize(r, limit) {
       else if (c === 0x22) quoted = false;
     } else if (c === 0x22) quoted = true;
     else if (c === 0x7b || c === 0x5b) { if (++depth > 1000) throw r.refuse("depth_exceeded"); }
-    else if (c === 0x7d || c === 0x5d) { if (--depth <= r.depth) return; }
+    else if (c === 0x7d || c === 0x5d) { if (--depth <= r.depth) { r.proven = limit; r.provenEnd = i; return; } }
   }
 }
 
@@ -3470,10 +3534,11 @@ export function newPanelPane() {
 // requires 1..16 keys, each declared in the manifest's settings. pane requires
 // pane. agent takes none of context, keys, pane and inputs. A member its kind
 // does not use refuses registration. setup also shows the section in Setup's
-// card for the app. A declaration grants nothing; reads and calls keep their
-// own rights.
+// card for the app. description is one plain sentence shown under the section's
+// title, only on the declaring app's own page; it is untrusted app text, shown
+// escaped. A declaration grants nothing; reads and calls keep their own rights.
 export function newPanelSection() {
-  return { id: "", title: "", kind: "", context: "", keys: [], setup: false, pane: null, inputs: [], commands: [] };
+  return { id: "", title: "", kind: "", context: "", keys: [], setup: false, pane: null, inputs: [], commands: [], description: "" };
 }
 
 // The Panel sections an app's signed manifest declares, at most 16, rendered
@@ -3502,14 +3567,18 @@ export function newTestedVersions() {
 // amendment 1). program is a clean relative path under the account's local
 // application data. signer is the vendor's P-06 Authenticode key,
 // authenticode-dn-sha256: followed by 64 lowercase hex digits. uninstall_key
-// names the vendor's per-user uninstall entry. tested is the range of host
-// versions the integration was tested on; the integration publishes the version
-// it reads as property host_version of entity host in its connection context.
-// Outside tested, or with that version empty or absent, the integration's
-// features that read host internals show off_untested and the runtime calls no
-// wake. Reading a declaration grants nothing.
+// names the vendor's per-user uninstall entry. programs are the file names of
+// the host's other programs, each signed by signer, such as a command-line
+// program beside a desktop app. A program with one of these names and a valid
+// signature of signer joins this app at its place, as the host program does. A
+// name is a file name, with no folder. tested is the range of host versions the
+// integration was tested on; the integration publishes the version it reads as
+// property host_version of entity host in its connection context. Outside
+// tested, or with that version empty or absent, the integration's features that
+// read host internals show off_untested and the runtime calls no wake. Reading
+// a declaration grants nothing.
 export function newAgentHost() {
-  return { program: "", signer: "", uninstallKey: "", tested: null, packageFamily: "", bundleId: "" };
+  return { program: "", signer: "", uninstallKey: "", tested: null, packageFamily: "", bundleId: "", programs: [] };
 }
 
 // An adopter box's ancestor-attributes or write-attributes widening and the
@@ -5410,6 +5479,10 @@ function readPanelSection(r) {
         if (seen & 256) throw r.refuse("duplicate_field");
         seen |= 256;
         v.commands = r.strList();
+      } else if (key === "description") {
+        if (seen & 512) throw r.refuse("duplicate_field");
+        seen |= 512;
+        v.description = r.string();
       } else {
         if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
         unknownKeys.add(key);
@@ -5445,6 +5518,8 @@ function readPanelSection(r) {
   if (Array.isArray(v.commands)) { for (const oaElement of v.commands) { if (typeof oaElement === "string") {
   if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw r.refuse("bad_value");
   } } }
+  { const n = ENC.encode(v.description).length; if (n !== 0 && (n < 1 || n > 200)) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.description)) throw r.refuse("bad_value");
   return v;
 }
 
@@ -5574,6 +5649,10 @@ function readAgentHost(r) {
         if (seen & 32) throw r.refuse("duplicate_field");
         seen |= 32;
         v.bundleId = r.string();
+      } else if (key === "programs") {
+        if (seen & 64) throw r.refuse("duplicate_field");
+        seen |= 64;
+        v.programs = r.strList();
       } else {
         if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
         unknownKeys.add(key);
@@ -5598,6 +5677,10 @@ function readAgentHost(r) {
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.packageFamily)) throw r.refuse("bad_value");
   { const n = ENC.encode(v.bundleId).length; if (n !== 0 && (n < 1 || n > 255)) throw r.refuse("bad_value"); }
   if (/[\u0000-\u001f\u007f-\u009f]/.test(v.bundleId)) throw r.refuse("bad_value");
+  { const n = v.programs.length; if (n > 8) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.programs)) { for (const oaElement of v.programs) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 255) throw r.refuse("bad_value"); }
+  } } }
   return v;
 }
 
@@ -7497,7 +7580,9 @@ function _serviceCheck(kind, value, depth = 0) {
   let valid = false;
   if (kind === "string") {
     valid = typeof value === "string";
-    if (valid) for (const ch of value) {
+    if (valid && typeof value.isWellFormed === "function") {
+      if (!value.isWellFormed()) throw new Refusal("bad_string", 0);
+    } else if (valid) for (const ch of value) {
       const cp = ch.codePointAt(0);
       if (cp >= 0xd800 && cp <= 0xdfff) throw new Refusal("bad_string", 0);
     }
@@ -7559,10 +7644,10 @@ _serviceRecords["Choosers"] = [["entries","list<Chooser>","never"],];
 _serviceRecords["SettingDeclaration"] = [["key","string","never"],["kind","string","never"],["description","string","never"],["minimum","i64","absent"],["maximum","i64","absent"],["choices","list<string>","zero"],["lockable","bool","zero"],["defaultBoolean","bool","zero"],["defaultNumber","i64","absent"],["defaultText","string","absent"],];
 _serviceRecords["PanelInput"] = [["command","string","never"],["member","string","never"],["source","string","never"],];
 _serviceRecords["PanelPane"] = [["bundle","string","never"],["sha256","string","never"],["api","string","never"],];
-_serviceRecords["PanelSection"] = [["id","string","never"],["title","string","never"],["kind","string","never"],["context","string","zero"],["keys","list<string>","zero"],["setup","bool","zero"],["pane","PanelPane","absent"],["inputs","list<PanelInput>","zero"],["commands","list<string>","zero"],];
+_serviceRecords["PanelSection"] = [["id","string","never"],["title","string","never"],["kind","string","never"],["context","string","zero"],["keys","list<string>","zero"],["setup","bool","zero"],["pane","PanelPane","absent"],["inputs","list<PanelInput>","zero"],["commands","list<string>","zero"],["description","string","zero"],];
 _serviceRecords["PanelDeclaration"] = [["sections","list<PanelSection>","never"],];
 _serviceRecords["TestedVersions"] = [["lowest","string","never"],["highest","string","never"],];
-_serviceRecords["AgentHost"] = [["program","string","never"],["signer","string","never"],["uninstallKey","string","zero"],["tested","TestedVersions","absent"],["packageFamily","string","zero"],["bundleId","string","zero"],];
+_serviceRecords["AgentHost"] = [["program","string","never"],["signer","string","never"],["uninstallKey","string","zero"],["tested","TestedVersions","absent"],["packageFamily","string","zero"],["bundleId","string","zero"],["programs","list<string>","zero"],];
 _serviceRecords["BoxWidening"] = [["kind","string","never"],["reason","string","never"],];
 _serviceRecords["BoxDeclaration"] = [["widenings","list<BoxWidening>","never"],["host","AgentHost","absent"],];
 _serviceRecords["AgentWake"] = [["limitsHostTools","bool","never"],];
@@ -7608,14 +7693,16 @@ function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   },0);
 }
 
-function _serviceExchange(transport, frame, service, method, argumentsBytes) {
+// The frame is encoded once. Its arguments were checked before encoding;
+// the receiver decodes them.
+function _serviceExchange(transport, service, method, argumentsBytes) {
+  const frame = _serviceRequest(service, method, argumentsBytes);
   const timedExchange = transport.exchangeFrameTimed;
   if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
   const timed = _serviceRequest(service, method, argumentsBytes, 0n);
-  const decoded = _serviceDecode(readOAServiceFrame, timed, 0);
   // The generated depth-zero writer ends its last member with 0, LF, and }.
   const at = timed.length - 3;
-  if (decoded.timeoutMs !== 0n || timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
+  if (timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
     throw new Refusal("malformed", Math.max(0,at));
   }
   return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
@@ -7640,9 +7727,7 @@ export class EndpointV2Client {
     const _args = newOAEndpointV2DescribeArguments();
     _serviceCheck("OAEndpointV2DescribeArguments", _args);
     const _payload = _serviceEncode(writeOAEndpointV2DescribeArguments, _args, 1);
-    _serviceDecode(readOAEndpointV2DescribeArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/endpoint@2", "Describe", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/endpoint@2", "Describe", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/endpoint@2", "Describe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/endpoint@2", "Describe");
     const _result = _serviceDecode(readOAEndpointV2DescribeResult, _reply, 1);
     return _result.value;
@@ -7659,9 +7744,7 @@ export class RegistryV3Client {
     _args.limit = limit;
     _serviceCheck("OARegistryV3RegistrationsArguments", _args);
     const _payload = _serviceEncode(writeOARegistryV3RegistrationsArguments, _args, 1);
-    _serviceDecode(readOARegistryV3RegistrationsArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/registry@3", "Registrations", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@3", "Registrations", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@3", "Registrations", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@3", "Registrations");
     const _result = _serviceDecode(readOARegistryV3RegistrationsResult, _reply, 1);
     return _result.value;
@@ -7672,9 +7755,7 @@ export class RegistryV3Client {
     _args.registration = registration;
     _serviceCheck("OARegistryV3RegisterArguments", _args);
     const _payload = _serviceEncode(writeOARegistryV3RegisterArguments, _args, 1);
-    _serviceDecode(readOARegistryV3RegisterArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/registry@3", "Register", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@3", "Register", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@3", "Register", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@3", "Register");
     const _result = _serviceDecode(readOARegistryV3RegisterResult, _reply, 1);
     return _result.value;
@@ -7686,9 +7767,7 @@ export class RegistryV3Client {
     _args.registration = registration;
     _serviceCheck("OARegistryV3ReplaceArguments", _args);
     const _payload = _serviceEncode(writeOARegistryV3ReplaceArguments, _args, 1);
-    _serviceDecode(readOARegistryV3ReplaceArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/registry@3", "Replace", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@3", "Replace", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@3", "Replace", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@3", "Replace");
     const _result = _serviceDecode(readOARegistryV3ReplaceResult, _reply, 1);
     return _result.value;
@@ -7700,9 +7779,7 @@ export class RegistryV3Client {
     _args.facet = facet;
     _serviceCheck("OARegistryV3RemoveArguments", _args);
     const _payload = _serviceEncode(writeOARegistryV3RemoveArguments, _args, 1);
-    _serviceDecode(readOARegistryV3RemoveArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/registry@3", "Remove", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@3", "Remove", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@3", "Remove", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@3", "Remove");
     const _result = _serviceDecode(readOARegistryV3RemoveResult, _reply, 1);
     return _result.value;
@@ -7715,9 +7792,7 @@ export class RegistryV3Client {
     _args.enabled = enabled;
     _serviceCheck("OARegistryV3SetEnabledArguments", _args);
     const _payload = _serviceEncode(writeOARegistryV3SetEnabledArguments, _args, 1);
-    _serviceDecode(readOARegistryV3SetEnabledArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/registry@3", "SetEnabled", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@3", "SetEnabled", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@3", "SetEnabled", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@3", "SetEnabled");
     const _result = _serviceDecode(readOARegistryV3SetEnabledResult, _reply, 1);
     return _result.value;
@@ -7729,9 +7804,7 @@ export class RegistryV3Client {
     _args.waitMs = waitMs;
     _serviceCheck("OARegistryV3ObserveArguments", _args);
     const _payload = _serviceEncode(writeOARegistryV3ObserveArguments, _args, 1);
-    _serviceDecode(readOARegistryV3ObserveArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/registry@3", "Observe", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@3", "Observe", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@3", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@3", "Observe");
     const _result = _serviceDecode(readOARegistryV3ObserveResult, _reply, 1);
     return _result.value;
@@ -7743,9 +7816,7 @@ export class RegistryV3Client {
     _args.offers = offers;
     _serviceCheck("OARegistryV3DeclareOffersArguments", _args);
     const _payload = _serviceEncode(writeOARegistryV3DeclareOffersArguments, _args, 1);
-    _serviceDecode(readOARegistryV3DeclareOffersArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/registry@3", "DeclareOffers", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@3", "DeclareOffers", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@3", "DeclareOffers", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@3", "DeclareOffers");
     const _result = _serviceDecode(readOARegistryV3DeclareOffersResult, _reply, 1);
     return _result.value;
@@ -7756,9 +7827,7 @@ export class RegistryV3Client {
     _args.cursor = cursor;
     _serviceCheck("OARegistryV3ListOffersArguments", _args);
     const _payload = _serviceEncode(writeOARegistryV3ListOffersArguments, _args, 1);
-    _serviceDecode(readOARegistryV3ListOffersArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/registry@3", "ListOffers", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@3", "ListOffers", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@3", "ListOffers", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@3", "ListOffers");
     const _result = _serviceDecode(readOARegistryV3ListOffersResult, _reply, 1);
     return _result.value;
@@ -8043,10 +8112,10 @@ _namedRecords["Choosers"] = [["entries","list<Chooser>","never"],];
 _namedRecords["SettingDeclaration"] = [["key","string","never"],["kind","string","never"],["description","string","never"],["minimum","i64","absent"],["maximum","i64","absent"],["choices","list<string>","zero"],["lockable","bool","zero"],["defaultBoolean","bool","zero"],["defaultNumber","i64","absent"],["defaultText","string","absent"],];
 _namedRecords["PanelInput"] = [["command","string","never"],["member","string","never"],["source","string","never"],];
 _namedRecords["PanelPane"] = [["bundle","string","never"],["sha256","string","never"],["api","string","never"],];
-_namedRecords["PanelSection"] = [["id","string","never"],["title","string","never"],["kind","string","never"],["context","string","zero"],["keys","list<string>","zero"],["setup","bool","zero"],["pane","PanelPane","absent"],["inputs","list<PanelInput>","zero"],["commands","list<string>","zero"],];
+_namedRecords["PanelSection"] = [["id","string","never"],["title","string","never"],["kind","string","never"],["context","string","zero"],["keys","list<string>","zero"],["setup","bool","zero"],["pane","PanelPane","absent"],["inputs","list<PanelInput>","zero"],["commands","list<string>","zero"],["description","string","zero"],];
 _namedRecords["PanelDeclaration"] = [["sections","list<PanelSection>","never"],];
 _namedRecords["TestedVersions"] = [["lowest","string","never"],["highest","string","never"],];
-_namedRecords["AgentHost"] = [["program","string","never"],["signer","string","never"],["uninstallKey","string","zero"],["tested","TestedVersions","absent"],["packageFamily","string","zero"],["bundleId","string","zero"],];
+_namedRecords["AgentHost"] = [["program","string","never"],["signer","string","never"],["uninstallKey","string","zero"],["tested","TestedVersions","absent"],["packageFamily","string","zero"],["bundleId","string","zero"],["programs","list<string>","zero"],];
 _namedRecords["BoxWidening"] = [["kind","string","never"],["reason","string","never"],];
 _namedRecords["BoxDeclaration"] = [["widenings","list<BoxWidening>","never"],["host","AgentHost","absent"],];
 _namedRecords["AgentWake"] = [["limitsHostTools","bool","never"],];
@@ -8069,7 +8138,9 @@ function _namedCheck(kind, value, depth = 0, limit = DEPTH_LIMIT) {
   let valid = false;
   if (kind === "string") {
     valid = typeof value === "string";
-    if (valid) for (const ch of value) {
+    if (valid && typeof value.isWellFormed === "function") {
+      if (!value.isWellFormed()) throw new Refusal("bad_string", 0);
+    } else if (valid) for (const ch of value) {
       const cp = ch.codePointAt(0);
       if (cp >= 0xd800 && cp <= 0xdfff) throw new Refusal("bad_string", 0);
     }
@@ -8310,9 +8381,7 @@ export function encodeProducerCheckAt(v, depth) {
   checkProducerCheck(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeProducerCheck(out, v, depth);
-  const bytes = out.bytes();
-  decodeProducerCheckAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeProducerCheck(v) {
@@ -8347,9 +8416,7 @@ export function encodeServiceStateAt(v, depth) {
   checkServiceState(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeServiceState(out, v, depth);
-  const bytes = out.bytes();
-  decodeServiceStateAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeServiceState(v) {
@@ -8384,9 +8451,7 @@ export function encodeDescriptionAt(v, depth) {
   checkDescription(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDescription(out, v, depth);
-  const bytes = out.bytes();
-  decodeDescriptionAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDescription(v) {
@@ -8421,9 +8486,7 @@ export function encodeEngineFactAt(v, depth) {
   checkEngineFact(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeEngineFact(out, v, depth);
-  const bytes = out.bytes();
-  decodeEngineFactAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeEngineFact(v) {
@@ -8458,9 +8521,7 @@ export function encodeRecipeObjectAt(v, depth) {
   checkRecipeObject(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRecipeObject(out, v, depth);
-  const bytes = out.bytes();
-  decodeRecipeObjectAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRecipeObject(v) {
@@ -8495,9 +8556,7 @@ export function encodeModelRecipeAt(v, depth) {
   checkModelRecipe(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeModelRecipe(out, v, depth);
-  const bytes = out.bytes();
-  decodeModelRecipeAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeModelRecipe(v) {
@@ -8532,9 +8591,7 @@ export function encodeOfferFileAt(v, depth) {
   checkOfferFile(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeOfferFile(out, v, depth);
-  const bytes = out.bytes();
-  decodeOfferFileAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeOfferFile(v) {
@@ -8569,9 +8626,7 @@ export function encodeOfferResourcesAt(v, depth) {
   checkOfferResources(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeOfferResources(out, v, depth);
-  const bytes = out.bytes();
-  decodeOfferResourcesAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeOfferResources(v) {
@@ -8606,9 +8661,7 @@ export function encodeOfferOptionAt(v, depth) {
   checkOfferOption(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeOfferOption(out, v, depth);
-  const bytes = out.bytes();
-  decodeOfferOptionAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeOfferOption(v) {
@@ -8643,9 +8696,7 @@ export function encodeModelOfferAt(v, depth) {
   checkModelOffer(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeModelOffer(out, v, depth);
-  const bytes = out.bytes();
-  decodeModelOfferAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeModelOffer(v) {
@@ -8680,9 +8731,7 @@ export function encodeModelOffersAt(v, depth) {
   checkModelOffers(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeModelOffers(out, v, depth);
-  const bytes = out.bytes();
-  decodeModelOffersAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeModelOffers(v) {
@@ -8717,9 +8766,7 @@ export function encodeScopedModelAt(v, depth) {
   checkScopedModel(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeScopedModel(out, v, depth);
-  const bytes = out.bytes();
-  decodeScopedModelAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeScopedModel(v) {
@@ -8754,9 +8801,7 @@ export function encodeRequiredExtensionAt(v, depth) {
   checkRequiredExtension(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRequiredExtension(out, v, depth);
-  const bytes = out.bytes();
-  decodeRequiredExtensionAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRequiredExtension(v) {
@@ -8791,9 +8836,7 @@ export function encodeProviderFacetAt(v, depth) {
   checkProviderFacet(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeProviderFacet(out, v, depth);
-  const bytes = out.bytes();
-  decodeProviderFacetAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeProviderFacet(v) {
@@ -8828,9 +8871,7 @@ export function encodeServerFacetAt(v, depth) {
   checkServerFacet(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeServerFacet(out, v, depth);
-  const bytes = out.bytes();
-  decodeServerFacetAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeServerFacet(v) {
@@ -8865,9 +8906,7 @@ export function encodeRemoteFacetAt(v, depth) {
   checkRemoteFacet(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRemoteFacet(out, v, depth);
-  const bytes = out.bytes();
-  decodeRemoteFacetAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRemoteFacet(v) {
@@ -8902,9 +8941,7 @@ export function encodeHostRecipeAt(v, depth) {
   checkHostRecipe(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeHostRecipe(out, v, depth);
-  const bytes = out.bytes();
-  decodeHostRecipeAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeHostRecipe(v) {
@@ -8939,9 +8976,7 @@ export function encodeActivationVerbAt(v, depth) {
   checkActivationVerb(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeActivationVerb(out, v, depth);
-  const bytes = out.bytes();
-  decodeActivationVerbAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeActivationVerb(v) {
@@ -8976,9 +9011,7 @@ export function encodeRequestedPermissionAt(v, depth) {
   checkRequestedPermission(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRequestedPermission(out, v, depth);
-  const bytes = out.bytes();
-  decodeRequestedPermissionAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRequestedPermission(v) {
@@ -9013,9 +9046,7 @@ export function encodeNetworkRequirementAt(v, depth) {
   checkNetworkRequirement(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeNetworkRequirement(out, v, depth);
-  const bytes = out.bytes();
-  decodeNetworkRequirementAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeNetworkRequirement(v) {
@@ -9050,9 +9081,7 @@ export function encodeModelNeedAt(v, depth) {
   checkModelNeed(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeModelNeed(out, v, depth);
-  const bytes = out.bytes();
-  decodeModelNeedAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeModelNeed(v) {
@@ -9087,9 +9116,7 @@ export function encodeNeedsAt(v, depth) {
   checkNeeds(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeNeeds(out, v, depth);
-  const bytes = out.bytes();
-  decodeNeedsAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeNeeds(v) {
@@ -9124,9 +9151,7 @@ export function encodeChooserAt(v, depth) {
   checkChooser(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChooser(out, v, depth);
-  const bytes = out.bytes();
-  decodeChooserAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChooser(v) {
@@ -9161,9 +9186,7 @@ export function encodeChoosersAt(v, depth) {
   checkChoosers(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChoosers(out, v, depth);
-  const bytes = out.bytes();
-  decodeChoosersAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChoosers(v) {
@@ -9198,9 +9221,7 @@ export function encodeSettingDeclarationAt(v, depth) {
   checkSettingDeclaration(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSettingDeclaration(out, v, depth);
-  const bytes = out.bytes();
-  decodeSettingDeclarationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSettingDeclaration(v) {
@@ -9235,9 +9256,7 @@ export function encodePanelInputAt(v, depth) {
   checkPanelInput(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePanelInput(out, v, depth);
-  const bytes = out.bytes();
-  decodePanelInputAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePanelInput(v) {
@@ -9272,9 +9291,7 @@ export function encodePanelPaneAt(v, depth) {
   checkPanelPane(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePanelPane(out, v, depth);
-  const bytes = out.bytes();
-  decodePanelPaneAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePanelPane(v) {
@@ -9309,9 +9326,7 @@ export function encodePanelSectionAt(v, depth) {
   checkPanelSection(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePanelSection(out, v, depth);
-  const bytes = out.bytes();
-  decodePanelSectionAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePanelSection(v) {
@@ -9346,9 +9361,7 @@ export function encodePanelDeclarationAt(v, depth) {
   checkPanelDeclaration(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePanelDeclaration(out, v, depth);
-  const bytes = out.bytes();
-  decodePanelDeclarationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePanelDeclaration(v) {
@@ -9383,9 +9396,7 @@ export function encodeTestedVersionsAt(v, depth) {
   checkTestedVersions(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeTestedVersions(out, v, depth);
-  const bytes = out.bytes();
-  decodeTestedVersionsAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeTestedVersions(v) {
@@ -9420,9 +9431,7 @@ export function encodeAgentHostAt(v, depth) {
   checkAgentHost(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeAgentHost(out, v, depth);
-  const bytes = out.bytes();
-  decodeAgentHostAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeAgentHost(v) {
@@ -9457,9 +9466,7 @@ export function encodeBoxWideningAt(v, depth) {
   checkBoxWidening(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeBoxWidening(out, v, depth);
-  const bytes = out.bytes();
-  decodeBoxWideningAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeBoxWidening(v) {
@@ -9494,9 +9501,7 @@ export function encodeBoxDeclarationAt(v, depth) {
   checkBoxDeclaration(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeBoxDeclaration(out, v, depth);
-  const bytes = out.bytes();
-  decodeBoxDeclarationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeBoxDeclaration(v) {
@@ -9531,9 +9536,7 @@ export function encodeAgentWakeAt(v, depth) {
   checkAgentWake(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeAgentWake(out, v, depth);
-  const bytes = out.bytes();
-  decodeAgentWakeAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeAgentWake(v) {
@@ -9568,9 +9571,7 @@ export function encodePanelManifestAt(v, depth) {
   checkPanelManifest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePanelManifest(out, v, depth);
-  const bytes = out.bytes();
-  decodePanelManifestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePanelManifest(v) {
@@ -9605,9 +9606,7 @@ export function encodeManifestAt(v, depth) {
   checkManifest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeManifest(out, v, depth);
-  const bytes = out.bytes();
-  decodeManifestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeManifest(v) {
@@ -9642,9 +9641,7 @@ export function encodeApplicationFacetAt(v, depth) {
   checkApplicationFacet(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeApplicationFacet(out, v, depth);
-  const bytes = out.bytes();
-  decodeApplicationFacetAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeApplicationFacet(v) {
@@ -9679,9 +9676,7 @@ export function encodeRegistrationSpecAt(v, depth) {
   checkRegistrationSpec(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRegistrationSpec(out, v, depth);
-  const bytes = out.bytes();
-  decodeRegistrationSpecAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRegistrationSpec(v) {
@@ -9716,9 +9711,7 @@ export function encodePublisherAt(v, depth) {
   checkPublisher(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePublisher(out, v, depth);
-  const bytes = out.bytes();
-  decodePublisherAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePublisher(v) {
@@ -9753,9 +9746,7 @@ export function encodeApplicationReadingAt(v, depth) {
   checkApplicationReading(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeApplicationReading(out, v, depth);
-  const bytes = out.bytes();
-  decodeApplicationReadingAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeApplicationReading(v) {
@@ -9790,9 +9781,7 @@ export function encodeFacetReferenceAt(v, depth) {
   checkFacetReference(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeFacetReference(out, v, depth);
-  const bytes = out.bytes();
-  decodeFacetReferenceAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeFacetReference(v) {
@@ -9827,9 +9816,7 @@ export function encodeRegistrationAt(v, depth) {
   checkRegistration(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRegistration(out, v, depth);
-  const bytes = out.bytes();
-  decodeRegistrationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRegistration(v) {
@@ -9864,9 +9851,7 @@ export function encodeCleanupAt(v, depth) {
   checkCleanup(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeCleanup(out, v, depth);
-  const bytes = out.bytes();
-  decodeCleanupAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeCleanup(v) {
@@ -9901,9 +9886,7 @@ export function encodeRemovalReceiptAt(v, depth) {
   checkRemovalReceipt(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRemovalReceipt(out, v, depth);
-  const bytes = out.bytes();
-  decodeRemovalReceiptAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRemovalReceipt(v) {
@@ -9938,9 +9921,7 @@ export function encodeChangeAt(v, depth) {
   checkChange(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChange(out, v, depth);
-  const bytes = out.bytes();
-  decodeChangeAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChange(v) {
@@ -9975,9 +9956,7 @@ export function encodePageAt(v, depth) {
   checkPage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePage(out, v, depth);
-  const bytes = out.bytes();
-  decodePageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePage(v) {
@@ -10012,9 +9991,7 @@ export function encodeProviderOffersAt(v, depth) {
   checkProviderOffers(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeProviderOffers(out, v, depth);
-  const bytes = out.bytes();
-  decodeProviderOffersAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeProviderOffers(v) {
@@ -10049,9 +10026,7 @@ export function encodeOffersPageAt(v, depth) {
   checkOffersPage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeOffersPage(out, v, depth);
-  const bytes = out.bytes();
-  decodeOffersPageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeOffersPage(v) {

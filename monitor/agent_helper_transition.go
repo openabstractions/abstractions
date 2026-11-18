@@ -29,6 +29,9 @@ func agentTransitionArguments(product, state, cli string, prior setup.AgentEnrol
 }
 
 func (c *claudePanelConnections) transitionHelper(ctx context.Context, row claudeSavedConnection, image claudePanelImage, prior setup.AgentEnrollmentCapture) (err error) {
+	if err := mayWriteHostPieces(ctx, c.hostPieces); err != nil {
+		return err
+	}
 	if prior.Program != row.Program || prior.FileKey != row.ProgramKey || prior.Revision == "" {
 		return errors.New("prior Claude native capture differs")
 	}
@@ -48,28 +51,5 @@ func (c *claudePanelConnections) transitionHelper(ctx context.Context, row claud
 		return err
 	}
 	_, err = runAgentSetup(ctx, c.image, image, c.command, agentTransitionArguments("claude", state, cli.Program(), prior)...)
-	return errors.Join(err, image.Check(ctx), cli.Check(ctx), ctx.Err())
-}
-
-func (c *codexPanelConnections) transitionHelper(ctx context.Context, old string, image claudePanelImage, prior setup.AgentEnrollmentCapture) (err error) {
-	if prior.Program != old || prior.FileKey == "" || prior.Revision == "" {
-		return errors.New("prior Codex native capture differs")
-	}
-	cli, err := c.cli(ctx)
-	if err != nil {
-		return err
-	}
-	if cli == nil {
-		return errors.New("Codex CLI unavailable")
-	}
-	defer func() { err = errors.Join(err, cli.Close()) }()
-	state, err := c.state()
-	if err != nil {
-		return err
-	}
-	if err := errors.Join(image.Check(ctx), cli.Check(ctx)); err != nil {
-		return err
-	}
-	_, err = runAgentSetup(ctx, c.manager, image, c.command, agentTransitionArguments("codex", state, cli.Program(), prior)...)
 	return errors.Join(err, image.Check(ctx), cli.Check(ctx), ctx.Err())
 }

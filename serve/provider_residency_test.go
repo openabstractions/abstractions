@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/openabstractions/abstraction-identity/go/trustedpath/trustedpathtest"
 	"os"
 	"os/exec"
 	"os/user"
@@ -13,7 +14,6 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/client"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 	rights "github.com/openabstractions/abstraction-rights/go/client"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )
 
 // buildResidencyd builds the real model residency provider from this
@@ -33,7 +33,7 @@ func buildResidencyd(t *testing.T) string {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build residencyd: %v\n%s", err, out)
 	}
-	return plugtest.PlaceFile(t, target)
+	return trustedpathtest.PlaceFile(t, target)
 }
 
 // Architect ruling R1 of 2026-11-24 (FAC-R8, KIT-MR15): a runtime holding a

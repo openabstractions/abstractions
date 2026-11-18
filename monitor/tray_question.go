@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -268,11 +269,34 @@ func selfRegisteredWords(record askclient.RecordMetadata, askerProgram string, c
 	if !ok {
 		return "", "", false
 	}
+	if words, ok := selfRegisteredRuledWords(record, title, content); ok {
+		return program, words.Heading, true
+	}
 	return program, "Let " + title + " work with OpenAbstractions?", true
 }
 
+// selfRegisteredRuledWords are the catalogue's words for a self-registration
+// question whose retained slots render exactly its recorded text. A record
+// asked before the question listed requests renders differently and keeps
+// its old words. title replaces the slot's title as the person reads it.
+func selfRegisteredRuledWords(record askclient.RecordMetadata, title string, content *askclient.CatalogueContent) (asks.QuestionView, bool) {
+	if content == nil || !asks.IsSelfRegistered(record.Key) {
+		return asks.QuestionView{}, false
+	}
+	question, ok := asks.Find(record.Key)
+	if !ok {
+		return asks.QuestionView{}, false
+	}
+	if text, err := question.Render(asks.Ask{Key: record.Key, Slots: content.Slots}); err != nil || text != record.Text {
+		return asks.QuestionView{}, false
+	}
+	slots := maps.Clone(content.Slots)
+	slots["title"] = title
+	return asks.QuestionPresentation(record.Key, "OpenAbstractions", slots)
+}
+
 func selfRegisteredTarget(key, about, askerProgram string, content *askclient.CatalogueContent) (program, title string, ok bool) {
-	if askerProgram != "" || key != asks.SelfRegisteredKey || content == nil {
+	if askerProgram != "" || !asks.IsSelfRegistered(key) || content == nil {
 		return "", "", false
 	}
 	program, title = content.Slots["program"], content.Slots["title"]
@@ -308,8 +332,19 @@ func selfRegisteredPublisherLine(publisher trayPublisher, program string) string
 // the path, the publisher and why an unsigned program needs the person
 // behind Show details. Escape and the close box decide nothing: the question
 // stays pending.
-func keepRegisteredView(record askclient.RecordMetadata, publisher trayPublisher, program, title string, choices []trayQuestionChoice) trayQuestionPresentation {
+func keepRegisteredView(record askclient.RecordMetadata, publisher trayPublisher, program, title string, choices []trayQuestionChoice, retained *askclient.CatalogueContent) trayQuestionPresentation {
 	instruction, content := "Let "+title+" work with OpenAbstractions?", ""
+	// The app's own sentences, under their label, follow the program's
+	// facts; the program's folder is already on the Program line.
+	var words []string
+	if ruled, ok := selfRegisteredRuledWords(record, title, retained); ok {
+		instruction, content = ruled.Heading, ruled.Body
+		for _, line := range strings.Split(ruled.Details, "\n") {
+			if line != "" && !strings.HasPrefix(line, "Folder: ") {
+				words = append(words, line)
+			}
+		}
+	}
 	details := []string{"Program: " + program}
 	line := ""
 	if publisher.Trusted {
@@ -327,6 +362,7 @@ func keepRegisteredView(record askclient.RecordMetadata, publisher trayPublisher
 			"Windows cannot confirm who made this program: it carries no signature Windows trusts. "+
 				"A signature names the publisher and shows the file is unchanged since its release; without one, only the person who installed it can vouch for it.")
 	}
+	details = append(details, words...)
 	labelled := make([]trayQuestionChoice, len(choices))
 	for i, choice := range choices {
 		labelled[i] = choice
@@ -461,7 +497,7 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 	details := []string{}
 	if permission == nil {
 		if program, title, ok := selfRegisteredTarget(record.Key, record.About, askerProgram, retained); ok {
-			return keepRegisteredView(record, publisher, program, title, choices)
+			return keepRegisteredView(record, publisher, program, title, choices, retained)
 		}
 		if record.Key == asks.AgentUpdateKey {
 			if view, ok := agentUpdateQuestionView(record, publisher, choices, time.Now()); ok {
@@ -486,7 +522,10 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 			heading = enrollmentWords(heading)
 		}
 		worded := false
-		if retained != nil && name != "" {
+		// A self-registration question reaches here only when its asker or
+		// its retained program does not prove the runtime asked it about
+		// that program; it keeps its recorded text.
+		if retained != nil && name != "" && !asks.IsSelfRegistered(record.Key) {
 			if words, ok := asks.QuestionPresentation(record.Key, name, retained.Slots); ok {
 				heading, content, worded = words.Heading, words.Body, true
 				if words.Details != "" {
@@ -714,6 +753,9 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 	}
 	if definitionDetails := grants.FirstUseDefinitionDetails(action, resource); definitionDetails != "" {
 		extras = append(extras, definitionDetails)
+	}
+	if line := publisher.Names.sourceRegistrantLine(questionSource(action, resource)); line != "" {
+		extras = append(extras, line)
 	}
 	// A start permit is bound to its body sentence (serve's
 	// messageStartWording): the popup shows that sentence, and its details
@@ -1223,21 +1265,20 @@ func plainFirstUseNamed(names *programTitler, action, resource string) (verb, ob
 			}
 		}
 	}
+	if action == grants.ApplicationMessageAction {
+		if application, ok := strings.CutPrefix(resource, "app:"); ok {
+			if title, ok := names.applicationTitle(application); ok {
+				return "send tasks", "to " + title + "'s chats"
+			}
+		}
+	}
 	if action == grants.LendAction {
-		// An engine reads by its product name only when OpenAbstractions
-		// shipped its declaration; any other by its name in words.
+		// An engine reads by the name a person knows it by, else quoted.
 		if engine, ok := strings.CutPrefix(resource, "engine:"); ok && plainName(engine) {
-			shipped := false
-			var providers []providerState
-			if names != nil {
-				providers = names.providers
+			title := names.sourceTitle(engine)
+			if title == "" {
+				title = quoteName(engine)
 			}
-			for _, state := range providers {
-				if state.Declaration.Name == engine {
-					shipped = shippedProvider(state)
-				}
-			}
-			title, _ := providerDisplay(engine, shipped)
 			return "run its models", "in " + title
 		}
 	}
@@ -1251,17 +1292,17 @@ func plainFirstUseNamed(names *programTitler, action, resource string) (verb, ob
 			return "work on tasks", "from " + sender
 		}
 	}
-	return plainFirstUse(action, resource)
+	return plainFirstUse(names, action, resource)
 }
 
 // plainFirstUse uses the shared compiled definition projection. Unknown
 // definitions retain the existing Rights page display phrase.
-func plainFirstUse(action, resource string) (verb, object string) {
-	if verb, object, ok := grants.FirstUseWords(action, resource); ok {
+func plainFirstUse(names *programTitler, action, resource string) (verb, object string) {
+	if verb, object, ok := grants.FirstUseWordsTitled(action, resource, names.sourceTitle); ok {
 		return verb, object
 	}
 	verb = "use an OpenAbstractions capability"
-	if phrase, ok := grants.PersonWords(action, resource); ok && phrase != "" {
+	if phrase, ok := grants.PersonWordsTitled(action, resource, names.sourceTitle); ok && phrase != "" {
 		return phrase, ""
 	}
 	if phrase := rightsActionPlain[action]; phrase != "" {

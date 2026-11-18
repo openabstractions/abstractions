@@ -1,0 +1,51 @@
+{
+  "version": "applications@3",
+  "name": "question-fixture-two",
+  "title": "Question Fixture Two",
+  "description": "A test app that writes answers with your AI models.",
+  "offers": {
+    "version": "appmodel@1",
+    "commands": []
+  },
+  "host": {
+    "arguments": [],
+    "readiness_deadline_ms": 1000
+  },
+  "script_host": false,
+  "requests": [
+    {
+      "action": "abstraction.inference/complete",
+      "resource": "account",
+      "purpose": "To write answers with your models"
+    },
+    {
+      "action": "abstraction.router/inventory.read",
+      "resource": "abstraction.router/inventory",
+      "purpose": "To show which models you can pick"
+    },
+    {
+      "action": "abstraction.asks/question.ask",
+      "resource": "account",
+      "purpose": "To check with you before it saves"
+    },
+    {
+      "action": "abstraction.asks/notification.post",
+      "resource": "account",
+      "purpose": "To tell you when an answer is ready"
+    },
+    {
+      "action": "abstraction.storage/content.write",
+      "resource": "account",
+      "purpose": "To keep the answers you save"
+    }
+  ],
+  "network": {
+    "hosts": []
+  },
+  "needs": {
+    "files": [],
+    "models": []
+  },
+  "purpose": "",
+  "verbs": []
+}

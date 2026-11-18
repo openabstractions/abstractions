@@ -15,10 +15,10 @@ import (
 	"time"
 
 	identity "github.com/openabstractions/abstraction-identity"
-	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	lend "github.com/openabstractions/abstraction-storage/go/abstraction/storage/lend"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
+	"github.com/openabstractions/abstraction-storage/go/storeconfig"
 )
 
 // Path readers of OA's plain model files (provider kit INF-MP16, "Other
@@ -75,7 +75,7 @@ var errInventoryViewChanged = errors.New("the storage inventory changed since it
 // setupStore reports one of Setup's reserved inventory stores
 // (local-stores source.setupInventoryStore): OA's own model folders.
 func setupStore(name string) bool {
-	if name == "oa-catalogue" || name == localsource.SetupPictureStore {
+	if name == "oa-catalogue" || name == storeconfig.SetupPictureStore {
 		return true
 	}
 	id, ok := strings.CutPrefix(name, "oa-chat-")
@@ -312,7 +312,14 @@ func (r pathReaders) reads(path string) bool {
 			return read("the download archive's queue could not be read: %v", err)
 		}
 		for _, q := range queued {
-			if q, err := finalPath(q); err == nil && fileid.SamePathName(q, file) {
+			resolved, err := finalPath(q)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return read("a file the download archive's queue copies could not be resolved: %v", err)
+			}
+			if fileid.SamePathName(resolved, file) {
 				return read("the download archive's queue still copies it to the archive folder")
 			}
 		}

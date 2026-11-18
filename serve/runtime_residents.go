@@ -99,7 +99,7 @@ func (r *runtimeResidents) Unload(ctx context.Context, caller *identity.Peer, ho
 	answer := func(ctx context.Context) func(int, []resourceservice.KeptHolding, <-chan resourceservice.Unloaded) (rwire.ResidentChange, []resourceservice.KeptHolding) {
 		return func(asked int, kept []resourceservice.KeptHolding, done <-chan resourceservice.Unloaded) (rwire.ResidentChange, []resourceservice.KeptHolding) {
 			if asked == 0 && len(kept) > 0 {
-				return rwire.ResidentChange{Outcome: rwire.ResidentOutcomeKept, Reason: "The person keeps " + gate.appWords(kept[0].Program) + "'s memory."}, kept
+				return rwire.ResidentChange{Outcome: rwire.ResidentOutcomeKept, Reason: "The person keeps " + gate.appWords(ctx, kept[0].Program) + "'s memory."}, kept
 			}
 			if asked == 0 {
 				return rwire.ResidentChange{Outcome: rwire.ResidentOutcomeNotLoaded}, nil
@@ -124,7 +124,7 @@ func (r *runtimeResidents) Unload(ctx context.Context, caller *identity.Peer, ho
 	// question names the keepers and the size; Allow frees only that set,
 	// and a set that changed meanwhile reads kept again.
 	keepers, size := keptSet(kept)
-	keeper := gate.appWords(kept[0].Program)
+	keeper := gate.appWords(ctx, kept[0].Program)
 	memory := "the memory"
 	if size > 0 {
 		memory = "the " + sizeGB(size)

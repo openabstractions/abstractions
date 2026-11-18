@@ -33,11 +33,7 @@ func installedCopyFixture(t *testing.T, predecessor bool) (string, ClaudeOptions
 
 func discoverFixture(t *testing.T, config string, vendor *cachedClaudePluginFixture) []Copy {
 	t.Helper()
-	copies, err := copiesInConfig(context.Background(), config, vendor.run,
-		func(context.Context, string, string, []string) (CodexResult, error) {
-			t.Fatal("unrelated producer invoked")
-			return CodexResult{}, nil
-		})
+	copies, err := copiesInConfig(context.Background(), config, vendor.run)
 	if err != nil || len(copies) != 2 {
 		t.Fatalf("discovery: %v, %v", copies, err)
 	}
@@ -86,7 +82,7 @@ func TestCopyProducerAuthorizedRepairRechecksKeepAfterReadback(t *testing.T) {
 				}
 				return raw, err
 			}
-			captured, err := copiesInConfig(context.Background(), config, run, nil)
+			captured, err := copiesInConfig(context.Background(), config, run)
 			if err != nil || len(captured) != 2 {
 				t.Fatal(captured, err)
 			}
@@ -190,7 +186,7 @@ func TestCopyProducerPendingOwnershipAndUnreadableReceiptCannotRepair(t *testing
 	if err := os.WriteFile(path, []byte("{unreadable receipt"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	unreadable, err := copiesInConfig(context.Background(), config, vendor.run, nil)
+	unreadable, err := copiesInConfig(context.Background(), config, vendor.run)
 	if err != nil || len(unreadable) != 1 || unreadable[0].CanReconcile() {
 		t.Fatalf("unreadable receipt: %+v, %v", unreadable, err)
 	}
@@ -237,7 +233,7 @@ func TestCopyReceiptDiscoveryReportsUnrecordedSourceWithoutAdoptingIt(t *testing
 	if err := os.Remove(copies[0].Receipt); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := copiesInConfig(context.Background(), config, vendor.run, nil)
+	rows, err := copiesInConfig(context.Background(), config, vendor.run)
 	if err != nil || len(rows) != 1 || rows[0].CanReconcile() || rows[0].Location != vendor.v.root {
 		t.Fatalf("unrecorded source: %+v, %v", rows, err)
 	}

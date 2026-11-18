@@ -9,4 +9,6 @@ import "context"
 // local application data.
 func declaredHostPath(string) (string, bool) { return "", false }
 
-func declaredHostFile(context.Context, string, string) (string, string, bool) { return "", "", false }
+func declaredHostFile(context.Context, string, string) (string, string, string, bool) {
+	return "", "", "", false
+}

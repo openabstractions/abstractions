@@ -255,15 +255,34 @@ watch inputs `turn`, `reserve_wake` and `wake_ticket` steer this inbox's wake
 chain, so the gateway honors them only with `adapter_key`: the key the host
 adapter registered for this child before any model turn. The Claude Mod
 registers it on `oa_claude_session_start` after a plain start answers
-`adapter: supported`; the OpenCode plugin passes it in its child's
-`OA_OPENCODE_ADAPTER_KEY` environment, and that child's start answers
-`adapter: accepted`. The first key latches for the child's lifetime and a
+`adapter: supported`. A plug's host piece passes it as `oa_chat_start`'s
+`adapter_key`, or the plug's program hands it to the plug at start and the
+plug latches it before it serves the first request; `oa_chat_start` then
+answers `adapter: accepted`. The first key latches for the child's lifetime and a
 different key is refused. `turn` without the latched key is refused always;
 `reserve_wake` and `wake_ticket` are refused once a key is latched. No listed
 tool input may be described as adapter-only (`scripts/unit_contracts.py`
 `gateway` section). The wake prompt names a sender by an agent title only for
 Setup's connector registration; another kept app reads by a plain-ASCII title
 that names no agent, and anything else reads as no sender.
+
+A plug's host piece calls `oa_chat_start` when a chat opens or is renamed,
+and `oa_chat_end` when it closes. `oa_chat_start` takes `chat_title`,
+`adapter_key` and `headers_watch: {watch, stop}`, all optional, and answers
+`outcome` (`observed`, `invalid`, `refused` with `reason: adapter_key`, or
+`unavailable`), `context`, and `adapter: accepted` while a key is latched.
+`headers_watch` asks the plug to push `notifications/openabstractions/headers`
+with `{watch, state}` when the chat's headers change. It needs the call's
+accepted `adapter_key` and a `watch` id that differs from that key; the
+answer's `headers_watch` is `available` when the plug can push and the watch
+id once a watch runs. `stop: true` ends the host's own earlier watch. A start
+with `headers_watch` is never replayed to a successor helper.
+
+A plug whose integration's host pieces of an earlier release call
+`oa_<name>_session_start`, `<name>` being its catalogue name, serves that name
+as `oa_chat_start` with the integration's own translation of the arguments and
+the answer. The name is served for as long as updates from 0.9.0 are
+supported.
 
 An admitted, nonempty Claude composer prompt signals a person turn through the
 keyed watch. An idle submission counts immediately. A submission that joins a
@@ -345,44 +364,21 @@ the bound chat's listing with no row marked `mine` and no `other_chats`;
 `TestCodexSessionRecordNamesTopLevelThreads` and
 `TestCodexWorkerCallingFirstLeavesTheRestartedHelperUnbound`.
 
-A question to a retained Codex chat whose inbox is closed wakes that chat's
-own thread. The runtime selects the thread from the chat's retained binding and
-passes it on the owned start channel (`oa_receiver_cold` with no launch facts).
-The registered `codex-v1` recipe runs `codex queue --thread <thread> --message
-<pointer> --resume` only while Codex Desktop runs; the queued turn runs the
-thread's hook, the thread's own helper binds that chat, and the turn reads its
-inbox. With Codex closed the start refuses (`receiver_closed`) before any vendor
-call, and the message waits until the person opens the chat. This path never
-creates a thread and never runs one headless. Held by:
-`TestAgentStartRegisteredCodexRetainedChat`.
+A question to a retained Codex chat whose inbox is closed wakes that chat
+through the Codex integration's own `wake` verb, as for every integration that
+declares one. The runtime no longer starts a registered `codex-v1` recipe: a
+0.9.0 `codex-v1` registration keeps its start permits, which carry to the
+integration's wake when its name moves to the placed image. Held by:
+`TestCodexFrom090WakesWithItsOwnSettings` and
+`TestRetainedChatInboxReach`.
+
+A sent result with reason `receiver_closed` adds "The receiving app is closed;
+the message waits until it opens." A runtime that answers `<name>_closed` for
+a catalogue app reads as `receiver_closed`. Held by:
+`TestReceiverClosedTextNamesNoApp`.
 
 Architect ruling 1, 2026-11-22, waking a Codex chat after its helper has
 gone, is recorded in `decisions/RULING-2026-11-22-codex-wake.md`.
-
-The setting is `messages_start_questions` for a question and
-`messages_start_notes` for a note; the right is `application.message_start`
-for that direction; the binary is the recipe's Setup-saved Codex CLI, checked
-by file ID before every start. The runtime sends the message's wake key in the
-chat's inbox beside the thread selection (`oa_receiver_wake`, a routing label
-with no authority). Immediately before the spawn the launcher reserves the
-thread's slot in the wake ledger of the shared state folder
-(`codex-wake-receipts.json`) under that key and queues
-`codexQueuedWakePrompt(<ticket>)`; exit zero with no diagnostic marks the
-pointer accepted. A slot a live pointer holds refuses `codex_wake_pending`, a
-key already queued refuses `codex_wake_stale`, and a start without a key
-refuses `wake_key_unavailable`, each before any vendor call. The woken turn
-reads with its ticket, so its helper confirms the wake key, and the S5 rule
-marks the turn reply-only. A ticketed read of an accepted pointer whose lease
-ran out still confirms it while no newer pointer replaced it. A sent result to a
-retained Codex chat with no open inbox reports `receiver_watching` true while
-the start's checks pass, without claiming, charging or asking; otherwise it
-carries reason `receiver_closed` and the tool result adds "Codex is closed;
-messages wait until it opens." Held by:
-`TestAgentStartRegisteredCodexRetainedChat`,
-`TestCodexAcceptedWakeHoldsTheSlotForItsLease`,
-`TestCodexUnknownQueueLeaseAllowsOnlyNewerWakeAfterReopen`,
-`TestMessagesClosedCodexChatWakeableOnlyWithSettingAndRight` and
-`TestSentToClosedCodexSaysCodexIsClosed`.
 
 A closed Claude Code chat is resumed in place only while no Claude desktop
 app or Claude Code CLI process (`claude.exe`) runs in this session: a missing
@@ -474,8 +470,19 @@ runs until the end of the lease it protects: the new lease for a first
 admission, the current confirmed lease for a renewal. A caller that leaves at
 that deadline ends the runtime's work on the call. A chat receiver's renewal
 proves its source admission once, then announces and opens its chat inbox. Until the first admission, and after any loss, every tool answers
-`isError` with `outcome` `unavailable`, `state` `connecting`, `reconnecting` or
-`refused` and a plain `detail`; a call on a supervised connection first waits
+`isError` with `outcome` `unavailable`, `state` `connecting`, `reconnecting`,
+`not_turned_on` or `refused` and a plain `detail`. `not_turned_on` answers while
+the runtime refuses the chat's inbox with reason `app:not_turned_on`: the chat's
+app is on this computer and not turned on in this account. Its `detail` is
+"<App title> is not turned on in OpenAbstractions yet. Open OpenAbstractions, go
+to Apps and press Turn on next to <App title>. This chat continues by itself
+after that.", where <App title> is the `title` of the app's application
+manifest, the title of its row on the Apps page. Turn on changes the account's
+registration enrollments; the runtime then publishes its readiness again, and
+each parked chat tries its admission once more with no request of its own.
+`oa_messages_inbox_open` answers that case with `outcome` `unavailable` and
+the same sentence. A plug that does not know a state treats it as
+`reconnecting`; a call on a supervised connection first waits
 up to 10 seconds for re-admission, and a Send or Reply up to 30 seconds. One
 deadline covers that call's waits for its chat receiver and for the
 connection. While a call waits, the presence owner retries at once and then
@@ -566,9 +573,11 @@ fields; changing the server schema cannot change those binaries.
 
 A connector update publishes over a running helper (owner R16, 2026-11-09).
 The runtime keeps identifying that helper as it was first identified until
-it exits. On Windows a dedicated helper whose image path differs from the
+it exits. A runtime that starts after the move identifies the helper the
+same way (FAC-PRES2). On Windows a dedicated helper whose image path differs from the
 path it started from keeps the host's stdio and hands the connection to the
-published connector at that start path (owner, 2026-11-10: a person never
+published connector at that start path. A dedicated helper or a plug does
+this; a plug hands it to the program now at the path it started from (owner, 2026-11-10: a person never
 restarts an agent app to fix messaging). The gap while Setup has moved the
 old copy and the replacement file is still absent keeps the chat waiting
 without starting a launch cooldown. The candidate is opened with links
@@ -597,7 +606,9 @@ Host tool calls during the switch answer at once
 `OpenAbstractions updated this connector and is moving this chat to it. Try
 again in a few seconds; nothing was done.`; later host lines go to the
 successor, and the old process relays whole lines of at most the stdin line
-limit both ways and holds no admission. A Send the old helper answered
+limit both ways and holds no admission. The successor's first message read acknowledges the
+page the old process showed the host; a page the host was not shown is
+offered again. A Send the old helper answered
 uncertain, matched as the gateway reconciles it (a one-call Send by receiver
 and content, an explicit Send by `idempotency_key`), is answered by the relay
 after the handover with `unknown` and `OpenAbstractions reconnected since this
@@ -648,9 +659,8 @@ turn; it says to check the inbox and stop when nothing is new.
 Hosts end helpers without closing stdin;
 another helper's next write marks such a row `gone`. Held by:
 `mcp-gateway/gateway/internal/agentconn/agent_connection_chaos_test.go`,
-`mcp-gateway/gateway/internal/agentconn/agent_helper_process_test.go`,
-`mcp-gateway/gateway/internal/agentconn/agent_presence_readmit_test.go` and
-`mcp-gateway/gateway/internal/agentconn/agent_codex_replay_test.go`.
+`mcp-gateway/gateway/internal/agentconn/agent_helper_process_test.go` and
+`mcp-gateway/gateway/internal/agentconn/agent_presence_readmit_test.go`.
 
 Every gateway composition, the plain generic gateway included, recovers a
 panic in a request handler or middleware (`gateway.GuardServer`): a
@@ -1042,7 +1052,7 @@ removal; unknown, foreign or changed entries are preserved. Removal uses the
 installed management image and can name a revoked/deleted saved target without
 executing it. Vendor remove is name-based and cannot atomically exclude an
 external edit after preflight. Saved setup supplies no connection, permission or
-wake proof. Held by: `mcp-gateway/gateway/internal/agentconn/codex_setup_test.go`.
+wake proof. Held by: `mcp-gateway/gateway/internal/agentconn/codex_setup_test.go@568ec30a35`.
 
 **[MCPG-C1] Explicit command modes.** The default `openabstractions-mcp`
 invocation serves stdio, with the existing `--state-dir ABSOLUTE_PATH` option.

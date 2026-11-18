@@ -37,9 +37,12 @@ const connectPendingFile = "connect-pending.json"
 // slots its receipt held when it deferred them.
 type pendingConnect struct {
 	serial   uint64
-	Revision string            `json:"revision"`
-	Rules    []deferredRequest `json:"rules"`
-	Held     int               `json:"held"`
+	Revision string `json:"revision"`
+	// Receipt is the id of the Connect act whose rules the deferred ones
+	// join.
+	Receipt string            `json:"receipt"`
+	Rules   []deferredRequest `json:"rules"`
+	Held    int               `json:"held"`
 }
 
 // deferredRequest is one manifest request a Connect deferred: its action and
@@ -100,7 +103,7 @@ func deferredConnectRules(catalog *rights.DefinitionCatalog, requests []registra
 // note records name's pending Connect for revision, or clears it when no
 // rule is left deferred. With existing it changes only a record that still
 // names revision, and creates none.
-func (p *pendingConnects) note(name, revision string, rules []deferredRequest, held int, existing bool) {
+func (p *pendingConnects) note(name, revision, receipt string, rules []deferredRequest, held int, existing bool) {
 	if p == nil {
 		return
 	}
@@ -115,7 +118,10 @@ func (p *pendingConnects) note(name, revision string, rules []deferredRequest, h
 		return
 	}
 	p.serial++
-	p.entries[name] = pendingConnect{serial: p.serial, Revision: revision, Rules: slices.Clone(rules), Held: held}
+	if existing {
+		receipt = current.Receipt
+	}
+	p.entries[name] = pendingConnect{serial: p.serial, Revision: revision, Receipt: receipt, Rules: slices.Clone(rules), Held: held}
 	select {
 	case p.wake <- struct{}{}:
 	default:
@@ -127,26 +133,26 @@ func (p *pendingConnects) note(name, revision string, rules []deferredRequest, h
 // the slots the receipt holds. A Connect that wrote rules records the count
 // it wrote; the receipt is read only when this Connect wrote none. A pending
 // apply changes only the record it applied and never creates one.
-func (g *applicationV3Gateway) notePendingConnect(ctx context.Context, name, revision string, requests []registration.RequestedPermission, facts grants.TierFacts, deferred *pendingConnect, added int) error {
+func (g *applicationV3Gateway) notePendingConnect(ctx context.Context, name, revision, receipt string, requests []registration.RequestedPermission, facts grants.TierFacts, deferred *pendingConnect, added int) error {
 	rules := deferredConnectRules(g.policy.policy.Definitions, requests, facts)
 	if deferred != nil {
 		rules = slices.DeleteFunc(slices.Clone(deferred.Rules), func(r deferredRequest) bool { return !slices.Contains(rules, r) })
-		g.pending.note(name, revision, rules, deferred.Held+added, true)
+		g.pending.note(name, revision, receipt, rules, deferred.Held+added, true)
 		return nil
 	}
 	held := added
 	if len(rules) > 0 && added == 0 {
 		var err error
-		if held, err = g.policy.policy.ConnectReceiptHeld(ctx, name, revision); err != nil {
+		if held, err = g.policy.policy.ConnectReceiptHeld(ctx, name, receipt); err != nil {
 			return err
 		}
 	}
-	g.pending.note(name, revision, rules, held, false)
+	g.pending.note(name, revision, receipt, rules, held, false)
 	return nil
 }
 
 // drop clears name's pending Connect when it still names revision.
-func (p *pendingConnects) drop(name, revision string) { p.note(name, revision, nil, 0, false) }
+func (p *pendingConnects) drop(name, revision string) { p.note(name, revision, "", nil, 0, false) }
 
 // forget clears name's pending Connect whatever its revision: the app's
 // registration is being removed.

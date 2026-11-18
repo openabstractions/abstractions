@@ -74,6 +74,7 @@ func TestReplyOnlyCodexWatchRemainsObservationOnly(t *testing.T) {
 			return nil, nil
 		},
 	}
+	declareHostLikeCodex(b)
 	for _, in := range []gateway.MessagesWatchInput{
 		{ReserveWake: "0001"}, {WakeTicket: "00000001"},
 	} {
@@ -158,4 +159,12 @@ func TestReplyOnlyWatchChecksConsentAfterFindingTheSenderTitle(t *testing.T) {
 	if full == nil || *full {
 		t.Fatal("returned an approval withdrawn during sender title lookup", full)
 	}
+}
+
+// declareHostLikeCodex sets what a host declares that starts its chats'
+// woken turns itself and whose own tools stay open in them, as Codex's
+// plug does.
+func declareHostLikeCodex(b *messagesBackend) {
+	b.hostToolsOpen.Store(true)
+	b.hostReservesWakes.Store(true)
 }

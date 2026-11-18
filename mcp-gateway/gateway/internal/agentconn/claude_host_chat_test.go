@@ -42,7 +42,7 @@ func TestClaudePlugServesTheModsSessionTools(t *testing.T) {
 	if _, err := runtime.InboxOpenChat(presence.Instance, source, "", wire.ChatBinding{}); err != nil {
 		t.Fatal(err)
 	}
-	bound, err := bindMessagesBackend(new(chaosBackend), application, presence.Instance, source, func(context.Context) (nativeMessages, error) { return openCodeTitleView{runtime}, nil })
+	bound, err := bindMessagesBackend(new(chaosBackend), application, presence.Instance, source, func(context.Context) (nativeMessages, error) { return chatTitleView{runtime}, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

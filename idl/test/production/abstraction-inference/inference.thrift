@@ -235,7 +235,7 @@ struct Admission {
  6: required i64 retention_ms
  7: required i64 idle_ms
  8: required i64 retained_deltas
-}(unknown_fields="refuse",doc="[Admission](https://openabstractions.github.io/reference.html#concept-inference.operation-admission): accepted carries an operation id of 1..128 bytes, the chosen host and model, and the provider's bounds: an ended operation stays observable for retention_ms; an operation with no Observe in flight or received for idle_ms is cancelled with reason idle, and its upstream request closed; the newest retained_deltas deltas stay readable. Every refusal carries the same reason words as Reply, an empty operation, host and model, and zero bounds. exhausted means the caller's concurrent operations are at the provider's bound.")
+}(unknown_fields="refuse",doc="[Admission](https://openabstractions.github.io/reference.html#concept-inference.operation-admission): accepted carries an operation id of 1..128 bytes, the chosen host and model, and the provider's bounds: an ended operation stays observable for retention_ms; an operation with no Observe in flight or received for idle_ms is cancelled with reason idle, and its upstream request closed; the newest retained_deltas deltas stay readable. Every refusal carries the same reason words as Reply, an empty operation, host and model, and zero bounds. exhausted means the caller's concurrent operations are at the provider's bound. unavailable may carry integration_update:<app>: an installed integration that brings this capability waits for its update.")
 enum SelectionReason {
  1: explicit_model
  2: preferred
@@ -376,6 +376,19 @@ struct ChatOptions {
  6: optional bool parallel_tools(omit="absent")
  7: optional ChatReasoning reasoning(omit="absent")
 }(unknown_fields="refuse",max_encoded="1048576",doc="chat@3 controls. max_output is the total generated-output token cap, including reasoning where the provider counts it; zero keeps the provider default. reasoning is the caller's reasoning effort and optional reasoning budget; absent sends no reasoning parameter, and the model reasons as it does by itself. stop retains the existing eight-sequence bound. JSON Schema and stop payload ceilings derive from IPC-F1; the whole request must fit one frame. Required tool/schema semantics are checked against router-owned capabilities before upstream bytes. No option promises an answer or increases a declared cost/resource/operation bound.")
+struct ChatReasoningV4 {
+ 1: required ChatReasoningLevel level
+ 2: optional i64 budget(omit="absent",range="1..1048576")
+}(unknown_fields="refuse",doc="The caller's reasoning choice. budget is a token cap on reasoning: where the model takes a budget it wins over level, and elsewhere it is ignored and reported in ChatResult reasoning_applied. An unsupported choice never refuses the call; the answer proceeds and reasoning_applied says what happened.")
+struct ChatOptionsV4 {
+ 1: optional i64 max_output(omit="zero",range="0..9223372036854775807")
+ 2: optional Temperature temperature(omit="absent")
+ 3: optional list<ChatStopSequence> stop(omit="zero",length="0..8")
+ 4: optional string json_schema(omit="zero",length="1..1048576")
+ 5: optional ChatToolChoice tool_choice(omit="absent")
+ 6: optional bool parallel_tools(omit="absent")
+ 7: optional ChatReasoningV4 reasoning(omit="absent")
+}(unknown_fields="refuse",max_encoded="1048576",doc="chat@4 controls, as ChatOptions, with reasoning in ChatReasoningV4. max_output is the total generated-output token cap, including reasoning where the provider counts it; zero keeps the provider default. reasoning is the caller's reasoning level and optional reasoning budget; absent sends no reasoning parameter, and the model reasons as it does by itself. stop retains the existing eight-sequence bound. JSON Schema and stop payload ceilings derive from IPC-F1; the whole request must fit one frame. Required tool/schema semantics are checked against router-owned capabilities before upstream bytes. No option promises an answer or increases a declared cost/resource/operation bound.")
 struct ChatPart {
  1: required i64 block(range="0..4294967295")
  2: required ChatPartKind kind
@@ -392,10 +405,12 @@ struct ChatBlockEnd {
 struct ReasoningSeal {
  1: required string origin(length="1..256",pattern="no_control")
  2: required binary bytes(length="0..524288")
-}(unknown_fields="refuse",max_encoded="1048576",doc="Byte-preserved replay material for its originating wire family, never display text. The 512 KiB raw byte bound is the largest power of two whose base64 leaves at least one quarter of IPC-F1's 1 MiB frame for envelope/block fields. Whole events also enforce their encoded ceiling. Oversized or incompatible material is omitted whole, audited and named by SealOmission; the answer still completes. OA never truncates or reconstructs a seal.")
+}(unknown_fields="refuse",max_encoded="1048576",doc="Replay material for its originating wire family, never display text. The 512 KiB raw byte bound is the largest power of two whose base64 leaves at least one quarter of IPC-F1's 1 MiB frame for envelope/block fields. Whole events also enforce their encoded ceiling. Oversized or incompatible material is omitted whole, audited and named by SealOmission; the answer still completes. On a wire that takes earlier turns' seals all or none, every earlier seal of a chat is omitted as incomplete_history when an earlier assistant turn of that chat carries none. OA never truncates a seal. A seal of a wire family that carries seals as JSON may be sent re-encoded from its checked fields; any other seal is sent byte for byte.")
 enum SealOmission {
  1: encoded_size
  2: incompatible_origin
+ 3: reasoning_off
+ 4: incomplete_history
 }(unknown="grant",reader="display")
 enum ServedPlace {
  1: local
@@ -427,7 +442,7 @@ struct ChatInputPart {
  5: optional string call_id(omit="zero",length="1..67108864")
  6: optional string name(omit="zero",length="1..64",pattern="ascii_name")
  7: optional string arguments(omit="zero",length="0..67108864")
-}(unknown_fields="refuse",max_encoded="67108864",doc="Input content under the existing text/image/tool_call/tool_result grammar, distinct from output reasoning blocks. Images carry a CONV-T3 sha256:lowercase-hex or sha512:lowercase-hex reference, never image bytes, and one of image/png, image/jpeg, image/gif or image/webp. Tool name retains its 64-byte grammar; text, call id and argument ceilings are the largest request an endpoint may state. The service checks kind-specific fields before any lookup or spend. Old Part is unchanged.")
+}(unknown_fields="refuse",max_encoded="67108864",doc="Input content under the existing text/image/tool_call/tool_result grammar, distinct from output reasoning blocks. Images carry a CONV-T3 sha256:lowercase-hex or sha512:lowercase-hex reference, never image bytes, and one of image/png, image/jpeg, image/gif or image/webp. Tool name retains its 64-byte grammar; text, call id and arguments hold at most 1,048,576 bytes. The service checks kind-specific fields before any lookup or spend. Old Part is unchanged. In chat@4, a text, tool_call or tool_result part may name its text or arguments by digest instead: sha256: and 64 lowercase hex digits of their UTF-8 bytes, stored as a message list is. Leave media_type empty; a tool_call keeps call_id and name. chat@3 refuses such a part as invalid (part:text).")
 struct ChatReplay {
  1: required i64 block(range="0..4294967295")
  2: required ReasoningSeal seal
@@ -469,6 +484,26 @@ struct RequestV3 {
  5: optional string conversation(omit="zero",length="1..128",pattern="no_control")
  6: optional ChatUse use(omit="absent",rust.name="chat_use")
 }(unknown_fields="refuse",max_encoded="67108864",doc="One chat@3 request. Persist the Job-owned identity and canonical body before first send; key is scoped to the attested caller and this contract. Identity carries the owner-issued history epoch and explicit attempt under JOB-A2..A5. Body equality is this record's canonical compact encoding excluding identity. model_ref is an optional CONV-T3 digest; until descriptor resolution exists, setting it refuses unsupported before upstream bytes. conversation is a caller-local label granting no authority. The service derives cache scope as a CONV-T3 digest of the attested account, attested program and label; an absent label retains the account/program partition without chat affinity. Selection is service-owned and never retried after acceptance or a possible send. Every request fits the size its endpoint states (IPC-S6).")
+typedef string ListDigest(length="71..71")
+struct ChatContentV4 {
+ 1: required list<ChatMessage> messages(length="0..65536")
+ 2: optional list<ChatTool> tools(omit="zero",length="0..4096")
+ 3: optional ChatOptionsV4 options(omit="absent")
+ 4: optional map<ChatExtensionName,ChatExtensionValue> extensions(omit="zero",length="0..1048576")
+ 5: optional list<ChatExtensionName> required_extensions(omit="zero",length="0..1048576")
+ 6: required list<ChatGuarantee> guarantees(length="0..4")
+ 7: optional string credential(omit="zero",length="1..64",pattern="ascii_name")
+ 8: optional list<ListDigest> message_lists(omit="zero",length="0..8192")
+ 9: optional list<ListDigest> tool_lists(omit="zero",length="0..8192")
+}(unknown_fields="refuse",max_encoded="67108864",doc="chat@4 content, as ChatContent, with options in ChatOptionsV4 and stored message lists. A stored list of earlier chat messages, named sha256: and the 64 lowercase hex digits of the SHA-256 of its bytes. The bytes are [ , each message as a generated OpenAbstractions client writes it in a request, joined by commas, and ], with no spaces and no final newline: at least one message and at most 1,048,576 bytes. OpenAbstractions client libraries cut, store and name the lists inside Start. A client of its own asks the storage content reader which lists it lacks (Missing), then stores those with the content writer (Begin, Append, Commit). Only requests from the program that stored a list can use it, and the store drops it about ten minutes after its last use. message_lists are earlier messages stored ahead of the request, oldest list first, and messages follow them. messages holds at least the newest message, or is empty when the newest message ends the last message list; a request with neither messages nor message_lists is invalid with reason messages:none. tool_lists are tools stored the same way, each list [ , each tool as a generated client writes it, joined by commas, and ]; tools follow the listed tools. A list passes 1,048,576 bytes only when it holds one item that alone passes one frame. A list that is missing, or that another program stored, makes Start answer invalid with reason content:unknown; store it again and send again. Extensions retain <owner>/<name> keys up to 128 bytes; their value and entry-count ceilings derive from the one-frame input limit, independently enforced over the whole request. Guarantees are distinct and required extensions must name present keys. For selection_policy, credential stays empty and guarantees contains only distinct local_only and free_capacity caller restrictions; duplicate, hosted_allowed or any other inline policy guarantee is invalid. Free_capacity is retained through native and remote relays and a model server without enforcement refuses before effects. This restriction intersects the stored candidate and the endpoint placement through the existing caller-guarantee owner. A hosted candidate refuses before survey, credential or admission and never falls back to another candidate. Facade service scope alone never protects model placement. Stored candidates retain authority, subject to live rights and budget checks.")
+struct RequestV4 {
+ 1: required acceptance.RequestIdentity identity
+ 2: required ChatTarget target
+ 3: required ChatContentV4 content
+ 4: optional string model_ref(omit="absent",length="71..135")
+ 5: optional string conversation(omit="zero",length="1..128",pattern="no_control")
+ 6: optional ChatUse use(omit="absent",rust.name="chat_use")
+}(unknown_fields="refuse",max_encoded="67108864",doc="One chat@4 request. Persist the Job-owned identity and canonical body before first send; key is scoped to the attested caller and this contract. Identity carries the owner-issued history epoch and explicit attempt under JOB-A2..A5. Body equality is this record's canonical compact encoding excluding identity. model_ref is an optional CONV-T3 digest; until descriptor resolution exists, setting it refuses unsupported before upstream bytes. conversation is a caller-local label granting no authority. The service derives cache scope as a CONV-T3 digest of the attested account, attested program and label; an absent label retains the account/program partition without chat affinity. Selection is service-owned and never retried after acceptance or a possible send. Every request fits the size its endpoint states (IPC-S6). A request travels as one message of at most 1,048,576 bytes; longer content goes in message_lists and parts by digest. A retry is compared by those digests, so send it with the same lists and digests as the first attempt.")
 enum ChatResultOutcome {
  1: completed
  2: failed
@@ -507,7 +542,7 @@ struct ChatReasoningApplied {
  3: required ChatReasoningSupport support
  4: optional ChatReasoningSupport budget_support(omit="absent")
  5: optional ChatReasoningLevel level(omit="absent")
-}(unknown_fields="grant",doc="The reasoning a chat@3 answer ran with. level and budget are what the model was given, or the model's own default when the caller named none; effort repeats level when it is none, low, medium or high, and is absent for max and on. support says what became of the effort, and budget_support of a budget the caller named. A display fact; it grants nothing.")
+}(unknown_fields="grant",doc="The reasoning a chat@3 or chat@4 answer ran with. level and budget are what the model was given, or the model's own default when the caller named none; effort repeats level when it is none, low, medium or high, and is absent for max and on. support says what became of the effort, and budget_support of a budget the caller named. A display fact; it grants nothing.")
 struct ChatResult {
  1: required ChatResultOutcome outcome
  2: required string cause(length="0..1048576")
@@ -587,6 +622,12 @@ service ChatV3 {
  ChatPage Observe(1:string request(length="1..128",pattern="no_control"),2:i64 cursor(range="0..9223372036854775807"),3:i64 max_deltas(range="1..256"),4:i64 max_bytes(range="1..65536"),5:i64 wait_ms(range="0..30000"))(readonly="true",remote="call",doc="Observe the attested caller's accepted chat@3 request without selection or resubmission. A wait deadline or disconnect ends only this wait. Cursor/gap/retention and 10-second unobserved cancellation retain their existing operation owner. The remote relay passes progress, reasoning, seals, usage and terminal events through unchanged.")
  ChatCancellation Cancel(1:string request(length="1..128",pattern="no_control"))(idempotent="true",remote="call",doc="Explicitly cancel this caller's accepted chat@3 request and propagate upstream. An acknowledgement timeout does not prove closure. Never invoked implicitly because an Observe wait expired, a cursor has a gap, or a page was refused.")
 }(wire_name="abstraction.inference/chat@3",doc="The chat service, native or paired through the same capability API. Discovery/select/fallback happens before dispatch; an accepted operation, possible send or partial stream never authorizes retry or weaker fallback. New events and types are reachable only through this version; native chat@1/@2 receiving is unchanged. The receiving native subject or certificate-mapped remote runtime owns authority; claimed-program is audit data and never a decision subject.")
+service ChatV4 {
+ ChatHistoryRead GetHistoryWindow()(readonly="true",remote="call",result_present="window",result_when="outcome",result_is="available",doc="Read the existing Job-owned epoch/retention record before first send; creates no work. Every runtime start issues a never-reused 128-bit epoch. Rotation of the bounded key table closes its old epoch before dropping evidence. An old or foreign epoch never admits unseen work. No durable Job or downstream recovery guarantee is added.")
+ ChatAdmission Start(1:RequestV4 request)(idempotency_key="request.identity.key",remote="call",doc="Admit one request after shape, required support, router selection, rights, content, credentials, budget and capacity checks. Same current epoch/key/equal canonical body replays admission; another body is conflict. Closed/restarted/foreign epochs are unknown and never resubmitted automatically. An explicit attempt is eligible only after its predecessor failed terminally. The relay derives a T3 key from local subject, caller key and caller epoch, retains the remote epoch and never resubmits on remote unknown. `accepted` names an operation and grants nothing. A valid request whose provider is activating, or whose Rights decision is unavailable, is accepted. The request waits inside the operation (`activating`, `authorizing`), and nothing runs before the final decision.")
+ ChatPage Observe(1:string request(length="1..128",pattern="no_control"),2:i64 cursor(range="0..9223372036854775807"),3:i64 max_deltas(range="1..256"),4:i64 max_bytes(range="1..65536"),5:i64 wait_ms(range="0..30000"))(readonly="true",remote="call",doc="Observe the attested caller's accepted chat@4 request without selection or resubmission. A wait deadline or disconnect ends only this wait. Cursor/gap/retention and 10-second unobserved cancellation retain their existing operation owner. The remote relay passes progress, reasoning, seals, usage and terminal events through unchanged.")
+ ChatCancellation Cancel(1:string request(length="1..128",pattern="no_control"))(idempotent="true",remote="call",doc="Explicitly cancel this caller's accepted chat@4 request and propagate upstream. An acknowledgement timeout does not prove closure. Never invoked implicitly because an Observe wait expired, a cursor has a gap, or a page was refused.")
+}(wire_name="abstraction.inference/chat@4",doc="The chat service, version 4: reasoning levels max and on, stored message lists and text parts by digest. Use chat@4; chat@3 serves runtimes before 0.9.1. Native or paired through the same capability API. Discovery/select/fallback happens before dispatch; an accepted operation, possible send or partial stream never authorizes retry or weaker fallback. New events and types are reachable only through this version; native chat@1/@2 receiving is unchanged. The receiving native subject or certificate-mapped remote runtime owns authority; claimed-program is audit data and never a decision subject.")
 
 enum PreloadOutcome {
  1: evaluated
@@ -618,7 +659,7 @@ struct EmbedRequest {
  4: required list<RequestGuarantee> guarantees
  5: optional string credential(omit="zero")
  6: optional map<string,string> extensions(omit="zero")
-}(unknown_fields="refuse",doc="model is a model family or alias as in Request. inputs is 1..64 texts of 1..32768 bytes each. dimensions, when not zero, is 1..4096 and asks the host for vectors of that length; a reply of another length reads unavailable with reason upstream:dimensions. guarantees and credential select hosts and spend exactly as in Request. extensions holds vendor-prefixed keys <owner>/<name> with string values that a host ignores unless it knows them. The encoded request fits one 1 MiB control frame.")
+}(unknown_fields="refuse",doc="model is a model family or alias as in Request. inputs is one or more texts, as many and as long as the encoded request's one 1 MiB control frame (IPC-F1) holds; a library splits a larger batch into calls of one frame, and a text longer than the model's context is the host's overflow. dimensions, when not zero, is 1..131072, the float32 count whose base64 still fits one reply frame with its envelope (IPC-F1), and asks the host for vectors of that length; a reply of another length reads unavailable with reason upstream:dimensions. guarantees and credential select hosts and spend exactly as in Request. extensions holds vendor-prefixed keys <owner>/<name> with string values that a host ignores unless it knows them.")
 enum EmbedOutcome {
  1: completed
  2: refused
@@ -834,7 +875,7 @@ struct ImageReply {
  6: required string host
  7: required string model
  8: optional Cost cost(omit="absent")
-}(unknown_fields="refuse",doc="The terminal result of one image operation. Completed carries exactly count ordered deliveries equal to the streamed image_result deltas and images is the charged output count. Other outcomes carry no deliveries. host and model name what served the call.")
+}(unknown_fields="refuse",doc="The terminal result of one image operation. Completed carries exactly count ordered deliveries equal to the streamed image_result deltas and images is the charged output count. Other outcomes carry no deliveries. host and model name what served the call. unavailable may carry integration_update:<app>: an installed integration that brings this capability waits for its update.")
 service Image {
  Admission Start(1:ImageRequest request)(doc="Admit image generation or edit for the bound caller. Admission checks arguments, explicit host mode/size/count support, complete rights, authorized input and mask resolution, output-write preflight, ceiling, shared capacity and the profile-scoped credential before paid work.")
  DeltaPage Observe(1:string operation,2:i64 cursor,3:i64 max_deltas,4:i64 max_bytes,5:i64 wait_ms)(idempotent="true",doc="Read retained progress, result and terminal deltas with the shared operation cursor, page, reconnect, wait and idle semantics.")

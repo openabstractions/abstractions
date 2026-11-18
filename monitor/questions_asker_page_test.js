@@ -2,6 +2,7 @@
 // name derived from its bound program, with the program in the title and
 // Technical details (asks ASK-A2, ASK-O11). This runs the page's own
 // questionSentence from rights_page.go.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const source=fs.readFileSync(__dirname+'/rights_page.go','utf8');
 const start=source.indexOf('function questionSentence(');

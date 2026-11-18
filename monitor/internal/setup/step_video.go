@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 )
 
 // UseVideo is an app's request for video with sound: the reviewed video

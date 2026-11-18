@@ -263,7 +263,7 @@ func (g *applicationV3Gateway) keptClassAuthorization(ctx context.Context, c app
 		return g.asks.applicationV3OneCall(ctx, r)
 	}
 	agent, ok, err := g.directory.captureApplicationAgent(ctx, c.peer, catalogueAgentApplication)
-	if err != nil || !ok {
+	if err != nil || !ok || !samePrograms(agent.Image.Program, c.subject.Program) {
 		return g.asks.applicationV3OneCall(ctx, r)
 	}
 	target := grants.KeptApplicationClassTarget{Application: k.manifest.Name, Keep: k.keepIdentity, Command: call.Tool, Class: v.class.String(), Enrollment: agent.Enrollment.Revision}
@@ -284,7 +284,7 @@ func (g *applicationV3Gateway) keptClassAuthorization(ctx context.Context, c app
 	if quiet := result.recheck; quiet != nil {
 		result.recheck = func(ctx context.Context) error {
 			current, ok, err := g.directory.captureApplicationAgent(ctx, c.peer, catalogueAgentApplication)
-			if err != nil || !ok || current.Enrollment != agent.Enrollment || current.Image.Key != agent.Image.Key {
+			if err != nil || !ok || current.Enrollment != agent.Enrollment || current.Image.Key != agent.Image.Key || !samePrograms(current.Image.Program, c.subject.Program) {
 				return errors.Join(err, errors.New("application kept edit: requester enrollment changed"))
 			}
 			return quiet(ctx)

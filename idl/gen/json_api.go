@@ -185,7 +185,7 @@ func rsJSONAPI(b *strings.Builder, s *Definition) {
 			bind = "let mut v"
 		}
 		fmt.Fprintf(b, "\nimpl JsonRecord for %s {\n    fn to_json(&self) -> ::std::vec::Vec<u8> {\n        let mut out = ::std::vec::Vec::new();\n        enc_%s(&mut out, self, 0);\n        out\n    }\n", st.Name, fn)
-		fmt.Fprintf(b, "    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {\n        let mut r = Reader { buf: data, pos: 0, depth: 0 };\n        r.skip_ws();\n        %s = decode_%s(&mut r)?;\n        r.skip_ws();\n        if r.pos < r.buf.len() {\n            return r.refuse(\"trailing_bytes\");\n        }\n", bind, fn)
+		fmt.Fprintf(b, "    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {\n        let mut r = Reader { buf: data, pos: 0, depth: 0, proven: Default::default() };\n        r.skip_ws();\n        %s = decode_%s(&mut r)?;\n        r.skip_ws();\n        if r.pos < r.buf.len() {\n            return r.refuse(\"trailing_bytes\");\n        }\n", bind, fn)
 		b.WriteString(indentLines(membersOneNamed(s, st, "rust"), "    "))
 		if derivesDocument(s, st) {
 			b.WriteString("        derive(&r, &mut v)?;\n")

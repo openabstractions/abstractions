@@ -157,7 +157,7 @@ func TestTheConfirmedRegistrationListsTheAppForThePanelUntilRevoked(t *testing.T
 	self := exploreSelf()
 	reader := rwire.Subject{Account: self.Account, Program: self.Program}
 	apps := &readFilteredDirectory{applicationDirectoryFake: &applicationDirectoryFake{entries: map[string]fwire.ApplicationDescriptor{}}, policy: policy, reader: reader}
-	request, _, err := parseApplicationStart(writeApplicationManifest(t, manifestText(applicationTestProgram(t), "Example")), "", "overview")
+	request, _, err := parseApplicationStart(t.Context(), writeApplicationManifest(t, manifestText(applicationTestProgram(t), "Example")), "", "overview")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +308,7 @@ func TestANotConnectedRequestWritesNoRuleOnTheRuntime(t *testing.T) {
 	self := exploreSelf()
 	reader := rwire.Subject{Account: self.Account, Program: self.Program}
 	apps := &readFilteredDirectory{applicationDirectoryFake: &applicationDirectoryFake{entries: map[string]fwire.ApplicationDescriptor{}}, policy: policy, reader: reader}
-	request, _, err := parseApplicationStart(writeApplicationManifest(t, manifestText(applicationTestProgram(t), "Example")), "", "overview")
+	request, _, err := parseApplicationStart(t.Context(), writeApplicationManifest(t, manifestText(applicationTestProgram(t), "Example")), "", "overview")
 	if err != nil {
 		t.Fatal(err)
 	}

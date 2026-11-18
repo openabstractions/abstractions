@@ -69,7 +69,7 @@ func installedFixture(t *testing.T) (Runner, Artifact, string) {
 	a.Version, a.SHA256, a.Bytes, a.PeakBytes = "1.0.0", built.SHA256, built.Bytes, built.PeakBytes
 	catalog.Components[index].Artifact = &a
 	journal := Journal{Path: filepath.Join(t.TempDir(), "setup", "plan.json"), catalogOverride: &catalog}
-	plan := mustPlanOf(t, catalog, Lemonade)
+	plan := mustPlanOf(t, catalog, SelectionEngine)
 	state, err := journal.SavePlan(ctx, plan)
 	if err != nil {
 		t.Fatal(err)
@@ -163,7 +163,7 @@ func TestDeletedInstalledTreeReadsUncertain(t *testing.T) {
 	if got := row(); got.Effect.Phase != Installed {
 		t.Fatalf("installed row = %+v", got.Effect)
 	}
-	if offer, err := r.StepEngineOffer(ctx, installed, Lemonade); err != nil || !offer.EngineReady {
+	if offer, err := r.StepEngineOffer(ctx, installed, SelectionEngine); err != nil || !offer.EngineReady {
 		t.Fatalf("installed offer = %+v, %v", offer, err)
 	}
 	if err := os.RemoveAll(root); err != nil {
@@ -176,7 +176,7 @@ func TestDeletedInstalledTreeReadsUncertain(t *testing.T) {
 	if status, _ := r.Status(ctx); status.Ready {
 		t.Fatal("a plan with a deleted package reads ready")
 	}
-	if offer, err := r.StepEngineOffer(ctx, installed, Lemonade); err != nil || offer.EngineReady {
+	if offer, err := r.StepEngineOffer(ctx, installed, SelectionEngine); err != nil || offer.EngineReady {
 		t.Fatalf("deleted tree offer = %+v, %v", offer, err)
 	}
 	if state, _ := r.Journal.Load(ctx); state.Effects["lemonade-engine"].Phase != Installed {
@@ -234,8 +234,8 @@ func configuredStarter(t *testing.T, journal Journal) ModelController {
 
 // A Lemonade version activation takes back the starter picture model's
 // prepared record; it was prepared under the earlier version.
-func TestLemonadeActivationClearsThePreparedPictureModel(t *testing.T) {
-	f, _ := newLemonadeUpdate(t)
+func TestSelectionProviderActivationClearsThePreparedPictureModel(t *testing.T) {
+	f, _ := newSelectionProviderUpdate(t)
 	starter := configuredStarter(t, f.journal)
 	// An offered choice's record (model-<id>.json) is taken back too.
 	plan := PictureModelChoices()[0]
@@ -277,7 +277,7 @@ func TestConfigureAdoptsAVerifiedProviderWhenTheDownloadsMoved(t *testing.T) {
 	staged, verified := 0, false
 	starter.ProviderRoot = t.TempDir()
 	// The provider's configure refuses inputs that are gone, as
-	// ConfigureLemonade does.
+	// ConfigureSelectionProvider does.
 	starter.Stage = func(_ context.Context, _ string, files BF16StageFiles, _ func(int64, int64) error, _ bool) error {
 		staged++
 		if _, err := os.Lstat(files.Main); err != nil {

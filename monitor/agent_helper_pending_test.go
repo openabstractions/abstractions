@@ -16,7 +16,7 @@ import (
 // Setup's question and the Panel's Update button share one pending check: an
 // update the person already approved reads as a restart of the running apps.
 func TestAgentHelperPendingSharesSetupApproval(t *testing.T) {
-	all := []applications.AgentUpdateImage{{Application: "oa-claude-integration"}, {Application: "oa-codex-integration"}, {Application: "oa-opencode-integration"}}
+	all := []applications.AgentUpdateImage{{Application: "oa-claude-integration"}, {Application: "oa-opencode-integration"}}
 	approved := applications.AgentUpdateResult{Outcome: applications.OutcomeApplied, Reason: "update_ready", Intent: "intent", StagedImages: all}
 	for _, c := range []struct {
 		name, currency string
@@ -30,8 +30,8 @@ func TestAgentHelperPendingSharesSetupApproval(t *testing.T) {
 		{"no Setup question", "update", applications.AgentUpdateResult{Outcome: applications.OutcomeUnknown, Reason: "intent"}, "update", nil, "", ""},
 		{"question still open", "update", applications.AgentUpdateResult{Outcome: applications.OutcomeApplied, Reason: "permission_pending", Intent: "intent", StagedImages: all}, "update", nil, "", ""},
 		{"declined in Setup", "update", applications.AgentUpdateResult{Outcome: applications.OutcomeApplied, Reason: "not_now", Intent: "intent", StagedImages: all}, "update", nil, "", ""},
-		{"approved, apps running", "update", approved, "restart", []string{"Codex", "Claude", "OpenCode"}, "", ""},
-		{"approved for Codex only", "update", applications.AgentUpdateResult{Outcome: applications.OutcomeApplied, Reason: "update_ready", Intent: "intent", StagedImages: all[1:2]}, "restart", []string{"Codex"}, "", ""},
+		{"approved, apps running", "update", approved, "restart", []string{"Claude", "OpenCode"}, "", ""},
+		{"approved for Claude only", "update", applications.AgentUpdateResult{Outcome: applications.OutcomeApplied, Reason: "update_ready", Intent: "intent", StagedImages: all[:1]}, "restart", []string{"Claude"}, "", ""},
 		{"unreadable image", "unknown", approved, "unknown", nil, "", ""},
 		{"approved, retry stopped for another reason", "update", approved, "update", nil, "a connection changed since the question", "a connection changed since the question"},
 		{"declined, stale retry stop", "update", applications.AgentUpdateResult{Outcome: applications.OutcomeApplied, Reason: "not_now", Intent: "intent", StagedImages: all}, "update", nil, "ignored", ""},
@@ -45,15 +45,6 @@ func TestAgentHelperPendingSharesSetupApproval(t *testing.T) {
 
 func TestConnectionViewsCarryRestartHosts(t *testing.T) {
 	restart := agentHelperReading{State: "restart", Restart: []string{"Codex", "Claude"}}
-	c := codexPanelFixture(t)
-	c.helperState = func(context.Context, string, string) agentHelperReading { return restart }
-	c.command = func(context.Context, string, ...string) ([]byte, error) {
-		return json.Marshal(codexConnectionView{Outcome: "page", Scope: "user", Owned: true, Registration: "saved", Program: "owned-helper"})
-	}
-	view, err := c.read(context.Background())
-	if err != nil || view.HelperState != "restart" || strings.Join(view.RestartHosts, ",") != "Codex,Claude" {
-		t.Fatal(view, err)
-	}
 	root := t.TempDir()
 	rows := []claudeSavedConnection{{Project: root, ProjectKey: "project", Program: filepath.Join(root, "helper.exe"), ProgramKey: "image", Name: "OpenAbstractions", Kind: "user", Registration: "saved"}}
 	claude := &claudePanelConnections{state: func() (string, error) { return root, nil }, image: func(context.Context) (claudePanelImage, error) { return &claudePanelFixtureImage{}, nil }}
@@ -72,7 +63,7 @@ func TestAgentConnectionPageShowsUpdateOnlyWhenPending(t *testing.T) {
 	if err != nil {
 		t.Skip("node is required for the Panel receiver")
 	}
-	for host, page := range map[string]string{"claude": claudeConnectionsPage, "codex": codexConnectionsPage, "opencode": installedConnection().page()} {
+	for host, page := range map[string]string{"claude": claudeConnectionsPage, "opencode": installedConnection().page()} {
 		name := map[string]string{"claude": "Claude", "codex": "Codex", "opencode": "OpenCode"}[host]
 		input, _ := json.Marshal(map[string]string{"script": agentConnectionScriptForTest(t, page, name), "markup": strings.Split(page, "<script>")[0], "host": host})
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

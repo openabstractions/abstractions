@@ -90,7 +90,7 @@ func (b *listedBed) result(digest string) packResult {
 // its loader chooses, proves the fill and reports which kind it read.
 func (b *listedBed) load(digest string, size int64) string {
 	b.t.Helper()
-	loader, err := modelpack.OpenLoader(modelplace.ModelStoreIn(b.state), modelpack.LoaderOptions{Name: "provider", Conditions: mainsCores{}, Logf: b.logs.logf})
+	loader, err := modelpack.OpenLoader(modelplace.ModelStoreIn(b.state), modelpack.LoaderOptions{Context: b.t.Context(), Name: "provider", Conditions: mainsCores{}, Logf: b.logs.logf})
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func (b *listedBed) load(digest string, size int64) string {
 // reading any file by path, and reports the files on disk of digest.
 func (b *listedBed) settled(digest string) []string {
 	b.t.Helper()
-	_, catalogue, err := newRuntimePacking(b.logs.logf).open(packingSetup{state: b.state, policy: b.policy})
+	_, catalogue, err := newRuntimePacking(b.logs.logf).open(packingSetup{ctx: b.t.Context(), state: b.state, policy: b.policy})
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -177,7 +177,7 @@ func TestRuntimeListsAProvenDownloadAfterARestart(t *testing.T) {
 	b.download("model.safetensors", body, packTestOperator)
 	b.stop()
 	again := newRuntimePacking(b.logs.logf)
-	if _, _, err := again.open(packingSetup{state: b.state, policy: b.policy}); err != nil {
+	if _, _, err := again.open(packingSetup{ctx: t.Context(), state: b.state, policy: b.policy}); err != nil {
 		t.Fatal(err)
 	}
 	if n := heldTimes(again, digest); n != 1 {
@@ -341,9 +341,12 @@ func TestRuntimeTellsADamagedModelOnce(t *testing.T) {
 	damage := func(state string) *modelDamage {
 		return &modelDamage{told: filepath.Join(state, "damage-told"),
 			notify: func(_ context.Context, q askwire.NotificationRequest) error { told = append(told, q); return nil },
-			refetch: func(_ context.Context, object string, _ int64) error {
-				refetched = append(refetched, object)
-				return nil
+			// A pass that has no new download bound starts one.
+			refetch: func(_ context.Context, d damagedModel, bound string) (refetchState, string, string, error) {
+				if bound == "" {
+					refetched = append(refetched, d.object)
+				}
+				return refetchRunning, "", "new-download", nil
 			},
 			logf: func(string, ...any) {}}
 	}
@@ -438,7 +441,7 @@ func TestRuntimeKeepsAPlainFileTheArchiveQueueCopies(t *testing.T) {
 	settle := func() []string {
 		readers := pathReaders{jobs: filepath.Dir(plain), view: func() (pathReaderView, error) { return pathReaderView{}, nil },
 			queued: func() ([]string, error) { return *queue.Load(), nil }, logf: b.logs.logf}
-		_, c, err := newRuntimePacking(b.logs.logf).open(packingSetup{state: b.state, policy: b.policy, readers: readers})
+		_, c, err := newRuntimePacking(b.logs.logf).open(packingSetup{ctx: t.Context(), state: b.state, policy: b.policy, readers: readers})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -236,6 +236,11 @@ func (a *runtimeAsks) admitTypedPermission(ctx context.Context, effect rwire.Per
 	if a == nil || a.rights == nil || a.rights.policy == nil || effect.Subject.Account != a.rights.owner || !a.rights.policy.Definitions.ValidPermissionEffect(effect) {
 		return ""
 	}
+	if a.rights.silencedTurnedOff(ctx, effect.Subject.Program) {
+		// Turn off is the person's answer: no question, and the refusal
+		// names it.
+		return ""
+	}
 	p, err := a.permissionPresentation(effect, "service", "")
 	if err != nil {
 		a.reportPermission(err)
@@ -417,6 +422,16 @@ func (a *runtimeAsks) reportPermission(err error) {
 	}
 }
 
+// answerSaveStep is the context of one step saving a person's answer. A
+// dated caller gives the step at least decisionBudget; an undated caller's
+// own context bounds it.
+func answerSaveStep(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, dated := ctx.Deadline(); dated {
+		return budget.Within(ctx, decisionBudget, decisionBudget)
+	}
+	return context.WithCancel(ctx)
+}
+
 func (a *runtimeAsks) applyPermissionAllow(ctx context.Context, by rwire.Subject, expected, id string, authorize func() error) (rwire.SelectorEdit, error) {
 	key := a.unsavedReaskKey(id)
 	edit, releaseCandidate, _, err := a.savePermissionEffectFor(ctx, by, expected, id, authorize, false, true)
@@ -548,12 +563,8 @@ func (a *runtimeAsks) savePermissionEffectForCaller(ctx context.Context, by rwir
 			return rwire.SelectorEdit{Outcome: rwire.PolicyEditOutcomeUnavailable, Current: []rwire.SelectorRuleRecord{}}, attempted, false, err
 		}
 		ctx = withMessagingFacts(ctx, facts)
-		// A dated caller gives the check at least decisionBudget; an undated
-		// caller's own context bounds it.
-		finish := context.CancelFunc(func() {})
-		if _, dated := ctx.Deadline(); dated {
-			ctx, finish = budget.Within(ctx, decisionBudget, decisionBudget)
-		}
+		var finish context.CancelFunc
+		ctx, finish = answerSaveStep(ctx)
 		defer finish()
 		// Check the same complete projected effect at the caller's expected
 		// revision. The existing policy CAS fences changes after this check.
@@ -609,7 +620,8 @@ func (a *runtimeAsks) savePermissionEffectForCaller(ctx context.Context, by rwir
 					return nil
 				}
 				attempted = true
-				result, err = a.rights.policy.ApplyLegacyPermissionEffect(ctx, expected, projected, rights.RuleEdit{By: by, Why: "allowed native agent messaging", Exact: true}, record.ID, retained, check)
+				result, err = a.rights.policy.ApplyLegacyPermissionEffect(ctx, expected, projected, rights.RuleEdit{By: by, Why: "allowed native agent messaging", Exact: true, Asker: record.AskerImage}, record.ID, retained, check)
+				a.rights.noteAllowNotApplied(projected.Subject.Program, record.ID, err)
 			}
 		} else if deferredMessage {
 			return nil
@@ -644,7 +656,8 @@ func (a *runtimeAsks) savePermissionEffectForCaller(ctx context.Context, by rwir
 				result, err = a.rights.policy.UndoLegacyPermissionEffect(ctx, expected, p.Effect, answerer, record.ID, check)
 			} else if record.AnsweredBy == asks.AnsweredByOperator {
 				attempted = true
-				result, err = a.rights.policy.ApplyLegacyPermissionEffect(ctx, expected, p.Effect, rights.RuleEdit{By: by, Why: "allowed application permission", Exact: true}, record.ID, retained, check)
+				result, err = a.rights.policy.ApplyLegacyPermissionEffect(ctx, expected, p.Effect, rights.RuleEdit{By: by, Why: "allowed application permission", Exact: true, Asker: record.AskerImage}, record.ID, retained, check)
+				a.rights.noteAllowNotApplied(p.Effect.Subject.Program, record.ID, err)
 			}
 		} else if record.AnsweredBy != asks.AnsweredByOperator {
 			return nil
@@ -659,14 +672,16 @@ func (a *runtimeAsks) savePermissionEffectForCaller(ctx context.Context, by rwir
 	}
 	if deferredMessage {
 		// Native preparation keeps the receiving call's deadline. The full
-		// decision and the save then share the existing decision budget.
+		// decision and the save then share one step: at least
+		// decisionBudget for a dated caller, the caller's own context for
+		// an undated one.
 		attempted = false
 		ctx, messageGuard, err = a.prepareMessagePermissionSave(ctx, *messageEffect, false)
 		unavailable := rwire.SelectorEdit{Outcome: rwire.PolicyEditOutcomeUnavailable, Current: []rwire.SelectorRuleRecord{}}
 		if err != nil {
 			return unavailable, false, directMessage, err
 		}
-		ctx, finish := budget.Within(ctx, decisionBudget, decisionBudget)
+		ctx, finish := answerSaveStep(ctx)
 		defer finish()
 		check := func(ctx context.Context) bool {
 			// Check every member at the caller's expected revision before the

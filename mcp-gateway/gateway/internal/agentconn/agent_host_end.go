@@ -28,6 +28,24 @@ func endWithAgentHost(ctx context.Context, s *agentStdio) context.Context {
 	return ctx
 }
 
+// untilTransferred is ctx ended also when s hands the host's connection to
+// a successor. Presence, receivers and runtime watches run on it; the relay
+// and the local server's stdio run on ctx.
+func untilTransferred(ctx context.Context, s *agentStdio) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	if s == nil || s.Relay == nil {
+		return ctx, cancel
+	}
+	go func() {
+		select {
+		case <-s.Transferred():
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
+}
+
 // agentHostClosed reports whether ctx ended because the host closed stdio.
 func agentHostClosed(ctx context.Context) bool {
 	return ctx.Err() != nil && context.Cause(ctx) == errAgentHostClosed

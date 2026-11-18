@@ -2,6 +2,7 @@ pub use abstraction_inference_api as wire
 pub const INFERENCE_CHAT_CONTRACT: &str
 pub const INFERENCE_CHAT_V2_CONTRACT: &str
 pub const INFERENCE_CHAT_V3_CONTRACT: &str
+pub const INFERENCE_CHAT_V4_CONTRACT: &str
 pub const INFERENCE_PRELOAD_CONTRACT: &str
 pub const INFERENCE_EMBED_CONTRACT: &str
 pub const INFERENCE_TRANSCRIPTION_CONTRACT: &str
@@ -16,6 +17,7 @@ pub trait InferenceMachine<C: abstraction_facade_service::Connector>
   fn resolve_inference_chat(
   fn resolve_inference_chat_v2(
   fn resolve_inference_chat_v3(
+  fn resolve_inference_chat_v4(
   fn resolve_inference_preload(
   fn resolve_inference_embed(
   fn resolve_inference_transcription(

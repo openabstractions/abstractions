@@ -110,7 +110,7 @@ func TestMessagesSendThenReplyWakesSenderWithoutWait(t *testing.T) {
 		cmd := exec.CommandContext(ctx, helpers[g.application], "-test.run=^TestAgentStartGatewayFixture$", "-test.count=1")
 		cmd.Env = append(os.Environ(), "OA_RECEIVER_START_GATEWAY_FIXTURE="+string(config))
 		if g.application == opencodeApp {
-			cmd.Env = append(cmd.Env, "OA_OPENCODE_HOST_CHAT_ID="+g.chat, "OA_OPENCODE_HOST_CHAT_TITLE="+g.title)
+			g.meta = mcp.Meta{"threadId": g.chat, "chatTitle": g.title}
 		} else {
 			g.meta = mcp.Meta{"threadId": g.chat}
 		}
@@ -124,9 +124,9 @@ func TestMessagesSendThenReplyWakesSenderWithoutWait(t *testing.T) {
 	}
 	for _, g := range []*directionGateway{codex, opencode} {
 		if g.application == opencodeApp {
-			g.start(t, ctx, "oa_opencode_session_start", map[string]any{})
+			g.start(t, ctx, "oa_chat_start", map[string]any{})
 		} else {
-			g.start(t, ctx, "oa_codex_session_start", map[string]any{})
+			g.start(t, ctx, "oa_chat_start", map[string]any{})
 		}
 		for deadline := testWaitDeadline(t); g.context == ""; {
 			run.d.mu.Lock()

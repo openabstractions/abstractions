@@ -178,7 +178,9 @@ type Method struct {
 	Args                                []Field
 	// Trait is how a repeat of the call recovers ([DEF-S3], abstraction-ipc
 	// IPC-I1): "idempotent", "readonly", "keyed", or "" without a replay guarantee.
-	Trait          string
+	Trait string
+	// Waits is the method's waits annotation: "true", "false" or unset.
+	Waits          string
 	NonIdempotent  bool   // compiler-only explicit idempotent=false; no replay guarantee
 	IdempotencyKey string // keyed: the argument or required record path that makes a repeat safe
 	KeyCaller      bool   // idempotency_key_from = "caller": the caller forms this method's key (keys.go)

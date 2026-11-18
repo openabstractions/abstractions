@@ -5,6 +5,7 @@
 // with an empty field and listed apps by id, every saved key read "App
 // access could not be read." until the permission list had been read, and
 // the Panel was named by its file name ("Abstraction Panel").
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const go=name=>fs.readFileSync(__dirname+'/'+name,'utf8');
 const script=name=>go(name).split('<script>')[1].split('</script>')[0];
@@ -20,7 +21,7 @@ el('credentials-panel-title').dataset.title='OpenAbstractions Panel';
 el('add-kind').value='bearer';// the markup's first option
 function walk(n){return [n,...(n.children||[]).flatMap(walk)]}
 const text=n=>walk(n).map(x=>x.textContent||'').join('\n');
-const panelExe='C:\\OA\\Abstraction Panel.exe',appExe='C:\\Apps\\pretend-lemonade.exe';
+const panelExe='C:\\OA\\Abstraction Panel.exe',appExe='C:\\Apps\\pretend-engine.exe';
 const deepseekKey={Name:'deepseek',Kind:'bearer',Header:'',State:'active',Revision:'1',Scope:{Targets:['api.deepseek.com'],Consumers:['abstraction.inference/chat@1']},Expires:'',LastApplied:'',RegisteredBy:{Account:'acct',Program:panelExe},Registered:'2026-11-01T00:00:00Z'};
 let records=[deepseekKey],hosts=[],releaseRights;const rightsHeld=new Promise(r=>releaseRights=r);
 const posts=[];
@@ -35,7 +36,7 @@ const c={URLSearchParams,console,location:{search:'?k=test'},document:{getElemen
  if(path.startsWith('/credentials?'))return ok({Outcome:'page',Limits:{SecureStore:'windows-dpapi-file',SupportedKinds:['bearer','header'],MaxSecretBytes:4096,MaxCredentials:64},Records:records,Next:'',Complete:true});
  if(path.startsWith('/rights?')){await rightsHeld;return ok({Outcome:'page',Revision:'r1',Rules:[],Names:{},Next:'',Complete:true})}
  if(path==='/explore')return ok({self:{account:'acct',program:panelExe},selfAccountName:'Owner'});
- if(path.startsWith('/apps/registrations'))return ok({outcome:'page',entries:[{role:'application',program:appExe,name:'pretend-lemonade',title:'Pretend Lemonade'}]});
+ if(path.startsWith('/apps/registrations'))return ok({outcome:'page',entries:[{role:'application',program:appExe,name:'pretend-engine',title:'Pretend Lemonade'}]});
  throw Error('unexpected '+path);
 }};c.window=c;
 vm.runInNewContext(plain,c);vm.runInNewContext(script('connect_page.go'),c);vm.runInNewContext(script('credentials_page.go'),c);

@@ -4,6 +4,7 @@
 // With --calls it only prints each page's first calls, one line per page:
 // "calls <id> <JSON list of {method,url}>", for a caller that sends them to a
 // real Panel handler.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs=require('fs'), path=require('path'), vm=require('vm');
 const input=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
 const callsOnly=process.argv[3]==='--calls';

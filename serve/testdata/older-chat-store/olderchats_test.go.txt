@@ -1,0 +1,136 @@
+// scripts/older_chat_store.py copies this file into serve/ of a published
+// release's source (0.9.0 at 5cb45882b3, preview .4 at 7641e3c4e0) and builds
+// it as that release's test program. It writes and reads a message store with
+// that release's own code:
+//
+//	write: OA_OC_DIR, OA_OC_ACCOUNT, OA_OC_PROGRAM, OA_OC_IDENTITY, OA_OC_KEPT_MS,
+//	       OA_OC_SENDER: binds chat-1 "Plan" under the Keep identity (with its
+//	       receipt), chat-2 "Notes" without one, and queues one question from
+//	       the sender to chat-1. It prints the two inboxes as JSON.
+//	read:  OA_OC_DIR, OA_OC_ACCOUNT, OA_OC_PROGRAMS (separated by "|"): lists
+//	       retainedChats of each program and prints the rows as JSON.
+//	roster: OA_OC_DIR, OA_OC_ACCOUNT, OA_OC_PROGRAM, OA_OC_IDENTITY, OA_OC_BOX,
+//	       OA_OC_SENDER: the launcher at the program retains boxed chat oc-1
+//	       "Boxed plan" under the Keep identity, and the sender's question waits
+//	       in it. It prints the chat's inbox as JSON.
+//	rosterread: OA_OC_DIR, OA_OC_ACCOUNT, OA_OC_PROGRAM: prints the titles of
+//	       the program's launcher roster, by inbox, as JSON.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
+)
+
+func TestOlderChatStoreWrite(t *testing.T) {
+	dir := os.Getenv("OA_OC_DIR")
+	if dir == "" || os.Getenv("OA_OC_MODE") != "write" {
+		t.Skip("not asked")
+	}
+	ctx := context.Background()
+	account, program := os.Getenv("OA_OC_ACCOUNT"), os.Getenv("OA_OC_PROGRAM")
+	kept, _ := strconv.ParseInt(os.Getenv("OA_OC_KEPT_MS"), 10, 64)
+	s, err := openMessageStore(dir, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := s.contextForAdmittedChat(ctx, account, program, "chat-1", messageChatAdmission{Identity: os.Getenv("OA_OC_IDENTITY"), KeptMs: kept}, &msg.ChatBinding{ChatID: "chat-1", ChatTitle: "Plan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes, err := s.contextForChat(ctx, account, program, "chat-2", &msg.ChatBinding{ChatID: "chat-2", ChatTitle: "Notes"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := ""
+	if sender := os.Getenv("OA_OC_SENDER"); sender != "" {
+		actor := messageActor{Account: account, Program: sender, Application: "sender", Context: "source"}
+		request := msg.SendRequest{To: "app:receiver", Context: plan, Kind: msg.KindQuestion, Subject: "question", Body: "waiting before the move",
+			IdempotencyKey: "older-question", ExpiresUnixMs: time.Now().Add(24 * time.Hour).UnixMilli(), AnswerByUnixMs: time.Now().Add(12 * time.Hour).UnixMilli()}
+		got := s.accept(ctx, actor, program, request, false, "")
+		if got.Outcome != msg.OutcomeSent {
+			t.Fatalf("older accept: %+v", got)
+		}
+		sent = got.MessageID
+	}
+	out, _ := json.Marshal(map[string]string{"plan": plan, "notes": notes, "sent": sent})
+	fmt.Println("OLDER-CHATS " + string(out))
+}
+
+func TestOlderChatStoreRead(t *testing.T) {
+	dir := os.Getenv("OA_OC_DIR")
+	if dir == "" || os.Getenv("OA_OC_MODE") != "read" {
+		t.Skip("not asked")
+	}
+	s, err := openMessageStore(dir, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type row struct{ Program, Chat, Context, Title string }
+	rows := []row{}
+	for _, program := range strings.Split(os.Getenv("OA_OC_PROGRAMS"), "|") {
+		kept, err := s.retainedChats(context.Background(), os.Getenv("OA_OC_ACCOUNT"), program)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range kept {
+			rows = append(rows, row{k.Program, k.Chat, k.Context, k.Title})
+		}
+	}
+	out, _ := json.Marshal(rows)
+	fmt.Println("OLDER-CHATS " + string(out))
+}
+
+func TestOlderChatStoreRoster(t *testing.T) {
+	dir := os.Getenv("OA_OC_DIR")
+	if dir == "" || os.Getenv("OA_OC_MODE") != "roster" {
+		t.Skip("not asked")
+	}
+	ctx := context.Background()
+	account, program, box := os.Getenv("OA_OC_ACCOUNT"), os.Getenv("OA_OC_PROGRAM"), os.Getenv("OA_OC_BOX")
+	s, err := openMessageStore(dir, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.reconcileAdmittedLauncherRoster(ctx, account, program, box, os.Getenv("OA_OC_IDENTITY"), []messageRetainedChat{{VendorChat: "oc-1", Title: "Boxed plan"}}, true); err != nil {
+		t.Fatal(err)
+	}
+	inbox := s.chatContextName(account, program, "oc-1")
+	actor := messageActor{Account: account, Program: os.Getenv("OA_OC_SENDER"), Application: "sender", Context: "source"}
+	request := msg.SendRequest{To: "app:" + messageRosterHelper, Context: inbox, Kind: msg.KindQuestion, Subject: "question", Body: "waiting in the boxed chat",
+		IdempotencyKey: "older-boxed-question", ExpiresUnixMs: time.Now().Add(24 * time.Hour).UnixMilli(), AnswerByUnixMs: time.Now().Add(12 * time.Hour).UnixMilli()}
+	if got := s.accept(ctx, actor, program, request, false, ""); got.Outcome != msg.OutcomeSent {
+		t.Fatalf("older accept: %+v", got)
+	}
+	out, _ := json.Marshal(map[string]string{"plan": inbox})
+	fmt.Println("OLDER-CHATS " + string(out))
+}
+
+func TestOlderChatStoreRosterRead(t *testing.T) {
+	dir := os.Getenv("OA_OC_DIR")
+	if dir == "" || os.Getenv("OA_OC_MODE") != "rosterread" {
+		t.Skip("not asked")
+	}
+	s, err := openMessageStore(dir, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roster, err := s.launcherRoster(context.Background(), os.Getenv("OA_OC_ACCOUNT"), os.Getenv("OA_OC_PROGRAM"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	titles := map[string]string{}
+	for name, chat := range roster.Chats {
+		titles[name] = chat.Title
+	}
+	out, _ := json.Marshal(titles)
+	fmt.Println("OLDER-CHATS " + string(out))
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"os"
 	"path/filepath"
@@ -32,6 +33,7 @@ import (
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
 	routerservice "github.com/openabstractions/abstraction-router/go/service"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // inferenceHostsFile is the runtime's inference settings inside its state
@@ -358,8 +360,11 @@ func routerHostsObservedContext(ctx context.Context, providers *runtimeProviders
 // of an inference call is named by this one reading; the live walkthrough of
 // 2026-10-02 (D12) found image calls logged as chat@1.
 func inferenceRecordContract(rec inference.Record) string {
-	if rec.ChatVersion == 3 {
+	switch rec.ChatVersion {
+	case 3:
 		return inference.ChatV3Contract
+	case 4:
+		return inference.ChatV4Contract
 	}
 	switch rec.Profile {
 	case "preload":
@@ -398,11 +403,11 @@ func inferenceLogRecord(rec inference.Record, at time.Time) logstore.Record {
 		if usage.Input != nil {
 			total = *usage.Input
 		}
-		if (rec.ChatVersion != 3 || usage.Input != nil) && cached >= 0 && total >= cached {
+		if (rec.ChatVersion < 3 || usage.Input != nil) && cached >= 0 && total >= cached {
 			attrs["cache_miss_tokens"] = strconv.FormatInt(total-cached, 10)
 		}
 	}
-	if rec.ChatVersion == 3 {
+	if rec.ChatVersion >= 3 {
 		attrs["gen_ai.operation.name"] = "chat"
 		attrs["gen_ai.provider.name"] = "openabstractions"
 		attrs["gen_ai.request.model"], attrs["gen_ai.response.model"] = rec.Model, rec.Model
@@ -510,7 +515,7 @@ func writeInferenceLog(sink logstore.Sink, rec inference.Record, at time.Time, s
 	if rec.Claim == "" && identity.ValidSubjectProgram(rec.Program) {
 		if about, err := logstore.AboutCaller(sink, rec.Program); err == nil {
 			out = about
-			if hasCallerAttribution && rec.ChatVersion == 3 && rec.ChatInputSize != nil {
+			if hasCallerAttribution && rec.ChatVersion >= 3 && rec.ChatInputSize != nil {
 				// The numeric summary belongs only on the attributed row.
 				const maxChatInputSizeBytes = 2048
 				if data, err := json.Marshal(rec.ChatInputSize); err == nil && len(data) <= maxChatInputSizeBytes {
@@ -567,6 +572,11 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 	if err != nil {
 		return nil, err
 	}
+	if c.holder != nil {
+		if err := content.enableText(textStoreDir(state), holderTextKeys{c.holder}); err != nil {
+			return nil, err
+		}
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -599,6 +609,45 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 		// A declaration's recorded declarer resolves to the Panel or the
 		// Presenter only while it is that image this runtime admits.
 		rights := c.runtimeRights
+		rights.sourceRegistrations = providers.sourceRegistrations
+		memory := &product.SourceTitleMemory{Path: filepath.Join(dir, product.SourceTitleMemoryFile)}
+		listed := func(name string) string {
+			exe, err := os.Executable()
+			if err != nil {
+				return ""
+			}
+			return product.ListedAppTitle(product.ListedAppsPath(exe), name)
+		}
+		rights.sourceAppTitles = func(ctx context.Context, unread func(error)) product.AppTitles {
+			if rights.applications == nil {
+				return product.AppTitles{Listed: listed, Remembered: memory.Title}
+			}
+			byProgram := func(program string) string {
+				title, err := rights.applications.applicationTitleForProgram(ctx, program)
+				if err != nil {
+					unread(err)
+				}
+				return title
+			}
+			return product.AppTitles{ByProgram: byProgram, ByName: rights.applications.applicationTitle, Listed: listed, Remembered: memory.Title}
+		}
+		rights.sourceTitleMemory = memory
+		providers.applicationForProgram = func(ctx context.Context, program string) (string, error) {
+			if rights.applications == nil {
+				return "", nil
+			}
+			return rights.applications.applicationNameForProgram(ctx, program, true)
+		}
+		providers.agentEnrollment = func(ctx context.Context, application string) (string, bool, error) {
+			if rights.applications == nil {
+				return "", false, nil
+			}
+			result := rights.applications.currentAgentEnrollment(ctx, application)
+			if result.Outcome != applications.OutcomePage || result.Enrollment == nil {
+				return "", false, nil
+			}
+			return result.Enrollment.Program, result.Enrollment.State == applications.AgentEnrollmentStateEnrolled, nil
+		}
 		providers.admittedOperator = func(component, program string) bool {
 			switch component {
 			case "oa:panel":
@@ -725,13 +774,14 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 			stopResume()
 		}
 	}()
-	cfg := inference.Config{Router: r, Ceilings: ceilings, SpeedsPath: filepath.Join(dir, "speeds.json"), OnError: report, ResolveContent: content.read, PrepareContentWrite: content.prepareWrite,
+	cfg := inference.Config{Router: r, Ceilings: ceilings, SpeedsPath: filepath.Join(dir, "speeds.json"), OnError: report, ResolveContent: content.read, OpenContent: content.open, StoredText: content.storedText(), HoldStoredText: content.holdStoredText(), PrepareContentWrite: content.prepareWrite,
 		SingleSend:  true,
 		PairedReach: providers.pairedReachFor,
 		LocalHTTP:   providers.localInferenceHTTP,
 		// A model only a declaration waiting for the person's Keep names
 		// answers approval:pending, never not-here.
 		Waiting:            providers.waitingReason,
+		AwaitIntegration:   providers.awaitIntegration,
 		ResolveSelectionV2: operator.ResolveSelectionV2,
 		// transcription@1 and speech@1 StartByPolicy resolve only a policy
 		// the caller's kept declaration names as a chooser.
@@ -826,6 +876,10 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 		return readAppBudget(ctx, reader.ReadTypedContext)
 	}
 	content.addInputHolder(func() (map[string]bool, error) { return provider.NamedInputs(), nil })
+	relayed := func(peer *identity.Peer, digest string) (inference.Subject, bool) {
+		return provider.RelayedInput(digest, content.relayedTo(peer))
+	}
+	content.relayed.Store(&relayed)
 	endpoint, err := inferenceEndpoint(options)
 	if err != nil {
 		//unchecked: tearing down what was already built before returning err, which this call already reports
@@ -867,6 +921,9 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 		provider.Close()
 		return nil, err
 	}
+	// Hosted models speak chat@3 and chat@4 under the same hosted
+	// admission as chat@1.
+	remoteHost.ApplicationChatV3 = true
 	remoteHost.OnError = report
 	remoteHost.AwaitQuestions = c.runtimeRights.awaitNativeQuestions
 	remoteHost.ConfirmAllowedQuestions = c.runtimeRights.confirmNativeAllowedQuestions
@@ -911,9 +968,13 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 		}
 		if move, ok := providers.installMove(); ok {
 			// Receipts move first; the rules, which read every rule, are
-			// carried beside readiness.
+			// carried beside readiness once the start permits are carried.
 			c.runtimeRights.carryMovedReceipts(move)
-			go c.runtimeRights.repairMovedRules(ctx, move, report)
+			go func() {
+				if c.runtimeRights.awaitStartupCarry(ctx) {
+					c.runtimeRights.repairMovedRules(ctx, move, report)
+				}
+			}()
 		}
 		providers.remotesChanged = func() error { return operator.refreshHosts(ctx) }
 		composed.providers = providers
@@ -1111,6 +1172,9 @@ func (r *runtimeInference) close() {
 func (r *runtimeInference) serveInputRetention(ctx context.Context, configInvalidated func() <-chan struct{}) func() {
 	if r == nil {
 		return func() {}
+	}
+	if r.content != nil && r.content.text != nil {
+		go r.content.text.serveSweep(ctx)
 	}
 	return r.content.serveInputRetention(ctx, configInvalidated)
 }

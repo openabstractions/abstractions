@@ -71,7 +71,7 @@ func TestWindowsConfirmedApplicationsDriveOwnedLoginAndRetainInstallation(t *tes
 	ctx := context.Background()
 	f := newLogonFixture(t, true)
 	account := f.selection.Server.Principal.SID
-	d, err := openApplications(t.TempDir(), account, func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+	d, err := openTestApplications(t.TempDir(), account, func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

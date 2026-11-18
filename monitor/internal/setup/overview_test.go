@@ -61,11 +61,11 @@ func TestSavePlanKeepsAPackageInstalledAtItsPin(t *testing.T) {
 // this release: Lemonade, pinned for Windows x64, is offered there and
 // nowhere its package is pending.
 func TestAvailableNeedsEveryPackagePinned(t *testing.T) {
-	if withoutLemonadePin(catalogForTarget("windows", "amd64")).Available(Lemonade) {
+	if withoutSelectionProviderPin(catalogForTarget("windows", "amd64")).Available(SelectionEngine) {
 		t.Fatal("Lemonade is offered while its package is pending")
 	}
 	c := catalogForTarget("windows", "amd64")
-	if !c.Available(Lemonade) {
+	if !c.Available(SelectionEngine) {
 		t.Fatal("Lemonade, pinned for Windows x64, is not offered")
 	}
 	for _, target := range [][2]string{{"windows", "amd64"}, {"windows", "arm64"}, {"darwin", "arm64"}, {"linux", "amd64"}} {

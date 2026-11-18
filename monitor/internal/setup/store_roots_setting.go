@@ -9,7 +9,7 @@ import (
 
 	wire "github.com/openabstractions/abstraction-config/go/abstraction/config"
 	"github.com/openabstractions/abstraction-facade/go/client"
-	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
+	"github.com/openabstractions/abstraction-storage/go/storeconfig"
 )
 
 // StoreRootsEditor is the typed config editor Setup writes the store folder
@@ -42,7 +42,7 @@ func WriteStoreRoot(editor StoreRootsEditor, store, folder string) error {
 		}
 		roots := map[string]string{}
 		for _, entry := range user.Snapshot.Entries {
-			if entry.Key == localsource.StoreRootsKey && entry.Value != nil && entry.Value.Kind == wire.ValueKindTextMap {
+			if entry.Key == storeconfig.StoreRootsKey && entry.Value != nil && entry.Value.Kind == wire.ValueKindTextMap {
 				roots = maps.Clone(entry.Value.TextMap)
 			}
 		}
@@ -50,7 +50,7 @@ func WriteStoreRoot(editor StoreRootsEditor, store, folder string) error {
 			return nil
 		}
 		roots[store] = folder
-		change := wire.Change{Key: localsource.StoreRootsKey, Set: &wire.Value{Kind: wire.ValueKindTextMap, TextMap: roots}}
+		change := wire.Change{Key: storeconfig.StoreRootsKey, Set: &wire.Value{Kind: wire.ValueKindTextMap, TextMap: roots}}
 		result, err := editor.ReplaceUser(user.Snapshot.Revision, []wire.Change{change})
 		if err != nil {
 			return err

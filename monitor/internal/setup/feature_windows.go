@@ -33,17 +33,15 @@ var productInfo = msi.NewProc("MsiGetProductInfoW")
 var queryFeature = msi.NewProc("MsiQueryFeatureStateW")
 var configureFeature = msi.NewProc("MsiConfigureFeatureW")
 
-func queryLemonadeFeature() (FeatureStatus, string, error) {
-	return queryEngineFeature(Lemonade)
+func querySelectionProviderFeature() (FeatureStatus, string, error) {
+	return queryEngineFeature(SelectionEngine)
 }
 
 func queryEngineFeature(engine AppID) (FeatureStatus, string, error) {
-	switch engine {
-	case Lemonade, TheNoise, PyTorch:
-		return queryAdapter(engineProgram(engine), engineFeatureTitle(engine))
-	default:
+	if !featureEngine(engine) {
 		return FeatureStatus{}, "", errors.New("unknown installed engine feature")
 	}
+	return queryAdapter(engineProgram(engine), engineFeatureTitle(engine))
 }
 
 // queryAdapter reads an adapter every x64 core installs by its program in

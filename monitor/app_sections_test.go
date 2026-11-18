@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"html"
 	"log"
 	"slices"
 	"strings"
@@ -107,6 +106,12 @@ type sectionsGateway struct {
 	entities []appmodel.Entity
 	// context names the one published context; empty is main.
 	context string
+	// off refuses the page's reads as a person's Never allow does. asking
+	// counts binding-tool calls without require_read_permit; followed is a
+	// received app_changes.
+	off      bool
+	asking   int
+	followed bool
 }
 
 func (g *sectionsGateway) commands() []appmodel.CommandSpec {
@@ -168,6 +173,13 @@ func (g *sectionsGateway) Call(key string, call appmodel.GatewayCall) (applicati
 		Entities: append([]appmodel.Entity{{ID: "queue", Kind: "job", Label: "Waiting <jobs>", Properties: `{"value":"` + value + `","count":3}`}}, g.entities...)}
 	if strings.HasPrefix(call.Tool, "app_") {
 		g.reads++
+		if call.RequireReadPermit == nil || !*call.RequireReadPermit {
+			g.asking++
+		}
+		g.followed = g.followed || call.Tool == "app_changes"
+	}
+	if g.off && call.Tool == "app_contexts" {
+		return applied(appmodel.Envelope{Contexts: &appmodel.ContextPage{Outcome: appmodel.ReadingOutcomeNotPermitted, Reason: "rights:not_granted"}})
 	}
 	switch call.Tool {
 	case "app_contexts":
@@ -353,7 +365,7 @@ func TestAppPageRendersDeclaredSections(t *testing.T) {
 	if found := lintPanelPage(doc, loadRawValueShapes(t)); len(found) != 0 {
 		t.Errorf("the app page breaks the Panel rules: %v", found)
 	}
-	sections := doc[strings.Index(doc, `<section id="app-section-state"`):strings.Index(doc, `<section id="app-models"`)]
+	sections := doc[strings.Index(doc, `<section id="app-section-state"`):strings.Index(doc, `<section id="app-permissions"`)]
 	if found := pageClassViolations(sections + `<script>` + appSectionsScript + `</script>`); len(found) != 0 {
 		t.Errorf("the sections break the page class contract: %v", found)
 	}
@@ -790,57 +802,65 @@ func TestAppInputPickerTitleCapsTheCommand(t *testing.T) {
 	}
 }
 
-// An agent section shows the core's Assistant identity group at its place,
-// with the state ReadAgentEnrollment answers and the link to the person's
-// enrollment page, once; the page adds no second group.
-func TestAppSectionAgentShowsAssistantIdentity(t *testing.T) {
+// An app's own page shows no Assistant identity group, also for an app
+// whose manifest declares an agent section.
+func TestAppSectionAgentShowsNoAssistantIdentityOnThePage(t *testing.T) {
 	rig, enrollment := useInputSections(t)
 	enrollment.state = applications.AgentEnrollmentStatePending
 	doc := appPageGet(t, rig.p, "/app/example?k="+appPageKey+"&platform=windows").Body.String()
-	for _, want := range []string{
-		`<section id="app-agent-identity" class="oa-group"><h2>Assistant identity</h2>`,
-		`href="/app/example/agent?k=` + appPageKey + `"`,
-		`Waiting for your answer in the OpenAbstractions question.`,
-	} {
-		if !strings.Contains(doc, want) {
-			t.Errorf("the page lacks %s", want)
-		}
+	if strings.Contains(doc, "Assistant identity") || strings.Contains(doc, `id="app-agent-identity"`) {
+		t.Error("the app page shows Assistant identity")
 	}
-	if n := strings.Count(doc, `id="app-agent-identity"`); n != 1 {
-		t.Errorf("%d Assistant identity groups", n)
-	}
-	if !inOrder(doc, []string{"app-section-hosts", "app-agent-identity", "app-models"}) {
-		t.Error("the agent section is not at its place")
-	}
-	if enrollment.reads != 1 {
-		t.Errorf("%d enrollment reads for one page", enrollment.reads)
+	if !strings.Contains(doc, `id="app-section-hosts"`) {
+		t.Error("the other declared sections are gone")
 	}
 }
 
-// An agent section of an integration whose published host version lies
-// outside its declared tested range shows the Tested with line; inside the
-// range it shows none.
-func TestAppSectionAgentShowsTestedWithOutsideTheRange(t *testing.T) {
-	for _, c := range []struct{ version, want string }{
-		{"1.5", "Tested with Example 1.0 to 1.4. This computer has 1.5."},
-		{"", "Tested with Example 1.0 to 1.4. This computer has an unknown version."},
-		{"1.4", ""},
-	} {
-		rig, _ := useInputSections(t)
-		declared := *rig.operator.manifest
-		declared.AgentHost = &registrationwire.AgentHost{Program: `Programs\example\host.exe`, Signer: strings.Repeat("ab", 32),
-			Tested: &registrationwire.TestedVersions{Lowest: "1.0", Highest: "1.4"}}
-		decoded, err := registrationwire.DecodePanelManifest(registrationwire.EncodePanelManifest(&declared))
-		if err != nil {
-			t.Fatal(err)
+// The page's own reads require the read permit, so showing a page raises no
+// question. A command the person runs carries no such option.
+func TestAppPageReadsRequireReadPermit(t *testing.T) {
+	rig := useSections(t)
+	appPageGet(t, rig.p, "/app/example?k="+appPageKey+"&platform=windows")
+	appPageRead(t, rig.p, "/app/example/section-follow?section=state&instance=inst-a&epoch=e1&revision=r1")
+	rig.gateway.mu.Lock()
+	defer rig.gateway.mu.Unlock()
+	if rig.gateway.reads == 0 || rig.gateway.asking != 0 || !rig.gateway.followed {
+		t.Fatalf("%d page reads, %d without require_read_permit, followed %v", rig.gateway.reads, rig.gateway.asking, rig.gateway.followed)
+	}
+}
+
+// A page read the person's permissions refuse says so once a block, with no
+// rows, nothing to follow and no tested line.
+func TestAppPageShowsTurnedOffLineOnNotPermitted(t *testing.T) {
+	rig := useSections(t)
+	rig.gateway.off = true
+	doc := appPageGet(t, rig.p, "/app/example?k="+appPageKey+"&platform=windows").Body.String()
+	for _, id := range []string{"state", "actions"} {
+		_, section, found := strings.Cut(doc, `<section id="app-section-`+id+`"`)
+		section, _, _ = strings.Cut(section, `</section>`)
+		if !found || !strings.Contains(section, "Reading Example is turned off in Permissions.") {
+			t.Errorf("section %s does not say that reading is turned off: %s", id, section)
 		}
-		rig.operator.manifest = decoded
-		rig.gateway.context = "connection"
-		rig.gateway.entities = []appmodel.Entity{{ID: "host", Kind: "host", Properties: `{"host_version":"` + c.version + `"}`}}
-		doc := appPageGet(t, rig.p, "/app/example?k="+appPageKey+"&platform=windows").Body.String()
-		has := strings.Contains(doc, "Tested with")
-		if c.want == "" && has || c.want != "" && !strings.Contains(doc, `<p class="oa-caption">`+html.EscapeString(c.want)+`</p></section>`) {
-			t.Errorf("host %q: the agent section's tested line is wrong", c.version)
+		for _, not := range []string{"data-oa-follow", "unavailable right now", "Waiting &lt;jobs&gt;"} {
+			if strings.Contains(section, not) {
+				t.Errorf("section %s shows %q", id, not)
+			}
 		}
+	}
+}
+
+func TestAppPageTestedLineHiddenWhenVersionUnreadable(t *testing.T) {
+	rig, _ := useInputSections(t)
+	declared := *rig.operator.manifest
+	declared.AgentHost = &registrationwire.AgentHost{Program: `Programs\example\host.exe`, Signer: strings.Repeat("ab", 32),
+		Tested: &registrationwire.TestedVersions{Lowest: "1.0", Highest: "1.4"}}
+	decoded, err := registrationwire.DecodePanelManifest(registrationwire.EncodePanelManifest(&declared))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.operator.manifest = decoded
+	rig.gateway.off = true
+	if doc := appPageGet(t, rig.p, "/app/example?k="+appPageKey+"&platform=windows").Body.String(); strings.Contains(doc, "Tested with") {
+		t.Error("a version nobody could read shows a tested line")
 	}
 }

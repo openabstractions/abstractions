@@ -17,16 +17,21 @@ func declaredHostPath(declared string) (string, bool) {
 	return filepath.Join(local, filepath.FromSlash(declared)), true
 }
 
-// declaredHostFile holds host once: it reports the file and its identity
-// when its image carries a valid signature of signer, the publisher key the
-// declaration names.
-func declaredHostFile(ctx context.Context, host, signer string) (program, key string, ok bool) {
+// declaredHostFile holds host once: it reports the file, its identity and
+// its title when its image carries a valid signature of signer, the
+// publisher key the declaration names. The title is the program's own
+// description from that signed image, else the signer's name.
+func declaredHostFile(ctx context.Context, host, signer string) (program, key, title string, ok bool) {
 	held, source, err := holdDeclaredVendor(ctx, host, signer)
 	if err != nil {
-		return "", "", false
+		return "", "", "", false
 	}
 	if held.Close() != nil || source.FileKey == "" {
-		return "", "", false
+		return "", "", "", false
 	}
-	return source.Program, source.FileKey, true
+	title = source.Code.Description
+	if title == "" {
+		title = source.Code.Subject
+	}
+	return source.Program, source.FileKey, title, true
 }

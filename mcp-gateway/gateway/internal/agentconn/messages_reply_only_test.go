@@ -3,6 +3,7 @@ package agentconn
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log"
 	"strings"
 	"testing"
@@ -111,13 +112,52 @@ func TestReplyOnlyThreeRefusalsInARowLogOneWarning(t *testing.T) {
 	}
 }
 
+// TestReplyOnlyHoldsAfterABurstOfMessages: messages that come before a woken
+// turn reads issue tickets of their own; that turn is still reply-only.
+func TestReplyOnlyHoldsAfterABurstOfMessages(t *testing.T) {
+	_, ctx, _ := mainDiagnosticFixture(t)
+	binding := receiverTestBinding(t)
+	chat := "chat-" + strings.Repeat("6", 48)
+	state, err := openTurnWakeReceipt(ctx, "oa-codex-integration", chat, binding.thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := &messagesProbe{page: wire.Page{Outcome: wire.OutcomePage}}
+	b := &messagesBackend{Backend: &replyOnlyOA{}, application: "oa-codex-integration", instance: "owned", contextName: chat,
+		native:    func(context.Context) (nativeMessages, error) { return probe, nil },
+		replyOnly: new(gateway.ReplyOnlyTurn)}
+	declareHostLikeCodex(b)
+	b.hostReservesWakes.Store(true)
+	b.useWakeState(state)
+	var first string
+	for i := range 3 * wakeTicketsQueued {
+		ticket, err := state.Reserve(ctx, fmt.Sprintf("%04d", i+1))
+		if err != nil {
+			t.Fatal(i, err)
+		}
+		if _, err := state.Pointer(ctx, ticket, ""); err != nil {
+			t.Fatal(i, err)
+		}
+		if first == "" {
+			first = ticket
+		}
+	}
+	client := replyOnlyServer(t, ctx, b)
+	if out, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "oa_messages_wait", Arguments: map[string]any{"wake_ticket": first, "wait_ms": 0}}); err != nil || out.IsError {
+		t.Fatal(out, err)
+	}
+	if !b.replyOnly.Active() {
+		t.Fatal("the turn of the first pointer is not reply-only")
+	}
+}
+
 // S5 ruling 2026-11-22, Codex test: an OA commit-class app command from a
 // wake-started turn is refused with the ruling's reason; reading and
 // replying in the thread work; the person's pair rule lifts the limit; the
 // mark ends at its lease, and a turn no wake started is unaffected.
 func TestReplyOnlyCodexWakeStartedTurnRefusesCommitCommand(t *testing.T) {
 	_, ctx, _ := mainDiagnosticFixture(t)
-	binding := codexReceiverTestBinding(t)
+	binding := receiverTestBinding(t)
 	chat := "chat-" + strings.Repeat("5", 48)
 	state, err := openTurnWakeReceipt(ctx, "oa-codex-integration", chat, binding.thread)
 	if err != nil {
@@ -137,6 +177,7 @@ func TestReplyOnlyCodexWakeStartedTurnRefusesCommitCommand(t *testing.T) {
 			}
 			return rightswire.Decision{Outcome: rightswire.DecisionOutcomeNotGranted}, nil
 		}}
+	declareHostLikeCodex(b)
 	b.useWakeState(state)
 	client := replyOnlyServer(t, ctx, b)
 	call := func(name string, args map[string]any) *mcp.CallToolResult {
@@ -249,7 +290,7 @@ func TestReplyOnlyCodexWakeStartedTurnRefusesCommitCommand(t *testing.T) {
 // the pointer is submitted, and the adapter's keyed turn signal ends it.
 func TestReplyOnlyAdapterReservationMarksAndTurnSignalEnds(t *testing.T) {
 	_, ctx, _ := mainDiagnosticFixture(t)
-	binding := codexReceiverTestBinding(t)
+	binding := receiverTestBinding(t)
 	chat := "chat-" + strings.Repeat("6", 48)
 	state, err := hostWakeReceipt(ctx, "oa-claude-integration", chat, binding.thread)
 	if err != nil {
@@ -342,7 +383,7 @@ func TestReplyOnlyRemoteSenderIsNeverFullPermitted(t *testing.T) {
 // reply-only.
 func TestReplyOnlyCodexLateTurnAfterTheSlotWasReplaced(t *testing.T) {
 	_, ctx, _ := mainDiagnosticFixture(t)
-	binding := codexReceiverTestBinding(t)
+	binding := receiverTestBinding(t)
 	chat := "chat-" + strings.Repeat("7", 48)
 	at := time.Now()
 	state, err := openTurnWakeReceipt(ctx, "oa-codex-integration", chat, binding.thread, func() time.Time { return at })
@@ -355,6 +396,7 @@ func TestReplyOnlyCodexLateTurnAfterTheSlotWasReplaced(t *testing.T) {
 		decideFullTools: func(context.Context, string) (rightswire.Decision, error) {
 			return rightswire.Decision{Outcome: rightswire.DecisionOutcomeNotGranted}, nil
 		}}
+	declareHostLikeCodex(b)
 	b.useWakeState(state)
 	issue := func(wake string) string {
 		t.Helper()

@@ -14,7 +14,6 @@ import (
 // The Mod presents its key on oa_claude_session_start; the OpenCode plugin
 // passes it in its child's environment. The first key latches for the child's
 // lifetime, so a later model call cannot replace it.
-const helperAdapterEnvironment = "OA_OPENCODE_ADAPTER_KEY"
 
 var messagesAdapterKeyPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 

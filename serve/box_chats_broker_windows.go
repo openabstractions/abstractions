@@ -79,22 +79,11 @@ type boxChatHelperReceipt struct {
 	ended time.Time
 }
 
-// boxChatsResolvers name the apps whose boxes reach box-chats@1 with a
-// helper other than their own enrolled image; the first answer wins.
-var boxChatsResolvers []func(string) (boxChatsApp, bool)
-
 // boxChatsStarts run once, in the background, when the runtime starts
 // serving box chats.
 var boxChatsStarts []func(options runtimeFlags)
 
-func resolveBoxChats(app string) (boxChatsApp, bool) {
-	for _, resolve := range boxChatsResolvers {
-		if chats, ok := resolve(app); ok {
-			return chats, true
-		}
-	}
-	return genericBoxChats(app)
-}
+func resolveBoxChats(app string) (boxChatsApp, bool) { return genericBoxChats(app) }
 
 func listenRuntimeBoxChats(parent context.Context, options runtimeFlags, applications *applicationsHost) (func() error, error) {
 	if applications == nil || applications.messages == nil {
@@ -149,7 +138,7 @@ func listenRuntimeBoxChats(parent context.Context, options runtimeFlags, applica
 		broker.directory.boxChatClaim.CompareAndSwap(&claim, nil)
 		return err
 	}
-	ends = append(ends, broker.serve(listen.Sessions(chats, listen.SessionOptions{MaxSessions: 8}), slots, &workers, resolveBoxChats,
+	ends = append(ends, broker.serve(listen.Sessions(chats, listen.SessionOptions{MaxSessions: 8, PlainFrames: true}), slots, &workers, resolveBoxChats,
 		func(ctx context.Context, caller boxChatCaller, frame []byte) ([]byte, error) {
 			dispatcher := &messageswire.BoxChatsDispatcher{HandlerFor: func(ctx context.Context) messageswire.BoxChats {
 				return boxChatsHandler{broker: broker, caller: caller, ctx: ctx}

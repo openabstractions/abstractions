@@ -17,7 +17,6 @@ import (
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
 	"github.com/openabstractions/abstraction-identity/listen"
-	torch "github.com/openabstractions/abstraction-provider-pytorch/go/torch"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 )
 
@@ -163,10 +162,10 @@ func testPresenterPictureRegistryCompatibility(t *testing.T) {
 		Name: "pytorch-image", Program: pytorch, Endpoint: "pytorch-image",
 		Arguments: []string{"serve", "--endpoint", "{endpoint}", "--runtime-program", installRuntime,
 			"--root", tools, "--source", filepath.Join(tools, "source", "infer"), "--state", tools,
-			"--image-model", torch.Flux2Klein4BTorch.Name, "--resource", torch.DefaultResource},
+			"--image-model", flux2Klein4BSet.Name, "--resource", "card:0"},
 		Transport: wire.DeclarationTransportNative, Activation: wire.ActivationOnDemand, Role: wire.DeclarationRoleProvider,
 		Contracts: []string{"abstraction.inference/image@1", "abstraction.storage/content-reader@1", "abstraction.storage/content-writer@1"},
-		Resources: []string{torch.DefaultResource, "profile:image"}, Models: []string{"image:" + torch.Flux2Klein4BTorch.Name},
+		Resources: []string{"card:0", "profile:image"}, Models: []string{"image:" + flux2Klein4BSet.Name},
 	}}
 	before := read().Revision
 	change, err = client.Declare(before, engine)
@@ -182,8 +181,8 @@ func testPresenterPictureRegistryCompatibility(t *testing.T) {
 	pinned := wire.PinnedDeclaration{Declaration: engine.Declaration}
 	pinned.Declaration.Arguments = slices.Clone(engine.Declaration.Arguments)
 	modelArgument := slices.Index(pinned.Declaration.Arguments, "--image-model") + 1
-	pinned.Declaration.Arguments[modelArgument] = torch.Flux2Klein4BCompactTorch.Name
-	pinned.Declaration.Models = []string{"image:" + torch.Flux2Klein4BCompactTorch.Name}
+	pinned.Declaration.Arguments[modelArgument] = flux2Klein4BCompactSet.Name
+	pinned.Declaration.Models = []string{"image:" + flux2Klein4BCompactSet.Name}
 	before = read().Revision
 	change, err = client.ReplacePinned(before, pinned)
 	assertPending("PyTorch ReplacePinned", change, err)

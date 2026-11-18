@@ -243,10 +243,18 @@ func TestGeneratedOutputReadProvenanceSurvivesRestartAndRevocation(t *testing.T)
 	if err := os.WriteFile(rights.path, []byte("invalid rights state"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// A write from outside the policy counts once its folder notification
+	// is read; CheckState reads the file now.
+	if err := rights.policy.CheckState(context.Background()); err == nil {
+		t.Fatal("invalid rights state read")
+	}
 	if _, outcome := restarted.read(context.Background(), subject, digest, int64(len(data))); outcome != inference.ContentUnavailable {
 		t.Fatalf("exact policy outage=%v", outcome)
 	}
 	if err := os.WriteFile(rights.path, rightsBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := rights.policy.CheckState(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(restarted.generatedPath(digest), []byte("invalid provenance"), 0o600); err != nil {

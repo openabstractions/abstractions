@@ -35,11 +35,11 @@ func EngineInstallerOf(engine AppID) (EngineInstaller, bool) {
 	return product.EngineInstallerOf(string(engine))
 }
 
-// LemonadeFeatureStatus inspects the core MSI feature for this Panel install.
+// SelectionProviderFeatureStatus inspects the core MSI feature for this Panel install.
 // It never changes Windows Installer state or starts a provider.
-func LemonadeFeatureStatus() (FeatureStatus, error) {
-	status, _, err := queryLemonadeFeature()
-	return withEngineDownload(Lemonade, status), err
+func SelectionProviderFeatureStatus() (FeatureStatus, error) {
+	status, _, err := querySelectionProviderFeature()
+	return withEngineDownload(SelectionEngine, status), err
 }
 
 // EngineFeatureStatus accepts only the release's closed engine identities.
@@ -73,7 +73,7 @@ func withEngineDownload(engine AppID, status FeatureStatus) FeatureStatus {
 // Installer state; a missing adapter answers with the sentence that names
 // its installer.
 func (r Runner) AddEngineFeature(ctx context.Context, engine AppID) (FeatureStatus, error) {
-	if engine != Lemonade && engine != TheNoise && engine != PyTorch {
+	if !featureEngine(engine) {
 		return FeatureStatus{}, errors.New("unknown installed engine feature")
 	}
 	if err := ctx.Err(); err != nil {

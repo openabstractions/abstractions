@@ -205,6 +205,9 @@ func panelHasAgentSection(v *registrationwire.PanelManifest) bool {
 }
 
 func (d *applicationDirectory) currentPanelAdopterProof(ctx context.Context, name string, before *panelAdopterSnapshot) bool {
+	if d.panelProof != nil {
+		return d.panelProof(ctx, name)
+	}
 	if before == nil {
 		return false
 	}
@@ -261,4 +264,29 @@ func (d *applicationDirectory) appSettingDescriptor(ctx context.Context, key str
 // folder, and the path readers report package and bundle hosts absent.
 func pathAgentHost(h *registrationwire.AgentHost) bool {
 	return h != nil && h.PackageFamily == "" && h.BundleID == ""
+}
+
+// declaresAgentSection reports whether the kept Panel manifest of name has
+// an agent section.
+func (d *applicationDirectory) declaresAgentSection(ctx context.Context, name string) bool {
+	if !d.lockRead(ctx) {
+		return false
+	}
+	defer d.mu.RUnlock()
+	return d.declaresAgentSectionLocked(name)
+}
+
+// declaresAgentSectionLocked is declaresAgentSection for a caller that holds
+// the directory lock.
+func (d *applicationDirectory) declaresAgentSectionLocked(name string) bool {
+	v, _ := d.keptPanelLocked(name)
+	if v == nil || v.Panel == nil {
+		return false
+	}
+	for _, s := range v.Panel.Sections {
+		if s.Kind == registrationwire.PanelSectionKindAgent {
+			return true
+		}
+	}
+	return false
 }

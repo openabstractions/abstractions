@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstraction-facade/go/client"
+	identity "github.com/openabstractions/abstraction-identity"
 )
 
 // upgrade081State holds the applications records a signed 0.8.1 runtime
@@ -92,9 +96,23 @@ func copyUpgradeState(t *testing.T, from, to string) {
 func TestRetainedCodeMembersCompleteAnEarlierLayout(t *testing.T) {
 	older := []byte(`{"image":{"code":{"Subject":"S","Issuer":"I","Trusted":true,"Status":"valid","Catalog":false,"TeamID":"","SharedInterpreter":false,"RunsForeignCode":false,"ForeignCode":""},"proof":6}}`)
 	got, ok := retainedCodeMembers(older)
-	want := `{"image":{"code":{"Subject":"S","Issuer":"I","Trusted":true,"Status":"valid","Catalog":false,"Description":"","OriginalName":"","Organization":"","CommonName":"","Country":"","SerialNumber":"","Jurisdiction":"","Product":"","TeamAnchored":false,"DevKeyID":"","DevPublisher":"","DevMachine":false,"TeamID":"","SharedInterpreter":false,"RunsForeignCode":false,"ForeignCode":""},"proof":6}}`
+	want := `{"image":{"code":{"Subject":"S","Issuer":"I","Trusted":true,"Status":"valid","Catalog":false,"Description":"","OriginalName":"","Organization":"","CommonName":"","Country":"","SerialNumber":"","Jurisdiction":"","State":"","Locality":"","Product":"","TeamAnchored":false,"DevKeyID":"","DevPublisher":"","DevMachine":false,"TeamID":"","SharedInterpreter":false,"RunsForeignCode":false,"ForeignCode":""},"proof":6}}`
 	if !ok || string(got) != want {
 		t.Fatalf("completed:\n%s\nwant:\n%s", got, want)
+	}
+	var today struct {
+		Image struct {
+			Code  identity.Code `json:"code"`
+			Proof int           `json:"proof"`
+		} `json:"image"`
+	}
+	d := json.NewDecoder(bytes.NewReader(got))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&today); err != nil {
+		t.Fatalf("today's reader refused the completed layout: %v", err)
+	}
+	if again, err := json.Marshal(today.Image.Code); err != nil || !strings.Contains(string(got), string(again)) {
+		t.Fatalf("today's Code writes %s, not the completed layout %s (%v)", again, got, err)
 	}
 	for _, raw := range []string{
 		`{"code":{"Subject":"S","Status":"valid","Issuer":"I","Trusted":true}}`,

@@ -48,9 +48,12 @@ type Policy struct {
 	Hold           func(context.Context, wire.ApplicationPresence) (time.Time, wire.ApplicationChange, error)
 	Interfaces     func() []wire.ApplicationInterface
 	RoutingChanged <-chan struct{}
-	Admission      *Admission
-	Now            func() time.Time
-	After          func(time.Duration) <-chan time.Time
+	// InboxChanged re-opens the inbox with the status it carries now, such as
+	// a chat's new title. A held instance is not announced again.
+	InboxChanged <-chan struct{}
+	Admission    *Admission
+	Now          func() time.Time
+	After        func(time.Duration) <-chan time.Time
 	// cadence starts the renewal cadence of a presence no Hold keeps and
 	// returns its stop. Nil starts none.
 	Cadence func() (<-chan time.Time, func())
@@ -243,6 +246,7 @@ func Maintain(ctx context.Context, directory Directory, open InboxOpen, applicat
 			return At(StepAnnounce, &AnnounceOutcomeError{Outcome: result.change.Outcome, Renewal: true, Reason: result.change.Reason})
 		case <-policy.RoutingChanged:
 			routingChanged = true
+		case <-policy.InboxChanged:
 		case <-expiry:
 			return expired()
 		case <-retry:

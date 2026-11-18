@@ -3,6 +3,7 @@
 // question while the saved permissions read is still held: the question and
 // its Allow button appear and the button's request is sent before that read
 // finishes.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs=require('fs'),vm=require('./panel_record_test_helper.js').vm,assert=require('assert');
 function constant(file,name){const s=fs.readFileSync(__dirname+'/'+file,'utf8'),m='const '+name+' = `',i=s.indexOf(m)+m.length;assert(i>=m.length,name);return s.slice(i,s.indexOf('`',i))}
 function node(tag='div'){return {tagName:tag.toUpperCase(),value:'',textContent:'',className:'',hidden:false,disabled:false,checked:false,attrs:{},children:[],listeners:{},dataset:{},style:{},get options(){return this.children},replaceChildren(...v){this.children=[...v]},append(...v){this.children.push(...v)},appendChild(v){this.children.push(v);return v},setAttribute(k,v){this.attrs[k]=String(v)},getAttribute(k){return Object.hasOwn(this.attrs,k)?this.attrs[k]:null},removeAttribute(k){delete this.attrs[k]},addEventListener(t,f){(this.listeners[t]??=[]).push(f)},querySelector(){return null},querySelectorAll(){return []}}}

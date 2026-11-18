@@ -295,7 +295,7 @@ func TestApplicationObserveOwnUsesBoundNativeCaller(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	d, err := openApplications(t.TempDir(), subject.Account,
+	d, err := openTestApplications(t.TempDir(), subject.Account,
 		func(context.Context, rwire.Subject, string, string) (bool, error) { return false, nil })
 	if err != nil {
 		t.Fatal(err)

@@ -67,8 +67,8 @@ func (e messageRegistrationEntry) currentImage(ctx context.Context, d *applicati
 	if err != nil || image.Key != m.ProgramKey || !agentImageBytesMatch(m, image) {
 		return applicationAgentImage{}, false
 	}
-	record, found, err := d.agentQuestions.a.book.ApplicationRecord(m.Question)
-	return image, err == nil && found && agentPersonAnswer(m, record)
+	held, err := d.agentEvidence(m)
+	return image, err == nil && held
 }
 
 // A cache miss leaves the operation to SendChat's established path before
@@ -146,7 +146,7 @@ func (r *messagesReceiver) warmChatNote(instance, sourceContext string, in msg.C
 		return msg.SendResult{}, false
 	}
 	// Only inspect the existing record here. The slow replay path owns repair.
-	if old, err := store.readRecord(r.ctx, store.key(actor, request.IdempotencyKey)); err != nil || old != nil {
+	if _, _, old, err := store.sendRecord(r.ctx, actor, request.IdempotencyKey); err != nil || old != nil {
 		return msg.SendResult{}, false
 	}
 	roles := d.roles.Load()

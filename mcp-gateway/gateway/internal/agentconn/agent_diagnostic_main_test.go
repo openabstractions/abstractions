@@ -17,26 +17,18 @@ import (
 )
 
 func TestAgentDiagnosticC1DefaultOutputPreservesPanelContract(t *testing.T) {
-	_, ctx, dir := mainDiagnosticFixture(t)
-	for _, client := range []string{"claude", "codex"} {
+	_, _, dir := mainDiagnosticFixture(t)
+	for _, client := range []string{"claude"} {
 		t.Run(client, func(t *testing.T) {
 			emit := func(include bool) []byte {
 				t.Helper()
 				var out, diagnostic bytes.Buffer
-				if client == "claude" {
-					args := []string{"connections", "claude", "--state-dir", dir}
-					if include {
-						args = append(args, "--helper-lifecycle")
-					}
-					if code := claudeConnectionsCommand(args, &out, &diagnostic); code != 0 {
-						t.Fatal(code, diagnostic.String())
-					}
-				} else {
-					options := codexSetupOptions{action: "connections", state: dir, helperLifecycle: include}
-					page := codexSetupPage{Outcome: "page", Scope: "user", Registration: "absent", Name: "OpenAbstractions"}
-					if err := writeCodexSetupPage(ctx, options, page, &out); err != nil {
-						t.Fatal(err)
-					}
+				args := []string{"connections", "claude", "--state-dir", dir}
+				if include {
+					args = append(args, "--helper-lifecycle")
+				}
+				if code := claudeConnectionsCommand(args, &out, &diagnostic); code != 0 {
+					t.Fatal(code, diagnostic.String())
 				}
 				return out.Bytes()
 			}
@@ -57,13 +49,6 @@ func TestAgentDiagnosticC1DefaultOutputPreservesPanelContract(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out bytes.Buffer
-		if err := writeCodexSetupPage(ctx, codexSetupOptions{action: "connections", state: dir, helperLifecycle: true}, codexSetupPage{Outcome: "page"}, &out); err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(out.String(), "helper_lifecycle") {
-			t.Fatal(out.String())
-		}
-		out.Reset()
 		if code := claudeConnectionsCommand([]string{"connections", "claude", "--state-dir", dir, "--helper-lifecycle"}, &out, &bytes.Buffer{}); code != 0 || strings.Contains(out.String(), "helper_lifecycle") {
 			t.Fatal(code, out.String())
 		}

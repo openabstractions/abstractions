@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"sync"
 	"time"
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
@@ -26,6 +27,8 @@ import (
 // The names the agent contract fixes for an integration's instance.
 const (
 	wakeVerb            = "wake"
+	wakeEndVerb         = "wake_end"
+	chatsTool           = "chats"
 	connectionContext   = "connection"
 	hostEntity          = "host"
 	hostVersionProperty = "host_version"
@@ -104,6 +107,13 @@ type plugInstance struct {
 	// application and state name the woken chats' wake tickets: the plug's
 	// application and the state folder its chats' connections share.
 	application, state string
+	// turnMu orders wakes from deciding to starting their turn, and turns
+	// counts the turns this instance started that still run.
+	turnMu sync.Mutex
+	turns  int
+	// wokenTurns holds, per woken chat, the turn this instance's wake
+	// started last, for wake_end. Guarded by turnMu.
+	wokenTurns map[wokenChat]*wokenTurn
 }
 
 // serve reads OA length frames of JSON-RPC requests from in and writes the
@@ -112,13 +122,22 @@ type plugInstance struct {
 func (i *plugInstance) serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	var writeMu sync.Mutex
 	write := func(v any) error {
 		raw, err := json.Marshal(v)
 		if err != nil {
 			return err
 		}
+		writeMu.Lock()
+		defer writeMu.Unlock()
 		return listen.WriteFrameTo(out, raw, instanceFrameLimit)
 	}
+	// A wake_end call waits for its turn's end beside the other calls; a
+	// notifications/cancelled naming it ends only that wait.
+	var waitsMu sync.Mutex
+	waits := map[string]context.CancelFunc{}
+	var waiting sync.WaitGroup
+	defer waiting.Wait()
 	type read struct {
 		frame []byte
 		err   error
@@ -167,6 +186,49 @@ func (i *plugInstance) serve(ctx context.Context, in io.Reader, out io.Writer) e
 			return err
 		}
 		if len(request.ID) == 0 {
+			if request.Method == "notifications/cancelled" {
+				var cancelled struct {
+					Params struct {
+						RequestID json.RawMessage `json:"requestId"`
+					} `json:"params"`
+				}
+				if json.Unmarshal(frame, &cancelled) == nil {
+					waitsMu.Lock()
+					if stop := waits[string(cancelled.Params.RequestID)]; stop != nil {
+						stop()
+					}
+					waitsMu.Unlock()
+				}
+			}
+			continue
+		}
+		if request.Method == "tools/call" && request.Params.Name == wakeEndVerb {
+			id := request.ID
+			waitCtx, stop := context.WithCancel(ctx)
+			waitsMu.Lock()
+			if previous := waits[string(id)]; previous != nil {
+				previous()
+			}
+			waits[string(id)] = stop
+			waitsMu.Unlock()
+			waiting.Add(1)
+			go func(arguments json.RawMessage) {
+				defer waiting.Done()
+				result, ok := i.wakeEnd(waitCtx, arguments)
+				waitsMu.Lock()
+				if waits[string(id)] != nil {
+					delete(waits, string(id))
+				}
+				waitsMu.Unlock()
+				stop()
+				if !ok {
+					// A cancelled wait gets no answer.
+					return
+				}
+				text := applications.EncodeHostActivationResult(&result)
+				_ = write(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"resultType": "complete", "structuredContent": json.RawMessage(text),
+					"content": []map[string]string{{"type": "text", "text": string(text)}}}})
+			}(request.Params.Arguments)
 			continue
 		}
 		reply := map[string]any{"jsonrpc": "2.0", "id": request.ID}
@@ -184,6 +246,15 @@ func (i *plugInstance) serve(ctx context.Context, in io.Reader, out io.Writer) e
 			}
 			continue
 		case "tools/call":
+			if request.Params.Name == chatsTool {
+				if text, err := i.chats(ctx, request.Params.Arguments); err != nil {
+					reply["error"] = map[string]any{"code": -32603, "message": "chats: " + err.Error()}
+				} else {
+					reply["result"] = map[string]any{"resultType": "complete", "structuredContent": json.RawMessage(text),
+						"content": []map[string]string{{"type": "text", "text": string(text)}}}
+				}
+				break
+			}
 			text, ok := i.call(ctx, request.Params.Name, request.Params.Arguments)
 			if !ok {
 				reply["error"] = map[string]any{"code": -32602, "message": "unknown tool " + request.Params.Name}
@@ -267,15 +338,32 @@ func (i *plugInstance) hostProperties(ctx context.Context) []byte {
 
 // startTurn starts command as the person signed in to this computer and
 // logs how it ended. A command that hands over is waited for; any other turn
-// outlives the call that started it.
-func startTurn(ctx context.Context, command Command) error {
-	if command.Program == "" {
-		return errors.New("the Host's command names no program")
+// outlives the call that started it. The program starts only from a held
+// file; with signer set, that file's publisher must be signer.
+func startTurn(ctx context.Context, command Command, succeeded func(context.Context, io.Reader) error, signer string) error {
+	return startTurnThen(ctx, command, succeeded, signer, nil)
+}
+
+// startTurnThen is startTurn that calls ended once a started turn that
+// runs on its own has ended. succeeded, when set, reads the output of a turn
+// the program runs itself, as HostTurnResult.TurnSucceeded does.
+func startTurnThen(ctx context.Context, command Command, succeeded func(context.Context, io.Reader) error, signer string, ended func(TurnEnd)) error {
+	var output *turnOutput
+	var stdout io.Writer
+	if succeeded != nil && !command.HandsOver {
+		o, err := newTurnOutput()
+		if err != nil {
+			slog.WarnContext(ctx, "agent plug turn did not start: its output pipe could not be made", "program", command.Program, "error", err.Error())
+			return err
+		}
+		output, stdout = o, o.w
 	}
-	cmd := exec.Command(command.Program, command.Args...)
-	cmd.Env = append(os.Environ(), command.Env...)
-	cmd.Dir = command.Dir
-	if err := cmd.Start(); err != nil {
+	cmd, err := startHeld(ctx, command, signer, false, nil, stdout, nil)
+	if err != nil {
+		if output != nil {
+			output.abandon()
+		}
+		slog.WarnContext(ctx, "agent plug turn refused: the program failed its hold or publisher check", "program", command.Program, "error", err.Error())
 		return err
 	}
 	if command.HandsOver {
@@ -296,15 +384,75 @@ func startTurn(ctx context.Context, command Command) error {
 		}
 	}
 	slog.InfoContext(ctx, "agent plug turn started", "program", command.Program, "pid", cmd.Process.Pid)
+	if output != nil {
+		go output.read(context.WithoutCancel(ctx), succeeded)
+	}
 	go func() {
 		err := cmd.Wait()
-		ended := "exited"
-		if err != nil {
-			ended = err.Error()
+		var succeeded error
+		if output != nil {
+			succeeded = output.exited()
 		}
-		slog.Info("agent plug turn ended", "program", command.Program, "pid", cmd.Process.Pid, "ended", ended)
+		end := turnEndOf(cmd, err, succeeded)
+		text := "exited"
+		if err != nil {
+			text = err.Error()
+		}
+		slog.Info("agent plug turn ended", "program", command.Program, "pid", cmd.Process.Pid, "ended", text, "end", end.String())
+		if ended != nil {
+			ended(end)
+		}
 	}()
 	return nil
+}
+
+// TurnEnd is how a turn the plug started ended.
+type TurnEnd int
+
+const (
+	// TurnSucceeded: exit code 0 and the program's own result reported
+	// success.
+	TurnSucceeded TurnEnd = iota
+	// TurnEndedExit: the program exited with another code.
+	TurnEndedExit
+	// TurnEndedResult: exit code 0, and the program's result reported no
+	// success.
+	TurnEndedResult
+	// TurnEndedKilled: the program was stopped by a signal before it
+	// exited. The plug never stops a turn that runs on its own. On Windows a
+	// process stopped from outside reports an exit with the code it was
+	// given, so it reads as TurnEndedExit there, or TurnEndedResult when
+	// that code is 0 and its output reported no success; every one of these
+	// ends is no success.
+	TurnEndedKilled
+)
+
+// String is the wake_end reason of the end; empty for success.
+func (e TurnEnd) String() string {
+	switch e {
+	case TurnEndedExit:
+		return "ended:exit"
+	case TurnEndedResult:
+		return "ended:result"
+	case TurnEndedKilled:
+		return "ended:killed"
+	}
+	return ""
+}
+
+func turnEndOf(cmd *exec.Cmd, waited, succeeded error) TurnEnd {
+	state := cmd.ProcessState
+	switch {
+	case state == nil:
+		return TurnEndedKilled
+	case !state.Exited():
+		return TurnEndedKilled
+	case state.ExitCode() != 0 || waited != nil:
+		return TurnEndedExit
+	case succeeded != nil:
+		return TurnEndedResult
+	}
+	return TurnSucceeded
 }
 
 // instanceKeeper is what keepInstance needs from the runtime. ticks replaces

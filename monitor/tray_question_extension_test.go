@@ -21,7 +21,7 @@ func TestAnExtensionFirstUsePopupNamesTheExtensionInItsBrowser(t *testing.T) {
 	permission := &askclient.PermissionRequest{Targets: []askclient.PermissionTarget{{Account: "account", Program: chrome, Action: "abstraction.inference/complete", Resource: "host:lmstudio"}}}
 	retained := &askclient.CatalogueContent{Slots: display.Slots(), Permission: permission}
 	view := trayQuestionViewForContent(record, trayPublisher{Prompt: true}, permission, "", retained)
-	if want := "Allow Page Assist in Chrome to use models?"; view.Instruction != want {
+	if want := "Allow Page Assist in Chrome to use AI models?"; view.Instruction != want {
 		t.Fatalf("heading %q, want %q", view.Instruction, want)
 	}
 	if !strings.Contains(view.Content, "The name Page Assist comes from Chrome and is not verified.") {

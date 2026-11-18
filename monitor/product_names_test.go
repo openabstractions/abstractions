@@ -47,10 +47,13 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const page = {};
 vm.runInNewContext(require('node:fs').readFileSync(0, 'utf8'), page);
-assert.equal(Object.keys(page.oaEngineTitles).length, 30);
-assert.equal(Object.keys(page.oaResourceTitles).length, 12);
+assert.equal(Object.keys(page.oaEngineTitles).length, 28);
+assert.equal(Object.keys(page.oaResourceTitles).length, 11);
 assert.equal(Object.hasOwn(page.oaEngineTitles, 'hf'), false);
 assert.equal(Object.hasOwn(page.oaResourceTitles, 'lm-studio'), false);
+assert.equal(page.oaEngineName('comfyui-image'), 'Comfyui image');
+page.oaSourceTitles = {'comfyui-image': 'ComfyUI', 'comfy-image': 'ComfyUI', comfyui: 'ComfyUI'};
+assert.equal(page.oaEngineName('comfyui-image'), 'ComfyUI');
 for (const [name, want] of Object.entries(page.expectedEngineTitles)) {
 	assert.equal(page.oaEngineName(name), want, name);
 }

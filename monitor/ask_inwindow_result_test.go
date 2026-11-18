@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -144,27 +145,65 @@ func TestAskWindowReportsAnswerGivenElsewhere(t *testing.T) {
 	}
 }
 
-// Test 3 of the ticket: a timeout close. A commit that ends after the window
-// closed is reported by no second dialog, and the window took no sentence.
+// Test 3 of the ticket: a timeout close. The Allow's save outlives the
+// answer call: the window says nothing while it runs, closes at its own
+// bound and opens no second dialog. The save's own outcome then gives its
+// one notice: "Couldn't save that permission" when it ended unsaved, none
+// when it saved.
 func TestAskWindowTimeoutCloseOpensNoSecondDialog(t *testing.T) {
-	record, operator := messagePermissionPresenterFixture(t)
-	release := make(chan struct{})
-	rules := &fakePermissionRules{outcome: rightsclient.PolicyEditOutcomeUnavailable, onApply: func() {
-		<-release
-		operator.release()
-	}}
-	surface := &resultWindowSurface{option: "allow", afterClose: func() { close(release) }}
-	presenter := nativeTypedPresenter(unlockedSession(), surface, operator, rules)
-	presenter.budget = 200 * time.Millisecond
-	result := presenter.present(t.Context(), record)
-	if !surface.timedOut || surface.sentence != "" || surface.windows != 1 || result.ShownInWindow {
-		t.Fatalf("timedOut=%t sentence=%q windows=%d shown=%t", surface.timedOut, surface.sentence, surface.windows, result.ShownInWindow)
-	}
-	// The unsaved Allow the window never reported keeps its one OS
-	// notification (architect popup ruling 2026-11-10, row 32).
-	report := presenterResultReport(result)
-	if report.Notice == nil || report.Notice.Title != grants.PermissionNotSavedTitle {
-		t.Fatalf("an unreported unsaved Allow keeps its notice: %+v", report)
+	for _, tc := range []struct {
+		name        string
+		edit        rightsclient.PolicyEditOutcome
+		released    bool
+		holdList    bool
+		listErr     error
+		listOutcome rightsclient.PolicyPageOutcome
+		applyErr    error
+		notices     int
+	}{
+		{name: "unsaved and released after the caller left", edit: rightsclient.PolicyEditOutcomeUnavailable, released: true, notices: 1},
+		{name: "saved after the caller left", edit: rightsclient.PolicyEditOutcomeApplied, notices: 0},
+		{name: "rules list failed after the caller left", holdList: true, listErr: errors.New("rights unavailable"), notices: 1},
+		{name: "rules list not a page after the caller left", holdList: true, listOutcome: rightsclient.PolicyPageOutcomeUnavailable, notices: 1},
+		{name: "apply failed and nothing released after the caller left", applyErr: errors.New("rights unavailable"), notices: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record, operator := messagePermissionPresenterFixture(t)
+			release := make(chan struct{})
+			hold := func() {
+				<-release
+				if tc.released {
+					operator.release()
+				}
+			}
+			rules := &fakePermissionRules{outcome: tc.edit, err: tc.applyErr, listErr: tc.listErr, listOutcome: tc.listOutcome}
+			if tc.holdList {
+				rules.onList = hold
+			} else {
+				rules.onApply = hold
+			}
+			surface := &resultWindowSurface{option: "allow", afterClose: func() { close(release) }}
+			presenter := nativeTypedPresenter(unlockedSession(), surface, operator, rules)
+			presenter.budget = 200 * time.Millisecond
+			result := presenter.present(t.Context(), record)
+			if !surface.timedOut || surface.sentence != "" || surface.windows != 1 || result.ShownInWindow {
+				t.Fatalf("timedOut=%t sentence=%q windows=%d shown=%t", surface.timedOut, surface.sentence, surface.windows, result.ShownInWindow)
+			}
+			if report := presenterResultReport(result); report.Notice != nil || report.OpenQuestions {
+				t.Fatalf("a caller whose time ended reported the save: %+v", report)
+			}
+			var notices []presenterNotice
+			<-followPendingSave(t.Context(), result, func(_ context.Context, n presenterNotice) error {
+				notices = append(notices, n)
+				return nil
+			})
+			if len(notices) != tc.notices || tc.notices == 1 && notices[0].Title != grants.PermissionNotSavedTitle {
+				t.Fatalf("notices after the save ended: %+v", notices)
+			}
+			if surface.windows != 1 {
+				t.Fatalf("a second dialog opened: %d", surface.windows)
+			}
+		})
 	}
 }
 

@@ -90,7 +90,7 @@ func (d *applicationDirectory) observeApplicationLocalHost(ctx context.Context, 
 			return applications.OutcomeUnavailable, "registration"
 		}
 		if !own {
-			switch d.authorized(ctx, caller.subject, ActionApplicationRead, "app:"+application) {
+			switch permission, _ := d.permitted(ctx, caller.subject, ActionApplicationRead, "app:"+application); permission {
 			case legacy.ApplicationOutcomeApplied:
 			case legacy.ApplicationOutcomeUnavailable:
 				return applications.OutcomeUnavailable, "rights"

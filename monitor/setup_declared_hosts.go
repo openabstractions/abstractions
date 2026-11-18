@@ -5,6 +5,7 @@ import (
 	"log"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
@@ -54,6 +55,52 @@ func readSetupDeclaredHosts(ctx context.Context, catalog setup.Catalog) map[setu
 		}
 	}
 	return hosts
+}
+
+// declaredHostOf is the official program app's kept Panel manifest declares
+// (declaredOfficialProgram), read through the runtime's person door. The
+// runtime keeps the declaration only for an image OA's release signer signed
+// that declares an agent section (readPanel). An app that declares none has
+// none; an unreadable declaration writes one log line and has none. Tests
+// replace it.
+var declaredHostOf = func(ctx context.Context, app setup.AppID) (setup.OfficialProgram, bool) {
+	door, err := appPanelDoor(ctx)
+	if err != nil {
+		declaredHostUnreadable(app, err.Error())
+		return setup.OfficialProgram{}, false
+	}
+	reading, err := door.ReadPanel(string(app))
+	switch {
+	case err != nil:
+		declaredHostUnreadable(app, err.Error())
+		return setup.OfficialProgram{}, false
+	case reading.Outcome == applications.OutcomeUnknown:
+		declaredHostUnreadable(app, "")
+		return setup.OfficialProgram{}, false
+	case reading.Outcome != applications.OutcomePage:
+		declaredHostUnreadable(app, reading.Outcome.String()+" "+reading.Reason)
+		return setup.OfficialProgram{}, false
+	}
+	declaredHostUnreadable(app, "")
+	return declaredOfficialProgram(reading)
+}
+
+// declaredHostCauses is the last cause logged for each app whose declared
+// program was unreadable.
+var declaredHostCauses sync.Map
+
+// declaredHostUnreadable writes one log line when app's declared program
+// becomes unreadable for a new cause; the same cause on a later read writes
+// nothing. An empty cause is a read that answered, which forgets the last.
+func declaredHostUnreadable(app setup.AppID, cause string) {
+	if cause == "" {
+		declaredHostCauses.Delete(app)
+		return
+	}
+	if last, ok := declaredHostCauses.Swap(app, cause); ok && last == cause {
+		return
+	}
+	log.Printf("applications: the declared program of %s is unreadable: %s", app, cause)
 }
 
 // declaredOfficialProgram is the official program a kept Panel manifest

@@ -137,13 +137,13 @@ func TestPresenterRedeclaresTheModelHostWithStanding(t *testing.T) {
 	pytorch := setupDeclaration(product.Diffusers, f.program("pytorchd.exe"), t.TempDir())
 	f.waits(t, "the Presenter's pytorch-image", f.edit(t, pytorch), revision)
 	by := rwire.Subject{Account: f.r.owner, Program: f.presenter}
-	if got := f.changes.questionSlots(requester{words: f.changes.requesterWords(by.Program)}, rwire.PolicyChange{Kind: rwire.ChangeKindDeclaration, Name: pytorch.Name, Program: pytorch.Program}, "code", time.Now())["requester"]; got != "OpenAbstractions" {
+	if got := f.changes.questionSlots(t.Context(), requester{words: f.changes.requesterWords(t.Context(), by.Program)}, rwire.PolicyChange{Kind: rwire.ChangeKindDeclaration, Name: pytorch.Name, Program: pytorch.Program}, "code", time.Now())["requester"]; got != "OpenAbstractions" {
 		t.Fatalf("the Presenter's question slot names it %q", got)
 	}
-	if got := f.changes.requesterWords(by.Program); got != "OpenAbstractions" {
+	if got := f.changes.requesterWords(t.Context(), by.Program); got != "OpenAbstractions" {
 		t.Fatalf("the Presenter's question names it %q", got)
 	}
-	if got := f.changes.requesterWords(f.r.operators[0]); got != "the command line" {
+	if got := f.changes.requesterWords(t.Context(), f.r.operators[0]); got != "the command line" {
 		t.Fatalf("the command line reads %q", got)
 	}
 }

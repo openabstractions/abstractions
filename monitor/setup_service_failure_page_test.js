@@ -1,6 +1,7 @@
 // A Catalog row whose step stopped because OpenAbstractions could not be
 // reached says so in one plain sentence with a Retry button; the service
 // resolution chain stays in Technical details (owner's PC, 2026-11-22).
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const assert = require('assert');
 const h = require('./testdata/setup_page_test_helper.js');
 

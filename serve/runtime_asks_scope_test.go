@@ -32,7 +32,7 @@ func TestRuntimeAsksScopeUsesObservedExecutable(t *testing.T) {
 	for _, program := range []string{packaged, filepath.Dir(executable) + string(filepath.Separator) + "." + string(filepath.Separator) + filepath.Base(executable)} {
 		t.Run(program, func(t *testing.T) {
 			r := &runtimeRights{kind: "windows", owner: owner.Uid, operators: []string{program}}
-			a, err := composeAsks(runtimeFlags{stateDir: t.TempDir(), endpoint: fullEndpoint(t, "asks-scope")}, r, func(err error) { t.Error(err) })
+			a, err := composeOpenAsks(t, runtimeFlags{stateDir: t.TempDir(), endpoint: fullEndpoint(t, "asks-scope")}, r, func(err error) { t.Error(err) })
 			if err != nil {
 				t.Fatal(err)
 			}

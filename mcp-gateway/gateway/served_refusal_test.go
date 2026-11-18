@@ -11,7 +11,6 @@ import (
 	facade "github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-facade/go/oatest"
 	"github.com/openabstractions/abstraction-identity/listen"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
 	router "github.com/openabstractions/abstraction-router/go"
 )
 
@@ -66,7 +65,7 @@ func TestRefusalNamesWhereASetUpModelIsServed(t *testing.T) {
 	// The reviewed setup offer supplies its display title where available.
 	// Else this declaration has no title and the router lists its family.
 	display := "ltx2.5"
-	if _, hasSetup := modelhost.PinnedVideoEngine(runtime.GOOS, runtime.GOARCH); hasSetup {
+	if testVideoSetup {
 		display = "LTX-2.5"
 	}
 	wantPicture := display + " is a video model. Call oa_video_generate with model ltx-2.5."

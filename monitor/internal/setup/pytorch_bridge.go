@@ -22,9 +22,9 @@ import (
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	"github.com/openabstractions/abstraction-provider-kit/go/sandbox"
 	"github.com/openabstractions/abstraction-resource/go/wake"
-	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	"github.com/openabstractions/abstraction-storage/go/layout"
+	"github.com/openabstractions/abstraction-storage/go/storeconfig"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
@@ -452,28 +452,28 @@ func pyTorchPair(installed []string, preferred string) []string {
 
 // pictureSetsInstalled is the image sets every file of which lies in OA's
 // picture folder at its pinned size, by the store's own rule
-// (localsource.Pinned.Complete), or is held as an admitted package in OA's
+// (pictureCatalogue.complete), or is held as an admitted package in OA's
 // model store once the runtime removed its plain file (provider kit
 // INF-MP16, "Listing"). A model store that cannot be read is the error;
 // the caller then counts the sets on disk and the sets it serves. An
 // isolated home reads no model store. Tests replace it.
-var pictureSetsInstalled = func(home Home) ([]string, error) {
+var pictureSetsInstalled = func(ctx context.Context, home Home) ([]string, error) {
 	files, models := pictureStoreCatalogue()
 	var packaged map[string]bool
 	if !home.Isolated {
 		var err error
-		if packaged, err = picturePackaged(); err != nil {
+		if packaged, err = picturePackaged(ctx); err != nil {
 			return nil, err
 		}
 	}
-	return picturesComplete(localsource.NewPinned(files, models), pictureStoreRoot(home), packaged), nil
+	return picturesComplete(newPictureCatalogue(files, models), pictureStoreRoot(home), packaged), nil
 }
 
 // pictureSetsOnDisk is the image sets every file of which lies in OA's
 // picture folder at its pinned size. Tests replace it.
 var pictureSetsOnDisk = func(home Home) []string {
 	files, models := pictureStoreCatalogue()
-	return localsource.NewPinned(files, models).CompleteAt(pictureStoreRoot(home))
+	return newPictureCatalogue(files, models).completeAt(pictureStoreRoot(home))
 }
 
 // pictureDefaultPolicy is the account's picture default (INF-R1's generic
@@ -523,7 +523,7 @@ func readPictureInventorySnapshot(ctx context.Context, inventory pictureInventor
 	var cursor, revision string
 	seen := make(map[string]bool)
 	for ctx.Err() == nil {
-		page, err := inventory.ListStore(ctx, localsource.SetupPictureStore, cursor, 128)
+		page, err := inventory.ListStore(ctx, storeconfig.SetupPictureStore, cursor, 128)
 		if err != nil {
 			return false, err
 		}
@@ -532,7 +532,7 @@ func readPictureInventorySnapshot(ctx context.Context, inventory pictureInventor
 		}
 		if cursor == "" {
 			revision = page.Cursor
-			if len(page.Stores) != 1 || page.Stores[0].Name != localsource.SetupPictureStore || !page.Stores[0].Present || len(page.Stores[0].Errors) != 0 {
+			if len(page.Stores) != 1 || page.Stores[0].Name != storeconfig.SetupPictureStore || !page.Stores[0].Present || len(page.Stores[0].Errors) != 0 {
 				return false, errPictureStoreInventory
 			}
 		} else if page.Cursor != revision || len(page.Stores) != 0 {
@@ -734,7 +734,7 @@ func reconcilePyTorchRegistration(ctx context.Context, journal Journal, wait tim
 		return err
 	}
 	prior, recorded := owned.EngineDeclarations[PyTorch]
-	installed, err := pictureSetsInstalled(home)
+	installed, err := pictureSetsInstalled(ctx, home)
 	if err != nil {
 		// Fail open: a model store Setup cannot read counts the sets whose
 		// files lie on disk and keeps each set the registration serves, so
@@ -897,7 +897,7 @@ func pyTorchProveSets(ctx context.Context, journal Journal, a Artifact, sets []s
 		return err
 	}
 	onDisk := pictureSetsOnDisk(home)
-	held, storeErr := pictureSetsInstalled(home)
+	held, storeErr := pictureSetsInstalled(ctx, home)
 	if storeErr != nil {
 		// Fail open: a set proved before for this component stays proved.
 		log.Printf("setup: PyTorch sets: model store unreadable, keeping earlier proofs: %v", storeErr)

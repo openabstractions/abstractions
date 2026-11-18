@@ -58,7 +58,8 @@ func serveAgentConnection(ctx context.Context, presence func(context.Context), b
 		diagnostic.Observe(ctx, "connection_end", err)
 		return err
 	}
-	presenceCtx, cancelPresence := context.WithCancel(ctx)
+	// A connection handed to a successor keeps only its relay.
+	presenceCtx, cancelPresence := untilTransferred(ctx, agentStdioFrom(ctx))
 	defer cancelPresence()
 	presenceDone := make(chan struct{})
 	go func() {

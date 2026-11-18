@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	facade "github.com/openabstractions/abstraction-facade/go"
@@ -17,6 +18,7 @@ import (
 
 const connectUndoTooMany = "Too many changes to undo in one step. Remove the rules on the app's page."
 const connectUndoIncomplete = "The complete record of these changes is unavailable."
+const connectUndoReplaced = "This change has no Undo any more."
 
 type connectUndoRef struct {
 	at   int64
@@ -33,6 +35,14 @@ type connectUndoHistory struct {
 	parts   grants.ConnectActivityIndex
 	commits map[connectUndoRef]connectUndoRecord
 	moves   map[string][]string
+	// latest is each app's most recent Connect: only its Undo stands, as a
+	// later Connect replaces the earlier one's receipt.
+	latest map[string]connectUndoLatest
+}
+
+type connectUndoLatest struct {
+	at     int64
+	origin string
 }
 
 func newConnectUndoHistory() *connectUndoHistory {
@@ -40,6 +50,7 @@ func newConnectUndoHistory() *connectUndoHistory {
 		parts:   make(grants.ConnectActivityIndex),
 		commits: make(map[connectUndoRef]connectUndoRecord),
 		moves:   make(map[string][]string),
+		latest:  make(map[string]connectUndoLatest),
 	}
 }
 
@@ -59,6 +70,10 @@ func (h *connectUndoHistory) observe(record logwire.Record) {
 		if err == nil && countErr == nil && origin != "" && attrs["line"] != "" &&
 			count > 0 && count <= rights.MaxConnectRules {
 			h.commits[connectUndoRef{at: at.UnixMilli(), line: attrs["line"]}] = connectUndoRecord{origin, digest, count}
+			app, _, _ := strings.Cut(origin, "/")
+			if last, ok := h.latest[app]; !ok || at.UnixMilli() > last.at {
+				h.latest[app] = connectUndoLatest{at.UnixMilli(), origin}
+			}
 		}
 	}
 }
@@ -67,6 +82,10 @@ func (h *connectUndoHistory) keys(ref connectUndoRef) ([]wire.SelectorRuleKey, s
 	saved, ok := h.commits[ref]
 	if !ok {
 		return nil, connectUndoIncomplete
+	}
+	app, _, _ := strings.Cut(saved.origin, "/")
+	if last, ok := h.latest[app]; ok && last.origin != saved.origin {
+		return nil, connectUndoReplaced
 	}
 	initial, ok := h.parts.Keys(saved.digest, saved.origin)
 	if !ok || len(initial) != saved.count {

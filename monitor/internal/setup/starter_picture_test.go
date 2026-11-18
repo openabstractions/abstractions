@@ -29,15 +29,10 @@ func TestPictureEngineOfAndItsStarterModel(t *testing.T) {
 		app      bool
 		model    string
 	}{
-		{[]AppID{ComfyUI}, PyTorch, true, PyTorchModelPlan().ID},
-		{[]AppID{ComfyUI, PyTorch}, PyTorch, true, PyTorchModelPlan().ID},
-		{[]AppID{ComfyUI, TheNoise}, TheNoise, false, TheNoiseModelPlan().ID},
-		{[]AppID{ComfyUI, Lemonade}, Lemonade, true, ApprovedBF16Plan().ID},
-		{[]AppID{ComfyUI, Lemonade, PyTorch}, PyTorch, true, PyTorchModelPlan().ID},
 		{[]AppID{TheNoise}, TheNoise, false, TheNoiseModelPlan().ID},
 		{[]AppID{PyTorch}, PyTorch, false, PyTorchModelPlan().ID},
 		{[]AppID{TheNoise, PyTorch}, PyTorch, false, PyTorchModelPlan().ID},
-		{[]AppID{Lemonade}, "", false, ""},
+		{[]AppID{SelectionEngine}, "", false, ""},
 		{[]AppID{OpenCode}, "", false, ""},
 	} {
 		engine, app := PictureEngineOf(plan(c.selected...))
@@ -59,7 +54,7 @@ func TestPictureEngineOfAndItsStarterModel(t *testing.T) {
 func TestStarterPictureConfiguredReadsTheEngineModelJournal(t *testing.T) {
 	ctx := context.Background()
 	journal := Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
-	for _, engine := range []AppID{Lemonade, PyTorch, TheNoise} {
+	for _, engine := range []AppID{SelectionEngine, PyTorch, TheNoise} {
 		read := func() (bool, error) { return starterPictureConfigured(ctx, journal, engine) }
 		if got, err := read(); err != nil || got {
 			t.Fatalf("%s without a journal: %v %v", engine, got, err)
@@ -79,7 +74,7 @@ func TestStarterPictureConfiguredReadsTheEngineModelJournal(t *testing.T) {
 			}
 		}
 	}
-	if StarterModelJournal(journal, Lemonade) != filepath.Join(filepath.Dir(journal.Path), "model.json") ||
+	if StarterModelJournal(journal, SelectionEngine) != filepath.Join(filepath.Dir(journal.Path), "model.json") ||
 		StarterModelJournal(journal, PyTorch) != filepath.Join(filepath.Dir(journal.Path), "model-pytorch-compact.json") ||
 		PictureModelJournal(journal, PyTorchFullModelPlan()) != filepath.Join(filepath.Dir(journal.Path), "model-pytorch.json") {
 		t.Fatal("starter model journals moved from the controllers' paths")
@@ -152,9 +147,9 @@ func TestInstalledPictureModelUsesEligibleOffersAndRecordedServedModel(t *testin
 		journal := Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
 		prepare(t, journal, TheNoiseModelPlan())
 		check(t, journal, "")
-		lemonade := ApprovedBF16Plan()
-		prepare(t, journal, lemonade)
-		check(t, journal, lemonade.Model)
+		selection := ApprovedBF16Plan()
+		prepare(t, journal, selection)
+		check(t, journal, selection.Model)
 		full := PyTorchFullModelPlan()
 		prepare(t, journal, full)
 		check(t, journal, full.Model)

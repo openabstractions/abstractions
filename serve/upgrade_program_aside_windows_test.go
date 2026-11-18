@@ -15,7 +15,15 @@ import (
 
 func testUpgradeProgramAside(t *testing.T) (*os.File, *upgradeExclusion, upgradeProgramLedger) {
 	t.Helper()
-	tools, release, err := holdUpgradeDirectory(t.TempDir())
+	return testUpgradeProgramAsideIn(t, t.TempDir())
+}
+
+func testUpgradeProgramAsideIn(t *testing.T, folder string) (*os.File, *upgradeExclusion, upgradeProgramLedger) {
+	t.Helper()
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tools, release, err := holdUpgradeDirectory(folder)
 	if err != nil {
 		t.Fatal(err)
 	}

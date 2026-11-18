@@ -19,6 +19,7 @@ type agentCompanionFixture struct {
 	changed           string
 	backupUnavailable bool
 	successorFails    bool
+	refused           string
 }
 
 func (p *agentCompanionFixture) Read(_ context.Context, program, key string) ([]byte, error) {
@@ -121,10 +122,13 @@ func (p *agentCompanionFixture) RestoreBackup(_ context.Context, _, _, _ []byte,
 	p.current = true
 	return nil
 }
-func (*agentCompanionFixture) Validate(raw []byte) error {
+func (p *agentCompanionFixture) Validate(raw []byte) error {
 	var v []string
 	if json.Unmarshal(raw, &v) != nil || len(v) != 2 || v[0] == "" || v[1] == "" {
 		return errors.New("fixture declaration missing")
+	}
+	if p.refused != "" && bytes.Contains(raw, []byte(p.refused)) {
+		return errors.New("fixture declaration refused")
 	}
 	return nil
 }

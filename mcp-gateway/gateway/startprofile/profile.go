@@ -9,8 +9,11 @@ import (
 	"errors"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 )
 
 // label is the form of a context or session name.
@@ -54,14 +57,15 @@ func Parse(args []string) (Profile, error) {
 	}
 	p.Name, p.Context, p.Folder, p.StateDir, p.CLIFileID = args[2], args[4], args[6], args[8], args[10]
 	p.Model = args[20]
-	if (p.Name != "claude-v1" && p.Name != "codex-v1") || !label.MatchString(p.Context) || !label.MatchString(p.Model) || !filepath.IsAbs(p.Folder) || !filepath.IsAbs(p.StateDir) || filepath.Clean(p.Folder) != p.Folder || filepath.Clean(p.StateDir) != p.StateDir || p.CLIFileID == "" || len(p.CLIFileID) > 4096 || strings.IndexByte(p.CLIFileID, 0) >= 0 {
+	if !slices.Contains(integrations.FormerStartProfileNames(), p.Name) || !label.MatchString(p.Context) || !label.MatchString(p.Model) || !filepath.IsAbs(p.Folder) || !filepath.IsAbs(p.StateDir) || filepath.Clean(p.Folder) != p.Folder || filepath.Clean(p.StateDir) != p.StateDir || p.CLIFileID == "" || len(p.CLIFileID) > 4096 || strings.IndexByte(p.CLIFileID, 0) >= 0 {
 		return bad()
 	}
 	values := []*uint64{&p.TimeoutMS, &p.OutputBytes, &p.MemoryBytes, &p.BudgetCents}
 	for i, dst := range values {
 		raw := args[12+2*i]
 		v, e := strconv.ParseUint(raw, 10, 64)
-		if e != nil || v == 0 || strconv.FormatUint(v, 10) != raw {
+		// A memory limit of zero is none; the other values bound every start.
+		if e != nil || (v == 0 && dst != &p.MemoryBytes) || strconv.FormatUint(v, 10) != raw {
 			return bad()
 		}
 		*dst = v

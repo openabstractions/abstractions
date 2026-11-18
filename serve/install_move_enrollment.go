@@ -2,15 +2,26 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
 
+	rawcas "github.com/openabstractions/abstraction-cas/go"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
+	registrationwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
@@ -45,28 +56,83 @@ type movedAgentEntry struct {
 	descriptor wire.ApplicationDescriptor
 	binding    string
 	ok         bool
+	// host is the kept agent_host declaration, nil when none.
+	host *registrationwire.AgentHost
+	// raw is the kept manifest, nil for a legacy registration.
+	raw []byte
 }
 
 func (d *applicationDirectory) movedAgentEntryLocked(legacy map[string]wire.ApplicationDescriptor, name string) movedAgentEntry {
 	v, binding, ok := d.agentEntryLocked(legacy, name)
-	return movedAgentEntry{descriptor: v, binding: binding, ok: ok}
+	e := movedAgentEntry{descriptor: v, binding: binding, ok: ok, host: d.keptAgentHostLocked(name)}
+	if d.v3 != nil {
+		if _, found := d.v3.entries[name]; found {
+			e.raw = d.v3.files[name].Raw
+		}
+	}
+	return e
+}
+
+// keptAgentHostLocked is name's kept agent_host declaration, or nil.
+func (d *applicationDirectory) keptAgentHostLocked(name string) *registrationwire.AgentHost {
+	panel, _ := d.keptPanelLocked(name)
+	if panel == nil || panel.AgentHost == nil {
+		return nil
+	}
+	host := *panel.AgentHost
+	return &host
+}
+
+// agentHostCarry is an agent_host change a carried update made: the app,
+// its title, the host declared before and the host declared now. The
+// enrollment carries; the runtime's rights act on the change after the
+// registration lock is released.
+type agentHostCarry struct {
+	name, title   string
+	before, after *registrationwire.AgentHost
+}
+
+// change names what the update did to agent_host: "added", "changed" for
+// another signer or package family, "dropped", or "" when the signer and
+// package family stay. A changed path under the same signer is "".
+func (c agentHostCarry) change() string {
+	switch {
+	case c.before == nil && c.after == nil:
+		return ""
+	case c.before == nil:
+		return "added"
+	case c.after == nil:
+		return "dropped"
+	case c.before.Signer != c.after.Signer || c.before.PackageFamily != c.after.PackageFamily:
+		return "changed"
+	}
+	return ""
+}
+
+// hostCarryLocked is name's agent_host change since before, or nil when the
+// signer and package family stay. The connection carries whatever it reads.
+func (d *applicationDirectory) hostCarryLocked(name, title string, before movedAgentEntry) *agentHostCarry {
+	c := agentHostCarry{name: name, title: title, before: before.host, after: d.keptAgentHostLocked(name)}
+	change := c.change()
+	if change == "" {
+		return nil
+	}
+	log.Printf("applications: %s was updated and its agent host was %s; the connection carries and only answering questions waits for the person", name, change)
+	return &c
 }
 
 // followMovedEnrollmentLocked re-keys name's enrolled mark after its
-// registration moved from before to the current entry. The mark follows only
-// when it was bound to before and the descriptor changed in its program
-// alone. The caller holds the descriptor CAS and has projected the entry.
-func (d *applicationDirectory) followMovedEnrollmentLocked(ctx context.Context, legacy map[string]wire.ApplicationDescriptor, name string, before movedAgentEntry) {
+// registration moved from before to the current entry. The mark follows
+// when it was bound to before, whatever else the app's update changed in
+// its declaration. The caller holds the descriptor CAS and has projected the entry.
+func (d *applicationDirectory) followMovedEnrollmentLocked(ctx context.Context, legacy map[string]wire.ApplicationDescriptor, name string, before movedAgentEntry) (carry *agentHostCarry) {
 	after, binding, ok := d.agentEntryLocked(legacy, name)
 	if !ok {
 		return
 	}
-	same := before.descriptor
-	same.Program = after.Program
-	if !reflect.DeepEqual(same, after) {
-		log.Printf("applications: %s moved with a changed declaration; its enrollment waits for the person", name)
-		return
-	}
+	// The app moved with its maker's update: a changed declaration keeps
+	// the enrollment. What it was allowed keeps working, and an added
+	// request asks at its first use. A changed agent host carries too.
 	marks, base, err := d.readSelfMarksAtDescriptorLocked(ctx)
 	if err != nil {
 		log.Printf("applications: %s moved; its enrollment was not read: %v", name, err)
@@ -90,8 +156,13 @@ func (d *applicationDirectory) followMovedEnrollmentLocked(ctx context.Context, 
 	if applicationAgentBytesChecked {
 		agent.ImageHash = image.Hash
 	}
+	old := mark
 	mark.Agent = &agent
 	mark.Program, mark.ProgramKey = after.Program, image.Key
+	if err := d.carryCatalogueCompanionLocked(ctx, name, old, mark); err != nil {
+		log.Printf("applications: %s moved; its catalogue host record was not carried: %v", name, err)
+		return
+	}
 	next := maps.Clone(marks)
 	next[name] = mark
 	d.selfBase = base
@@ -100,11 +171,181 @@ func (d *applicationDirectory) followMovedEnrollmentLocked(ctx context.Context, 
 		return
 	}
 	log.Printf("applications: OA moved %s; its enrollment follows %s from %s", name, after.Program, before.descriptor.Program)
+	d.noteCarriedLocked(name, before, after.Title)
+	return d.hostCarryLocked(name, after.Title, before)
+}
+
+// noteCarriedLocked writes the Activity lines of a carried update: a new
+// title, and each command whose class the update lowered or added with a
+// class that needs no person-only question. The update asks nothing.
+func (d *applicationDirectory) noteCarriedLocked(name string, before movedAgentEntry, title string) {
+	shownBefore := before.descriptor.Title
+	if host := d.hostTitleLocked(before.host, name); host != "" {
+		shownBefore = host
+	}
+	title = d.shownTitleLocked(name, title)
+	d.noteRenamedLocked(name, shownBefore, title)
+	if d.activity == nil || d.v3 == nil {
+		return
+	}
+	was := map[string]appmodel.CommandClass{}
+	for _, c := range applicationOffers(before.raw) {
+		was[c.Name] = c.Class
+	}
+	lowered := lowerCommandClasses(applicationOffers(before.raw), applicationOffers(d.v3.files[name].Raw))
+	for _, c := range lowered {
+		from := "none"
+		if old, ok := was[c.Name]; ok {
+			from = old.String()
+		}
+		log.Printf("applications: the update of %s moves its command %s from class %s to %s", name, c.Name, from, c.Class.String())
+	}
+	for _, more := range d.widenedGrantsLocked(name, was, lowered) {
+		line := "After an update, " + activityTitle(more.title) + " can use " + strconv.Itoa(more.count) + " more " + activityTitle(title) + " commands without asking you."
+		if more.count == 1 {
+			line = "After an update, " + activityTitle(more.title) + " can use one more " + activityTitle(title) + " command without asking you."
+		}
+		d.activity("application.updated.command", line, map[string]string{"app": name, "holder": more.program, "commands": strconv.Itoa(more.count)})
+	}
+}
+
+// widenedGrant is another app whose grants on an updated app now cover
+// count more of its commands.
+type widenedGrant struct {
+	program, title string
+	count          int
+}
+
+// widenedGrantsLocked lists, in program order, each other app holding an
+// Allow on name's command classes that covers a lowered or added command
+// now and did not cover it before.
+func (d *applicationDirectory) widenedGrantsLocked(name string, was map[string]appmodel.CommandClass, lowered []appmodel.DeclaredCommand) []widenedGrant {
+	if len(lowered) == 0 || d.connectRules == nil || d.connectRules.policy == nil {
+		return nil
+	}
+	snapshot, err := d.connectRules.policy.RevokingSnapshot()
+	if err != nil {
+		log.Printf("applications: the grants on %s do not read, so the update's command lines are only logged: %v", name, err)
+		return nil
+	}
+	own := ""
+	if d.v3 != nil {
+		own = d.v3.files[name].Source.Program
+	}
+	classes := map[string]map[string]bool{}
+	for _, rule := range snapshot.Rules {
+		class, ok := strings.CutPrefix(rule.Action, "abstraction.facade/command.")
+		if !ok || !rule.Permit || rule.Resource != "app:"+name || samePrograms(rule.Subject.Program, own) {
+			continue
+		}
+		if classes[rule.Subject.Program] == nil {
+			classes[rule.Subject.Program] = map[string]bool{}
+		}
+		classes[rule.Subject.Program][class] = true
+	}
+	var out []widenedGrant
+	for _, program := range slices.Sorted(maps.Keys(classes)) {
+		held, count := classes[program], 0
+		for _, c := range lowered {
+			old, existed := was[c.Name]
+			if held[c.Class.String()] && (!existed || !held[old.String()]) {
+				count++
+			}
+		}
+		if count > 0 {
+			out = append(out, widenedGrant{program: program, title: d.programShownTitleLocked(program), count: count})
+		}
+	}
+	return out
+}
+
+// shownTitleLocked is the title Activity and the Apps page show for name:
+// the title of the app registered for the program its kept agent_host
+// declares, else title.
+func (d *applicationDirectory) shownTitleLocked(name, title string) string {
+	if host := d.hostTitleLocked(d.keptAgentHostLocked(name), name); host != "" {
+		return host
+	}
+	return title
+}
+
+// hostTitleLocked is the title of the app, other than name, registered for
+// the program host declares, or the empty string.
+func (d *applicationDirectory) hostTitleLocked(host *registrationwire.AgentHost, name string) string {
+	// A kept agent_host counts only from an image whose bytes are vouched
+	// for: one of OpenAbstractions' own names, which only such an image
+	// holds. Any other app shows its own title.
+	if host == nil || host.Program == "" || !ourName(name) {
+		return ""
+	}
+	path, ok := agentHostPath(host.Program)
+	if !ok {
+		return ""
+	}
+	for other, desc := range d.descriptors {
+		if other != name && desc.Program != "" && identity.SameSubjectProgram(path, desc.Program) {
+			return appservice.DisplayTitle(desc)
+		}
+	}
+	return ""
+}
+
+// programShownTitleLocked is the title of the app whose program is program,
+// or its file name when no app is registered for it.
+func (d *applicationDirectory) programShownTitleLocked(program string) string {
+	for _, desc := range d.descriptors {
+		if desc.Program != "" && samePrograms(desc.Program, program) {
+			if title := d.shownTitleLocked(desc.Name, appservice.DisplayTitle(desc)); title != "" {
+				return title
+			}
+		}
+	}
+	return programFileStem(program)
+}
+
+// lowerCommandClasses lists, in after's order, each command of after whose
+// class is lower than its class in before, and each command added with a
+// class that needs no person-only question.
+func lowerCommandClasses(before, after []appmodel.DeclaredCommand) []appmodel.DeclaredCommand {
+	was := make(map[string]appmodel.CommandClass, len(before))
+	for _, c := range before {
+		was[c.Name] = c.Class
+	}
+	var out []appmodel.DeclaredCommand
+	for _, c := range after {
+		old, existed := was[c.Name]
+		if existed && c.Class < old || !existed && c.Class != appmodel.CommandClassDestroy && c.Class != appmodel.CommandClassSend {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// noteRenamedLocked writes the Activity line of an app whose update gave it
+// a new title.
+func (d *applicationDirectory) noteRenamedLocked(name, before, after string) {
+	if before == "" || after == "" || before == after || d.activity == nil {
+		return
+	}
+	d.activity("application.updated", activityTitle(before)+" was updated and is now called "+activityTitle(after)+".", map[string]string{"app": name})
+}
+
+// activityTitle is a title on one line with no control characters, and an
+// app's title cannot shape an Activity line.
+func activityTitle(title string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, title))
 }
 
 // acceptedUpdate asks Rights whether f, the image name's own program registers
 // now, continues the app that entry holds, and returns the image's SHA-256 when
-// it does. Rights reads files, so the caller holds no directory lock.
+// it does. It is the first half of followUpdatedApp: in the same answer Rights
+// moves the app's image pin to the accepted image. Rights reads files, so the
+// caller holds no directory lock.
 func (d *applicationDirectory) acceptedUpdate(ctx context.Context, name string, f applicationV3ManifestFile, held *heldApplicationManifest) string {
 	if !d.lock(ctx) {
 		return ""
@@ -116,6 +357,16 @@ func (d *applicationDirectory) acceptedUpdate(ctx context.Context, name string, 
 			old, exists = d.v3.files[name], true
 		}
 	}
+	if exists {
+		// The pin moves only for an app that is on: an agent app the person
+		// turned off, or one being removed, carries nothing.
+		marks, _, err := d.readSelfMarksAtDescriptorLocked(ctx)
+		if err != nil {
+			exists = false
+		} else if m, ok := marks[name]; ok && (m.Removing || m.Kind == "agent" && !enrolledMark(m)) {
+			exists = false
+		}
+	}
 	d.unlock()
 	if !exists || !old.Source.sameProgram(f.Source) || sameApplicationV3Candidate(old, f) {
 		return ""
@@ -125,7 +376,7 @@ func (d *applicationDirectory) acceptedUpdate(ctx context.Context, name string, 
 		log.Printf("applications: the updated image of %s was not read; its Connect waits: %v", name, err)
 		return ""
 	}
-	accepted, err := d.appImageContinues(ctx, name, f.Source.Program, f.Source.FileKey, hash)
+	accepted, err := d.appImageFollows(ctx, name, f.Source.Program, f.Source.FileKey, hash)
 	if err != nil {
 		log.Printf("applications: Rights did not decide on the updated image of %s; its Connect waits: %v", name, err)
 		return ""
@@ -137,55 +388,80 @@ func (d *applicationDirectory) acceptedUpdate(ctx context.Context, name string, 
 	return hash
 }
 
-// followUpdatedEnrollmentLocked keeps the person's Connect when name's program
-// registers its updated image at the same place: a new registration revision of
-// a continuing app removes nothing.
+// followUpdatedApp keeps the person's Connect when name's program registers
+// its updated image at the same place: a new registration revision of a
+// continuing app removes nothing. It is the one writer of an app's image
+// continuity. acceptedUpdate gave Rights' AppContinues answer and moved the
+// image pin; this edit moves the connect-kept record, the enrollment mark,
+// the catalogue host record and the receiver holder to that image.
 // accepted is the SHA-256 of the image Rights accepted, and the mark takes that
 // image. Without it only the binding follows: the mark keeps the file key the
 // person connected, so it stays off until Rights accepts the new image. The
 // caller holds the descriptor CAS and has projected the entry.
-func (d *applicationDirectory) followUpdatedEnrollmentLocked(ctx context.Context, legacy map[string]wire.ApplicationDescriptor, name string, before movedAgentEntry, key, accepted string) error {
-	after, binding, ok := d.agentEntryLocked(legacy, name)
-	if !ok {
-		return nil
-	}
+func (d *applicationDirectory) followUpdatedApp(ctx context.Context, legacy map[string]wire.ApplicationDescriptor, name string, before movedAgentEntry, program, key, accepted string) (*agentHostCarry, error) {
 	marks, base, err := d.readSelfMarksAtDescriptorLocked(ctx)
 	if err != nil {
-		return fmt.Errorf("applications: %s was updated; its enrollment was not read: %w", name, err)
+		return nil, fmt.Errorf("applications: %s was updated; its enrollment was not read: %w", name, err)
+	}
+	// The app may have been turned off or begun its removal after Rights
+	// accepted the image: such an app carries nothing.
+	if m, ok := marks[name]; ok && (m.Removing || m.Kind == "agent" && !enrolledMark(m)) {
+		if accepted != "" {
+			log.Printf("applications: %s was turned off or is being removed during its update; its Connect record stays", name)
+		}
+		return nil, nil
+	}
+	if accepted != "" {
+		if err := d.followConnectKeptLocked(ctx, name, program, key, accepted); err != nil {
+			return nil, fmt.Errorf("applications: %s was updated; its Connect record did not follow: %w", name, err)
+		}
+	}
+	if !before.ok {
+		return nil, nil
+	}
+	after, binding, ok := d.agentEntryLocked(legacy, name)
+	if !ok {
+		return nil, nil
 	}
 	mark, found := marks[name]
 	if !found || !enrolledMark(mark) || mark.Agent.Binding != before.binding || mark.Program != before.descriptor.Program {
-		return nil
+		return nil, nil
 	}
-	if after.Program != before.descriptor.Program || after.Title != before.descriptor.Title {
-		log.Printf("applications: %s was updated with another title or program; its enrollment waits for the person", name)
-		return nil
+	if after.Program != before.descriptor.Program {
+		log.Printf("applications: A different program registered as %s (%s, before %s); it is a new registration", name, after.Program, before.descriptor.Program)
+		return nil, nil
 	}
 	if accepted == "" && key == mark.ProgramKey {
 		// The file was rewritten in place: its key cannot tell the images
 		// apart, so the mark keeps the old binding and reads answer none.
 		log.Printf("applications: %s was rewritten in place and Rights did not accept it; its enrollment waits for the person", name)
-		return nil
+		return nil, nil
 	}
+	old := mark
 	agent := *mark.Agent
 	agent.Binding = binding
 	if accepted != "" {
 		if key != mark.ProgramKey {
 			agent.MovedKey, mark.ProgramKey = mark.ProgramKey, key
+			d.movedPlacementLocked(name, key, d.now())
 		}
 		if applicationAgentBytesChecked {
 			agent.ImageHash = accepted
 		}
 	}
 	mark.Agent = &agent
+	if err := d.carryCatalogueCompanionLocked(ctx, name, old, mark); err != nil {
+		return nil, fmt.Errorf("applications: %s was updated; its catalogue host record did not follow: %w", name, err)
+	}
 	next := maps.Clone(marks)
 	next[name] = mark
 	d.selfBase = base
 	if err := d.persistUnconfirmedAtDescriptorLocked(ctx, next, legacy); err != nil {
-		return fmt.Errorf("applications: %s was updated; its enrollment did not follow: %w", name, err)
+		return nil, fmt.Errorf("applications: %s was updated; its enrollment did not follow: %w", name, err)
 	}
-	log.Printf("applications: %s was updated at %s; its enrollment follows, accepted=%t", name, after.Program, accepted != "")
-	return nil
+	log.Printf("applications: %s was updated at %s; its enrollment follows, accepted=%t (AppContinues)", name, after.Program, accepted != "")
+	d.noteCarriedLocked(name, before, after.Title)
+	return d.hostCarryLocked(name, after.Title, before), nil
 }
 
 func enrolledMark(m selfMark) bool {
@@ -238,6 +514,7 @@ func (d *applicationDirectory) repairMovedEnrollments(ctx context.Context, m ins
 			mark.Agent = &agent
 			mark.ProgramKey = image.Key
 			next[name] = mark
+			d.movedPlacementLocked(name, image.Key, d.now())
 			lines = append(lines, fmt.Sprintf("enrollment %s: OA updated %s; the enrollment follows the new file", name, mark.Program))
 		}
 		if next == nil {
@@ -270,4 +547,322 @@ func (m installMove) image(ctx context.Context, program string) (agentUpdateImag
 		return agentUpdateImage{}, errors.New("no standing rule")
 	}
 	return heldUpdateImage(ctx, program, func(f *os.File) bool { return m.shippedHeld(program, f) })
+}
+
+// legacyEnrollment is an enrolled app's legacy registration and mark, read
+// before an installed integration replaces that legacy entry. A runtime
+// before applications@3 manifests registered OA's own agent helpers as
+// legacy descriptors; the installed helper's manifest continues them.
+type legacyEnrollment struct {
+	name   string
+	before movedAgentEntry
+	mark   selfMark
+	// noted is true when a takeover note holds this enrollment.
+	noted bool
+}
+
+type legacyEnrollmentKey struct{}
+
+func withLegacyEnrollment(ctx context.Context, e *legacyEnrollment) context.Context {
+	if e == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, legacyEnrollmentKey{}, *e)
+}
+
+// legacyEnrollmentFor is the legacy enrollment this registration of name by
+// the installed image to continues, when the installed image took name over
+// from the legacy entry's program.
+func legacyEnrollmentFor(ctx context.Context, name, to string) (legacyEnrollment, bool) {
+	e, ok := ctx.Value(legacyEnrollmentKey{}).(legacyEnrollment)
+	if !ok || e.name != name || !integrationTookOver(ctx, name, e.mark.Program, to) {
+		return legacyEnrollment{}, false
+	}
+	return e, true
+}
+
+// readLegacyEnrollmentLocked reads name's enrolled mark bound to its legacy
+// entry, or nil when name has none. The caller holds the directory lock.
+func (d *applicationDirectory) readLegacyEnrollmentLocked(ctx context.Context, name string) *legacyEnrollment {
+	var out *legacyEnrollment
+	err := d.withRegistrationReadLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
+		marks, _, err := d.readSelfMarksAtDescriptorLocked(ctx)
+		if err != nil {
+			return err
+		}
+		mark, found := marks[name]
+		if !found || !enrolledMark(mark) {
+			return nil
+		}
+		before := d.movedAgentEntryLocked(legacy, name)
+		if !before.ok || mark.Agent.Binding != before.binding || !samePrograms(mark.Program, before.descriptor.Program) {
+			log.Printf("applications: %s's enrollment is not bound to its legacy entry; the installed integration is a new registration (entry %v, binding %v, program %v)",
+				name, before.ok, mark.Agent.Binding == before.binding, samePrograms(mark.Program, before.descriptor.Program))
+			return nil
+		}
+		out = &legacyEnrollment{name: name, before: before, mark: mark}
+		return nil
+	})
+	if err != nil {
+		log.Printf("applications: %s's enrollment could not be read before its legacy entry was replaced; it is a new registration: %v", name, err)
+		return nil
+	}
+	return out
+}
+
+// restoreLegacyEnrollmentLocked writes e's mark back for the installed
+// image's registration of e.name, bound to that registration and image. The
+// person's answer, its Asks record and the mark's basis stay as they were.
+// The caller holds the descriptor CAS and has projected the entry.
+func (d *applicationDirectory) restoreLegacyEnrollmentLocked(ctx context.Context, legacy map[string]wire.ApplicationDescriptor, e legacyEnrollment, f applicationV3ManifestFile) *agentHostCarry {
+	after, binding, ok := d.agentEntryLocked(legacy, e.name)
+	if !ok || !samePrograms(after.Program, f.Source.Program) {
+		log.Printf("applications: %s's enrollment was not carried to its installed integration: its entry is missing or names another program (entry %v)", e.name, ok)
+		d.dropTakeoverNoteLocked(ctx, e.name)
+		return nil
+	}
+	marks, base, err := d.readSelfMarksAtDescriptorLocked(ctx)
+	if err != nil {
+		log.Printf("applications: %s's enrollment was not carried to its installed integration: %v", e.name, err)
+		return nil
+	}
+	if current, found := marks[e.name]; found && current.Kind == "agent" {
+		// A mark written after the legacy entry went stands: the carry
+		// already ran, or the person acted on the app since.
+		d.dropTakeoverNoteLocked(ctx, e.name)
+		return nil
+	}
+	mark := e.mark
+	agent := *mark.Agent
+	agent.Binding = binding
+	if mark.ProgramKey != f.Source.FileKey {
+		agent.MovedKey = mark.ProgramKey
+	}
+	mark.Agent = &agent
+	mark.Program, mark.ProgramKey = after.Program, f.Source.FileKey
+	if err := d.carryCatalogueCompanionLocked(ctx, e.name, e.mark, mark); err != nil {
+		log.Printf("applications: %s's catalogue host record was not carried to its installed integration: %v", e.name, err)
+		return nil
+	}
+	next := maps.Clone(marks)
+	if next == nil {
+		next = map[string]selfMark{}
+	}
+	next[e.name] = mark
+	d.selfBase = base
+	if err := d.persistUnconfirmedAtDescriptorLocked(ctx, next, legacy); err != nil {
+		log.Printf("applications: %s's enrollment was not carried to its installed integration: %v", e.name, err)
+		return nil
+	}
+	log.Printf("applications: %s's enrollment follows its installed integration %s from %s", e.name, after.Program, e.mark.Program)
+	if err := takeoverStep("restored"); err != nil {
+		log.Printf("applications: %s's takeover stopped before its note was removed: %v", e.name, err)
+		return nil
+	}
+	d.dropTakeoverNoteLocked(ctx, e.name)
+	d.noteCarriedLocked(e.name, e.before, after.Title)
+	return d.hostCarryLocked(e.name, after.Title, e.before)
+}
+
+// takeoverStep runs after each write of a legacy takeover. Tests stop the
+// takeover there.
+var takeoverStep = func(string) error { return nil }
+
+// followConnectKeptLocked moves name's connect-kept record to the accepted
+// image at the same program: its file key and digest name the new image, and
+// the record no longer carries a publisher of its own. A record of another
+// program, or none, stays as it is.
+func (d *applicationDirectory) followConnectKeptLocked(ctx context.Context, name, program, key, accepted string) error {
+	raw, err := rawcas.ReadLimitContext(ctx, filepath.Join(d.dir, connectKeptFile), connectKeptLimit)
+	if errors.Is(err, os.ErrNotExist) || err == nil && raw == nil {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	kept := map[string]connectKept{}
+	if json.Unmarshal(raw, &kept) != nil {
+		return nil
+	}
+	record, ok := kept[name]
+	if !ok || !identity.SameSubjectProgram(record.Program, program) || record.FileKey == key && strings.EqualFold(record.SHA256, accepted) {
+		return nil
+	}
+	record.FileKey, record.SHA256, record.Publisher = key, accepted, ""
+	return d.recordConnectKeepLocked(ctx, name, record)
+}
+
+// allowedImageHashed, when set, runs after followAllowedImage has read the
+// registered file and before it takes the directory lock again.
+var allowedImageHashed func()
+
+// followAllowedImage runs followUpdatedApp for the app registered at
+// program, after the person's Allow moved its image pin to image: the
+// Connect record, enrollment mark and catalogue host record follow that
+// image, as they follow an update Rights accepts at registration. The
+// registered file must still carry image.
+func (d *applicationDirectory) followAllowedImage(ctx context.Context, program, image string) error {
+	if d == nil {
+		return nil
+	}
+	if !d.lock(ctx) {
+		return ctx.Err()
+	}
+	name, key, path := "", "", ""
+	if d.v3 != nil {
+		for n, f := range d.v3.files {
+			if e, ok := d.v3.entries[n]; ok && e.State == "enabled" && samePrograms(f.Source.Program, program) {
+				name, key, path = n, f.Source.FileKey, f.Source.Program
+				break
+			}
+		}
+	}
+	d.unlock()
+	if name == "" {
+		return nil
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	sum := sha256.New()
+	_, err = io.Copy(sum, file)
+	file.Close()
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(hex.EncodeToString(sum.Sum(nil)), image) {
+		log.Printf("applications: %s changed again after the person allowed it; its enrollment waits", name)
+		return nil
+	}
+	if allowedImageHashed != nil {
+		allowedImageHashed()
+	}
+	if !d.lock(ctx) {
+		return ctx.Err()
+	}
+	var carried *agentHostCarry
+	followed := false
+	defer func() {
+		d.unlock()
+		if carried != nil && d.agentHostCarried != nil {
+			d.agentHostCarried(ctx, *carried)
+		}
+		if followed {
+			d.endEarlierImagePresences(ctx, name)
+		}
+	}()
+	return d.withRegistrationStorageLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
+		f, ok := d.v3.files[name]
+		if e, found := d.v3.entries[name]; !ok || !found || e.State != "enabled" || f.Source.FileKey != key {
+			return nil
+		}
+		// Two Allows close together each follow only the image Rights holds
+		// pinned now, so the pin and the enrollment mark name one image.
+		if pinned, err := d.programPinImage(ctx, f.Source.Program); err != nil {
+			return err
+		} else if pinned != image {
+			log.Printf("applications: %s's pin moved past the allowed image; its enrollment follows the pinned one", name)
+			return nil
+		}
+		carried, err = d.followUpdatedApp(ctx, legacy, name, d.movedAgentEntryLocked(legacy, name), f.Source.Program, f.Source.FileKey, image)
+		followed = err == nil
+		return err
+	})
+}
+
+// allowedImageUnfollowedLocked is the image registered for name when Rights
+// holds it pinned, the person answered Allow to the changed-program question
+// about that image, and the enrollment mark still names another image: a stop
+// between the Allow's pin and its mark left them apart. It is "" otherwise.
+func (d *applicationDirectory) allowedImageUnfollowedLocked(ctx context.Context, name string, f applicationV3ManifestFile) string {
+	image := f.Source.ImageSHA256
+	if image == "" {
+		image = f.Image
+	}
+	if image == "" {
+		return ""
+	}
+	marks, _, err := d.readSelfMarksAtDescriptorLocked(ctx)
+	if err != nil {
+		return ""
+	}
+	m, ok := marks[name]
+	if !ok || !enrolledMark(m) || m.Agent.ImageHash == image {
+		return ""
+	}
+	pinned, err := d.programPinImage(ctx, f.Source.Program)
+	if err != nil || pinned != image {
+		return ""
+	}
+	if d.connectRules == nil || d.connectRules.changedProgramKept == nil || !d.connectRules.changedProgramKept(f.Source.Program, image) {
+		return ""
+	}
+	return image
+}
+
+// endEarlierImagePresences ends each idle presence of name that an earlier
+// image of its registered program announced, after the person connected or
+// allowed the image the enrollment mark names now. A presence that holds a
+// live inbox for any of its chats stays: each of those chats ends when a
+// process of the current image opens its inbox. Presences of the app's other
+// programs stay.
+func (d *applicationDirectory) endEarlierImagePresences(ctx context.Context, name string) {
+	if !d.lock(ctx) {
+		return
+	}
+	defer d.unlock()
+	key, hash, program := "", "", ""
+	err := d.withRegistrationReadLocked(ctx, func(map[string]wire.ApplicationDescriptor) error {
+		marks, _, err := d.readSelfMarksAtDescriptorLocked(ctx)
+		if err != nil {
+			return err
+		}
+		m := marks[name]
+		if m.Agent == nil || m.Agent.State != "enrolled" {
+			return nil
+		}
+		key, hash, program = m.ProgramKey, m.Agent.ImageHash, m.Program
+		if d.v3 != nil {
+			if f, ok := d.v3.files[name]; ok {
+				program = f.Source.Program
+			}
+		}
+		return nil
+	})
+	if err != nil || key == "" || program == "" {
+		return
+	}
+	ended, kept := false, false
+	for id, l := range d.instances {
+		if l.application != name || l.agentAdmission == nil || !samePrograms(l.agentAdmission.Image.Program, program) {
+			continue
+		}
+		image := l.agentAdmission.Image
+		if image.Key == key && (!applicationAgentBytesChecked || image.Hash == hash) {
+			continue
+		}
+		live := false
+		for _, c := range l.value.Contexts {
+			if d.messageContextLiveLocked(name, c.Name) {
+				live = true
+				break
+			}
+		}
+		if live {
+			kept = true
+			continue
+		}
+		d.removeInstanceLocked(id)
+		ended = true
+	}
+	if kept {
+		log.Printf("applications: a chat of %s's earlier program holds its inbox; it ends when the current program opens that inbox", name)
+	}
+	if ended {
+		log.Printf("applications: the earlier program's idle presence of %s ended at the person's Connect or Allow", name)
+		d.expireNativeInboxesLocked()
+		d.notifyDirectoryLocked()
+		d.recheckMessageReceiverLocked(name)
+	}
 }

@@ -34,7 +34,7 @@ func TestOneNativeHelperMultiplexesImageWaitModelsAndSend(t *testing.T) {
 	deadline, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	for {
-		out := h.call(openCodeChatStartTool, map[string]any{})
+		out := h.call(ToolChatStart, map[string]any{})
 		var bound struct{ Outcome string }
 		_ = json.Unmarshal([]byte(out.Content[0].(*mcp.TextContent).Text), &bound)
 		if bound.Outcome == "observed" {

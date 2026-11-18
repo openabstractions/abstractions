@@ -368,6 +368,9 @@ func (r *runtimeRights) repairMovedRules(ctx context.Context, m installMove, rep
 		return
 	}
 	r.reportAutomaticReceiptFailure()
+	if err := r.kept().followReceivers(m.path); err != nil {
+		report(fmt.Errorf("rights: installation moved; the kept wakes were not moved: %w", err))
+	}
 	snapshot, err := r.policy.OperatorSnapshot()
 	if err != nil {
 		report(fmt.Errorf("rights: installation moved; the rules were not read: %w", err))

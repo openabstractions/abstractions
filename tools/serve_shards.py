@@ -62,7 +62,7 @@ def write(log: Path, root: Path = ROOT) -> None:
     placed = place(times)
     lines = ["# serve test\tWindows seconds (measured, or the log's mean)\tshard of %d; scripts/serve_shards.py --write rebuilds it" % SHARDS]
     lines += [f"{name}\t{times[name]:.2f}\t{placed[name]}" for name in tests]
-    (root / "serve" / "testdata" / "windows-shards.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (root / "serve" / "testdata" / "windows-shards.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 
 def findings(root: Path = ROOT) -> list[str]:

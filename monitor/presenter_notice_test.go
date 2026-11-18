@@ -12,7 +12,7 @@ import (
 )
 
 // Architect popup ruling 2026-11-10, row 28: Setup the person started that
-// didn't finish is one notification with Open Catalog; a removed permission is
+// didn't finish is one notification with Set up engines; a removed permission is
 // no popup.
 func TestSetupThatDidNotFinishIsOneNoticeWithOpenSetup(t *testing.T) {
 	report := presenterResultReport(presentResult{Outcome: presentUnavailable, Err: providerConnectError("DeepSeek refused the key.")})
@@ -46,7 +46,7 @@ func TestSetupThatDidNotFinishIsOneNoticeWithOpenSetup(t *testing.T) {
 func TestPresenterNoticeOpensSetup(t *testing.T) {
 	q := presenterNoticeRequest(presenterNotice{Title: "DeepSeek not connected", Body: "The key was refused.", Action: noticeOpenSetup}, time.Now())
 	if !asks.ValidNotificationRequest(q) || !strings.HasPrefix(q.RequestRef.Key, presenterNoticePrefix) || len(q.Actions) != 1 ||
-		q.Actions[0].ID != noticeOpenSetup || q.Actions[0].Title != "Open Catalog" || q.Actions[0].Activation != askclient.NotificationActivationApp {
+		q.Actions[0].ID != noticeOpenSetup || q.Actions[0].Title != "Set up engines" || q.Actions[0].Activation != askclient.NotificationActivationApp {
 		t.Fatalf("request %+v", q)
 	}
 	if plain := presenterNoticeRequest(presenterNotice{Title: "Couldn't save that permission", Body: "OpenCode will ask again."}, time.Now()); len(plain.Actions) != 0 || !asks.ValidNotificationRequest(plain) {

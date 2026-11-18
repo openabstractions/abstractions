@@ -4,11 +4,28 @@ const HEX = "0123456789abcdef";
 const ENC = new TextEncoder();
 const SHORT = { 0x22: '\\"', 0x5c: "\\\\", 0x08: "\\b", 0x0c: "\\f", 0x0a: "\\n", 0x0d: "\\r", 0x09: "\\t" };
 
+// Out writes into one growing byte buffer; b is a view of the bytes written.
 class Out {
-  constructor() { this.b = []; }
-  byte(c) { this.b.push(c); }
-  ascii(s) { for (let i = 0; i < s.length; i++) this.b.push(s.charCodeAt(i)); }
-  bytes() { return Uint8Array.from(this.b); }
+  constructor() { this.buf = new Uint8Array(256); this.n = 0; }
+  get b() { return this.buf.subarray(0, this.n); }
+  room(k) {
+    if (this.n + k <= this.buf.length) return;
+    let size = this.buf.length * 2;
+    while (size < this.n + k) size *= 2;
+    const grown = new Uint8Array(size);
+    grown.set(this.buf.subarray(0, this.n));
+    this.buf = grown;
+  }
+  byte(c) { this.room(1); this.buf[this.n++] = c; }
+  ascii(s) { this.room(s.length); for (let i = 0; i < s.length; i++) this.buf[this.n++] = s.charCodeAt(i); }
+  // utf8 writes s as UTF-8 and returns the offset where it starts.
+  utf8(s) {
+    this.room(s.length * 3);
+    const at = this.n;
+    this.n += ENC.encodeInto(s, this.buf.subarray(at)).written;
+    return at;
+  }
+  bytes() { return this.buf.slice(0, this.n); }
 }
 
 function escByte(out, c) {
@@ -77,7 +94,14 @@ function rawmap(out, m, depth) {
 
 function esc(out, s) {
   out.byte(0x22);
-  for (const c of ENC.encode(s)) escByte(out, c);
+  const at = out.utf8(s), end = out.n;
+  let i = at;
+  while (i < end) { const c = out.buf[i]; if (c < 0x20 || c === 0x22 || c === 0x5c) break; i++; }
+  if (i < end) {
+    const rest = out.buf.slice(i, end);
+    out.n = i;
+    for (const c of rest) escByte(out, c);
+  }
   out.byte(0x22);
 }
 
@@ -1697,6 +1721,8 @@ export function encode(v) {
 
 // A BOM inside a JSON string is data, not a stream signature.
 const DEC = new TextDecoder("utf-8", {ignoreBOM: true});
+// STRICT refuses every byte sequence that is not well-formed UTF-8.
+const STRICT = new TextDecoder("utf-8", {ignoreBOM: true, fatal: true});
 const DEPTH_LIMIT = 1000;
 const I64_DIGITS = 19;
 const UNESCAPE = { 0x22: 0x22, 0x5c: 0x5c, 0x2f: 0x2f, 0x62: 0x08, 0x66: 0x0c, 0x6e: 0x0a, 0x72: 0x0d, 0x74: 0x09 };
@@ -1741,7 +1767,7 @@ function validUtf8(b) {
 }
 
 class Reader {
-  constructor(buf) { this.buf = buf; this.pos = 0; this.depth = 0; this.limit = DEPTH_LIMIT; }
+  constructor(buf) { this.buf = buf; this.pos = 0; this.depth = 0; this.limit = DEPTH_LIMIT; this.proven = 0; this.provenEnd = 0; }
 
   refuse(word) { return new Refusal(word, this.pos); }
 
@@ -1759,7 +1785,22 @@ class Reader {
   string() {
     if (this.at() !== 0x22) throw this.refuse("wrong_type");
     this.pos++;
-    const out = [];
+    // A run without escapes or control bytes decodes in place.
+    const start = this.pos;
+    let end = start;
+    while (end < this.buf.length) {
+      const c = this.buf[end];
+      if (c === 0x22 || c === 0x5c || c < 0x20) break;
+      end++;
+    }
+    if (end < this.buf.length && this.buf[end] === 0x22) {
+      let text;
+      try { text = STRICT.decode(this.buf.subarray(start, end)); } catch { this.pos = end + 1; throw this.refuse("bad_string"); }
+      this.pos = end + 1;
+      return text;
+    }
+    const out = Array.from(this.buf.subarray(start, end));
+    this.pos = end;
     for (;;) {
       if (this.pos >= this.buf.length) throw this.refuse("malformed");
       const c = this.buf[this.pos];
@@ -2010,6 +2051,7 @@ class CompactEncodedCounter {
 }
 
 function checkEncodedSize(r, limit) {
+  if (r.proven > 0 && limit >= r.proven && r.pos < r.provenEnd) return;
   let depth = r.depth, quoted = false, escaped = false, count = 0;
   for (let i = r.pos; i < r.buf.length; i++) {
     if (i-r.pos >= 1048576) throw r.refuse("encoded_size");
@@ -2022,7 +2064,7 @@ function checkEncodedSize(r, limit) {
       else if (c === 0x22) quoted = false;
     } else if (c === 0x22) quoted = true;
     else if (c === 0x7b || c === 0x5b) { if (++depth > 1000) throw r.refuse("depth_exceeded"); }
-    else if (c === 0x7d || c === 0x5d) { if (--depth <= r.depth) return; }
+    else if (c === 0x7d || c === 0x5d) { if (--depth <= r.depth) { r.proven = limit; r.provenEnd = i; return; } }
   }
 }
 
@@ -4598,7 +4640,9 @@ function _namedCheck(kind, value, depth = 0, limit = DEPTH_LIMIT) {
   let valid = false;
   if (kind === "string") {
     valid = typeof value === "string";
-    if (valid) for (const ch of value) {
+    if (valid && typeof value.isWellFormed === "function") {
+      if (!value.isWellFormed()) throw new Refusal("bad_string", 0);
+    } else if (valid) for (const ch of value) {
       const cp = ch.codePointAt(0);
       if (cp >= 0xd800 && cp <= 0xdfff) throw new Refusal("bad_string", 0);
     }
@@ -4800,9 +4844,7 @@ export function encodeContextRefAt(v, depth) {
   checkContextRef(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeContextRef(out, v, depth);
-  const bytes = out.bytes();
-  decodeContextRefAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeContextRef(v) {
@@ -4837,9 +4879,7 @@ export function encodeContextEntryAt(v, depth) {
   checkContextEntry(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeContextEntry(out, v, depth);
-  const bytes = out.bytes();
-  decodeContextEntryAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeContextEntry(v) {
@@ -4874,9 +4914,7 @@ export function encodeContextPageAt(v, depth) {
   checkContextPage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeContextPage(out, v, depth);
-  const bytes = out.bytes();
-  decodeContextPageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeContextPage(v) {
@@ -4911,9 +4949,7 @@ export function encodeKindFieldAt(v, depth) {
   checkKindField(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeKindField(out, v, depth);
-  const bytes = out.bytes();
-  decodeKindFieldAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeKindField(v) {
@@ -4948,9 +4984,7 @@ export function encodeKindAt(v, depth) {
   checkKind(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeKind(out, v, depth);
-  const bytes = out.bytes();
-  decodeKindAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeKind(v) {
@@ -4985,9 +5019,7 @@ export function encodeEntityAt(v, depth) {
   checkEntity(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeEntity(out, v, depth);
-  const bytes = out.bytes();
-  decodeEntityAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeEntity(v) {
@@ -5022,9 +5054,7 @@ export function encodeCollectionAt(v, depth) {
   checkCollection(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeCollection(out, v, depth);
-  const bytes = out.bytes();
-  decodeCollectionAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeCollection(v) {
@@ -5059,9 +5089,7 @@ export function encodeSelectionAt(v, depth) {
   checkSelection(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSelection(out, v, depth);
-  const bytes = out.bytes();
-  decodeSelectionAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSelection(v) {
@@ -5096,9 +5124,7 @@ export function encodeContextSnapshotAt(v, depth) {
   checkContextSnapshot(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeContextSnapshot(out, v, depth);
-  const bytes = out.bytes();
-  decodeContextSnapshotAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeContextSnapshot(v) {
@@ -5133,9 +5159,7 @@ export function encodeReadRequestAt(v, depth) {
   checkReadRequest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeReadRequest(out, v, depth);
-  const bytes = out.bytes();
-  decodeReadRequestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeReadRequest(v) {
@@ -5170,9 +5194,7 @@ export function encodeChangeAt(v, depth) {
   checkChange(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChange(out, v, depth);
-  const bytes = out.bytes();
-  decodeChangeAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChange(v) {
@@ -5207,9 +5229,7 @@ export function encodeChangesRequestAt(v, depth) {
   checkChangesRequest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChangesRequest(out, v, depth);
-  const bytes = out.bytes();
-  decodeChangesRequestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChangesRequest(v) {
@@ -5244,9 +5264,7 @@ export function encodeChangeBatchAt(v, depth) {
   checkChangeBatch(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChangeBatch(out, v, depth);
-  const bytes = out.bytes();
-  decodeChangeBatchAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChangeBatch(v) {
@@ -5281,9 +5299,7 @@ export function encodeCommandSpecAt(v, depth) {
   checkCommandSpec(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeCommandSpec(out, v, depth);
-  const bytes = out.bytes();
-  decodeCommandSpecAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeCommandSpec(v) {
@@ -5318,9 +5334,7 @@ export function encodeContextBoundsAt(v, depth) {
   checkContextBounds(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeContextBounds(out, v, depth);
-  const bytes = out.bytes();
-  decodeContextBoundsAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeContextBounds(v) {
@@ -5355,9 +5369,7 @@ export function encodeDescriptionAt(v, depth) {
   checkDescription(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDescription(out, v, depth);
-  const bytes = out.bytes();
-  decodeDescriptionAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDescription(v) {
@@ -5392,9 +5404,7 @@ export function encodeDescriptionResultAt(v, depth) {
   checkDescriptionResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDescriptionResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeDescriptionResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDescriptionResult(v) {
@@ -5429,9 +5439,7 @@ export function encodeInvocationAt(v, depth) {
   checkInvocation(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeInvocation(out, v, depth);
-  const bytes = out.bytes();
-  decodeInvocationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeInvocation(v) {
@@ -5466,9 +5474,7 @@ export function encodeCommandResultAt(v, depth) {
   checkCommandResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeCommandResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeCommandResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeCommandResult(v) {
@@ -5503,9 +5509,7 @@ export function encodeRevealAt(v, depth) {
   checkReveal(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeReveal(out, v, depth);
-  const bytes = out.bytes();
-  decodeRevealAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeReveal(v) {
@@ -5540,9 +5544,7 @@ export function encodeUndoRequestAt(v, depth) {
   checkUndoRequest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeUndoRequest(out, v, depth);
-  const bytes = out.bytes();
-  decodeUndoRequestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeUndoRequest(v) {
@@ -5577,9 +5579,7 @@ export function encodeJobRequestAt(v, depth) {
   checkJobRequest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeJobRequest(out, v, depth);
-  const bytes = out.bytes();
-  decodeJobRequestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeJobRequest(v) {
@@ -5614,9 +5614,7 @@ export function encodeDeclaredCommandAt(v, depth) {
   checkDeclaredCommand(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDeclaredCommand(out, v, depth);
-  const bytes = out.bytes();
-  decodeDeclaredCommandAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDeclaredCommand(v) {
@@ -5651,9 +5649,7 @@ export function encodeCommandDeclarationAt(v, depth) {
   checkCommandDeclaration(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeCommandDeclaration(out, v, depth);
-  const bytes = out.bytes();
-  decodeCommandDeclarationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeCommandDeclaration(v) {
@@ -5688,9 +5684,7 @@ export function encodeApplicationsQueryAt(v, depth) {
   checkApplicationsQuery(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeApplicationsQuery(out, v, depth);
-  const bytes = out.bytes();
-  decodeApplicationsQueryAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeApplicationsQuery(v) {
@@ -5725,9 +5719,7 @@ export function encodeOpenHandleQueryAt(v, depth) {
   checkOpenHandleQuery(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeOpenHandleQuery(out, v, depth);
-  const bytes = out.bytes();
-  decodeOpenHandleQueryAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeOpenHandleQuery(v) {
@@ -5762,9 +5754,7 @@ export function encodeListedInstanceAt(v, depth) {
   checkListedInstance(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeListedInstance(out, v, depth);
-  const bytes = out.bytes();
-  decodeListedInstanceAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeListedInstance(v) {
@@ -5799,9 +5789,7 @@ export function encodeListedApplicationAt(v, depth) {
   checkListedApplication(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeListedApplication(out, v, depth);
-  const bytes = out.bytes();
-  decodeListedApplicationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeListedApplication(v) {
@@ -5836,9 +5824,7 @@ export function encodeListedOpenVerbAt(v, depth) {
   checkListedOpenVerb(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeListedOpenVerb(out, v, depth);
-  const bytes = out.bytes();
-  decodeListedOpenVerbAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeListedOpenVerb(v) {
@@ -5873,9 +5859,7 @@ export function encodeApplicationOpenVerbsAt(v, depth) {
   checkApplicationOpenVerbs(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeApplicationOpenVerbs(out, v, depth);
-  const bytes = out.bytes();
-  decodeApplicationOpenVerbsAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeApplicationOpenVerbs(v) {
@@ -5910,9 +5894,7 @@ export function encodeOpenHandleAt(v, depth) {
   checkOpenHandle(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeOpenHandle(out, v, depth);
-  const bytes = out.bytes();
-  decodeOpenHandleAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeOpenHandle(v) {
@@ -5947,9 +5929,7 @@ export function encodeListedStateAt(v, depth) {
   checkListedState(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeListedState(out, v, depth);
-  const bytes = out.bytes();
-  decodeListedStateAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeListedState(v) {
@@ -5984,9 +5964,7 @@ export function encodeApplicationListingAt(v, depth) {
   checkApplicationListing(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeApplicationListing(out, v, depth);
-  const bytes = out.bytes();
-  decodeApplicationListingAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeApplicationListing(v) {
@@ -6021,9 +5999,7 @@ export function encodeCommandsQueryAt(v, depth) {
   checkCommandsQuery(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeCommandsQuery(out, v, depth);
-  const bytes = out.bytes();
-  decodeCommandsQueryAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeCommandsQuery(v) {
@@ -6058,9 +6034,7 @@ export function encodeCommandListingAt(v, depth) {
   checkCommandListing(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeCommandListing(out, v, depth);
-  const bytes = out.bytes();
-  decodeCommandListingAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeCommandListing(v) {
@@ -6095,9 +6069,7 @@ export function encodeGatewayCallAt(v, depth) {
   checkGatewayCall(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeGatewayCall(out, v, depth);
-  const bytes = out.bytes();
-  decodeGatewayCallAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeGatewayCall(v) {
@@ -6132,9 +6104,7 @@ export function encodeApplicationCauseAt(v, depth) {
   checkApplicationCause(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeApplicationCause(out, v, depth);
-  const bytes = out.bytes();
-  decodeApplicationCauseAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeApplicationCause(v) {
@@ -6169,9 +6139,7 @@ export function encodeCallRecordAt(v, depth) {
   checkCallRecord(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeCallRecord(out, v, depth);
-  const bytes = out.bytes();
-  decodeCallRecordAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeCallRecord(v) {
@@ -6206,9 +6174,7 @@ export function encodeEnvelopeAt(v, depth) {
   checkEnvelope(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeEnvelope(out, v, depth);
-  const bytes = out.bytes();
-  decodeEnvelopeAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeEnvelope(v) {

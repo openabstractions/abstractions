@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	identity "github.com/openabstractions/abstraction-identity"
-	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
+	"github.com/openabstractions/abstraction-storage/go/storeconfig"
 )
 
 func TestPictureConfigWriteFollowsSetupAccountJunction(t *testing.T) {
@@ -66,8 +66,8 @@ func TestRepairPictureCatalogueForRuntimeRestart(t *testing.T) {
 	if err != nil || got != file {
 		t.Fatalf("Setup did not repair its fixed catalogue: %v", err)
 	}
-	repaired, err := localsource.LoadConfig(got)
-	if err != nil || len(repaired.ExtraRoots) != 1 || repaired.ExtraRoots[0].Store != localsource.SetupPictureStore || repaired.ExtraRoots[0].Path != resolved {
+	repaired, err := loadSetupStoreDocument(got)
+	if err != nil || len(repaired.ExtraRoots) != 1 || repaired.ExtraRoots[0].Store != storeconfig.SetupPictureStore || repaired.ExtraRoots[0].Path != resolved {
 		t.Fatalf("Setup repair did not restore the picture root: %v", err)
 	}
 }

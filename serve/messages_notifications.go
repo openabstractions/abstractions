@@ -266,18 +266,15 @@ func (h *applicationsHost) receiverRunning(ctx context.Context, program string) 
 
 // receiverNoticeRunning is receiverRunning for the waiting notice. A canonical
 // chat is reached only while its addressed native inbox is open; another live
-// chat does not suppress its notice. For other contexts a Codex integration's
-// presence counts only while it watches the addressed context:
-// its helper wakes a chat only after Codex names the chat's thread, so an open
-// inbox without that watch leaves the question unseen. For those other contexts
-// Claude Code's hook wake is not observable here, so its presence suppresses the
-// notice, as Prepare still holds back receiver_not_wakeable.
+// chat does not suppress its notice. For other contexts an application's
+// presence counts, except that an earlier release's helper whose catalogue row
+// lacks receives_before_chat_named counts only while it watches the context.
 func (h *applicationsHost) receiverNoticeRunning(ctx context.Context, program, contextName string) (bool, error) {
 	d := h.directory
 	if d == nil || !d.lock(ctx) {
 		return false, errors.New("messages: presence unavailable")
 	}
-	present, codexOnly := false, true
+	present, watchOnly := false, true
 	if messageCanonicalChatContext(contextName) {
 		for _, lease := range d.instances {
 			if !lease.expiredAt(d.now()) && samePrograms(lease.owner.Program, program) && d.messageContextOpenLocked(lease.application, contextName) {
@@ -291,11 +288,11 @@ func (h *applicationsHost) receiverNoticeRunning(ctx context.Context, program, c
 	for _, lease := range d.instances {
 		if !lease.expiredAt(d.now()) && samePrograms(lease.owner.Program, program) {
 			present = true
-			codexOnly = codexOnly && messageCodexReceiver(lease.application)
+			watchOnly = watchOnly && messageReceivesOnlyWhileWatching(lease.application)
 		}
 	}
 	d.unlock()
-	if !present || !codexOnly {
+	if !present || !watchOnly {
 		return present, nil
 	}
 	return h.messageWatchHeld(program, contextName), nil
@@ -359,7 +356,7 @@ func (s *messageStore) updateMessageNotice(ctx context.Context, key, token strin
 			before = *current.Start
 		}
 		update(&current)
-		changedStart = current.Start != nil && (current.Start.State != before.State || current.Start.Delivery != before.Delivery)
+		changedStart = current.Start != nil && (current.Start.State != before.State || current.Start.Delivery != before.Delivery || current.Start.Again != before.Again)
 		written = true
 		return json.Marshal(current)
 	})
@@ -396,7 +393,9 @@ func (h *applicationsHost) progressMessageNotifications(ctx context.Context, key
 	if state.Refused || messageTerminal(state.TaskState) || request.AnswerByUnixMs <= h.messages.now().UnixMilli() {
 		return h.closeMessageNotice(ctx, key, r.Token)
 	}
-	running, err := h.receiverNoticeRunning(ctx, r.Receiver, request.Context)
+	running, err := h.messages.inboxProgramsInclude(ctx, r.Actor.Account, r.Receiver, request.Context, func(program string) (bool, error) {
+		return h.receiverNoticeRunning(ctx, program, request.Context)
+	})
 	if err != nil || running {
 		if err != nil {
 			return err

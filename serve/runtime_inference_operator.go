@@ -664,11 +664,12 @@ func (o *inferenceOperator) AddHost(ctx context.Context, caller inference.Subjec
 	request := rwire.PolicyChange{Kind: rwire.ChangeKindDeclaration, Name: entry.Name, Address: entry.Base, Rules: o.policyRules(rules)}
 	changes := o.changes()
 	route, pending, deliberate := changes.declarationRoute(ctx, boundPeer(ctx, by), by, false)
+	declaredBy := hostAddDeclarer(changes != nil, deliberate, caller.Program)
 	apply := func(ctx context.Context, expected string, deliberate bool) iwire.HostChange {
 		// A host is a registry declaration of role host: the registry decides
 		// the revision, the name and the count, and its watchers give the
 		// router the new host. The registry's own lock is taken without o.mu.
-		applied, binding := o.providers.declareAdmitted(ctx, expected, newHostFile(entry, declaredByOperator), o.providerEditAdmission(ctx, caller, inference.ActionHostManage), false)
+		applied, binding := o.providers.declareAdmitted(ctx, expected, newHostFile(entry, declaredBy), o.providerEditAdmission(ctx, caller, inference.ActionHostManage), false)
 		if applied.Outcome != wire.DeclarationEditOutcomeApplied {
 			return iwire.HostChange{Outcome: hostEditOf(applied.Outcome), Revision: applied.Revision, Reason: applied.Reason}
 		}
@@ -702,6 +703,20 @@ func (o *inferenceOperator) AddHost(ctx context.Context, caller inference.Subjec
 		return change.Outcome == iwire.EditOutcomeApplied
 	})
 	return change
+}
+
+// hostAddDeclarer is the declared_by a host add records. The person's word
+// "operator" belongs to the Panel window, an exempt elevated caller, and a
+// runtime with no rights gate; any other caller is recorded by its program,
+// or as "app" when it has none.
+func hostAddDeclarer(gated, deliberate bool, program string) string {
+	switch {
+	case !gated || deliberate:
+		return declaredByOperator
+	case program == "":
+		return "app"
+	}
+	return program
 }
 
 // changes is the runtime's rights change gate, or nil without one.

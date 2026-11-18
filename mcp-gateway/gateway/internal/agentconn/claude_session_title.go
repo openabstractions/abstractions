@@ -38,7 +38,7 @@ func claudeConfigDirectory() string {
 // claudeTranscriptPath finds the session's transcript in its project folder.
 // The session ID is a UUID, so it selects one file name exactly.
 func claudeTranscriptPath(config, session string) string {
-	if config == "" || !codexQueueThread.MatchString(session) {
+	if config == "" || !hostThreadID.MatchString(session) {
 		return ""
 	}
 	matches, err := filepath.Glob(filepath.Join(config, "projects", "*", session+".jsonl"))

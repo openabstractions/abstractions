@@ -3,7 +3,6 @@ package product
 import (
 	_ "embed"
 	"encoding/json"
-	"maps"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -35,6 +34,12 @@ type ProviderComponent struct {
 	// Declarers lists, per provider name, the components whose own
 	// declaration of that name has product standing (declarer amendment).
 	Declarers map[string][]string `json:"declarers,omitempty"`
+	// ReceiptFeature marks a component the 0.8.0 and 0.8.1 Windows
+	// installers shipped as an optional MSI feature.
+	ReceiptFeature bool `json:"receipt_feature,omitempty"`
+	// PackageProgram is the program file inside the engine package this
+	// component runs, for a component that runs one.
+	PackageProgram string `json:"package_program,omitempty"`
 }
 
 // declarerProgram is one of OA's other programs a declaration's recorded
@@ -71,7 +76,15 @@ var neverDeclarers = []string{"oa:cli", "oa:mcp"}
 func ProviderComponents() []ProviderComponent {
 	out := make([]ProviderComponent, len(providerComponents))
 	for i, c := range providerComponents {
-		out[i] = ProviderComponent{ID: c.ID, Program: c.Program, Names: slices.Clone(c.Names), InstanceNames: slices.Clone(c.InstanceNames), Declarers: maps.Clone(c.Declarers)}
+		c.Names, c.InstanceNames = slices.Clone(c.Names), slices.Clone(c.InstanceNames)
+		if c.Declarers != nil {
+			declarers := make(map[string][]string, len(c.Declarers))
+			for name, programs := range c.Declarers {
+				declarers[name] = slices.Clone(programs)
+			}
+			c.Declarers = declarers
+		}
+		out[i] = c
 	}
 	return out
 }
@@ -209,3 +222,32 @@ var (
 	originalMu    sync.Mutex
 	originalNames = map[string]signerAnswer{}
 )
+
+// ReceiptFeature is one optional MSI feature of the 0.8.0 and 0.8.1 Windows
+// installers: the feature's name, its key in the upgrade receipt, the
+// provider whose declaration it installed and that provider's program file.
+type ReceiptFeature struct {
+	Feature, Key, Provider, Program string
+}
+
+// ReceiptFeatures lists the components marked receipt_feature, in the
+// component table's order, which is the order the receipt writes them.
+// The feature is the provider's first name in CamelCase and the key the
+// same name with underscores.
+func ReceiptFeatures() []ReceiptFeature {
+	var out []ReceiptFeature
+	for _, c := range providerComponents {
+		if !c.ReceiptFeature || len(c.Names) == 0 {
+			continue
+		}
+		name := c.Names[0]
+		words := strings.Split(name, "-")
+		for i, w := range words {
+			if w != "" {
+				words[i] = strings.ToUpper(w[:1]) + w[1:]
+			}
+		}
+		out = append(out, ReceiptFeature{Feature: strings.Join(words, ""), Key: strings.ReplaceAll(name, "-", "_"), Provider: name, Program: c.Program + ".exe"})
+	}
+	return out
+}

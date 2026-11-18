@@ -1,15 +1,18 @@
 # Public native RPC projection inventory (MCPG-T5).
 # status	contract	method	tool or transport reason or Not built ticket
+# superseded: <newer contract> excludes an older version of a service whose newer version lists the same method; an agent gets the newest.
 # Exact generated argument/result projections count as projected.
 # Current bounded legacy adapters are documented separately in CONTRACT.md.
 not_built	abstraction.applications/operator@1	ExpectConnect	backlog/MCP-API-EMITTER.md
 transport_excluded	abstraction.applications/operator@1	Connect	person_only: the bound Panel alone writes an app's manifest requests from the person's Connect click; agents and apps are forbidden
 transport_excluded	abstraction.applications/operator@1	GrantBoxFolder	person_only: only the person gives an app's box a folder, picked in the Panel's own folder picker or named to openabstractions box grant (ruling 2026-11-27 panel-declarations item 3); an agent, another app and a box are forbidden
 transport_excluded	abstraction.applications/operator@1	ListModelOffers	person_only: the bound Panel alone lists its Download rows for the person's click (ruling AP 1); other callers use Download under their own rights
+transport_excluded	abstraction.applications/operator@1	ObserveConnections	person_only: the bound Panel alone reads every app of the account with its state for the Apps page; agents use abstraction.facade/applications@3 under their own rights
 transport_excluded	abstraction.applications/operator@1	ReadBox	person_only: the person's operator programs, the Panel and openabstractions, read an app's box state; a caller in a box and every other program are forbidden
 transport_excluded	abstraction.applications/operator@1	ReadBoxGrants	person_only: the person's operator programs, the Panel and openabstractions, read the folders an app's boxes keep; a caller in a box and every other program are forbidden
 transport_excluded	abstraction.applications/operator@1	ReadModelOffer	person_only: the bound Panel alone reads an offer's download plan for the person's click (ruling AH 5); other callers use Download under their own rights
 transport_excluded	abstraction.applications/operator@1	ReadPanel	person_only: the person's operator programs, the Panel and openabstractions, read an app's kept Panel manifest; agents use the App Model and config directly
+transport_excluded	abstraction.applications/operator@1	ReadQuestionGrants	person_only: the bound Panel alone reads the requests a self-registration question lists, for the person's Details in the question window; agents and apps are forbidden
 transport_excluded	abstraction.applications/operator@1	ReserveOfferDownload	person_only: the bound Panel alone reserves an offer's download from the person's click (rulings AL and AM); other callers use Download under their own rights
 transport_excluded	abstraction.applications/operator@1	RemovalsForPerson	person_only: the person's operator programs, the Panel and openabstractions, list the apps the person removed; agents and apps are forbidden
 transport_excluded	abstraction.applications/operator@1	RemoveForPerson	person_only: only the person removes an app, from the Panel or openabstractions; agents and apps are forbidden
@@ -200,17 +203,21 @@ not_built	abstraction.facade/registry@3	Replace	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/registry@3	SetEnabled	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/resolver@1	Resolve	backlog/MCP-API-EMITTER.md
 not_built	abstraction.facade/resolver@1	ResolveOnMachine	backlog/MCP-API-EMITTER.md
-not_built	abstraction.inference/chat@1	Cancel	backlog/MCP-API-EMITTER.md
-not_built	abstraction.inference/chat@1	Observe	backlog/MCP-API-EMITTER.md
-not_built	abstraction.inference/chat@1	Start	backlog/MCP-API-EMITTER.md
-not_built	abstraction.inference/chat@2	Cancel	backlog/MCP-API-EMITTER.md
-not_built	abstraction.inference/chat@2	Observe	backlog/MCP-API-EMITTER.md
-not_built	abstraction.inference/chat@2	Start	backlog/MCP-API-EMITTER.md
+transport_excluded	abstraction.inference/chat@1	Cancel	superseded: abstraction.inference/chat@4 (an older version of chat@4, kept for programs that already use it)
+transport_excluded	abstraction.inference/chat@1	Observe	superseded: abstraction.inference/chat@4 (an older version of chat@4, kept for programs that already use it)
+transport_excluded	abstraction.inference/chat@1	Start	superseded: abstraction.inference/chat@4 (an older version of chat@4, kept for programs that already use it)
+transport_excluded	abstraction.inference/chat@2	Cancel	superseded: abstraction.inference/chat@4 (an older version of chat@4, kept for programs that already use it)
+transport_excluded	abstraction.inference/chat@2	Observe	superseded: abstraction.inference/chat@4 (an older version of chat@4, kept for programs that already use it)
+transport_excluded	abstraction.inference/chat@2	Start	superseded: abstraction.inference/chat@4 (an older version of chat@4, kept for programs that already use it)
 not_built	abstraction.inference/chat@2	StartWithGuarantees	backlog/MCP-API-EMITTER.md
-not_built	abstraction.inference/chat@3	Cancel	backlog/MCP-API-EMITTER.md
-not_built	abstraction.inference/chat@3	GetHistoryWindow	backlog/MCP-API-EMITTER.md
-not_built	abstraction.inference/chat@3	Observe	backlog/MCP-API-EMITTER.md
-not_built	abstraction.inference/chat@3	Start	backlog/MCP-API-EMITTER.md
+transport_excluded	abstraction.inference/chat@3	Cancel	superseded: abstraction.inference/chat@4 (an older version of chat@4, kept for programs that already use it)
+transport_excluded	abstraction.inference/chat@3	GetHistoryWindow	superseded: abstraction.inference/chat@4 (an older version of chat@4, kept for programs that already use it)
+transport_excluded	abstraction.inference/chat@3	Observe	superseded: abstraction.inference/chat@4 (an older version of chat@4, kept for programs that already use it)
+transport_excluded	abstraction.inference/chat@3	Start	superseded: abstraction.inference/chat@4 (an older version of chat@4, kept for programs that already use it)
+not_built	abstraction.inference/chat@4	Cancel	backlog/MCP-API-EMITTER.md
+not_built	abstraction.inference/chat@4	GetHistoryWindow	backlog/MCP-API-EMITTER.md
+not_built	abstraction.inference/chat@4	Observe	backlog/MCP-API-EMITTER.md
+not_built	abstraction.inference/chat@4	Start	backlog/MCP-API-EMITTER.md
 not_built	abstraction.inference/embed@1	Embed	backlog/MCP-API-EMITTER.md
 not_built	abstraction.inference/image@1	Cancel	backlog/MCP-API-EMITTER.md
 not_built	abstraction.inference/image@1	Observe	backlog/MCP-API-EMITTER.md

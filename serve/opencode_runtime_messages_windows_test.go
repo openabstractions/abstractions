@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openabstractions/abstraction-asks/go/catalogue"
 	store "github.com/openabstractions/abstraction-cas/go/api"
 	legacy "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
@@ -54,6 +55,11 @@ func boxedOpenCodeFixtureRuntime(t *testing.T) (runtimeFlags, *applicationsHost)
 func keepBoxedOpenCodeFixture(t *testing.T, options runtimeFlags, applicationHost *applicationsHost, program string) {
 	t.Helper()
 	stampBoxedOpenCodeFixture(t, program)
+	keepStampedOpenCodeFixture(t, options, applicationHost, program, program)
+}
+
+func keepStampedOpenCodeFixture(t *testing.T, options runtimeFlags, applicationHost *applicationsHost, declaring, program string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	machine := client.NewVerified(options.endpoint, runtimeExpectation(t))
@@ -61,7 +67,7 @@ func keepBoxedOpenCodeFixture(t *testing.T, options runtimeFlags, applicationHos
 	if err != nil {
 		t.Fatal(err)
 	}
-	seedBoxedOpenCodeFixtureDeclaration(t, ctx, applicationHost.directory, program)
+	seedBoxedOpenCodeFixtureDeclaration(t, ctx, applicationHost.directory, declaring)
 	service, err := machine.ResolveService(ctx, "abstraction.facade/applications@3", local)
 	if err != nil {
 		t.Fatal(err)
@@ -70,13 +76,19 @@ func keepBoxedOpenCodeFixture(t *testing.T, options runtimeFlags, applicationHos
 	if got, err := keep.AskConfirmation("opencode"); err != nil || got.Outcome != legacy.ApplicationOutcomeApplied {
 		t.Fatalf("ask to Keep fixture: %+v %v", got, err)
 	}
+	var seen []string
+	var lastHold error
 	for ctx.Err() == nil {
 		page, err := operator.ListQuestionsContext(ctx, "", 64)
 		if err != nil {
 			t.Fatal(err)
 		}
+		seen = seen[:0]
 		for _, r := range page.Records {
-			if r.Key == "application.self_registered" && r.Option == "" {
+			if r.Option == "" {
+				seen = append(seen, r.Key)
+			}
+			if (r.Key == catalogue.SelfRegisteredKey || r.Key == catalogue.SelfRegisteredNoRequestsKey) && r.Option == "" {
 				if _, err := operator.AnswerQuestionContext(ctx, r.ID, "keep"); err != nil {
 					t.Fatal(err)
 				}
@@ -87,9 +99,10 @@ func keepBoxedOpenCodeFixture(t *testing.T, options runtimeFlags, applicationHos
 			held.Close()
 			return
 		}
+		lastHold = err
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatal("the fixture OpenCode image was not visibly kept")
+	t.Fatalf("the fixture OpenCode image was not visibly kept: %v; open questions: %q", lastHold, seen)
 }
 
 // These launch fixtures use an unsigned executable they own. Seed its exact
@@ -243,28 +256,32 @@ func TestOpenCodeCoreRequiresExactCurrentKeep(t *testing.T) {
 			t.Fatalf("the current Keep admitted a different or absent launch occurrence: %v", err)
 		}
 	}
+	// The unsigned test runtime trusts no declaration: the box opens as the
+	// person chose it, with no widening from the kept image.
 	declared, err := proof.holdBoxDeclaration(run.ctx, held)
-	if err != nil || declared.app != openCodeBoxApplication || declared.runtime == nil || declared.runtime.Signed || len(declared.widenings) == 0 {
-		t.Fatalf("the genuine unsigned test process lost its compiled preview path: %+v %v", declared, err)
+	if err != nil || declared.app != openCodeBoxApplication || len(declared.widenings) != 0 {
+		t.Fatalf("an unsigned runtime's box: %+v %v", declared, err)
 	}
-	defer declared.close()
+	if err := declared.close(); err != nil {
+		t.Fatal(err)
+	}
 	choice, err := appBoxSelection(run.ctx, state, openCodeBoxApplication)
 	if err != nil {
 		t.Fatal(err)
 	}
 	effects := 0
 	commit := func() error { effects++; return nil }
-	if err := proof.withCurrent(run.ctx, state, held, alias, &declared, &choice, commit); !errors.Is(err, errKeptBoxImage) || effects != 0 {
+	if err := proof.withCurrent(run.ctx, state, held, alias, nil, &choice, commit); !errors.Is(err, errKeptBoxImage) || effects != 0 {
 		t.Fatalf("alias crossed the box effect boundary: effects %d, error %v", effects, err)
 	}
-	if err := proof.withCurrent(run.ctx, state, held, program, &declared, &choice, commit); err != nil || effects != 1 {
+	if err := proof.withCurrent(run.ctx, state, held, program, nil, &choice, commit); err != nil || effects != 1 {
 		t.Fatalf("original publication failed the final readback: effects %d, error %v", effects, err)
 	}
 	if got := run.d.setBox(run.ctx, openCodeBoxApplication, true); got.Outcome != applications.OutcomeApplied {
 		t.Fatalf("record the person's own box: %+v", got)
 	}
-	if err := proof.withCurrent(run.ctx, state, held, program, &declared, &choice, commit); err == nil || effects != 1 {
-		t.Fatalf("a newer explicit choice allowed the earlier widened launch: effects %d, error %v", effects, err)
+	if err := proof.withCurrent(run.ctx, state, held, program, nil, &choice, commit); err == nil || effects != 1 {
+		t.Fatalf("a newer explicit choice allowed the earlier launch: effects %d, error %v", effects, err)
 	}
 	choice, err = appBoxSelection(run.ctx, state, openCodeBoxApplication)
 	if err != nil || choice.source != applications.BoxSourcePerson || !choice.boxed {
@@ -319,7 +336,7 @@ func TestOpenCodeRuntimeRejectsOtherBoxOccurrenceAndStaleHelper(t *testing.T) {
 		}
 	}
 	m := newBoxChatHelpers(ctx, nil, nil, nil)
-	m.app = openCodeBoxChats
+	m.app, _ = genericBoxChats(openCodeBoxApplication)
 	defer m.Close()
 	request := msg.BoxChatCall{ChatID: "ses_exact", Tool: "oa_messages_wait", Arguments: "{}"}
 	if got := m.call(ctx, request); got.Message != "helper_ended" || m.started != 0 {
@@ -360,7 +377,8 @@ func TestOpenCodeSuspendedHelperRejectsRevokedEnrollment(t *testing.T) {
 	}
 	machine := client.NewVerified(options.endpoint, runtimeExpectation(t))
 	agent := keepBoxMessagingAgent(t, ctx, machine, buildBoxMessagingGateway(t), t.TempDir(), openCodeMessagingApplication, "OpenCode")
-	image, state := boxChatEnrollment(ctx, host.directory, openCodeBoxChats)
+	openCodeChats, _ := genericBoxChats(openCodeBoxApplication)
+	image, state := boxChatEnrollment(ctx, host.directory, openCodeChats)
 	if state.Outcome != msg.BoxChatOutcomeAnswered || image.Program == "" {
 		t.Fatalf("fixed agent enrollment unavailable: %+v", state)
 	}
@@ -371,8 +389,8 @@ func TestOpenCodeSuspendedHelperRejectsRevokedEnrollment(t *testing.T) {
 	apps := applications.NewApplicationsClient(service.Transport().WithContext(ctx))
 	cwd := t.TempDir()
 	opts := supervision.Options{Executable: program, Dir: cwd, ForceTimeout: 5 * time.Second,
-		Args: []string{"-test.run=^TestOpenCodeSupervisedOutputChild$"},
-		Env:  append(os.Environ(), "OA_TEST_OPENCODE_OWNED_OUTPUT=1")}
+		Args: []string{"-test.run=^TestBoxChatHelperOutputChild$"},
+		Env:  append(os.Environ(), "OA_TEST_BOX_CHAT_HELPER_OUTPUT=1")}
 	called := false
 	record := func(*boxChatHelperJob) (func(), error) {
 		called = true

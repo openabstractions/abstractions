@@ -10,10 +10,11 @@ executor. This file states the obligations a provider meets.
 Binds: `inference.thrift`
 
 The source also defines the unpublished `chat@3` final-form window. The
-local application endpoint serves chat@3 beside chat@2 and advertises it once
+application endpoints serve chat@3 beside chat@2 and advertise it once
 trusted composition binds the logical owner. A designated one-hop leaf serves
-it to its runtime relay. The application endpoint is ordinary, unbound and
-local; it retains the shared native caller and admission checks.
+it to its runtime relay. The application endpoints are unbound: the ordinary
+endpoint and the hosted endpoint serve chat@3 and chat@4, each under its own
+placement. Each retains the shared native caller and admission checks.
 Chat@1/@2 receiving is frozen. Chat@3 separates progress,
 public reasoning and answer blocks; optional usage preserves absence versus zero.
 Its opaque reasoning seal is origin-bound and omitted whole with a typed audit
@@ -312,8 +313,12 @@ write of content a provider generated (`speech@1`, `image@1` or `live@1`
 output) is `forbidden` with `output:forbidden`.
 
 **[INF-V2] Verification and bounds.** Before applying credentials or
-starting the upstream call, the service verifies the complete bytes
-against the digest and checks the detected media type. A mismatch is
+starting the upstream call, the service checks the detected media type,
+and it verifies the complete bytes of every input it reads whole against
+the digest. A route that sends a stored recording to its host as it reads
+it hashes the bytes as they pass and holds back the bytes it read last
+until the digest holds: a recording that does not match never reaches the
+host whole, and the call reads no answer the host gives. A mismatch is
 `invalid` with `content:digest` or `content:media-type`. The hosted
 server's own limits bound each image and the total image payload,
 counting every occurrence even when a digest is resolved once. One image over
@@ -323,15 +328,59 @@ compacting (INF-Q7). Text and image order
 is preserved in the upstream request, including image-only messages. A caller
 at its operation limit is `exhausted` before any image is read.
 
-**[INF-V6] Request size and weight.** The inference endpoint takes frames of up
-to 64 MiB. It weighs each one before decoding it: the frame's bytes, 512 for
-each `{` and 128 for each `[` and `,` outside JSON strings (`RequestWeight`).
-The weight counts against the caller's share and is refused as ipc IPC-F2
-states. JSON that travels inside a string, a tool's parameters, a tool call's
-arguments or a JSON schema, weighs its bytes: the service requires one JSON
-object or `null` there and decodes none of it. Cache marks (`anthropic/cache_control`)
-are decoded up to a weight of 1 MiB and unsupported above it. Go:
-`TestRequestWeight`, `TestLargestChatMemory`, `TestNestedJSONIsCheckedInPlace`.
+**[INF-V6] Request size and weight.** A request is one frame of at most
+`ipc_default_max_frame` (IPC-F1), and content past one frame travels by digest (INF-V7).
+The endpoint weighs each frame before decoding it, and the service weighs each stored
+message list before decoding it: the bytes, 512 for each `{` and 128 for each `[` and `,`
+outside JSON strings (`RequestWeight`). A weight the caller's share cannot hold yet is
+answered `unavailable` with `busy:request_bytes` before dispatch, and a weight above the
+whole share `invalid` with `upstream:context_length_exceeded:0:0`. JSON that travels inside
+a string, a tool's parameters, a tool call's arguments or a JSON schema, weighs its bytes:
+the service requires one JSON object or `null` there and decodes none of it. Cache marks
+(`anthropic/cache_control`) are decoded up to a weight of 1 MiB and unsupported above it.
+Go: `TestRequestWeight`, `TestLargestChatMemory`, `TestNestedJSONIsCheckedInPlace`.
+
+**[INF-V7] Chat content by digest.** A `chat@4` request whose canonical encoding fits one
+frame travels inline. A larger one keeps its newest messages, its tools and its options
+inline and names the rest by digest: closed message lists in `message_lists`, and a
+single part larger than one frame by `ChatInputPart.digest`, each stored under
+`input:text` (storage STO-W20). The service reads them for a request the same subject
+starts, after the host's rights outcome. Before the request's history entry is reserved
+and before upstream spend, it reads every list and part once, checks each message as it
+checks an inline one, verifies each digest and counts the upstream body's length. It then
+writes the upstream body while it reads them again, one read step at a time, and a retry
+of the upstream call writes it the same way. A local model host receives the request with
+its digests and reads the content the same way (MODELHOST-S1). An operation holds its
+decoded frame, one decoded list and one read step. The request names its stored content
+until it ends (STO-T7). Content the store lacks, or cannot unseal, reads `invalid` with
+`content:unknown` and reserves no key. A text digest never appears in a log, an event, a
+diagnostic bundle or the Panel. A `chat@3` request carries its content inline, as
+published, and a text part by digest in it is `invalid` with `part:text`.
+
+An OA client library cuts message lists from the oldest message, closing a list when the
+next message would take its encoding past one frame, so earlier turns keep their digests.
+A list's bytes are `[`, each message's generated encoding at depth 1 (Go
+`wire.DecodeChatMessageAt(..., 1, ...)`, JavaScript `encodeChatMessageAt(m, 1)`) joined
+by `,`, and `]`, with no whitespace and no final newline; a list holds at least one
+message and at most `ipc_default_max_frame` bytes. A part by digest hashes the raw UTF-8
+text or arguments, unquoted. The shared fixture is
+`conformance/clients/inference/message_lists.json`.
+It stores only what `ContentReader.Missing` reports the store lacks, and after `content:unknown` it
+stores once more and sends again. It splits an `embed@1` batch into calls of one frame.
+`forbidden` from `Missing` or from an upload's `Begin` means this program may not store
+chat text. The library sends that request, and later ones while the store refuses, inline.
+A later request past one frame asks `Missing` once more, so an updated runtime, or a
+permission granted since, stores its text again.
+An inline request past one frame reports the host's context overflow, so the app compacts
+and its chat goes on, with detail `content:forbidden` naming the cause. The library writes
+one log line with the refusal. A request that still cannot travel (a runtime or store
+without `input:text`, an upload refused otherwise, a second `content:unknown`, an inline
+remainder past one frame) reaches the application as the context overflow its host would
+give. A client library starts on `chat@4`. A runtime before 0.9.1 answers
+`unknown_method`, and the library then sends an inline request on `chat@3`; a larger one,
+whether `Start` or the upload meets the unknown method, reaches the application as the
+context overflow with the cause "the runtime takes chat@3 only". A runtime that relays a chat does the same
+towards its peer.
 
 **[INF-V3] Delegation.** OA calls carry digest references. The upstream
 adapter encodes bytes into its vendor format. A remote OA runtime receives
@@ -500,10 +549,13 @@ transport, or a remote runtime's `embed@1`; another wire reads
 `unsupported_feature`, reason `wire:<name>`. A native provider receives the
 request's vendor extensions and the caller claim of INF-A4.
 
-**[INF-M2] Request and reply shape.** A request carries 1..64 texts of
-1..32768 bytes and, optionally, dimensions 1..4096. A completed reply
-carries one vector per input in input order, each the base64 of
-`dimensions` little-endian float32 values, at most 131072 values in all.
+**[INF-M2] Request and reply shape.** A request carries one or more texts
+of one byte or more and, optionally, dimensions 1..131072; it fits one
+frame (IPC-F1). A text longer than the model's context is the host's
+overflow. A completed reply carries one vector per input in input order,
+each the base64 of `dimensions` little-endian float32 values, at most
+131072 values in all: the float32 count whose base64 fits one reply frame
+with its envelope, which also bounds the inputs of one call.
 The provider accepts an upstream's number arrays and base64 float32 alike
 and returns the same bytes for both. An upstream reply of another count,
 length or requested dimension reads `unavailable`.
@@ -514,8 +566,8 @@ time, outcome and reason, and never the texts or vectors. The gateway
 serves `POST /v1/embeddings`, returning number arrays or, for
 `encoding_format` `base64`, the vectors as sent. It accepts up to 2048
 texts per request and sends them as consecutive `embed@1` calls, each within
-the input bound and with vectors totalling at most 131072 values (32 inputs
-until the first reply names the width), and joins the vectors in input order
+one frame with its texts and with vectors totalling at most 131072 values
+(one input until the first reply names the width), and joins the vectors in input order
 with usage summed. The first call that does not complete answers for the
 request. Token-array input is refused with a message naming LangChain's
 `check_embedding_ctx_length=False`. A remote server receives
@@ -530,9 +582,12 @@ upstream. Unknown content is `invalid`, another caller's content is
 `forbidden`, and an unavailable store is `unavailable`. None spends an
 upstream request.
 
-**[INF-M5] Input bounds.** Input is at most 16 MiB, its bytes must match
-its SHA-256 digest and declared WAV, MP3, MP4, WebM, Ogg or FLAC media
-type. whisper.cpp accepts WAV only. References cross OA and remote wires;
+**[INF-M5] Input bounds.** Input is as large as the selected host takes.
+Its bytes must match its SHA-256 digest and its declared WAV, MP3, MP4,
+WebM, Ogg or FLAC media type. whisper.cpp accepts WAV only, at most 16 MiB
+in one recording; a longer one is `invalid` with reason
+`content:too-large`. A host's HTTP 413 is `invalid` with reason
+`content:too-large`. References cross OA and remote wires;
 bytes exist only in the selected backend request, and a remote runtime
 resolves the digest in its own authorized store.
 
@@ -796,11 +851,13 @@ memory pressure it releases the traces that no request has returned for
 the longest time, and logs how many. A trace it no longer holds is not
 sent.
 
-**[INF-Q10] Reasoning effort.** `chat@3`
-`ChatOptions.reasoning` names an effort (`none`, `low`, `medium`, `high`;
-`none` turns thinking off) and an optional `budget`, a token cap on
+**[INF-Q10] Reasoning effort.** `chat@4`
+`ChatOptionsV4.reasoning` names a level (`none`, `low`, `medium`, `high`,
+`max`, `on`; `none` turns thinking off and `on` turns it on at the model's
+own depth), and `chat@3` `ChatOptions.reasoning` names an effort (`none`,
+`low`, `medium`, `high`). Either takes an optional `budget`, a token cap on
 reasoning that wins over the effort where the model takes one. The service
-reads the effort as the `ChatReasoningLevel` of the same word, maps it onto
+reads a chat@3 effort as the `ChatReasoningLevel` of the same word, maps the level onto
 the chosen model's own control, read from the model server's declaration or
 the hosted catalogue's entry for the model, and never refuses a call for
 it. A model with a switch and no levels thinks at its own depth for every
@@ -1182,6 +1239,10 @@ replay. Anthropic `cache_control` on the request, tools, system blocks and
 supported message blocks travels as the required `anthropic/cache_control`
 extension. The Anthropic provider restores each marker to its block before
 adding opaque replay blocks. An incompatible wire refuses the marked request.
+Its message indices count messages in travel order: the messages of each
+listed list, in list order, then the inline messages. The provider applies a
+marker after it has read the lists. An index past the last message is dropped
+with one log line.
 The bookkeeping fields `user`, `metadata` and `store` are accepted
 and ignored; one log line per request names them and carries none of
 their values. Reasoning reaches an OpenAI client as `reasoning_content`
@@ -1189,8 +1250,9 @@ and an Anthropic client as `thinking` blocks, never as answer text
 (INF-Q8). The gateway keeps the reasoning seals of a reply that called
 tools, the latest 1024 and at most 32 MiB, and returns them as the chat@3
 replay of the assistant turn carrying that call when the same program
-sends it back for the same model. A client that disconnects cancels its
-request. Provider reply diagnostics travel to the admitted caller through
+sends it back for the same model. Messages that arrive before the body
+names its model travel without those seals, and the chat still answers.
+A client that disconnects cancels its request. Provider reply diagnostics travel to the admitted caller through
 the terminal cause. The provider projects bounded text with known credentials
 and credential-shaped values redacted. The journal keeps the canonical cause.
 
@@ -1270,7 +1332,7 @@ INF-W7 maps.
 - **Embed.** `/api/embed` takes `input` as one text or a list and
   `dimensions`, and answers number arrays; `truncate` is accepted, and an
   input longer than the model's context is refused as an overflow. Its body
-  is bounded at 1 MiB, as `/v1/embeddings`'.
+  is read within the caller's share, as `/v1/embeddings`' is.
 - **Bodies.** A body is parsed once into its top-level fields. A body that
   is not a JSON object within the route's bound, and a body read after the
   connection stopped answering for its program, are answered in Ollama's
@@ -1656,18 +1718,23 @@ handler or field is additive.
 
 ## [INF-ET4] chat@3 on chat-engine@1
 
-Modelhost's `ChatEngineTurn` maps one chat@3 turn: text and tool results
+Modelhost serves `chat@3` and `chat@4` for an engine package that names
+`chat-engine@1`. Its `ChatEngineTurn` maps one turn: text and tool results
 become each message's text, tool calls its calls, images its media views,
 and the options the output cap, temperature, stop sequences and JSON Schema
 grammar. A stop sequence or call id past the engine type's bound, or more than
-128 tools, refuses before anything reaches the engine, and so does a message
-with more than 16 tool calls. Tool arguments past 32 KiB end `unsupported` with
-`tool_call:too_large:32768`; compacting keeps the call, so this is never a
-context overflow. A runtime that relays the chat passes that reason on, as it
-does a serving host's `content:too-large` and context overflow. The
-engine's text and reasoning flushes become chat@3 parts of one block each,
-never split inside a character; the parsed tool calls become tool-call
-blocks; `Generated` becomes the usage and end events, and the SDK's `Done`
+128 tools, refuses before anything reaches the engine. Each tool call is one
+record of `generate`'s `calls` stream, and arguments past 32 KiB follow their
+message's text on `texts`, so a message carries any number of calls of any
+size. Stored lists and part texts are read 64 KiB at a time onto `texts` and
+checked against their digests (MODELHOST-S1). A host that refuses a call past
+its own bound says `tool_call:too_large:<bytes>`; compacting keeps the call, so
+this is never a context overflow. A runtime that relays the chat passes that
+reason on, as it does a serving host's `content:too-large` and context
+overflow. The engine's text and reasoning flushes become chat@3 parts of one
+block each, never split inside a character; each call on `tool_calls`, or in
+`Generated` from an engine package without that stream, becomes a tool-call
+block; `Generated` becomes the usage and end events, and the SDK's `Done`
 becomes a cancelled or failed end whose cause is the engine's cleaned
 sentence. Held by modelhost's `TestChatEngineTurn`.
 
@@ -2062,10 +2129,11 @@ local names. A later `model_ref` field can carry a `Ref` as a base change.
 
 An image is at most the hosted server's own per-image limit, and a request's
 total image payload is at most its total limit, both counting every
-occurrence of a repeated digest (INF-V2). Embed accepts 1..64 texts of
-1..32768 bytes, dimensions 1..4096, and returns at most 131072 float32
-values in all (INF-M2). Transcription input is at most 16 MiB and segment
-text at most 32768 bytes (INF-M5, M6). A live input frame is 1..65536 even
+occurrence of a repeated digest (INF-V2); what the runtime holds counts in
+the caller's share. Embed accepts dimensions 1..131072 and returns at most
+131072 float32 values in all, one reply frame (INF-M2). Transcription input
+is as large as the host takes, and segment text at most 32768 bytes
+(INF-M5, M6). A live input frame is 1..65536 even
 bytes; `Commit` needs at least 4800 bytes (100 ms) buffered (INF-L2, L3). A
 gateway key is 32 random bytes (INF-K2). The audit journal retains its
 newest 4096 entries across restarts (INF-P4), and `Audit`'s page is

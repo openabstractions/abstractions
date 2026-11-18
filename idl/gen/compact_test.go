@@ -248,24 +248,25 @@ func TestCompactKnownAnswer(t *testing.T) {
 func TestCompactRefusesOutsideTheProfile(t *testing.T) {
 	head := "namespace * bad\nencoding thrift_compact {}\n"
 	for name, body := range map[string]string{
-		"no wire name":    "struct A { 1: required i32 n }(unknown_fields=\"grant\")\nservice S { A Get() }",
-		"oneway":          "service S { oneway void Tell() }(wire_name=\"x/y@1\")",
-		"bare bytes":      "service S { void Put(1: binary b) }(wire_name=\"x/y@1\")",
-		"stream on text":  "service S { void Put(1: string s(stream=\"in\")) }(wire_name=\"x/y@1\")",
-		"unbounded views": "service S { void Put(1: list<binary> b(view=\"mapped\")) }(wire_name=\"x/y@1\")",
-		"loan copy":       "struct Loan { 1: required i32 n }(unknown_fields=\"grant\")\nservice S { void Load(1: Loan l(view=\"loan\")) }(wire_name=\"x/y@1\")",
-		"past a frame":    "struct Big { 1: required binary b(length=\"..2000000\") }(unknown_fields=\"grant\")\nservice S { void Put(1: Big b) }(wire_name=\"x/y@1\")",
-		"events":          "service S { void Run()(events=\"Nothing\") }(wire_name=\"x/y@1\")",
-		"field stream":    "struct A { 1: optional binary b(omit=\"zero\",stream=\"out\") }(unknown_fields=\"grant\")",
-		"map":             "struct A { 1: optional map<string,string> m(omit=\"zero\") }(unknown_fields=\"grant\")",
-		"json":            "struct A { 1: required json j }(unknown_fields=\"grant\")",
-		"descending ids":  "struct A { 2: required i32 a\n 1: required i32 b }(unknown_fields=\"grant\")",
-		"pattern":         "struct A { 1: required string a(pattern=\"no_control\") }(unknown_fields=\"grant\")",
-		"wire spelling":   "enum E { a = 1(wire=\"x\") }(unknown=\"grant\")\nstruct A { 1: required E e }(unknown_fields=\"grant\")",
-		"list of bools":   "struct A { 1: optional list<bool> b(omit=\"zero\") }(unknown_fields=\"grant\")",
-		"absent list":     "struct A { 1: optional list<i32> b(omit=\"absent\") }(unknown_fields=\"grant\")",
-		"refusal block":   "refusal {\n 1: malformed(stage=\"grammar\")\n}\nstruct A { 1: required i32 n }(unknown_fields=\"grant\")",
-		"properties":      "",
+		"no wire name":            "struct A { 1: required i32 n }(unknown_fields=\"grant\")\nservice S { A Get() }",
+		"oneway":                  "service S { oneway void Tell() }(wire_name=\"x/y@1\")",
+		"bare bytes":              "service S { void Put(1: binary b) }(wire_name=\"x/y@1\")",
+		"stream on text":          "service S { void Put(1: string s(stream=\"in\")) }(wire_name=\"x/y@1\")",
+		"unbounded views":         "service S { void Put(1: list<binary> b(view=\"mapped\")) }(wire_name=\"x/y@1\")",
+		"loan copy":               "struct Loan { 1: required i32 n }(unknown_fields=\"grant\")\nservice S { void Load(1: Loan l(view=\"loan\")) }(wire_name=\"x/y@1\")",
+		"past a frame":            "struct Big { 1: required binary b(length=\"..2000000\") }(unknown_fields=\"grant\")\nservice S { void Put(1: Big b) }(wire_name=\"x/y@1\")",
+		"record past a frame out": "struct Big { 1: required binary b(length=\"..2000000\") }(unknown_fields=\"grant\")\nservice S { void Put(1: list<Big> b(stream=\"out\")) }(wire_name=\"x/y@1\")",
+		"events":                  "service S { void Run()(events=\"Nothing\") }(wire_name=\"x/y@1\")",
+		"field stream":            "struct A { 1: optional binary b(omit=\"zero\",stream=\"out\") }(unknown_fields=\"grant\")",
+		"map":                     "struct A { 1: optional map<string,string> m(omit=\"zero\") }(unknown_fields=\"grant\")",
+		"json":                    "struct A { 1: required json j }(unknown_fields=\"grant\")",
+		"descending ids":          "struct A { 2: required i32 a\n 1: required i32 b }(unknown_fields=\"grant\")",
+		"pattern":                 "struct A { 1: required string a(pattern=\"no_control\") }(unknown_fields=\"grant\")",
+		"wire spelling":           "enum E { a = 1(wire=\"x\") }(unknown=\"grant\")\nstruct A { 1: required E e }(unknown_fields=\"grant\")",
+		"list of bools":           "struct A { 1: optional list<bool> b(omit=\"zero\") }(unknown_fields=\"grant\")",
+		"absent list":             "struct A { 1: optional list<i32> b(omit=\"absent\") }(unknown_fields=\"grant\")",
+		"refusal block":           "refusal {\n 1: malformed(stage=\"grammar\")\n}\nstruct A { 1: required i32 n }(unknown_fields=\"grant\")",
+		"properties":              "",
 	} {
 		src := head + body
 		if name == "properties" {
@@ -285,7 +286,7 @@ encoding thrift_compact {}
 struct Step { 1: required i32 n(range="0..") }(unknown_fields="grant")
 struct Out { 1: required i64 bytes(range="0..") }(unknown_fields="grant")
 service Shapes {
- Out run(1: Step step, 2: string name(length="1..8"), 3: i32 count(range="0.."), 4: i64 at, 5: bool flag, 6: binary input(stream="in"), 7: binary output(stream="out"), 8: binary weights(view="mapped"), 9: list<binary> images(length="..4",view="mapped"), 10: binary frame(view="reserve"), 11: list<Step> steps(stream="in"))(events="Step")
+ Out run(1: Step step, 2: string name(length="1..8"), 3: i32 count(range="0.."), 4: i64 at, 5: bool flag, 6: binary input(stream="in"), 7: binary output(stream="out"), 8: binary weights(view="mapped"), 9: list<binary> images(length="..4",view="mapped"), 10: binary frame(view="reserve"), 11: list<Step> steps(stream="in"), 12: list<Step> made(stream="out"))(events="Step")
  void stop()
 }(wire_name="x/shapes@1")`)
 	if err != nil {

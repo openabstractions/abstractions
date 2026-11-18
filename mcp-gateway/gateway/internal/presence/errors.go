@@ -16,8 +16,12 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 )
 
-// InboxOutcomeError is an inbox call's non-success outcome.
-type InboxOutcomeError struct{ Outcome messages.Outcome }
+// InboxOutcomeError is an inbox call's non-success outcome, with the
+// runtime's reason word when it gave one.
+type InboxOutcomeError struct {
+	Outcome messages.Outcome
+	Reason  string
+}
 
 func (e *InboxOutcomeError) Error() string { return "agent inbox: " + e.Outcome.String() }
 
@@ -202,6 +206,10 @@ func RefusalReason(err error) string {
 	var announce *AnnounceOutcomeError
 	if errors.As(err, &announce) {
 		return announce.Reason
+	}
+	var inbox *InboxOutcomeError
+	if errors.As(err, &inbox) {
+		return inbox.Reason
 	}
 	return ""
 }

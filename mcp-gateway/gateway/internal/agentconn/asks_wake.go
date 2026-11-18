@@ -78,6 +78,12 @@ func (s *asksWakeState) keys(ids []string, complete bool, now func() time.Time) 
 // observation. Only the adapter's plain observation carries it; turn signals,
 // health claims and wake reservations stay Messages-only.
 func (b *messagesBackend) MessagesWatch(ctx context.Context, in gateway.MessagesWatchInput) (gateway.MessagesWatchResult, error) {
+	if longWatch(in) {
+		if receiver, ok := b.chatBodyBackend(ctx); ok && receiver != b && b.headerSessions != nil {
+			return b.watchParked(ctx, receiver, in), nil
+		}
+		in.WaitMs = headersLegacyWaitMs
+	}
 	observeAsks := in.Turn == "" && in.Health == "" && in.ReserveWake == ""
 	if observeAsks && in.WaitMs > asksWakeWaitMs {
 		answerer := b.asksEnrollment(ctx) == rights.DecisionOutcomePermitted.String()

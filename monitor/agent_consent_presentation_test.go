@@ -13,7 +13,7 @@ func reservedConsentFixtures() []askclient.RecordMetadata {
 	program := `C:\Apps\agent.exe`
 	return []askclient.RecordMetadata{
 		{ID: "agent-question", Key: asks.AgentEnrollmentKey, About: program, Text: "Connect Codex integration?", Options: []string{"keep", "refuse"}},
-		{ID: "registered-question", Key: asks.SelfRegisteredKey, About: program, Text: program + " added itself to OpenAbstractions as Codex integration. Keep it?", Options: []string{"keep", "remove"}},
+		{ID: "registered-question", Key: asks.SelfRegisteredKey, About: program, Text: "Let Codex integration use OpenAbstractions? Codex integration will be able to: Ask you questions. In Codex integration's words: Ask you questions: To check with you. You can turn it off on the Apps page in OpenAbstractions.", Options: []string{"keep", "not_now"}},
 		{ID: "command-question", Key: asks.ApplicationCommandOnceKey, About: program, Text: "Open this document? Agent requests this once. Command open. Request ABC expires soon.", Options: []string{"once", "refuse"}},
 		{ID: "system-question", Key: asks.SystemSecurityLogKey, About: "ABC", Text: "Agent wants to read one page of the Windows Security log. Windows asks for administrator approval next.", Options: []string{"once", "refuse"}},
 	}
@@ -33,7 +33,7 @@ func TestReservedConsentsSelectExistingNativePresentation(t *testing.T) {
 			if !strings.Contains(view.Details, "Publisher: "+publisher.Subject+" (verified)") || view.Permission.Publisher != "" || !strings.Contains(view.Details, record.ID) {
 				t.Fatal("recorded publisher or exact occurrence lost")
 			}
-			if view.Default != trayDefaultChoice(record.Options) {
+			if view.Default != trayDefaultChoice(record.Options) || view.Default == "keep" || view.Default == "allow" || view.Default == "once" {
 				t.Fatal("safe default changed")
 			}
 			options := []string{}

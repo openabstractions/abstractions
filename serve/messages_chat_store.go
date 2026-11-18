@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -349,8 +350,11 @@ func (s *messageStore) bindAdmittedChat(ctx context.Context, account, program, c
 			}
 		}
 		err := writeBinding()
-		if !errors.Is(err, errMessageChatEnrollmentMissing) || !agentHex(enrollment, 24) ||
-			canonical != s.chatContextName(account, program, chat) {
+		// A legacy row's inbox is its own name, or the stored inbox of a row
+		// carried from the app's former program; a replacement or a
+		// continued chat stays history.
+		if !errors.Is(err, errMessageChatEnrollmentMissing) || !agentHex(enrollment, 24) || recordKey != key || continued != "" ||
+			canonical == nativecli.LegacyChatReplacement(s.chatContextName(account, program, chat)) {
 			return err
 		}
 		// A legacy row bound after the current Keep is re-admitted with its
@@ -397,7 +401,7 @@ func (s *messageStore) bindAdmittedChat(ctx context.Context, account, program, c
 			original := s.chatContextName(account, program, chat)
 			succeeded, err := s.chatSucceeded(ctx, key)
 			if err == nil && !succeeded {
-				err = s.retireChatQueue(ctx, account, program, original, msg.UndeliveredReasonContextClosed, messageCanonicalChatRequest)
+				err = s.retireChatQueue(ctx, account, program, original, msg.UndeliveredReasonContextClosed, s.messageCanonicalChatRequest(ctx))
 			}
 			if err != nil {
 				log.Printf("messages: retired %s chat keeps waiting messages until the next claim: %v", program, err)
@@ -694,7 +698,7 @@ func (s *messageStore) retainedChats(ctx context.Context, account, program strin
 	if err != nil {
 		return nil, err
 	}
-	roster, err := s.launcherRoster(ctx, account, program)
+	roster, err := s.launcherRoster(ctx, account, s.launcherProgram(account, program))
 	if err != nil {
 		// A damaged roster leaves its boxed rows unlisted; every other chat
 		// of the program stays listed and reachable.
@@ -764,25 +768,68 @@ func (r messageChatBindingRecord) currentLaunch() (*msg.ChatLaunch, error) {
 func (s *messageStore) forgetRetained() {
 	s.chatsMu.Lock()
 	s.retainedRead = false
+	s.inboxHolders = nil
 	s.chatsMu.Unlock()
+}
+
+// retainedListing is one listing of the sequences folder in flight; callers
+// that need the same records wait for it.
+type retainedListing struct {
+	done   chan struct{}
+	writes uint64
+	out    []messageChatBindingRecord
+	err    error
 }
 
 // retainedRecords returns every chat binding record of this store, read from
 // the sequences folder once and held until a chat binding record is written.
-// A record another owner wrote, or one whose name does not match its chat,
-// fails the read as before and is never held.
+// One listing runs at a time: a caller that finds one in flight since the
+// last write waits for it within its own deadline. A record another owner
+// wrote, or one whose name does not match its chat, fails the read as before
+// and is never held.
 func (s *messageStore) retainedRecords(ctx context.Context) ([]messageChatBindingRecord, error) {
-	s.chatsMu.Lock()
-	if s.retainedRead {
-		out := make([]messageChatBindingRecord, 0, len(s.retained))
-		for _, kept := range s.retained {
-			out = append(out, kept)
+	for {
+		s.chatsMu.Lock()
+		if s.retainedRead {
+			out := make([]messageChatBindingRecord, 0, len(s.retained))
+			for _, kept := range s.retained {
+				out = append(out, kept)
+			}
+			s.chatsMu.Unlock()
+			return out, nil
+		}
+		writes := s.chatWrites.Load()
+		if l := s.retainedInFlight; l != nil && l.writes == writes {
+			s.chatsMu.Unlock()
+			select {
+			case <-l.done:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			// A listing its own caller abandoned answers nothing for this one.
+			if l.err != nil && (errors.Is(l.err, context.Canceled) || errors.Is(l.err, context.DeadlineExceeded)) && ctx.Err() == nil {
+				continue
+			}
+			return slices.Clone(l.out), l.err
+		}
+		l := &retainedListing{done: make(chan struct{}), writes: writes}
+		s.retainedInFlight = l
+		s.chatsMu.Unlock()
+		l.out, l.err = s.listRetained(ctx, writes)
+		s.chatsMu.Lock()
+		if s.retainedInFlight == l {
+			s.retainedInFlight = nil
 		}
 		s.chatsMu.Unlock()
-		return out, nil
+		close(l.done)
+		return slices.Clone(l.out), l.err
 	}
-	writes := s.chatWrites.Load()
-	s.chatsMu.Unlock()
+}
+
+// listRetained lists the sequences folder's chat binding records and holds
+// them when no chat binding record was written since writes.
+func (s *messageStore) listRetained(ctx context.Context, writes uint64) ([]messageChatBindingRecord, error) {
+	s.retainedScans.Add(1)
 	dir, err := os.Open(filepath.Join(s.dir, "sequences"))
 	if err != nil {
 		return nil, err
@@ -832,6 +879,7 @@ func (s *messageStore) retainedRecords(ctx context.Context) ([]messageChatBindin
 	// A write during the listing leaves the held copy stale.
 	if s.chatWrites.Load() == writes {
 		s.retained, s.retainedRead = read, true
+		s.inboxHolders = nil
 	}
 	s.chatsMu.Unlock()
 	return out, nil
@@ -839,6 +887,9 @@ func (s *messageStore) retainedRecords(ctx context.Context) ([]messageChatBindin
 
 // messageCanonicalChatRequest reports a message addressed to a bound chat's
 // own inbox outside any launcher box.
-func messageCanonicalChatRequest(request *msg.SendRequest) bool {
-	return !requestToLauncherChat(request) && messageCanonicalChatContext(request.Context)
+func (s *messageStore) messageCanonicalChatRequest(ctx context.Context) func(string, *messageRecord, *msg.SendRequest) (bool, error) {
+	return func(key string, record *messageRecord, request *msg.SendRequest) (bool, error) {
+		launcher, err := s.recordToLauncherChat(ctx, key, record, request)
+		return !launcher && messageCanonicalChatContext(request.Context), err
+	}
 }

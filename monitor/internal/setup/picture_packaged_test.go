@@ -1,13 +1,12 @@
 package setup
 
 import (
+	"github.com/openabstractions/abstraction-storage/go/storeconfig"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-
-	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
 )
 
 // Provider kit INF-MP16, "Listing": a picture set counts as installed while
@@ -17,9 +16,9 @@ import (
 func TestPictureSetsCountPackagedFiles(t *testing.T) {
 	root := t.TempDir()
 	main, vae := strings.Repeat("a", 64), strings.Repeat("b", 64)
-	files := []localsource.PinnedFile{{Path: "set/main.safetensors", Size: 4, SHA256: main},
+	files := []storeconfig.PinnedFile{{Path: "set/main.safetensors", Size: 4, SHA256: main},
 		{Path: "set/vae.safetensors", Size: 3, SHA256: vae}}
-	pinned := localsource.NewPinned(files, []localsource.PinnedModel{{Name: "set", Files: []string{"set/main.safetensors", "set/vae.safetensors"}}})
+	pinned := newPictureCatalogue(files, []storeconfig.PinnedModel{{Name: "set", Files: []string{"set/main.safetensors", "set/vae.safetensors"}}})
 	if err := os.MkdirAll(filepath.Join(root, "set"), 0o700); err != nil {
 		t.Fatal(err)
 	}

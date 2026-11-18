@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	asks "github.com/openabstractions/abstraction-asks/go"
 	askswire "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
 	asksservice "github.com/openabstractions/abstraction-asks/go/application"
+	cas "github.com/openabstractions/abstraction-cas/go"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstraction-facade/go/grants"
@@ -698,4 +700,254 @@ func TestMessagePermissionRemovedLaterAllowWinsOverUnsavedAllow(t *testing.T) {
 	if a.rights.decide(ctx, subject, grants.ApplicationMessageAction, "app:other-agent").Outcome == rwire.DecisionOutcomePermitted {
 		t.Fatal("an earlier unsaved Allow was re-granted after a later Remove")
 	}
+}
+
+// A recheck whose caller set no deadline saves the person's Allow when the
+// policy file is held longer than one decision's budget, once it is free.
+func TestMessagePermissionRecheckSavesAfterAHeldPolicyFile(t *testing.T) {
+	f, client, operator := messagePermissionFixture(t)
+	ctx := f.run.ctx
+	a, directory := f.run.f.a, f.run.d
+	intent := messagePermissionIntent("other-agent", "recheck-held-file")
+	first, err := client.RequestContext(ctx, intent)
+	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
+		t.Fatal(first, err)
+	}
+	if out, err := operator.AnswerPermissionIfPendingContext(ctx, first.Answer.ID, "allow"); err != nil || out.Outcome != askswire.OperatorDecisionOutcomeAnswered {
+		t.Fatal(out, err)
+	}
+	if applied, err := a.rights.policy.AppliedFirstUseAllow(first.Answer.ID); err != nil || applied {
+		t.Fatal("the Allow was saved before the recheck", applied, err)
+	}
+	readImage := directory.agentImage
+	defer func() { directory.agentImage = readImage }()
+	read := readImage
+	if read == nil {
+		read = readApplicationAgentImage
+	}
+	var held atomic.Bool
+	released := make(chan struct{})
+	directory.agentImage = func(c context.Context, program, binding string) (applicationAgentImage, error) {
+		image, err := read(c, program, binding)
+		if err != nil || program != f.otherProgram || !held.CompareAndSwap(false, true) {
+			return image, err
+		}
+		// The policy file is held for longer than one decision's budget
+		// while the recheck saves.
+		unlock, err := cas.LockContext(ctx, a.rights.path, false)
+		if err != nil {
+			return image, err
+		}
+		time.AfterFunc(heldPastDecisions, func() { unlock(); close(released) })
+		return image, nil
+	}
+	var reports atomic.Int64
+	remove := a.rights.policy.OnChangeChecked(func() error { reports.Add(1); return nil })
+	defer remove()
+	result, err := client.RequestContext(ctx, intent)
+	if !held.Load() {
+		t.Fatal("the recheck never read the receiver's image")
+	}
+	<-released
+	if err != nil || result.Outcome != askswire.PermissionOutcomeAnswered || result.Answer == nil || result.Answer.ID != first.Answer.ID || reports.Load() != 1 {
+		t.Fatal("the Allow was not saved once after the held policy file", result, err, reports.Load())
+	}
+	if applied, err := a.rights.policy.AppliedFirstUseAllow(first.Answer.ID); err != nil || !applied {
+		t.Fatal("the Allow has no receipt", applied, err)
+	}
+}
+
+// An undated recheck waiting for a held policy file ends when its call
+// ends, and leaves the Book free. A dated save of the same Allow answers
+// within its caller's time.
+func TestMessagePermissionHeldPolicyFileEndsWithTheCall(t *testing.T) {
+	f, client, operator := messagePermissionFixture(t)
+	ctx := f.run.ctx
+	a, directory := f.run.f.a, f.run.d
+	intent := messagePermissionIntent("other-agent", "recheck-held-to-stop")
+	first, err := client.RequestContext(ctx, intent)
+	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
+		t.Fatal(first, err)
+	}
+	id := first.Answer.ID
+	if out, err := operator.AnswerPermissionIfPendingContext(ctx, id, "allow"); err != nil || out.Outcome != askswire.OperatorDecisionOutcomeAnswered {
+		t.Fatal(out, err)
+	}
+	readImage := directory.agentImage
+	defer func() { directory.agentImage = readImage }()
+	read := readImage
+	if read == nil {
+		read = readApplicationAgentImage
+	}
+	var held atomic.Bool
+	locked := make(chan func(), 1)
+	directory.agentImage = func(c context.Context, program, binding string) (applicationAgentImage, error) {
+		image, err := read(c, program, binding)
+		if err != nil || program != f.otherProgram || !held.CompareAndSwap(false, true) {
+			return image, err
+		}
+		unlock, err := cas.LockContext(ctx, a.rights.path, false)
+		if err != nil {
+			return image, err
+		}
+		locked <- unlock
+		return image, nil
+	}
+	call, end := context.WithCancel(ctx)
+	answered := make(chan error, 1)
+	go func() {
+		_, err := client.RequestContext(call, intent)
+		answered <- err
+	}()
+	var unlock func()
+	select {
+	case unlock = <-locked:
+	case <-testWait(t):
+		t.Fatal("the recheck never reached its save")
+	}
+	defer unlock()
+	// The caller leaves: its call ends, and with it the recheck.
+	end()
+	select {
+	case <-answered:
+	case <-testWait(t):
+		t.Fatal("the recheck did not end with its call")
+	}
+	free, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-testWait(t):
+			cancel()
+		case <-free.Done():
+		}
+	}()
+	if found, err := a.book.WithApplicationRecordContext(free, id, func(asks.Record, string, []string) error { return nil }); err != nil || !found {
+		t.Fatal("the Book stayed held after the recheck ended", found, err)
+	}
+	// A dated caller's save answers within that caller's time while the
+	// file is still held.
+	revision, _, err := a.rights.policy.SelectorSnapshotContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dated, stop := context.WithTimeout(ctx, datedCallerBudget)
+	defer stop()
+	started := time.Now()
+	edit, _ := a.applyPermissionAllow(dated, f.run.f.panel, revision, id, func() error { return nil })
+	if edit.Outcome == rwire.PolicyEditOutcomeApplied {
+		t.Fatal("a save went through a held policy file", edit)
+	}
+	if took := time.Since(started); took > 2*decisionBudget+decisionBudget {
+		t.Fatal("the dated save outlived its caller's time", took)
+	}
+}
+
+// A dated caller with less than one decision's budget left when the save of
+// a message Allow begins still has that budget for the save itself, so a
+// policy file held a little longer than the caller's own time does not lose
+// the Allow.
+func TestMessagePermissionDatedSaveKeepsTheDecisionBudget(t *testing.T) {
+	f, client, operator := messagePermissionFixture(t)
+	ctx := f.run.ctx
+	a := f.run.f.a
+	first, err := client.RequestContext(ctx, messagePermissionIntent("other-agent", "dated-save"))
+	if err != nil || first.Outcome != askswire.PermissionOutcomePending || first.Answer == nil {
+		t.Fatal(first, err)
+	}
+	id := first.Answer.ID
+	if out, err := operator.AnswerPermissionIfPendingContext(ctx, id, "allow"); err != nil || out.Outcome != askswire.OperatorDecisionOutcomeAnswered {
+		t.Fatal(out, err)
+	}
+	revision, _, err := a.rights.policy.SelectorSnapshotContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The caller's deadline is set when the policy file is taken: from then
+	// it has less than one decision's budget.
+	dated := newLateDeadline(ctx)
+	directory := f.run.d
+	readImage := directory.agentImage
+	defer func() { directory.agentImage = readImage }()
+	read := readImage
+	if read == nil {
+		read = readApplicationAgentImage
+	}
+	var held atomic.Bool
+	released := make(chan struct{})
+	directory.agentImage = func(c context.Context, program, binding string) (applicationAgentImage, error) {
+		image, err := read(c, program, binding)
+		if err != nil || program != f.otherProgram || !held.CompareAndSwap(false, true) {
+			return image, err
+		}
+		// The policy file is held until the caller's own time has run out.
+		unlock, err := cas.LockContext(ctx, a.rights.path, false)
+		if err != nil {
+			return image, err
+		}
+		dated.set(decisionBudget * 2 / 5)
+		context.AfterFunc(dated, func() { unlock(); close(released) })
+		return image, nil
+	}
+	edit, _, err := a.savePermissionEffect(dated, f.run.f.panel, revision, id, func() error { return nil }, false)
+	if !held.Load() {
+		t.Fatal("the save never read the receiver's image")
+	}
+	<-released
+	if err != nil || edit.Outcome != rwire.PolicyEditOutcomeApplied {
+		t.Fatal("the dated save lost the Allow behind the held policy file", edit, err)
+	}
+	if applied, err := a.rights.policy.AppliedFirstUseAllow(id); err != nil || !applied {
+		t.Fatal("the Allow has no receipt", applied, err)
+	}
+}
+
+// The policy file stays held for three decision budgets; a dated caller
+// has two, so its save answers while the file is still held.
+const (
+	heldPastDecisions = 3 * decisionBudget
+	datedCallerBudget = 2 * decisionBudget
+)
+
+// lateDeadline is a caller whose deadline is far until set, and then lies
+// the given time ahead; it ends with DeadlineExceeded at that time.
+type lateDeadline struct {
+	context.Context
+	mu       sync.Mutex
+	deadline time.Time
+	done     chan struct{}
+	err      error
+}
+
+// lateDeadlineFar is the unset deadline: far past any wait in these tests.
+const lateDeadlineFar = time.Hour
+
+func newLateDeadline(parent context.Context) *lateDeadline {
+	return &lateDeadline{Context: parent, deadline: time.Now().Add(lateDeadlineFar), done: make(chan struct{})}
+}
+
+func (c *lateDeadline) set(left time.Duration) {
+	c.mu.Lock()
+	c.deadline = time.Now().Add(left)
+	c.mu.Unlock()
+	time.AfterFunc(left, func() {
+		c.mu.Lock()
+		c.err = context.DeadlineExceeded
+		c.mu.Unlock()
+		close(c.done)
+	})
+}
+
+func (c *lateDeadline) Deadline() (time.Time, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.deadline, true
+}
+
+func (c *lateDeadline) Done() <-chan struct{} { return c.done }
+
+func (c *lateDeadline) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
 }

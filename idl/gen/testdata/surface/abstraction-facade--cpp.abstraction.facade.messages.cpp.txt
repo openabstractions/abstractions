@@ -282,12 +282,14 @@ struct InboxChange
   std::string revision
   std::string holder
   std::int64_t opened_unix_ms
+  std::string reason
 struct ChatInboxChange
   Outcome outcome
   std::string context
   std::string revision
   std::string holder
   std::int64_t opened_unix_ms
+  std::string reason
 struct AgentApplication
   std::string program
   std::string title
@@ -387,6 +389,15 @@ struct WakeRequest
 struct WakeResult
   WakeOutcome outcome
   std::string reason
+struct ListedChat
+  ChatBinding chat
+  std::int64_t updated_unix_ms
+  std::string cwd
+struct ChatsRequest
+  std::string cursor
+struct ChatsResult
+  std::vector<ListedChat> chats
+  std::string cursor
 struct EndpointRefusalDetail
   std::string source
   EndpointRefusalDecision decision
@@ -492,6 +503,12 @@ inline std::string to_json(const WakeRequest& v)
 inline WakeRequest from_json<WakeRequest>(std::string_view data)
 inline std::string to_json(const WakeResult& v)
 inline WakeResult from_json<WakeResult>(std::string_view data)
+inline std::string to_json(const ListedChat& v)
+inline ListedChat from_json<ListedChat>(std::string_view data)
+inline std::string to_json(const ChatsRequest& v)
+inline ChatsRequest from_json<ChatsRequest>(std::string_view data)
+inline std::string to_json(const ChatsResult& v)
+inline ChatsResult from_json<ChatsResult>(std::string_view data)
 inline std::string to_json(const EndpointRefusalDetail& v)
 inline EndpointRefusalDetail from_json<EndpointRefusalDetail>(std::string_view data)
 inline std::string to_json(const EndpointProducerCheck& v)
@@ -675,4 +692,10 @@ inline std::string encode_wake_request(const WakeRequest& v)
 inline WakeRequest decode_wake_request(std::string_view in)
 inline std::string encode_wake_result(const WakeResult& v)
 inline WakeResult decode_wake_result(std::string_view in)
+inline std::string encode_listed_chat(const ListedChat& v)
+inline ListedChat decode_listed_chat(std::string_view in)
+inline std::string encode_chats_request(const ChatsRequest& v)
+inline ChatsRequest decode_chats_request(std::string_view in)
+inline std::string encode_chats_result(const ChatsResult& v)
+inline ChatsResult decode_chats_result(std::string_view in)
 inline std::string encode(const Page& v)

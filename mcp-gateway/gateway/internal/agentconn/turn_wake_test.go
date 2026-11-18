@@ -16,7 +16,7 @@ import (
 // signal calls it with an empty key; anything else calls nothing.
 func TestGatewayTurnWakeCalls(t *testing.T) {
 	_, ctx, _ := mainDiagnosticFixture(t)
-	binding := codexReceiverTestBinding(t)
+	binding := receiverTestBinding(t)
 	chat := "chat-" + strings.Repeat("7", 48)
 	state, err := hostWakeReceipt(ctx, "oa-claude-integration", chat, binding.thread)
 	if err != nil {

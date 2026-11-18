@@ -178,11 +178,11 @@ func (d *applicationDirectory) setActivationConditional(ctx context.Context, sub
 	if d.agentQuestions == nil {
 		return appChange(wire.ApplicationOutcomeUnavailable, "person_answer")
 	}
-	answer, found, err := d.agentQuestions.a.book.ApplicationRecord(mark.Question)
+	evidence, err := d.agentEvidence(mark)
 	if err != nil {
 		return appChange(wire.ApplicationOutcomeUnavailable, "person_answer")
 	}
-	if !found || !agentPersonAnswer(mark, answer) {
+	if !evidence {
 		return appChange(wire.ApplicationOutcomeConflict, "enrollment")
 	}
 	if !d.lock(ctx) {

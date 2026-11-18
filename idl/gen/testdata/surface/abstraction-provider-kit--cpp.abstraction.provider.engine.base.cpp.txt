@@ -22,6 +22,7 @@ struct Invocation
   virtual std::vector<std::string_view> values(int param) const
   virtual std::istream& in(int param)
   virtual bool next_record(int param, std::string& record)
+  virtual bool put_record(int param, const std::string& record)
   virtual std::ostream& out(int param)
   virtual ReserveStream& reserve(int param)
   virtual Model model(int param)
@@ -29,6 +30,8 @@ struct Invocation
   virtual const Cancellation& cancellation() const
 template<class T>class Records
   bool next(T& record)
+template<class T>class RecordWriter
+  bool write(const T& record)
 struct Unsupported : std::runtime_error
 using Dispatch = std::function<std::optional<std::string>(Invocation&)>
 class Registration
@@ -39,11 +42,12 @@ inline constexpr std::string_view kEngineService
 inline constexpr std::int32_t kInlineLimit
 inline constexpr std::int32_t kFrameReserve
 inline constexpr std::int32_t kRegionAlignment
+inline constexpr std::string_view kFlowService
 enum class DoneReason {Finished, Cancelled, Refused, Failed, Unsupported}
 inline constexpr bool known(DoneReason v)
 enum class FaultKind {DeviceLost, OutOfMemory, Internal}
 inline constexpr bool known(FaultKind v)
-enum class FrameKind {Ready, Call, Chunk, End, Cancel, Event, Reply, Fault}
+enum class FrameKind {Ready, Call, Chunk, End, Cancel, Event, Reply, Fault, Credit}
 inline constexpr bool known(FrameKind v)
 enum class ServiceReadiness {Ready, NotReady, Unknown}
 inline constexpr bool known(ServiceReadiness v)
@@ -191,10 +195,12 @@ class Call : public::abstraction::engine::Invocation, public::abstraction::engin
   std::vector<std::string_view> values(int param) const override
   std::istream& in(int param) override
   bool next_record(int param, std::string& record) override
+  bool put_record(int param, const std::string& record) override
   std::ostream& out(int param) override
   ::abstraction::engine::ReserveStream& reserve(int param) override
   ::abstraction::engine::Model model(int param) override
   void event(const std::string& record) override
+  void taken(int param)
   const::abstraction::engine::Cancellation& cancellation() const override
   bool cancelled() const override
   void cancel()
@@ -206,7 +212,10 @@ class Server
   bool send(const Frame& f)
   void chunk(std::int64_t request, std::int32_t param, const char* p, std::size_t n)
   int run()
+  void credit(std::int64_t request, std::int32_t param)
 inline bool OutBuf::send_pending()
+inline bool Call::put_record(int param, const std::string& record)
+inline void Call::taken(int param)
 inline void Call::event(const std::string& record)
 inline std::atomic<Server*>& current()
 inline void report(const Fault& fault)

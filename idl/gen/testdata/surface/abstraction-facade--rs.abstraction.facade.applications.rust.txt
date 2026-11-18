@@ -83,6 +83,21 @@ pub enum OwnRegistrationState
   pub const ALL: [Self; 3]
   pub fn as_str(self) -> &'static str
   pub fn from_wire(name: &str) -> ::std::option::Option<Self>
+pub mod connection_state
+  pub const CONNECTED: &str
+  pub const NEEDS_RESTART: &str
+  pub const CONNECTING: &str
+  pub const COULDNT_CHECK: &str
+  pub const FAILED: &str
+  pub const TURNED_OFF: &str
+  pub const NOT_TURNED_ON: &str
+  pub const APP_MISSING: &str
+  pub const ALL: [&str; 8]
+pub mod connected_by
+  pub const YOUR_INSTALL: &str
+  pub const INSTALL: &str
+  pub const TURN_ON: &str
+  pub const ALL: [&str; 3]
 pub mod service_error_code
   pub const HANDLER_ERROR: &str
   pub const INVALID_RESULT: &str
@@ -295,6 +310,10 @@ pub struct LocalHostObservation
   cursor: ::std::string::String
   host: ::std::option::Option<LocalHost>
   reason: ::std::string::String
+pub struct FormerStartProfile
+  name: ::std::string::String
+  chat_settings_wake: bool
+  receives_before_chat_named: bool
 pub struct Integration
   name: ::std::string::String
   title: ::std::string::String
@@ -305,6 +324,7 @@ pub struct Integration
   core_min: ::std::string::String
   core_below: ::std::string::String
   labels: ::std::vec::Vec<::std::string::String>
+  former_start_profile: ::std::option::Option<FormerStartProfile>
 pub struct Integrations
   integrations: ::std::vec::Vec<Integration>
 pub struct ModelOfferDownloadPlan
@@ -319,6 +339,26 @@ pub struct ModelOfferRow
   engine: ::std::string::String
   title: ::std::string::String
   total_size: i64
+pub struct ApplicationConnection
+  application: ::std::string::String
+  title: ::std::string::String
+  state: ::std::string::String
+  revision: ::std::string::String
+  reason: ::std::string::String
+  running: bool
+  chats: i32
+  connected_at: ::std::string::String
+  publisher: ::std::string::String
+  installed_at: ::std::string::String
+  connected_by: ::std::option::Option<::std::string::String>
+  integration_version: ::std::string::String
+  app_version: ::std::string::String
+pub struct ApplicationConnectionPage
+  outcome: Outcome
+  cursor: ::std::string::String
+  applications: ::std::vec::Vec<ApplicationConnection>
+  reason: ::std::string::String
+  next: ::std::string::String
 pub struct Removal
   application: ::std::string::String
   title: ::std::string::String
@@ -330,6 +370,14 @@ pub struct RemovalPage
   outcome: Outcome
   cursor: ::std::string::String
   removals: ::std::vec::Vec<Removal>
+  reason: ::std::string::String
+pub struct QuestionGrantLine
+  words: ::std::string::String
+  purpose: ::std::string::String
+pub struct QuestionGrants
+  outcome: Outcome
+  cursor: ::std::string::String
+  lines: ::std::vec::Vec<QuestionGrantLine>
   reason: ::std::string::String
 pub struct ModelOfferPage
   outcome: Outcome
@@ -397,6 +445,8 @@ pub trait ApplicationsOperator
   fn connect(&self, request: ChangeRequest) -> ::std::result::Result<ConnectResult, Self::Error>
   fn remove_for_person(&self, request: ChangeRequest) -> ::std::result::Result<Change, Self::Error>
   fn removals_for_person(&self, cursor: ::std::string::String) -> ::std::result::Result<RemovalPage, Self::Error>
+  fn observe_connections(&self, cursor: ::std::string::String, wait_ms: i64) -> ::std::result::Result<ApplicationConnectionPage, Self::Error>
+  fn read_question_grants(&self, question_id: ::std::string::String, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<QuestionGrants, Self::Error>
   fn read_box(&self, application: ::std::string::String) -> ::std::result::Result<ApplicationBox, Self::Error>
   fn set_box(&self, application: ::std::string::String, boxed: bool) -> ::std::result::Result<ApplicationBox, Self::Error>
   fn read_panel(&self, application: ::std::string::String) -> ::std::result::Result<PanelReading, Self::Error>
@@ -405,6 +455,7 @@ pub trait ApplicationsOperator
 pub struct ApplicationsOperatorClient<T>
   pub fn new(transport: T) -> Self
   pub fn transport(&self) -> &T
+  pub fn observe_connections_pages(&self, cursor: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<ApplicationConnectionPage,CallError<T::Error>>> + '_
 pub fn new_idempotency_key() -> ::std::io::Result<String>
 pub fn encode_named_application_target_document(v: &NamedApplicationTarget) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_named_application_target_document(data: &[u8]) -> ::std::result::Result<NamedApplicationTarget, Refusal>
@@ -498,6 +549,8 @@ pub fn encode_local_host_document(v: &LocalHost) -> ::std::result::Result<::std:
 pub fn decode_local_host_document(data: &[u8]) -> ::std::result::Result<LocalHost, Refusal>
 pub fn encode_local_host_observation_document(v: &LocalHostObservation) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_local_host_observation_document(data: &[u8]) -> ::std::result::Result<LocalHostObservation, Refusal>
+pub fn encode_former_start_profile_document(v: &FormerStartProfile) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_former_start_profile_document(data: &[u8]) -> ::std::result::Result<FormerStartProfile, Refusal>
 pub fn encode_integration_document(v: &Integration) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_integration_document(data: &[u8]) -> ::std::result::Result<Integration, Refusal>
 pub fn encode_integrations_document(v: &Integrations) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
@@ -506,10 +559,18 @@ pub fn encode_model_offer_download_plan_document(v: &ModelOfferDownloadPlan) -> 
 pub fn decode_model_offer_download_plan_document(data: &[u8]) -> ::std::result::Result<ModelOfferDownloadPlan, Refusal>
 pub fn encode_model_offer_row_document(v: &ModelOfferRow) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_model_offer_row_document(data: &[u8]) -> ::std::result::Result<ModelOfferRow, Refusal>
+pub fn encode_application_connection_document(v: &ApplicationConnection) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_application_connection_document(data: &[u8]) -> ::std::result::Result<ApplicationConnection, Refusal>
+pub fn encode_application_connection_page_document(v: &ApplicationConnectionPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_application_connection_page_document(data: &[u8]) -> ::std::result::Result<ApplicationConnectionPage, Refusal>
 pub fn encode_removal_document(v: &Removal) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_removal_document(data: &[u8]) -> ::std::result::Result<Removal, Refusal>
 pub fn encode_removal_page_document(v: &RemovalPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_removal_page_document(data: &[u8]) -> ::std::result::Result<RemovalPage, Refusal>
+pub fn encode_question_grant_line_document(v: &QuestionGrantLine) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_question_grant_line_document(data: &[u8]) -> ::std::result::Result<QuestionGrantLine, Refusal>
+pub fn encode_question_grants_document(v: &QuestionGrants) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
+pub fn decode_question_grants_document(data: &[u8]) -> ::std::result::Result<QuestionGrants, Refusal>
 pub fn encode_model_offer_page_document(v: &ModelOfferPage) -> ::std::result::Result<::std::vec::Vec<u8>, Refusal>
 pub fn decode_model_offer_page_document(data: &[u8]) -> ::std::result::Result<ModelOfferPage, Refusal>
 pub mod internal
@@ -651,6 +712,9 @@ pub mod internal
   pub fn decode_local_host_observation_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::LocalHostObservation, usize), super::Refusal>
   pub fn check_local_host_observation(v: &super::LocalHostObservation, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_local_host_observation_at(v: &super::LocalHostObservation, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_former_start_profile_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::FormerStartProfile, usize), super::Refusal>
+  pub fn check_former_start_profile(v: &super::FormerStartProfile, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_former_start_profile_at(v: &super::FormerStartProfile, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_integration_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Integration, usize), super::Refusal>
   pub fn check_integration(v: &super::Integration, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_integration_at(v: &super::Integration, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
@@ -663,12 +727,24 @@ pub mod internal
   pub fn decode_model_offer_row_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ModelOfferRow, usize), super::Refusal>
   pub fn check_model_offer_row(v: &super::ModelOfferRow, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_model_offer_row_at(v: &super::ModelOfferRow, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_application_connection_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ApplicationConnection, usize), super::Refusal>
+  pub fn check_application_connection(v: &super::ApplicationConnection, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_application_connection_at(v: &super::ApplicationConnection, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_application_connection_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ApplicationConnectionPage, usize), super::Refusal>
+  pub fn check_application_connection_page(v: &super::ApplicationConnectionPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_application_connection_page_at(v: &super::ApplicationConnectionPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_removal_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::Removal, usize), super::Refusal>
   pub fn check_removal(v: &super::Removal, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_removal_at(v: &super::Removal, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_removal_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::RemovalPage, usize), super::Refusal>
   pub fn check_removal_page(v: &super::RemovalPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_removal_page_at(v: &super::RemovalPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_question_grant_line_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::QuestionGrantLine, usize), super::Refusal>
+  pub fn check_question_grant_line(v: &super::QuestionGrantLine, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_question_grant_line_at(v: &super::QuestionGrantLine, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
+  pub fn decode_question_grants_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::QuestionGrants, usize), super::Refusal>
+  pub fn check_question_grants(v: &super::QuestionGrants, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
+  pub fn encode_question_grants_at(v: &super::QuestionGrants, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>
   pub fn decode_model_offer_page_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(super::ModelOfferPage, usize), super::Refusal>
   pub fn check_model_offer_page(v: &super::ModelOfferPage, depth: i32, limit: i32) -> ::std::result::Result<(), super::Refusal>
   pub fn encode_model_offer_page_at(v: &super::ModelOfferPage, depth: i32) -> ::std::result::Result<::std::vec::Vec<u8>, super::Refusal>

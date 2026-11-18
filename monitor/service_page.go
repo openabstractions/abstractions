@@ -31,17 +31,16 @@ function capitalize(s){return s?s.charAt(0).toUpperCase()+s.slice(1):s}
 // connected (application_pending.go), and the applications registered with the
 // runtime under Install apps, which opens Setup, each a row opening its app
 // page (app_page.go). Saved permissions live on
-// Permissions and on each app page; provider management stays on Providers.
-// Real provider declarations also appear here as service-providing software.
+// Permissions and on each app page; background services are on the Services page.
 // The banner's row
 // sits in a plain wrapper, so hidden wins over the row's grid display.
 var servicePage = pageOwnsReady(oaPageHead("status", "Apps", "Apps that use OpenAbstractions.")) +
 	`<div id="apps-health" hidden><div class="oa-row"><div class="oa-row-text"><span class="oa-row-label" id="apps-health-label"></span><span class="oa-row-caption" id="apps-health-caption" hidden></span></div>` +
 	`<div class="oa-row-control"><button id="apps-health-retry">Check again</button></div>` +
 	`<p class="oa-status" id="apps-health-status" role="status" aria-live="polite" data-state="idle"></p></div></div>` +
-	oaGroup("service-check", "Your apps", "", strings.Replace(oaRowNav("Install apps", "Browse the Catalog", "/setup#setup-choices"), `<a `, `<a id="apps-setup" `, 1), runtimeEcho(oaStatus("apps-status")), `<div id="apps-desktop-reconnect" hidden><div class="oa-row"><div class="oa-row-text"><span id="apps-desktop-reconnect-title" class="oa-row-label"></span></div><div class="oa-row-control"><button id="apps-desktop-reconnect-button" type="button" data-status="apps-desktop-reconnect-status">Reconnect</button></div></div></div>`, oaStatusLine("apps-desktop-reconnect-status", false), `<div id="apps-integrations"></div><div id="apps"></div><div id="apps-removed"></div>`, oaStatusLine("apps-pending-status", false)) +
-	oaGroup("apps-services", "Services", "Running in the background for your apps.", runtimeEcho(oaStatus("apps-providers-status")), `<div id="apps-providers"></div>`, strings.Replace(oaRowNav("Manage services", "", "/registry#providers-section"), `<a `, `<a id="apps-manage-providers" `, 1)) +
-	`<script>` + serviceCommonScript + appsPageScript + `</script>`
+	oaGroup("service-check", "Your apps", "", strings.Replace(oaRowNav("Install apps", "Add more", "/#apps-more"), `<a `, `<a id="apps-setup" `, 1), runtimeEcho(oaStatus("apps-status")), `<div id="apps-desktop-reconnect" hidden><div class="oa-row"><div class="oa-row-text"><span id="apps-desktop-reconnect-title" class="oa-row-label"></span></div><div class="oa-row-control"><button id="apps-desktop-reconnect-button" type="button" data-status="apps-desktop-reconnect-status">Reconnect</button></div></div></div>`, oaStatusLine("apps-desktop-reconnect-status", false), `<div id="apps-yours" hidden></div><div id="apps-integrations"></div><div id="apps"></div><div id="apps-removed"></div>`, oaStatusLine("apps-pending-status", false)) +
+	oaGroup("apps-more", "Add more", "", `<div id="apps-more-line" hidden><div class="oa-row"><div class="oa-row-text"><span class="oa-row-label" id="apps-more-line-label"></span></div><div class="oa-row-control"><button id="apps-more-retry" type="button" data-status="apps-more-status">Try again</button></div></div></div>`, oaStatusLine("apps-more-status", false), `<div id="apps-more-rows"></div>`, `<p class="oa-row-caption" id="apps-more-listed" hidden></p>`) +
+	`<script>` + serviceCommonScript + appTileScript + appsPageScript + `</script>`
 
 // pageOwnsReady marks a page head as the page's own readiness owner
 // (data-ready-owner="page"): its script calls oaReady once its first reads
@@ -55,7 +54,41 @@ func pageOwnsReady(head string) string {
 // runtime (/runtime) on arrival, every half minute while the page is
 // visible, and on Check again.
 const appsPageScript = `
-const setupLink=el('apps-setup');if(setupLink)setupLink.href='/setup?k='+encodeURIComponent(key||'')+'#setup-choices';
+// Your apps and Add more (/apps/rows, apps_rows.go): each row is drawn as
+// the runtime words it. While the runtime serves no app states, the
+// Panel's own Your apps rows below stay.
+let appsRowsServed=false;
+function appsRowsRow(r){
+ const row=document.createElement('div');row.className='oa-row';
+ const text=document.createElement(r.page?'a':'div');text.className='oa-row-text';
+ if(r.page)text.href='/app/'+encodeURIComponent(r.application)+'?k='+encodeURIComponent(key||'');
+ const label=document.createElement('span');label.className='oa-row-label';label.textContent=r.title;
+ const line=document.createElement('span');line.className='oa-row-caption';line.textContent=r.line;if(r.tone)line.dataset.tone=r.tone;
+ text.append(label,line);
+ if(r.note){const note=document.createElement('span');note.className='oa-row-caption';note.textContent=r.note;text.append(note)}
+ const control=document.createElement('div');control.className='oa-row-control';
+ const status=document.createElement('p');status.className='oa-status';status.setAttribute('role','status');status.setAttribute('aria-live','polite');status.setAttribute('data-state','idle');
+ if(r.button&&r.act==='get'&&r.href){const b=document.createElement('button');b.type='button';b.textContent=r.button;b.setAttribute('aria-label',r.button+' '+r.title);b.onclick=()=>window.open(r.href,'_blank','noopener');control.append(b)}
+
+ else if(r.button){const b=document.createElement('button');b.type='button';b.textContent=r.button;b.setAttribute('aria-label',r.button+' '+r.title);
+  b.onclick=async()=>{b.disabled=true;status.dataset.state='loading';status.textContent=r.act==='turn_on'?'Connecting':'Trying again';
+   try{const x=r.act==='update'?await call('/apps/integration-update',{}):await call('/app/'+encodeURIComponent(r.application)+'/connect',{confirm:true});if(x&&x.outcome==='conflict'&&r.page){location.href=text.href;return}const said=x&&(x.later||!['applied','unchanged','waiting'].includes(x.outcome));status.dataset.state=said&&!x.later?'error':'idle';status.textContent=x&&x.outcome==='waiting'?'Updates when you close '+r.title+'.':said&&x.message||''}catch(e){status.dataset.state='error';status.textContent=oaPlain(e&&e.message||String(e)).line}
+   b.disabled=false;appsReadRows()};control.append(b)}
+ if(r.page){const c=document.createElement('a');c.className='oa-row-chevron';c.href=text.href;c.setAttribute('aria-hidden','true');c.tabIndex=-1;control.append(c);row.classList.add('oa-row-nav');row.onclick=e=>{const t=e.target;if(t&&t.closest&&t.closest('button,a'))return;location.href=text.href}}
+ if(r.page&&typeof oaAppTile==='function'){row.classList.add('app-row-tiled');row.append(oaAppTile(r.application,r.title))}
+ row.append(text,control,status);return row}
+async function appsReadRows(){
+ let v;try{v=await call('/apps/rows')}catch(e){return}
+ appsRowsServed=!!v.served;
+ const yours=el('apps-yours');yours.hidden=!appsRowsServed;
+ if(appsRowsServed){yours.replaceChildren(...(v.yours||[]).map(appsRowsRow));for(const id of ['apps-integrations','apps'])el(id).hidden=true;oaSetStatus('apps-status','idle','');renderAppsHealth();const install=el('apps-setup');if(install)install.hidden=true}
+ el('apps-more-line').hidden=!(v.unread||v.offline);
+ el('apps-more-line-label').textContent=v.offline?'You\'re offline. This list is from '+(isNaN(new Date(Number(v.listed)))?'earlier':oaWhen(new Date(Number(v.listed)).toISOString()))+'. Get works again when you\'re online.':'The list of things to add could not be read.';
+ el('apps-more-rows').replaceChildren(...(v.more||[]).map(appsRowsRow));
+ const listed=el('apps-more-listed');listed.hidden=!(v.listed>0)||v.unread;const at=new Date(Number(v.listed));if(v.listed>0&&!isNaN(at))listed.textContent='List updated '+oaWhen(at.toISOString())+'.';else listed.hidden=true;
+}
+el('apps-more-retry').onclick=()=>appsReadRows();
+const setupLink=el('apps-setup');if(setupLink)setupLink.href='/?k='+encodeURIComponent(key||'')+'#apps-more';
 // Your apps begins with the integrations on this computer and connected, in
 // the Catalog's row shape: name, caption and the state button
 // (/setup/integrations, setup_integrations.go); Catalog lists every one. An
@@ -98,7 +131,6 @@ async function appsReadIntegrations(signal){
  catch(e){if(signal&&signal.aborted)return;appsIntegrations.failed=appsIntegrations.list===null}
  renderAppsIntegrations();
 }
-const providersLink=el('apps-manage-providers');if(providersLink)providersLink.href='/registry?k='+encodeURIComponent(key||'')+'#providers-section';
 const desktopReconnect=el('apps-desktop-reconnect'),desktopReconnectButton=el('apps-desktop-reconnect-button');
 let desktopReconnectStep='',desktopReconnectBusy=false;
 async function appsReadDesktopReconnect(signal){
@@ -115,7 +147,7 @@ async function appsReadDesktopReconnect(signal){
   else if(desktopReconnectStep&&outcome.step_id===desktopReconnectStep){
    desktopReconnectStep='';oaSetStatus('apps-desktop-reconnect-status',outcome.failure?'error':'ok',outcome.failure||'Connection repaired.');
   }
-  else if(desktopReconnectStep){desktopReconnectStep='';oaSetStatus('apps-desktop-reconnect-status','idle','Check the connection again in Catalog.')}
+  else if(desktopReconnectStep){desktopReconnectStep='';oaSetStatus('apps-desktop-reconnect-status','idle','Check the connection again.')}
   else if(outcome.failure){oaSetStatus('apps-desktop-reconnect-status','error',outcome.failure)}
  }catch(e){if(!desktopReconnectStep)desktopReconnect.hidden=true}
 }
@@ -127,12 +159,11 @@ if(desktopReconnectButton)desktopReconnectButton.onclick=async()=>{
   oaSetStatus('apps-desktop-reconnect-status','loading','Reconnecting…');
   const until=Date.now()+12*60*1000;
   while(desktopReconnectStep&&appsRun&&!appsRun.signal.aborted&&Date.now()<until){await appsReadDesktopReconnect(appsRun.signal);if(desktopReconnectStep)await appsPause(appsRun.signal,2000)}
-  if(desktopReconnectStep&&appsRun&&!appsRun.signal.aborted){desktopReconnectStep='';oaSetStatus('apps-desktop-reconnect-status','idle','Check the connection again in Catalog.')}
+  if(desktopReconnectStep&&appsRun&&!appsRun.signal.aborted){desktopReconnectStep='';oaSetStatus('apps-desktop-reconnect-status','idle','Check the connection again.')}
  }catch(err){oaSetStatus('apps-desktop-reconnect-status','error',oaPlain(err&&err.message||String(err)).line)}
  finally{desktopReconnectBusy=false;await appsReadDesktopReconnect(appsRun&&appsRun.signal)}
 };
 const appsState={entries:null,cursor:'',failure:'',runtime:''};var appsRun=null;let appsRecovered=false;
-const appsProviders={entries:null,cursor:'',failure:''};
 // The server titles each entry (appEntryTitle): a reserved title reads as the
 // program's stem.
 function appsTitle(e){const d=e.application&&e.application.Descriptor;return e.title||d&&d.Title||e.name}
@@ -142,7 +173,6 @@ function appsHref(name){return '/app/'+encodeURIComponent(name)+'?k='+encodeURIC
 // Rows are kept by registered name and updated in place, so a reread keeps
 // the row a person is on.
 let appsRows=new Map();
-let appsProviderRows=new Map();
 function appsRow(){
  const a=document.createElement('a');a.className='oa-row oa-row-nav';
  const text=document.createElement('span');text.className='oa-row-text';
@@ -255,20 +285,6 @@ function renderApps(){
  if(!rows.length){if(appsIntegrationsShown().length)return;const p=document.createElement('p');p.className='oa-empty';p.textContent='No apps yet.';out.append(p);return}
  for(const row of rows)out.append(row);
 }
-// Each readiness state in the words of the ruling of 2026-11-09.
-const appsProviderStates={ready:'Running',idle:'Starts when needed',starting:'Starting',restarting:'Restarting',refused:'Refused to start',unreachable:'Not responding',not_ready:'Not ready',disabled:'Turned off'};
-function appsProviderState(state){return appsProviderStates[state]||'State unknown'}
-function renderAppsProviders(){
- const out=el('apps-providers');if(appsProviders.entries===null)return;
- const entries=appsProviders.entries.filter(e=>e&&e.role==='provider'&&e.name&&e.program&&e.provider).sort((a,b)=>a.name.localeCompare(b.name)),next=new Map();
- const rows=entries.map(e=>{const row=appsProviderRows.get(e.name)||appsRow();row.href=providersLink.href;row.label.textContent=e.title||e.name;
-  row.caption.textContent=(e.does?e.does+' · ':'')+appsProviderState(e.state);next.set(e.name,row);return row});
- appsProviderRows=next;
- if(rows.length&&rows.length===out.children.length&&rows.every((row,i)=>out.children[i]===row))return;
- out.replaceChildren();
- if(!rows.length){const p=document.createElement('p');p.className='oa-empty';p.textContent='No services yet.';out.append(p);return}
- for(const row of rows)out.append(row);
-}
 // The banner names the first failure: a service the runtime resolves, or
 // the registry read. It stays hidden while everything works.
 // appsHealthText writes a sentence as the banner's label, its first
@@ -278,7 +294,7 @@ function renderAppsProviders(){
 // 2026-11-09, second block).
 function appsHealthText(sentence){const at=sentence.indexOf('. '),label=at>0?sentence.slice(0,at):sentence.replace(/[.]$/,''),caption=at>0?sentence.slice(at+2).replace(/[.]$/,''):'';el('apps-health-label').textContent=label;el('apps-health-caption').textContent=caption;el('apps-health-caption').hidden=!caption}
 function renderAppsHealth(){
- const problem=appsState.runtime||appsState.failure||appsProviders.failure,banner=el('apps-health');
+ const problem=appsState.runtime||(appsRowsServed?'':appsState.failure),banner=el('apps-health');
  // A stopped runtime is the shell's banner (runtimeScript); every list
  // failing with it is that same news.
  if(typeof oaRuntimeIsDown==='function'&&oaRuntimeIsDown()){banner.hidden=true;return}
@@ -297,7 +313,7 @@ async function appsCheckRuntime(){
  renderAppsHealth();
 }
 async function appsRead(signal,wait,source='applications'){
- const state=source==='providers'?appsProviders:appsState,status=source==='providers'?'apps-providers-status':'apps-status';
+ const state=appsState,status='apps-status';
  const query=new URLSearchParams({source,cursor:state.cursor,wait_ms:String(wait)});
  if(source==='applications')query.set('process','true');
  const page=await call('/apps/registrations?'+query,undefined,signal);
@@ -306,12 +322,12 @@ async function appsRead(signal,wait,source='applications'){
  if(source==='applications')await appsPendingRead(signal);
  if(signal&&signal.aborted)return;
  state.cursor=page.cursor||'';state.entries=page.entries||[];state.failure='';
- oaSetStatus(status,'idle','');if(source==='providers')renderAppsProviders();else renderApps();renderAppsHealth();
+ oaSetStatus(status,'idle','');renderApps();renderAppsHealth();
 }
 function appsPause(signal,ms){return new Promise(resolve=>{if(signal&&signal.aborted){resolve();return}const done=()=>{clearTimeout(timer);if(signal)signal.removeEventListener('abort',done);resolve()},timer=setTimeout(done,ms);if(signal)signal.addEventListener('abort',done,{once:true})})}
-let appsFirstReadDone=null;const appsFirstSources=new Set(),appsFirstRead=new Promise(resolve=>{appsFirstReadDone=source=>{appsFirstSources.add(source);if(appsFirstSources.size===2)resolve()}});
+let appsFirstReadDone=null;const appsFirstSources=new Set(),appsFirstRead=new Promise(resolve=>{appsFirstReadDone=source=>{appsFirstSources.add(source);if(appsFirstSources.size===1)resolve()}});
 async function appsFollow(run,source='applications'){
- const state=source==='providers'?appsProviders:appsState,status=source==='providers'?'apps-providers-status':'apps-status',label=source==='providers'?'providers':'apps';
+ const state=appsState,status='apps-status',label='apps';
  let wait=0;
  for(;;){
   if(run&&run.signal.aborted)return;
@@ -319,7 +335,7 @@ async function appsFollow(run,source='applications'){
   catch(e){
    if(run&&run.signal.aborted)return;
    state.failure=e.outcome==='forbidden'?'This Panel may not read the list of '+label+'.':'The list of '+label+' is unavailable right now.';
-   if(state.entries===null)oaSetStatus(status,'error',state.failure);
+   if(state.entries===null&&!appsRowsServed)oaSetStatus(status,'error',state.failure);
    renderAppsHealth();state.cursor='';wait=0;appsFirstReadDone(source);
    if(!run)return;await appsPause(run.signal,5000);
   }
@@ -327,9 +343,9 @@ async function appsFollow(run,source='applications'){
  }
 }
 appsRun=typeof AbortController==='undefined'?null:new AbortController();
-var appsReady=appsFollow(appsRun),appsProvidersReady=appsFollow(appsRun,'providers'),appsHealthReady=appsCheckRuntime();
+var appsReady=appsFollow(appsRun),appsHealthReady=appsCheckRuntime();
 // The screenshot tool waits for data-ready once the first reads finished.
-var appsArrived=Promise.all([appsFirstRead,appsHealthReady,appsReadDesktopReconnect(appsRun&&appsRun.signal),appsReadIntegrations(appsRun&&appsRun.signal)]).then(()=>{if(typeof oaReady==='function')oaReady()});
+var appsArrived=Promise.all([appsFirstRead,appsHealthReady,appsReadDesktopReconnect(appsRun&&appsRun.signal),appsReadIntegrations(appsRun&&appsRun.signal),appsReadRows()]).then(()=>{if(typeof oaReady==='function')oaReady()});
 // appsReread checks the runtime and reads again each list that failed: Check
 // again, and the shell's call once the runtime answers again.
 async function appsReread(){
@@ -337,13 +353,12 @@ async function appsReread(){
  await appsReadDesktopReconnect(appsRun&&appsRun.signal);
  await appsReadIntegrations(appsRun&&appsRun.signal);
  if(appsState.failure){appsState.cursor='';try{await appsRead(appsRun&&appsRun.signal,0)}catch(e){}}
- if(appsProviders.failure){appsProviders.cursor='';try{await appsRead(appsRun&&appsRun.signal,0,'providers')}catch(e){}}
 }
 if(typeof oaOnRuntimeBack==='function')oaOnRuntimeBack(appsReread);
 el('apps-health-retry').onclick=async()=>{
- const before=appsState.runtime||appsState.failure||appsProviders.failure;
+ const before=appsState.runtime||(appsRowsServed?'':appsState.failure);
  await appsReread();
- const after=appsState.runtime||appsState.failure||appsProviders.failure;
+ const after=appsState.runtime||(appsRowsServed?'':appsState.failure);
  if(before&&!after){appsRecovered=true;el('apps-health').hidden=false;renderAppsHealth()}
  oaSetStatus('apps-health-status',after?'error':'ok',after?'Checked '+oaLocalTime(new Date())+'; the problem remains.':'Checked '+oaLocalTime(new Date())+'; everything works.');
 };

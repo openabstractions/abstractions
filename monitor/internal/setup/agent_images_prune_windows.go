@@ -11,8 +11,9 @@ import (
 
 // PruneMovedAgentImages deletes the helper copies an update moved aside in
 // root. A copy a running app still holds open refuses deletion and stays for
-// a later pass. It returns how many copies it removed and how many it kept.
-func PruneMovedAgentImages(ctx context.Context, root string) (removed, kept int) {
+// a later pass, and so does a copy keep names: the copies a retained update or
+// its Undo needs. A "<x>.tmp.previous" copy also stays while "<x>.tmp" exists. It returns how many copies it removed and how many it kept.
+func PruneMovedAgentImages(ctx context.Context, root string, keep func(string) bool) (removed, kept int) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return 0, 0
@@ -23,6 +24,10 @@ func PruneMovedAgentImages(ctx context.Context, root string) (removed, kept int)
 		}
 		path := filepath.Join(root, entry.Name())
 		if !movedAgentImageName(entry.Name()) || !entry.Type().IsRegular() {
+			continue
+		}
+		if keep != nil && keep(path) || stagedCopyKept(path) {
+			kept++
 			continue
 		}
 		id, err := fileid.Resolve(ctx, fileid.Self, path, fileid.Options{Links: fileid.RefuseLinks})
@@ -40,12 +45,12 @@ func PruneMovedAgentImages(ctx context.Context, root string) (removed, kept int)
 
 // PruneInstalledMovedAgentImages runs PruneMovedAgentImages on the installed
 // runtime's helper folder.
-func PruneInstalledMovedAgentImages(ctx context.Context) (removed, kept int) {
+func PruneInstalledMovedAgentImages(ctx context.Context, keep func(string) bool) (removed, kept int) {
 	home, err := CurrentHome()
 	if err != nil || home.Isolated {
 		return 0, 0
 	}
-	return PruneMovedAgentImages(ctx, filepath.Join(home.Config, "agent-integrations"))
+	return PruneMovedAgentImages(ctx, filepath.Join(home.Config, "agent-integrations"), keep)
 }
 
 // movedAgentImageName reports a file name Setup gives a helper copy it moved
@@ -71,4 +76,18 @@ func movedAgentImageName(leaf string) bool {
 	}
 	digest := stem[i+len(".exe."):]
 	return digest != "" && len(digest) <= 128 && strings.Trim(digest, "0123456789abcdef") == ""
+}
+
+// stagedCopyKept reports whether the staged copy "<x>.tmp" that path, a
+// "<x>.tmp.previous" name, was moved aside for is still in its folder.
+func stagedCopyKept(path string) bool {
+	staged := path
+	for strings.HasSuffix(strings.ToLower(staged), ".previous") {
+		staged = staged[:len(staged)-len(".previous")]
+	}
+	if !strings.HasSuffix(strings.ToLower(staged), ".tmp") {
+		return false
+	}
+	_, err := os.Lstat(staged)
+	return !os.IsNotExist(err)
 }

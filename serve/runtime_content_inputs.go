@@ -12,7 +12,6 @@ import (
 	"time"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
-	identity "github.com/openabstractions/abstraction-identity"
 	inference "github.com/openabstractions/abstraction-inference/go"
 
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
@@ -46,7 +45,7 @@ type requestInput struct {
 	// Written is the last write under the profile, RFC 3339 in UTC.
 	Written string `json:"written"`
 	// Owned: this write published the bytes. A write that proved bytes the
-	// store already held owns nothing (STO-W6).
+	// store already held owns nothing.
 	Owned bool `json:"owned,omitempty"`
 }
 
@@ -81,7 +80,7 @@ func decodeRequestInputs(raw []byte) (requestInputIndex, error) {
 	for _, input := range index.Inputs {
 		// The program was normalized when the entry was written; a read checks
 		// its syntax only (rights validStoredSubject).
-		if input.Account == "" || !identity.ValidSubjectProgram(input.Program) ||
+		if input.Account == "" || !textSubjectProgram(input.Program) ||
 			!validGeneratedDigest(input.Digest) || !validInputProfile(input.Profile) || !validRecordTime(input.Written) {
 			return requestInputIndex{}, errors.New("content: invalid request input record")
 		}
@@ -126,7 +125,7 @@ func (c *runtimeContent) profileGrants(ctx context.Context, subject rwire.Subjec
 
 // authorizeWrite decides one content write. An exact-digest rule decides first;
 // only its absence lets an input profile decide, so an explicit denial or a
-// policy outage never falls back to a profile (STO-W12). A writer admitted only
+// policy outage never falls back to a profile. A writer admitted only
 // by a profile must prove the bytes (service.ErrRequireBytes at Begin,
 // STO-W6). At publication the verified head names the one profile that must
 // be held, and the original subject is recorded before anything is
@@ -154,7 +153,7 @@ func (c *runtimeContent) authorizeWriteProfile(ctx context.Context, subject rwir
 var errInputNotGranted = fmt.Errorf("%w: input profile not granted", errContentDenied)
 
 func (c *runtimeContent) authorizeWriteDecision(ctx context.Context, subject rwire.Subject, digest string, call service.WriteCall) error {
-	if c == nil || c.rights == nil || subject.Account != c.rights.owner || !identity.ValidSubjectProgram(subject.Program) {
+	if c == nil || c.rights == nil || subject.Account != c.rights.owner || !textSubjectProgram(subject.Program) {
 		return errContentDenied
 	}
 	switch c.decision(ctx, subject, contentWriteAction, digest) {
@@ -176,6 +175,11 @@ func (c *runtimeContent) authorizeWriteDecision(ctx context.Context, subject rwi
 	}
 	switch call.Stage {
 	case service.WriteBegin, service.WriteAppend, service.WriteCommit:
+		// Chat text needs no rule of its own: an admitted upload
+		// continues on that one decision, without a reading per profile.
+		if call.Stage != service.WriteBegin && c.textAdmits(ctx, subject) {
+			return nil
+		}
 		unavailable := false
 		for _, profile := range inference.InputProfiles {
 			switch c.profileGrants(ctx, subject, profile) {
@@ -195,12 +199,27 @@ func (c *runtimeContent) authorizeWriteDecision(ctx context.Context, subject rwi
 		if unavailable {
 			return service.ErrPolicyUnavailable
 		}
+		// Chat text needs no rule of its own; it stages sealed.
+		if call.Stage == service.WriteBegin && c.textAdmits(ctx, subject) {
+			return service.ErrRequireBytes
+		}
 		return errContentDenied
 	case service.WritePublish:
 	default:
 		return errContentDenied
 	}
-	profile := inference.InputProfileOf(call.Head)
+	// A staged upload is decided by its staging once every byte is read:
+	// chat text, or a picture or audio under the profile rights.
+	if c.textPublishes(ctx, subject, digest, call.Head) {
+		return nil
+	}
+	return c.authorizeProfilePublish(ctx, subject, digest, call.Head, call.Existing)
+}
+
+// authorizeProfilePublish decides and records the publication of input
+// whose verified head names an input profile.
+func (c *runtimeContent) authorizeProfilePublish(ctx context.Context, subject rwire.Subject, digest string, head []byte, existing bool) error {
+	profile := inference.InputProfileOf(head)
 	if profile == "" {
 		return errContentDenied
 	}
@@ -211,8 +230,8 @@ func (c *runtimeContent) authorizeWriteDecision(ctx context.Context, subject rwi
 	default:
 		return errInputNotGranted
 	}
-	entry := requestInput{Account: subject.Account, Program: identity.NormalizeSubjectProgram(subject.Program), Digest: digest, Profile: profile,
-		Written: c.stamp(), Owned: !call.Existing}
+	entry := requestInput{Account: subject.Account, Program: ownedProgram(subject.Program), Digest: digest, Profile: profile,
+		Written: c.stamp(), Owned: !existing}
 	if err := c.recordInput(ctx, entry); err != nil {
 		return service.ErrPolicyUnavailable
 	}
@@ -278,7 +297,7 @@ func (c *runtimeContent) changeInput(ctx context.Context, digest string, create 
 
 // authorizeInputRead permits the original subject to read its own request
 // input for a request that consumes the recorded profile, while it holds
-// content.read on that profile (STO-W12, INF-V4). It runs only after the
+// content.read on that profile. It runs only after the
 // exact-digest rule was absent.
 func (c *runtimeContent) authorizeInputRead(ctx context.Context, subject rwire.Subject, digest, profile string) (bool, error) {
 	raw, err := cas.ReadLimitContext(ctx, c.inputPath(digest), requestInputLimit)
@@ -291,7 +310,7 @@ func (c *runtimeContent) authorizeInputRead(ctx context.Context, subject rwire.S
 	}
 	unavailable := false
 	for _, entry := range index.Inputs {
-		if entry.Account != subject.Account || !identity.SameSubjectProgram(entry.Program, subject.Program) || entry.Digest != digest || entry.Profile != profile {
+		if entry.Account != subject.Account || !sameOwnedProgram(entry.Program, subject.Program) || entry.Digest != digest || entry.Profile != profile {
 			continue
 		}
 		switch c.decision(ctx, subject, contentReadAction, inference.InputResource(entry.Profile)) {
@@ -372,8 +391,8 @@ func ownsBytes(index requestInputIndex) bool {
 }
 
 // sweepInputs ends request input whose lifetime rule has ended: every
-// writer's identity retention has passed and no request or job names it
-// (STO-T7). Its record goes, except an exact-digest write's mark, which stays
+// writer's identity retention has passed and no request or job names it.
+// Its record goes, except an exact-digest write's mark, which stays
 // alone; its bytes go when the record owned them and no generated output
 // names them. It returns how many objects it removed. A
 // holder that cannot answer keeps everything for this sweep.
@@ -479,7 +498,7 @@ func (c *runtimeContent) removeInput(ctx context.Context, digest string) (bool, 
 		return false, due, nil
 	}
 	// An exact-digest mark outlives the records and holds the bytes for the
-	// generated-output pass too (INF-V5).
+	// generated-output pass too.
 	if index.Kept {
 		err := cas.ChangeLimitContext(ctx, path, requestInputLimit, func([]byte) ([]byte, error) {
 			return json.Marshal(requestInputIndex{Version: 1, Kept: true})
@@ -516,7 +535,7 @@ func (c *runtimeContent) isGeneratedOutput(ctx context.Context, digest string) b
 	return err != nil || len(index.Outputs) > 0
 }
 
-// logRemoval writes the one record a retention removal leaves (STO-T6).
+// logRemoval writes the one record a retention removal leaves.
 func (c *runtimeContent) logRemoval(digest string) {
 	if c.sink == nil {
 		return

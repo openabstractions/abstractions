@@ -250,7 +250,7 @@ func TestApplicationActivationBookkeepingStaysBoundedAcrossDescriptorChurn(t *te
 	state := t.TempDir()
 	operator := rights.Subject{Account: "account", Program: filepath.Join(state, "operator")}
 	program := filepath.Join(state, "app")
-	d, err := openApplications(state, operator.Account, func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+	d, err := openTestApplications(state, operator.Account, func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +341,7 @@ func TestApplicationActivationReportsIdentityMissingDisabledAndLaunchFailures(t 
 		t.Fatal(unknown)
 	}
 	state := t.TempDir()
-	disabled, err := openApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+	disabled, err := openTestApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

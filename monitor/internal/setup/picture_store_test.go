@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/openabstractions/abstraction-storage/go/storeconfig"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
 )
 
 // The picture store's catalogue names every file of every PyTorch image set
@@ -19,7 +19,7 @@ import (
 // names each set as a model made of exactly those files.
 func TestPictureStorePinsEveryFileOfEveryOfferedImageSet(t *testing.T) {
 	files, models := pictureStoreCatalogue()
-	pins := map[string]localsource.PinnedFile{}
+	pins := map[string]storeconfig.PinnedFile{}
 	for _, pin := range files {
 		pins[pin.Path] = pin
 	}
@@ -89,7 +89,7 @@ func TestPictureStoreRegistersOnceAndPreservesExistingRegistration(t *testing.T)
 		!slices.Equal(got.Arguments, []string{"serve", "--endpoint", "{endpoint}", "--config", config, "--config-roots-only"}) {
 		t.Fatalf("declared %+v", got)
 	}
-	loaded, err := localsource.LoadConfig(config)
+	loaded, err := loadSetupStoreDocument(config)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstraction-identity/go/trustedpath/trustedpathtest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,7 +20,6 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )
 
 // packageProgram is the one program file of a package enginePackageFixture
@@ -218,12 +218,12 @@ func TestALaunchReadsTheProgramsFoldersAgain(t *testing.T) {
 		t.Fatalf("the declaration reads unavailable before the manifest appears: %s", why)
 	}
 	manifest := filepath.Join(filepath.Dir(program), enginePackageManifest)
-	plugtest.WriteFile(t, manifest, []byte("{}"), 0o600)
+	trustedpathtest.WriteFile(t, manifest, []byte("{}"), 0o600)
 	more, ready := s.launch(0)
 	if state := s.state(); !more || ready || state.Readiness != wire.DeclarationReadinessRefused || state.Why != enginePackageByPathReason {
 		t.Fatalf("the launch beside a manifest: more %v ready %v %s %q", more, ready, state.Readiness, state.Why)
 	}
-	plugtest.Remove(t, manifest)
+	trustedpathtest.Remove(t, manifest)
 	// The program is no executable, so the next launch fails to start it;
 	// it got past the folder check.
 	s.launch(1)

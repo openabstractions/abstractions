@@ -599,30 +599,30 @@ func TestARefusedLinkIsNeverReplacedByACopy(t *testing.T) {
 // is refused.
 func TestSetupDownloadsIntoTheProviderDownloadFolder(t *testing.T) {
 	f := newUpdateFixture(t, "lemonade-engine", packageEntries("lemonade-engine", "2.0.0"))
-	withLemonadeJournal(t, f.journal)
+	withSelectionProviderJournal(t, f.journal)
 	cache, err := layout.AccountData()
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := filepath.Join(cache, "OpenAbstractions", "providers", "lemonade")
-	info := lemonadeInfoFor(t, f.v1, root, true)
-	cli := lemonadeCLI
-	t.Cleanup(func() { lemonadeCLI = cli })
-	lemonadeCLI = func(_ context.Context, args ...string) ([]byte, error) {
+	info := selectionProviderInfoFor(t, f.v1, root, true)
+	cli := selectionProviderCLI
+	t.Cleanup(func() { selectionProviderCLI = cli })
+	selectionProviderCLI = func(_ context.Context, args ...string) ([]byte, error) {
 		if args[0] == "setup-info" {
 			return json.Marshal(info)
 		}
 		return nil, errors.New("unexpected provider command")
 	}
-	starter, err := DefaultBF16Controller(func(context.Context) (bool, error) { return false, nil })
+	starter, err := DefaultBF16Controller(context.Background(), func(context.Context) (bool, error) { return false, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
-	generic, err := DefaultBF16Controller(nil)
+	generic, err := DefaultBF16Controller(context.Background(), nil)
 	if err != nil || generic.Selected != nil {
 		t.Fatalf("generic preparation acquired an application observer: %v", err)
 	}
-	choice, err := DefaultChoiceController(PictureModelChoices()[0])
+	choice, err := DefaultChoiceController(context.Background(), PictureModelChoices()[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -633,7 +633,7 @@ func TestSetupDownloadsIntoTheProviderDownloadFolder(t *testing.T) {
 	}
 	for _, dir := range []string{"", filepath.Join(cache, "elsewhere"), root} {
 		info.DownloadDir = dir
-		if _, err := DefaultBF16Controller(func(context.Context) (bool, error) { return false, nil }); err == nil {
+		if _, err := DefaultBF16Controller(context.Background(), func(context.Context) (bool, error) { return false, nil }); err == nil {
 			t.Fatalf("download folder %q accepted", dir)
 		}
 	}

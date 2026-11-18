@@ -306,3 +306,37 @@ func TestInventorySourcesCompleteNeedsEveryDeclaredStore(t *testing.T) {
 		t.Fatal("a declared source left out counted complete")
 	}
 }
+
+// A plain file in OA's own folders counts as read while the download
+// archive's queue names a file it cannot resolve. A queued file that no
+// longer exists is the only one skipped: its copy has landed.
+func TestPathReadersCountAFileWhileAQueuedPathCannotBeResolved(t *testing.T) {
+	jobs := t.TempDir()
+	path := filepath.Join(jobs, "results", "model.safetensors")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("weights"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var logs strings.Builder
+	var queue []string
+	r := pathReaders{jobs: jobs,
+		view:   func() (pathReaderView, error) { return pathReaderView{}, nil },
+		queued: func() ([]string, error) { return queue, nil },
+		logf:   func(format string, args ...any) { logs.WriteString(format + "\n") },
+	}
+	queue = []string{filepath.Join(jobs, "landed.safetensors")}
+	if r.reads(path) {
+		t.Fatalf("a queued file that no longer exists kept the file; log:\n%s", logs.String())
+	}
+	// A name with a NUL byte fails to resolve on every system, and not as
+	// "not found".
+	queue = []string{filepath.Join(jobs, "bad\x00name.safetensors")}
+	if !r.reads(path) {
+		t.Fatalf("a queued path that cannot be resolved let the file go; log:\n%s", logs.String())
+	}
+	if !strings.Contains(logs.String(), "could not be resolved") {
+		t.Fatalf("no line says why; log:\n%s", logs.String())
+	}
+}

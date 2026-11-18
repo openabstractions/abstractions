@@ -21,7 +21,7 @@ func TestAgentConnectionPublicationStopFieldsKeepClosedReasonsAndParties(t *test
 	const secret = `C:\private\person-secret\image.exe: native private message`
 	stages := []*agentConnectionBatchStage{
 		{previous: setup.AgentEnrollmentCapture{Application: "oa-claude-integration"}},
-		{previous: setup.AgentEnrollmentCapture{Application: "oa-codex-integration"}},
+		{previous: setup.AgentEnrollmentCapture{Application: "oa-opencode-integration"}},
 		{previous: setup.AgentEnrollmentCapture{Application: "oa-claude-integration"}},
 	}
 	for _, row := range []struct {
@@ -37,7 +37,7 @@ func TestAgentConnectionPublicationStopFieldsKeepClosedReasonsAndParties(t *test
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fields := agentConnectionPublicationStopFields(stages, row.err)
-			want := map[string]string{"connection.hosts": "codex,claude", "reason": row.reason}
+			want := map[string]string{"connection.hosts": "claude,opencode", "reason": row.reason}
 			if !reflect.DeepEqual(fields, want) {
 				t.Fatal("publication diagnostic escaped closed vocabulary", fields)
 			}
@@ -148,6 +148,40 @@ func TestAgentConnectionCurrentImageInspectsBoundClaudeCompanionDrift(t *testing
 				t.Fatal("cached drift flag bypassed owning status reread")
 			}
 		})
+	}
+}
+
+// A member whose pin was refused reads as not enrolled ("disconnected"). The
+// next batch leaves it out without an error, so the other helpers update.
+func TestAgentConnectionBatchLeavesOutARefusedMember(t *testing.T) {
+	root := t.TempDir()
+	c := &claudePanelConnections{state: func() (string, error) { return root, nil }, image: func(context.Context) (claudePanelImage, error) { return &claudePanelFixtureImage{}, nil }, cli: func(context.Context) (claudePanelCLI, error) { return &claudePanelFixtureCLI{}, nil }, helperState: func(context.Context, string, string) agentHelperReading { return agentHelperReading{State: "update"} }}
+	rows := []claudeSavedConnection{{Kind: "user", Registration: "saved", Name: "one", Project: root, ProjectKey: "project-one", Program: filepath.Join(root, "helper-one.exe"), ProgramKey: "key-one"}}
+	c.command = func(context.Context, string, ...string) ([]byte, error) {
+		return json.Marshal(struct {
+			Outcome     string                  `json:"outcome"`
+			Connections []claudeSavedConnection `json:"connections"`
+		}{"page", rows})
+	}
+	asked := map[setup.AgentParty]bool{}
+	members, err := ownedAgentConnectionUpdatesWith(context.Background(), &servicePanel{claudeConnections: c}, func(_ context.Context, party setup.AgentParty) (string, string) {
+		asked[party] = true
+		switch party {
+		case setup.AgentClaude:
+			return "update", ""
+		case setup.AgentOpenCode:
+			return "absent", ""
+		}
+		return "disconnected", ""
+	})
+	if err != nil {
+		t.Fatalf("a refused member stopped the batch: %v", err)
+	}
+	if len(members) != 1 || members[0].party != setup.AgentClaude {
+		t.Fatalf("members %+v", members)
+	}
+	if len(asked) != len(agentHelperParties) {
+		t.Fatalf("parties read %v", asked)
 	}
 }
 
@@ -301,14 +335,14 @@ func TestAgentConnectionReviewStageRequiresExactServiceCapture(t *testing.T) {
 func TestAgentConnectionReadyRetainedIntentResumesAllMembersWithoutPrepare(t *testing.T) {
 	capture := applications.AgentUpdateResult{Outcome: applications.OutcomeApplied, Intent: "login-or-review-intent", Reason: "update_ready", StagedImages: []applications.AgentUpdateImage{
 		{Application: "oa-claude-integration", Program: "claude-stage", FileKey: "claude-key"},
-		{Application: "oa-codex-integration", Program: "codex-stage", FileKey: "codex-key"},
+		{Application: "oa-opencode-integration", Program: "opencode-stage", FileKey: "opencode-key"},
 	}}
 	observed, stopped, err := retainedAgentConnectionUpdateResult(setup.AgentClaude, func(applications.AgentUpdateRequest) (applications.AgentUpdateResult, error) { return capture, nil }, func(string) (applications.AgentUpdateResult, error) { return capture, nil })
 	if err != nil || stopped || observed.ready == nil {
 		t.Fatal(observed, stopped, err)
 	}
 	parties, err := agentConnectionRetainedParties(*observed.ready)
-	if err != nil || len(parties) != 2 || !agentConnectionPartySelected(setup.AgentClaude, parties) || !agentConnectionPartySelected(setup.AgentCodex, parties) || agentConnectionPartySelected(setup.AgentOpenCode, parties) {
+	if err != nil || len(parties) != 2 || !agentConnectionPartySelected(setup.AgentClaude, parties) || !agentConnectionPartySelected(setup.AgentOpenCode, parties) {
 		t.Fatal(parties, err)
 	}
 	prepares := 0
@@ -325,7 +359,7 @@ func TestAgentConnectionCommonRunnerResumesRetainedReviewForEveryConsumer(t *tes
 	for _, consumer := range []string{"login", "opencode", "button", "login-pending"} {
 		t.Run(consumer, func(t *testing.T) {
 			only := setup.AgentParty("")
-			parties := []setup.AgentParty{setup.AgentClaude, setup.AgentCodex}
+			parties := []setup.AgentParty{setup.AgentClaude, setup.AgentOpenCode}
 			var report func(agentHelperUpdateResult)
 			var result agentHelperUpdateResult
 			if consumer == "button" {
@@ -355,7 +389,7 @@ func TestAgentConnectionCommonRunnerDrainsIndependentKeptIntents(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			owners := map[setup.AgentParty]agentConnectionBatchOperations{}
 			counts := map[setup.AgentParty]*agentConnectionRunnerCounts{}
-			for _, party := range []setup.AgentParty{setup.AgentClaude, setup.AgentCodex} {
+			for _, party := range []setup.AgentParty{setup.AgentClaude, setup.AgentOpenCode} {
 				op, count := agentConnectionCommonRunnerFixture(t, []setup.AgentParty{party}, "complete", false)
 				find, commit := op.find, op.commit
 				intent := "kept-" + string(party)
@@ -423,7 +457,7 @@ func TestAgentConnectionCommonRunnerDrainsIndependentKeptIntents(t *testing.T) {
 			}
 			for party, count := range counts {
 				want := 1
-				if mode == "claude-only" && party == setup.AgentCodex || mode == "claude-declined" && party == setup.AgentClaude {
+				if mode == "claude-only" && party == setup.AgentOpenCode || mode == "claude-declined" && party == setup.AgentClaude {
 					want = 0
 				}
 				if count.published != want || count.completed != want || count.closed != want || count.prepares != 0 {
@@ -437,7 +471,7 @@ func TestAgentConnectionCommonRunnerDrainsIndependentKeptIntents(t *testing.T) {
 func TestAgentConnectionCommonRunnerAdmitsWholeCapturedRosterBeforePublication(t *testing.T) {
 	for _, mode := range []string{"missing", "duplicate-row", "extra", "duplicate-capture", "changed-key"} {
 		t.Run(mode, func(t *testing.T) {
-			ops, counts := agentConnectionCommonRunnerFixture(t, []setup.AgentParty{setup.AgentClaude, setup.AgentCodex}, mode, false)
+			ops, counts := agentConnectionCommonRunnerFixture(t, []setup.AgentParty{setup.AgentClaude, setup.AgentOpenCode}, mode, false)
 			err := runAgentConnectionUpdateBatchOwned(context.Background(), setup.AgentClaude, nil, applications.AgentUpdateRequest{}, ops)
 			if err == nil || counts.prepares != 0 || counts.published != 0 || counts.completed != 0 {
 				t.Fatal(mode, counts, err)
@@ -569,7 +603,7 @@ func TestAgentConnectionCommonRunnerReconcilesDeclinedReviewWithoutRenewing(t *t
 }
 
 func TestAgentConnectionWindowsUpdateRouteUsesBatch(t *testing.T) {
-	for _, party := range []setup.AgentParty{setup.AgentCodex, setup.AgentClaude} {
+	for _, party := range []setup.AgentParty{setup.AgentClaude} {
 		calls := 0
 		p := &servicePanel{}
 		mux := http.NewServeMux()
@@ -589,7 +623,7 @@ func TestAgentConnectionWindowsUpdateRouteUsesBatch(t *testing.T) {
 		}
 		// No controller exists in this fixture: the legacy image swap path would
 		// attempt runtime/vendor discovery rather than reach the injected owner.
-		if p.codexConnections != nil || p.claudeConnections != nil {
+		if p.claudeConnections != nil {
 			t.Fatal("legacy update controller constructed")
 		}
 	}
@@ -806,7 +840,7 @@ func TestAgentConnectionRecoveryRefusesFailedLookup(t *testing.T) {
 // later Update click with "existing staged connection has no service-owned
 // update". The click replaces that copy and asks the update question.
 func TestAgentConnectionOrphanedStagedCopyIsReplacedAndAsks(t *testing.T) {
-	parties := []setup.AgentParty{setup.AgentClaude, setup.AgentCodex, setup.AgentOpenCode}
+	parties := []setup.AgentParty{setup.AgentClaude, setup.AgentOpenCode}
 	ops, counts := agentConnectionCommonRunnerFixture(t, parties, "complete", false)
 	ops.find = func(applications.AgentUpdateRequest) (applications.AgentUpdateResult, error) {
 		return applications.AgentUpdateResult{Outcome: applications.OutcomeUnknown}, nil

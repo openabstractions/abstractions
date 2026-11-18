@@ -73,7 +73,9 @@ async function hostLaunchFacts($, event) {
 // AB-1s F2: a model calls the same listed tools. OA honors turn signals and
 // wake reservations only with the key this Mod registered on the child's
 // start; an older child refuses the unknown field until it advertises it.
-async function adapterKey($, session) {
+// A replaced attempt can resume at any await: it writes no key, and the key
+// read back after the write is the one every attempt of the session uses.
+async function adapterKey($, session, current = () => true) {
   const name = 'oa.messages.adapter.v1:' + JSON.stringify([session]);
   try { const kept = await $.store.get(name); if (/^[0-9a-f]{32}$/.test(kept)) return {key: kept, on: false}; } catch {}
   const bytes = new Uint8Array(16);
@@ -81,8 +83,11 @@ async function adapterKey($, session) {
   // Its loader rejects dynamic imports before any session event can run.
   try { globalThis.crypto.getRandomValues(bytes); } catch { throw terminal('OA adapter key needs a secure random source'); }
   const key = [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
+  if (!current()) return null;
   try { await $.store.set(name, key); } catch { throw terminal('OA adapter key could not be stored'); }
-  return {key, on: false};
+  let kept = key;
+  try { const read = await $.store.get(name); if (/^[0-9a-f]{32}$/.test(read)) kept = read; } catch {}
+  return {key: kept, on: false};
 }
 const keyed = adapter => adapter?.on ? {adapter_key: adapter.key} : {};
 async function startNativeBinding($, session, title, launchFacts, adapter, current) {
@@ -100,6 +105,8 @@ async function startNativeBinding($, session, title, launchFacts, adapter, curre
       if (adapter) adapter.on = observed?.adapter === 'accepted';
     }
   }
+  // The latched key is the session's key, whatever a replaced attempt wrote.
+  if (adapter?.on) { try { await $.store.set('oa.messages.adapter.v1:' + JSON.stringify([session]), adapter.key); } catch { /* The next rebind reads the store again. */ } }
   return {binding, observed};
 }
 // The Mod's adapter key binds end to the Mod: the child refuses an end
@@ -405,6 +412,9 @@ async function failedObservation($, state, error) {
   if (error?.permission) return;
   logFailure($, error);
   if (stops(error)) {
+    // Another window, a newer session or a refusal took the chat: it waits
+    // for the person's prompt and never takes the chat back by itself.
+    if (state.custody?.state === state) state.custody.quiet = true;
     await reportHealth($, state, error.health);
     if (!state.closed) status($, state, `background messages stopped: ${error.health}; OpenAbstractions status unconfirmed`);
     close(state); return;
@@ -522,26 +532,41 @@ async function poll($, state) {
 
 const startupDeadlineMs = 5000;
 async function initialize($, event, custody) {
-  close(custody.identifying);
-  const attempt = custody.identifying = {session: null, event, closed: false, timer: null};
+  const prior = custody.identifying;
+  close(prior);
+  let settle, expire;
+  const attempt = custody.identifying = {session: null, event, closed: false, timer: null,
+    settled: new Promise(resolve => { settle = resolve; }), lapsed: new Promise(resolve => { expire = resolve; })};
+  if (prior?.expired && !prior.done) attempt.replaced = prior;
   const current = () => !attempt.closed && (custody.identifying === attempt || custody.pending === attempt);
   const unavailable = error => {
     logFailure($, error);
     if (!custody.state || custody.state.closed) status($, {label: sessionTitle(attempt.event) || label(attempt.event.cwd)}, 'background messages unavailable');
   };
   try {
+    // The deadline ends only the session start's wait for this attempt. The
+    // attempt keeps going: the helper's connection can come up later.
     attempt.timer = $.clock.after(startupDeadlineMs, () => {
       if (!current()) return;
-      close(attempt);
-      unavailable(new Error('OA background startup did not answer before its deadline'));
+      attempt.expired = true;
+      expire();
+      unavailable(new Error('OA background startup did not answer before its deadline; still connecting'));
     });
     const session = await $.session.id();
     if (!current() || typeof session !== 'string' || !session || session.length > 256) return;
-    if (custody.pending?.session === session) {
-      // Retain the binding slot until the host call settles, even after the
-      // deadline, so a duplicate cannot register a second adapter.
+    if (custody.pending?.session === session && !custody.pending.expired) {
+      // The binding slot belongs to the attempt while its host call can
+      // still answer within the session start's deadline.
       custody.pending.event = {...custody.pending.event, ...event};
       return;
+    }
+    if (custody.pending?.session === session) {
+      // A host call that missed its deadline may never settle. This attempt
+      // replaces it. The adapter key is kept per session, so both attempts
+      // carry the same key, and a late reply of the replaced one ends its child.
+      logFailure($, new Error('OA background startup: a new attempt replaces one whose session start did not answer before its deadline'));
+      attempt.event = {...custody.pending.event, ...event};
+      attempt.replaced = custody.pending;
     }
     custody.identifying = null;
     close(custody.pending);
@@ -563,8 +588,8 @@ async function initialize($, event, custody) {
       relabel($, custody.state, sessionTitle(attempt.event));
       return;
     }
-    const adapter = await adapterKey($, session);
-    if (!current() || await $.session.id() !== session || !current()) return;
+    const adapter = await adapterKey($, session, current);
+    if (!adapter || !current() || await $.session.id() !== session || !current()) return;
     const title = sessionTitle(attempt.event) || label(attempt.event.cwd);
     // A newer host mode invalidates facts prepared while the adapter loaded.
     const currentLaunchFacts = () => factsEvent.permission_mode === attempt.event.permission_mode ? launchFacts : null;
@@ -577,21 +602,86 @@ async function initialize($, event, custody) {
       await endNativeBinding($, observed, true, adapter);
       return;
     }
-    if (!current() || currentSession !== session) return;
+    if (!current() || currentSession !== session) {
+      // A late reply after the attempt was superseded or the session ended
+      // left its child bound with no observer: end that binding.
+      // The helper answers every start of one session with the same child
+      // until that child ends, so the attempts that replaced this one settle
+      // first and the late child is compared with the one the chat holds.
+      // A newer attempt that missed its deadline too may never settle. This
+      // answer shows the host answers again: one fresh attempt binds the
+      // chat, and waiting ends when that one settles or misses its deadline.
+      let fresh = false;
+      for (let newer = custody.identifying || custody.pending; newer && newer !== attempt; newer = custody.identifying || custody.pending) {
+        if (newer.expired) {
+          if (fresh || observed?.outcome !== 'observed' || currentSession !== session) return;
+          fresh = true;
+          startBackground($, custody.facts || {}, custody);
+          continue;
+        }
+        await Promise.race([newer.settled, newer.lapsed]);
+      }
+      if (observed?.outcome === 'observed' && custody.state?.binding?.child_instance !== observed.child_instance) {
+        await endNativeBinding($, observed, false, adapter);
+      }
+      return;
+    }
     const live = custody.state = {session, binding:observed, launchFacts:currentLaunchFacts(), adapter, submission: custody.submission, label: title, status: '', context: '', revision: '', hinted: '', wake: '', pendingUntil: 0, recoverUntil: 0, pointerText:'', pointerSender: null,
       asks: {wake: '', waitingWake: '', high: '', deliveredWake: '', waitingDelivered: '', waking: false, submitting: false},
       lastUrgent: -Infinity,
-      idle: custody.idle, closed: false, paused: custody.paused, running: false, waking: false, submitting: false, deliveryUnknown: false, submitDelay: 0, submitRetryAt: 0, timer: null};
+      custody, idle: custody.idle, closed: false, paused: custody.paused, running: false, waking: false, submitting: false, deliveryUnknown: false, submitDelay: 0, submitRetryAt: 0, timer: null};
     relabel($, live, sessionTitle(attempt.event));
     if (failure) { logFailure($, failure); status($, live, 'background messages unavailable'); }
+    if (custody.retry) { try { custody.retry.timer?.cancel?.(); } catch { /* A fired timer has nothing to cancel. */ } custody.retry = null; }
     arm($, live);
   } catch (error) {
-    if (current()) unavailable(error);
+    if (current()) { unavailable(error); retryUnbound($, custody); }
   } finally {
     close(attempt);
     if (custody.identifying === attempt) custody.identifying = null;
     if (custody.pending === attempt) custody.pending = null;
+    attempt.done = true;
+    settle();
   }
+}
+
+// An unbound chat binds again on the helper's connection coming up, which
+// the host shows by offering or calling an OA tool, and on a backoff of one
+// to thirty seconds. The backoff runs only while the chat is unbound and
+// stops once it binds, so an idle bound chat has no timer.
+function unbound(custody) {
+  return (!custody.state || custody.state.closed) && !(custody.identifying && !custody.identifying.expired) && !(custody.pending && !custody.pending.expired);
+}
+function hostSettlesNothing(custody) {
+  const latest = custody.identifying || custody.pending;
+  return !!(latest?.expired && latest.replaced && !latest.replaced.done);
+}
+function retryUnbound($, custody) {
+  if (custody.retry?.timer || custody.quiet || !unbound(custody)) return;
+  // A host that settles no call gets no further attempt from the backoff: a
+  // prompt or an offered or called OA tool starts the next one.
+  if (hostSettlesNothing(custody)) return;
+  const delay = custody.retry = {timer: null, ms: Math.min(30000, Math.max(1000, (custody.retry?.ms || 500) * 2))};
+  try {
+    delay.timer = $.clock.after(delay.ms, () => {
+      delay.timer = null;
+      if (unbound(custody) && !hostSettlesNothing(custody)) startBackground($, custody.facts || {}, custody);
+    });
+  } catch { delay.timer = null; }
+}
+// A chat that never bound, or whose binding was lost because OpenAbstractions
+// stopped, restarted or was updated, binds again here. A chat another window,
+// a newer session or a refusal took waits for the person's prompt.
+function bindIfUnbound($, custody, tool) {
+  if (typeof tool !== 'string' || !tool.startsWith(ownTool) || custody.quiet) return;
+  const state = custody.state;
+  if (state && !state.closed && (!state.context || state.recoverUntil) && state.timer && !state.running && !state.paused) {
+    // A recovering chat tries now instead of at its backoff.
+    cancelTimer(state);
+    void poll($, state);
+    return;
+  }
+  if (unbound(custody)) startBackground($, custody.facts || {}, custody);
 }
 
 function startBackground($, event, custody) {
@@ -603,7 +693,8 @@ function startBackground($, event, custody) {
   for (const name of ['cwd', 'session_title', 'permission_mode']) {
     if (event[name] !== undefined) facts[name] = event[name];
   }
-  void initialize($, facts, custody);
+  custody.facts = {...custody.facts, ...facts};
+  void initialize($, custody.facts, custody);
 }
 
 // The hooks ask the runtime at hook time and keep no copy of the count
@@ -621,6 +712,8 @@ function hookPage($, state, budget) {
   return state.hookFlight;
 }
 async function lifecycle($, event, next, custody) {
+  // The person's prompt or a new session start may bind a quiet chat again.
+  custody.quiet = false;
   const state = custody.state;
   const admitted = next(event);
   startBackground($, event, custody);
@@ -817,6 +910,7 @@ export function register(on) {
   // A queued pointer retains custody until its host call reconciles.
   const custody = {state: null, identifying: null, pending: null, epoch: 0, idle: true, paused: false, submission: {state: null}};
   on('session.start', ($, event, next) => {
+    custody.quiet = false;
     const admitted = next(event);
     startBackground($, event, custody);
     return admitted;
@@ -848,19 +942,21 @@ export function register(on) {
   // The session tools are offered to no model loop, main or subagent. An
   // engine without tool.offer still refuses the call at tool.call below.
   try {
-    on('tool.offer', ($, event, next) => hostOnlyTool(event?.tool) ? {isOffered: false} : next(event))
+    on('tool.offer', ($, event, next) => { bindIfUnbound($, custody, event?.tool); return hostOnlyTool(event?.tool) ? {isOffered: false} : next(event); })
       .catch(($, event, next) => hostOnlyTool(event?.tool) ? {isOffered: false} : next(event));
   } catch { /* An engine that has no tool.offer event. */ }
   // S5: every tool call of a reply-only turn, subagents' included, is checked
   // before those. A guard that fails refuses the call while a mark stands.
   on('tool.call', ($, event, next) => replyOnlyTool($, custody, event, e => {
     if (hostOnlyTool(e.tool)) return {deny: hostOnlyRefusal};
+    bindIfUnbound($, custody, e.tool);
     if (chatReadTools.includes(e.tool) && e.agentId !== undefined) return {deny: subagentReadRefusal};
     return next(e);
   }, next.budget)).catch(($, event, next) => hostOnlyTool(event.tool) ? {deny: hostOnlyRefusal}
     : next.called || custody.mark && !custody.mark.value ? next(event) : {deny: replyOnlyReason(custody.mark?.value?.sender)});
   on('session.end', async ($, event, next) => {
     custody.epoch++;
+    if (custody.retry) { try { custody.retry.timer?.cancel?.(); } catch { /* A fired timer has nothing to cancel. */ } custody.retry = null; }
     close(custody.identifying);
     custody.identifying = null;
     close(custody.pending);

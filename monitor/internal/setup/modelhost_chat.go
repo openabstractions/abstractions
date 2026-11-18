@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	identity "github.com/openabstractions/abstraction-identity"
-	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
 )
 
 // ModelHostChatRoot names one operator-chosen directory as a separate,
@@ -83,7 +82,7 @@ func ModelHostChatInventoryConfig(root ModelHostChatRoot) ([]byte, error) {
 	if !modelHostID(root.ID) || root.Store != "oa-chat-"+root.ID || root.Path == "" || !filepath.IsAbs(root.Path) {
 		return nil, errors.New("invalid Setup model store")
 	}
-	setupRoot, err := localsource.NewSetupInventoryRoot(root.Path, root.Store)
+	setupRoot, err := setupStoreFolder(root.Path, root.Store)
 	if err != nil {
 		if strings.Contains(err.Error(), "identity-derived store") {
 			return nil, errors.New("the selected folder identity changed; select it again")
@@ -93,7 +92,7 @@ func ModelHostChatInventoryConfig(root ModelHostChatRoot) ([]byte, error) {
 	if setupRoot.Path != root.Path {
 		return nil, errors.New("the selected folder identity changed; select it again")
 	}
-	return localsource.SetupInventoryRootConfig(setupRoot)
+	return setupStoreDocument(setupRoot)
 }
 
 // ModelHostChatApproval is the exact, human-readable effect the chooser must

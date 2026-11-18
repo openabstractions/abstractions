@@ -14,13 +14,13 @@ import (
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
 )
 
-// J-ANSWERER checks that the journey-started OpenCode connector cannot
+// J-ANSWERER checks that the journey-started Agent Plug connector cannot
 // answer on the existing Asks service. Codex's routine picture question
 // still reaches the person through the isolated Panel.
 func init() { register(80, "J-ANSWERER", runAnswerer) }
 
 const (
-	answererBase = "oa-opencode-integration"
+	answererBase = plugBase
 	askerBase    = "oa-codex-integration"
 )
 
@@ -110,16 +110,16 @@ func runAnswerer(ctx context.Context, e *env, _ *options, r *result) {
 	if err := writePicturePolicy(ctx, e, testImageModel); !r.check("picture policy written", err == nil, "%v", err) {
 		return
 	}
-	ans, err := e.enrollAgent(ctx, answererBase, "OpenCode")
-	if !r.check("OpenCode's connection kept", err == nil, "%v", err) {
+	ans, err := e.enrollAgent(ctx, answererBase, "Agent Plug")
+	if !r.check("Agent Plug's connection kept", err == nil, "%v", err) {
 		return
 	}
 	asker, err := e.enrollAgent(ctx, askerBase, "Codex")
 	if !r.check("Codex's connection kept", err == nil, "%v", err) {
 		return
 	}
-	sa, err := e.connect(ctx, ans, []string{"OA_OPENCODE_HOST_CHAT_ID=" + newUUID()})
-	if !r.check("journey OpenCode connector connected", err == nil, "%v", err) {
+	sa, err := e.connectChat(ctx, ans)
+	if !r.check("journey Agent Plug connector connected", err == nil, "%v", err) {
 		return
 	}
 	defer sa.Close()

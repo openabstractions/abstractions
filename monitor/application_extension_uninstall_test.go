@@ -44,7 +44,7 @@ func TestAnExtensionInstallThenUninstallLeavesNoAppsEntry(t *testing.T) {
 	apps := &applicationDirectoryFake{entries: map[string]fwire.ApplicationDescriptor{}}
 	p := &servicePanel{setupApps: apps, appReadRules: &applicationReadFake{},
 		appRequests: applicationRequestsFor(t, nil), appActivity: applicationActivityLog{path: filepath.Join(t.TempDir(), "activity.json")}}
-	install, _, err := parseApplicationStart(manifest, "", "overview")
+	install, _, err := parseApplicationStart(t.Context(), manifest, "", "overview")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestAnExtensionInstallThenUninstallLeavesNoAppsEntry(t *testing.T) {
 		t.Fatalf("the extension is not connected: %+v", apps.entries)
 	}
 
-	uninstall, _, err := parseApplicationStart("", "comfyui", "overview")
+	uninstall, _, err := parseApplicationStart(t.Context(), "", "comfyui", "overview")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestAnExtensionInstallThenUninstallLeavesNoAppsEntry(t *testing.T) {
 	if err := os.RemoveAll(folder); err != nil {
 		t.Fatal(err)
 	}
-	late, _, err := parseApplicationStart("", "comfyui", "overview")
+	late, _, err := parseApplicationStart(t.Context(), "", "comfyui", "overview")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestThePacksRequestUnderItsNativeHostsNameIsOneEntry(t *testing.T) {
 	}
 	p := &servicePanel{setupApps: apps, appReadRules: &applicationReadFake{},
 		appRequests: applicationRequestsFor(t, nil), appActivity: applicationActivityLog{path: filepath.Join(t.TempDir(), "activity.json")}}
-	request, _, err := parseApplicationStart(manifest, "", "overview")
+	request, _, err := parseApplicationStart(t.Context(), manifest, "", "overview")
 	if err != nil {
 		t.Fatal(err)
 	}

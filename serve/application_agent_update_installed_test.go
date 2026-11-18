@@ -288,10 +288,10 @@ func TestAgentUpdateInstalledPreviewRefusesBytesOtherThanTheInstalledCopy(t *tes
 	if ready.Reason != "update_ready" {
 		t.Fatal(ready)
 	}
-	// The installed copy changes between Prepare and Commit.
+	// The installed copy changes between Prepare and Commit, before any
+	// image is placed: nothing more is placed from the intent.
 	writeAgentImage(t, request.SourceProgram, agentPreviewImage(nil, "another install"))
-	publishAgentUpdateFixture(t, request)
-	if got := run.d.commitAgentUpdate(run.ctx, run.f.panel, ready.Intent); got.Reason == "updated" || got.Reason == "update_ready" {
+	if got := run.d.commitAgentUpdate(run.ctx, run.f.panel, ready.Intent); got.Reason != "source_changed" {
 		t.Fatal("changed installed copy still committed", got)
 	}
 	for _, m := range request.Members {

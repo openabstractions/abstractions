@@ -61,7 +61,10 @@ constexpr std::int64_t kRetentionMs = 60000;
 // is cancelled (ChatPage doc).
 constexpr std::int64_t kIdleMs = 10000;
 constexpr std::size_t kKeptOperations = 64, kQueueLimit = 16;
-constexpr std::size_t kMaxEmbedInputs = 64, kMaxEmbedInputBytes = 32768, kMaxEmbedValues = 131072;
+// One reply frame's float32 count (INF-M2): it bounds a vector's width and,
+// at one value or more each, a call's inputs. A text's length is the model's
+// context to take.
+constexpr std::size_t kMaxEmbedValues = 131072;
 
 struct Options {
     std::string endpoint, model;
@@ -415,10 +418,10 @@ public:
             reply.reason = std::move(reason);
             return reply;
         };
-        if (request.inputs.empty() || request.inputs.size() > kMaxEmbedInputs) return answer(api::EmbedOutcome::Invalid, "inputs");
+        if (request.inputs.empty() || request.inputs.size() > kMaxEmbedValues) return answer(api::EmbedOutcome::Invalid, "inputs");
         for (const auto& input : request.inputs)
-            if (input.empty() || input.size() > kMaxEmbedInputBytes) return answer(api::EmbedOutcome::Invalid, "inputs");
-        if (request.dimensions < 0 || request.dimensions > 4096) return answer(api::EmbedOutcome::Invalid, "dimensions");
+            if (input.empty()) return answer(api::EmbedOutcome::Invalid, "inputs");
+        if (request.dimensions < 0 || request.dimensions > static_cast<std::int64_t>(kMaxEmbedValues)) return answer(api::EmbedOutcome::Invalid, "dimensions");
         if (!wait_loaded()) return answer(api::EmbedOutcome::Unavailable, "caller");
         const auto n_embd = static_cast<std::int64_t>(llama_model_n_embd(model_));
         if (request.dimensions != 0 && request.dimensions != n_embd) return answer(api::EmbedOutcome::Unavailable, "upstream:dimensions");

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -51,7 +52,7 @@ func (c *rightsChanges) prevalidateSet(change rwire.PolicyChange) rwire.ChangeRe
 			return rwire.ChangeRequestOutcomeUnavailable
 		}
 	}
-	words, missing := c.setChangeWords(change)
+	words, missing := c.setChangeWords(c.ctx, change)
 	if missing != nil {
 		runtimeDiagnostic(logstore.LevelWarn, "runtime: rights set refused: no person words for "+missing.Action+" on "+missing.Resource)
 		return rwire.ChangeRequestOutcomeInvalid
@@ -85,7 +86,7 @@ func (c *rightsChanges) leaveOutPermitted(ctx context.Context, change rwire.Poli
 	}
 	if len(kept) < len(change.Rules) {
 		change.Rules = kept
-		if words, _ := c.setChangeWords(change); utf8.RuneCountInString(words) > catalogue.MaxSlot {
+		if words, _ := c.setChangeWords(ctx, change); utf8.RuneCountInString(words) > catalogue.MaxSlot {
 			return change, rwire.ChangeRequestState{Outcome: rwire.ChangeRequestOutcomeInvalid}
 		}
 	}
@@ -144,28 +145,31 @@ func setUndoMembers(change rwire.PolicyChange, undo []rwire.PolicyChange, writte
 
 // changeText is a change's wording; a set names its app by the app's
 // registered title.
-func (c *rightsChanges) changeText(change rwire.PolicyChange) string {
+func (c *rightsChanges) changeText(ctx context.Context, change rwire.PolicyChange) string {
 	if change.Kind == changeKindSet {
-		words, _ := c.setChangeWords(change)
+		words, _ := c.setChangeWords(ctx, change)
 		return words
 	}
-	return changeWords(change)
+	return changeWords(change, c.r.sourceTitleOn(ctx))
 }
 
-func (c *rightsChanges) setChangeWords(change rwire.PolicyChange) (string, *rwire.PolicyRule) {
+func (c *rightsChanges) setChangeWords(ctx context.Context, change rwire.PolicyChange) (string, *rwire.PolicyRule) {
 	title := ""
 	if c.r.applications != nil {
-		title = c.r.applications.applicationDisplayTitleForProgram(change.Rules[0].Subject.Program)
+		var err error
+		if title, err = c.r.applications.applicationDisplayTitleForProgram(ctx, change.Rules[0].Subject.Program); err != nil {
+			slog.Warn("runtime: an app's registered title could not be read; it reads by its file name", "program", change.Rules[0].Subject.Program, "error", err)
+		}
 	}
-	return setChangeWords(change, title)
+	return setChangeWords(change, title, c.r.sourceTitleOn(ctx))
 }
 
 // setChangeWords is a set's wording, completing "Let <requester> ...?":
 // "give Chat Check permission to use AI models from OpenRouter and use your
 // saved key “openrouter”". app is the app's registered title; without one
 // the app reads by its file name. It reports the first member it cannot word.
-func setChangeWords(change rwire.PolicyChange, app string) (string, *rwire.PolicyRule) {
-	words, missing := grants.SetWords(change.Rules)
+func setChangeWords(change rwire.PolicyChange, app string, source func(string) string) (string, *rwire.PolicyRule) {
+	words, missing := grants.SetWordsTitled(change.Rules, source)
 	if missing != nil {
 		return "", missing
 	}

@@ -23,6 +23,15 @@ func TestReinstalledRuntimeExcludesItsGatewayAgain(t *testing.T) {
 		drop func(t *testing.T, run *selfRegisteredRun, program string)
 	}{
 		{name: "the folder watch reports the reinstall", drop: func(t *testing.T, run *selfRegisteredRun, program string) {
+			// Without a change journal no verdict is kept and no watch is armed:
+			// the next check reads the image again.
+			stamp, err := readApplicationAgentStamp(program)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !stamp.witnessesEveryWrite() {
+				return
+			}
 			before := admissionGeneration(run)
 			// The reinstall writes beside the gateway's image.
 			if err := os.WriteFile(filepath.Join(filepath.Dir(program), "openabstractions-reinstalled.txt"), []byte("reinstalled"), 0o644); err != nil {

@@ -150,6 +150,10 @@ type Options struct {
 	// Transferred runs under the output lock as the successor takes the
 	// connection, and returns the channel of local work to join, or nil.
 	Transferred func() <-chan struct{}
+	// UnreadPage is the cursor of the last message page the local server
+	// showed the host, which this process's next read would have
+	// acknowledged, or "". The successor's first read acknowledges it.
+	UnreadPage func() string
 }
 
 // Relay is a dedicated helper's stdio for the whole host connection.
@@ -175,6 +179,8 @@ type Relay struct {
 	inputEnded chan struct{}
 	// hostDone closes after hostEnded has ended the local server.
 	hostDone chan struct{}
+	// transferred closes when the successor takes the host's connection.
+	transferred chan struct{}
 	// hostEnds run when the host closes stdin, before the local server ends.
 	hostEnds   []func()
 	now        func() time.Time
@@ -219,6 +225,8 @@ type Relay struct {
 	// Parked admissions may be retried only by a native generation wake.
 	parked     map[any]struct{}
 	parkChange chan struct{}
+	// pageRead latches at the first message read the successor receives.
+	pageRead atomic.Bool
 }
 
 // New starts reading host lines from in and writes whole lines to out.
@@ -228,7 +236,7 @@ func New(in io.Reader, out io.Writer, opts Options) *Relay {
 	if moved == nil {
 		moved = func() bool { return false }
 	}
-	s := &Relay{hostOut: out, opts: opts, report: opts.Report, localIn: reader, local: writer, ended: make(chan struct{}), inputEnded: make(chan struct{}), hostDone: make(chan struct{}), now: time.Now, launch: opts.Launch, imageMoved: moved,
+	s := &Relay{hostOut: out, opts: opts, report: opts.Report, localIn: reader, local: writer, ended: make(chan struct{}), transferred: make(chan struct{}), inputEnded: make(chan struct{}), hostDone: make(chan struct{}), now: time.Now, launch: opts.Launch, imageMoved: moved,
 		starts: map[string]json.RawMessage{}, sends: map[string]string{}, uncertain: map[string]bool{}}
 	go func() {
 		err := copyJSONRPCLines(in, hostLineWriter{s}, s.writeHost, s.report)
@@ -314,9 +322,13 @@ func (w hostLineWriter) Write(line []byte) (int, error) {
 			s.answerHost(message.ID, uncertainSendResult())
 			return len(line), nil
 		}
+		forward := line
+		if call {
+			forward = s.carryUnreadPageLine(line, message.Params)
+		}
 		// A successor that stopped reading has ended, and its copier ends
 		// the process. The host's request ends with an error response.
-		if _, err := s.successor.Write(line); err != nil {
+		if _, err := s.successor.Write(forward); err != nil {
 			s.successorLost(message, err)
 		}
 		return len(line), nil
@@ -838,16 +850,24 @@ func (s *Relay) transferToSuccessor(ctx context.Context, recovery bool) error {
 	if initialize != nil {
 		answer, err = replay(1, "initialize", initialize)
 		if err == nil && len(answer.Error) != 0 && string(answer.Error) != "null" {
-			err = errors.New("successor refused the host's initialize")
+			err = fmt.Errorf("successor refused the host's initialize: %s", answer.Error)
 		}
 		if err == nil {
 			_, err = successor.exchangeReplay(ctx, lines, []byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`), s.inputEnded, nil, nil)
 		}
 	}
+	// The successor answers the ping only once the runtime has admitted
+	// it; the switch commits only on that answer.
+	if err == nil {
+		answer, err = replay(2, "ping", json.RawMessage(`{}`))
+		if err == nil && len(answer.Error) != 0 && string(answer.Error) != "null" {
+			err = fmt.Errorf("successor refused: %s", answer.Error)
+		}
+	}
 	// The successor's start waits for its own presence admission before it
 	// answers. An unavailable answer ends this attempt; a later call or
 	// native change tries the handover again.
-	n := 1
+	n := 2
 	bind := func(params json.RawMessage) (string, error) {
 		var pause time.Duration
 		for {
@@ -960,7 +980,9 @@ func (s *Relay) transferToSuccessor(ctx context.Context, recovery bool) error {
 // retireLocalLocked ends the local route under the output lock and returns
 // the host's local work to join, or nil.
 func (s *Relay) retireLocalLocked() <-chan struct{} {
-	s.routeMoved.Store(true)
+	if !s.routeMoved.Swap(true) {
+		close(s.transferred)
+	}
 	if s.opts.Transferred != nil {
 		return s.opts.Transferred()
 	}
@@ -1367,6 +1389,10 @@ func (s *Relay) ImageMoved() bool { return s.imageMoved() }
 // Moved reports that the local route ended: the successor serves the host.
 func (s *Relay) Moved() bool { return s.routeMoved.Load() }
 
+// Transferred closes when the successor takes the host's connection. The
+// process then keeps only the relay.
+func (s *Relay) Transferred() <-chan struct{} { return s.transferred }
+
 // LockOutput takes the output lock, so a host's own line never interleaves
 // with the relay's. HostOut is valid until UnlockOutput.
 func (s *Relay) LockOutput() { s.outMu.Lock() }
@@ -1397,3 +1423,64 @@ func (s *Relay) Fenced() bool {
 
 // Done closes once the host closed stdin and the local server's input ended.
 func (s *Relay) Done() <-chan struct{} { return s.hostDone }
+
+// carryUnreadPage gives the successor's first message read the cursor of the
+// page this process showed the host, so that read acknowledges the page as
+// this process's next read would have. It returns the tools/call params to
+// send. A read that names its own cursor, and every other call, passes
+// unchanged.
+func (s *Relay) carryUnreadPage(params json.RawMessage) json.RawMessage {
+	var call callParams
+	if json.Unmarshal(params, &call) != nil || call.Name != gateway.ToolMessagesWait && call.Name != gateway.ToolMessagesRead {
+		return params
+	}
+	if !s.pageRead.CompareAndSwap(false, true) || s.opts.UnreadPage == nil {
+		return params
+	}
+	cursor := s.opts.UnreadPage()
+	if cursor == "" {
+		return params
+	}
+	arguments := map[string]json.RawMessage{}
+	if len(call.Arguments) != 0 && string(call.Arguments) != "null" && json.Unmarshal(call.Arguments, &arguments) != nil {
+		return params
+	}
+	var after string
+	if raw, ok := arguments["after"]; ok && (json.Unmarshal(raw, &after) != nil || after != "") {
+		return params
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(params, &fields) != nil {
+		return params
+	}
+	var err error
+	if arguments["after"], err = json.Marshal(cursor); err != nil {
+		return params
+	}
+	if fields["arguments"], err = json.Marshal(arguments); err != nil {
+		return params
+	}
+	carried, err := json.Marshal(fields)
+	if err != nil {
+		return params
+	}
+	return carried
+}
+
+// carryUnreadPageLine is carryUnreadPage for one whole host line.
+func (s *Relay) carryUnreadPageLine(line []byte, params json.RawMessage) []byte {
+	carried := s.carryUnreadPage(params)
+	if bytes.Equal(carried, params) {
+		return line
+	}
+	var whole map[string]json.RawMessage
+	if json.Unmarshal(line, &whole) != nil {
+		return line
+	}
+	whole["params"] = carried
+	out, err := json.Marshal(whole)
+	if err != nil {
+		return line
+	}
+	return append(out, '\n')
+}

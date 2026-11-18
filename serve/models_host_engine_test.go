@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstraction-identity/go/trustedpath/trustedpathtest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,8 +14,7 @@ import (
 	"testing"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
-	"github.com/openabstractions/abstraction-provider-modelhost/go/host"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
+	host "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 )
 
 // models host proves --engine against the model host's pinned llama.cpp
@@ -102,7 +102,7 @@ var recordingModelHostImage compiledFixtureImage
 
 func recordingModelHost(t *testing.T, dir string) string {
 	t.Helper()
-	return plugtest.PlaceFile(t, stagedRecordingModelHost(t, dir))
+	return trustedpathtest.PlaceFile(t, stagedRecordingModelHost(t, dir))
 }
 
 // stagedRecordingModelHost writes the recording model host into dir,

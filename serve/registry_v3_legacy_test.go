@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstraction-identity/go/trustedpath/trustedpathtest"
 	"maps"
 	"os"
 	"path/filepath"
@@ -19,7 +20,6 @@ import (
 	"github.com/openabstractions/abstraction-identity/fileid"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )
 
 func TestShippedProviderPublisherContinuity(t *testing.T) {
@@ -81,7 +81,7 @@ func registrableSelf(t *testing.T) string {
 	if runtime.GOOS != "linux" {
 		return program
 	}
-	return plugtest.PlaceFile(t, program)
+	return trustedpathtest.PlaceFile(t, program)
 }
 
 func registry3KeptLegacyFixtureImage(t *testing.T, d *applicationDirectory, program string) {

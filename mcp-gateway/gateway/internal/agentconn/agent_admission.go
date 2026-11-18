@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	chatpresence "github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/presence"
+	"strings"
+	"sync/atomic"
 	"time"
+	"unicode"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
@@ -41,7 +44,76 @@ func (b *messagesBackend) NativeToolUnavailable() (string, string) {
 	if b.status == nil {
 		return chatpresence.Reconnecting, ""
 	}
-	return b.status.admission.Unavailable()
+	state, detail := b.status.admission.Unavailable()
+	if state == chatpresence.Reconnecting || state == chatpresence.Refused || state == chatpresence.Connecting {
+		b.status.mu.Lock()
+		reason := b.status.refusedReason
+		b.status.mu.Unlock()
+		if reason == appNotTurnedOnReason {
+			return notTurnedOnState, notTurnedOnDetail(hostedTitle())
+		}
+	}
+	return state, detail
+}
+
+// appNotTurnedOnReason is the runtime's reason word for an inbox refused
+// because the caller's app is on this computer and not turned on in this
+// account.
+const appNotTurnedOnReason = "app:not_turned_on"
+
+// notTurnedOnState is the tool refusal's state while the app is not turned
+// on in this account.
+const notTurnedOnState = "not_turned_on"
+
+// notTurnedOnDetail is the refusal's detail, naming the app by the title of
+// its row on the Apps page.
+func notTurnedOnDetail(title string) string {
+	return title + " is not turned on in OpenAbstractions yet. Open OpenAbstractions, go to Apps and press Turn on next to " + title + ". This chat continues by itself after that."
+}
+
+// applicationTitle is the title of this process's app, from its
+// application manifest; the Apps page shows the same title on its row.
+var applicationTitle atomic.Pointer[string]
+
+// SetApplicationTitle records the title of this process's app from its
+// application manifest, as one line of at most titleRunes runes.
+func SetApplicationTitle(title string) {
+	title = oneLineTitle(title)
+	applicationTitle.Store(&title)
+}
+
+// titleRunes is the longest title a sentence names, the Panel's bound for
+// one value of an app's section.
+const titleRunes = 80
+
+// oneLineTitle drops control and format characters, folds runs of space to
+// one and cuts the title to titleRunes runes with an ellipsis.
+func oneLineTitle(title string) string {
+	title = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r):
+			return ' '
+		case unicode.IsControl(r), unicode.Is(unicode.Cf, r):
+			return -1
+		}
+		return r
+	}, title)
+	title = strings.Join(strings.Fields(title), " ")
+	if runes := []rune(title); len(runes) > titleRunes {
+		title = string(runes[:titleRunes-1]) + "\u2026"
+	}
+	return title
+}
+
+// hostedTitle is the app's title, or its name when no title was recorded.
+func hostedTitle() string {
+	if t := applicationTitle.Load(); t != nil && *t != "" {
+		return *t
+	}
+	if h := hosted.Load(); h != nil {
+		return h.application
+	}
+	return "This app"
 }
 
 func (b *messagesBackend) BeginNativeTool(ctx context.Context, name string) (context.Context, func(), bool) {
@@ -91,7 +163,7 @@ func (b *messagesBackend) beginNativeToolOnce(ctx context.Context, explicitOpen 
 		var out wire.InboxChange
 		out, err = b.status.openContext(proof, c, b.inboxInstance(), b.contextName, nil)
 		if err == nil && out.Outcome != wire.OutcomeOpened {
-			err = &chatpresence.InboxOutcomeError{Outcome: out.Outcome}
+			err = &chatpresence.InboxOutcomeError{Outcome: out.Outcome, Reason: out.Reason}
 		}
 	}
 	cancel()
@@ -122,4 +194,13 @@ func newAgentToolAdmission() *agentToolAdmission {
 		PlainAfter: func() time.Duration { return agentReconnectPlainAfter },
 		OnFinal:    observeAgentFinalRefusal,
 	}
+}
+
+// newChatReceiverAdmission is the gate of one chat's receiver. Its final
+// refusal fences the connection's hand-over and leaves the connection's
+// first presence to the connection's own outcome.
+func newChatReceiverAdmission() *agentToolAdmission {
+	admission := newAgentToolAdmission()
+	admission.OnFinal = fenceAgentHandover
+	return admission
 }

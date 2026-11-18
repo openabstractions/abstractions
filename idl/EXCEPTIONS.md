@@ -17,6 +17,12 @@ lists the exceptions G2 allows, each admitted by an architect ruling (G3):
   published surface of a frozen contract (CLAUDE.md), kept as an adapter
   over generated code until the module's next major version
   (decisions/RULING-2026-11-29-frozen-storage-helpers.md, 2–3).
+- **T, a recipe the generator will emit.** Client code that composes generated calls
+  only, in a shape a named generator item will produce. Its row names that item, and the
+  file is deleted in the change that makes the generator emit it. It calls generated
+  clients and codecs alone, holds no wire knowledge beyond the shared fixtures, and its
+  tests are the shared conformance fixtures the generator's output must pass in turn
+  (decisions/RULING-2026-12-22-requests-stream.md, 13).
 
 A file outgrowing its line budget needs a new ruling. A class F file holds
 adapters alone, and its row names each retained export. Its budget is the
@@ -24,9 +30,16 @@ file's line count plus 10%, rounded up to the next 10.
 
 | Path | Language | Class | Contract | Admitted by | Budget |
 |---|---|---|---|---|---|
+| `openabstractions-flat/abstraction-inference/javascript/message-lists.js` | JavaScript | T | inference INF-V7; until `backlog/SHORT-CALLS.md` | decisions/RULING-2026-12-22-requests-stream.md, 13 and 21 | 580 lines |
+| `openabstractions-flat/abstraction-inference/javascript/embed-batches.js` | JavaScript | T | inference INF-V6; until `backlog/SHORT-CALLS.md` | decisions/RULING-2026-12-22-requests-stream.md, 13 | 50 lines |
+| `openabstractions-flat/abstraction-inference/go/client/chat3_large.go` | Go | T | inference INF-V7; until `backlog/SHORT-CALLS.md` | decisions/RULING-2026-12-22-requests-stream.md, 13 | 520 lines |
+| `openabstractions-flat/abstraction-inference/cpp/include/abstraction/inference/chat_store.hpp` | C++ | T | inference INF-V7; until `backlog/SHORT-CALLS.md` | decisions/RULING-2026-12-22-requests-stream.md, 13 | 620 lines |
+| `openabstractions-flat/abstraction-inference/go/chatlists/lists.go` | Go | T | inference INF-V7; until `backlog/SHORT-CALLS.md` | decisions/RULING-2026-12-22-requests-stream.md, 18.2 | 620 lines |
+| `openabstractions-flat/abstraction-inference/go/chatlists/read.go` | Go | T | inference INF-V7; until `backlog/SHORT-CALLS.md` | decisions/RULING-2026-12-22-requests-stream.md, 18.2 | 200 lines |
 | `openabstractions-flat/abstraction-facade/go-core/crashoutput/crashoutput.go` | Go | E1 | logging LOG-S18 | decisions/RULINGS-2026-11-23-logging-adoption-crash.md, 2 | 50 lines |
 | `openabstractions-flat/abstraction-provider-kit/go/modelbytes/oa_model_bytes.h` | C, C++ | E2 | provider kit KIT-MB1..MB7; storage STO-N4 | decisions/RULINGS-2026-11-23-lend-nas-logging.md, A4; decisions/RULINGS-2026-11-24-generated-only.md, 3 | 690 lines; the `fd:` URI half leaves in 0.9.1 |
 | `openabstractions-flat/abstraction-provider-kit/go/modelbytes/oa_model_bytes.py` | Python | E2 | provider kit KIT-MB1..MB7; storage STO-N4 | decisions/RULINGS-2026-11-23-lend-nas-logging.md, A4; decisions/RULINGS-2026-11-24-generated-only.md, 3 | 450 lines; the `fd:` URI half leaves in 0.9.1 |
+| `openabstractions-flat/abstraction-facade/go-core/jsonstream/jsonstream.go` | Go | E2 | ipc IPC-F1 | decisions/RULING-2026-12-22-requests-stream.md, 18.2 | 1090 lines |
 | `openabstractions-flat/abstraction-facade/go-core/handles/handles.go` | Go | E2 | storage STO-N4; idl DEF-A14 | decisions/RULINGS-2026-11-23-lend-nas-logging.md, A4; decisions/RULINGS-2026-11-24-generated-only.md, 3 | 135 lines |
 | `openabstractions-flat/abstraction-facade/go-core/handles/handles_windows.go` | Go | E2 | storage STO-N4; idl DEF-A14 | decisions/RULINGS-2026-11-23-lend-nas-logging.md, A4 | 160 lines |
 | `openabstractions-flat/abstraction-facade/go-core/handles/handles_other.go` | Go | E2 | storage STO-N4; idl DEF-A14 | decisions/RULINGS-2026-11-23-lend-nas-logging.md, A4 | 110 lines |

@@ -409,7 +409,7 @@ func TestRegistryV3ExpiredKeepIsAskedAgainAtTheNextNeed(t *testing.T) {
 	}
 	pending := 0
 	for _, q := range run.f.a.book.List(true) {
-		if q.Key == asks.SelfRegisteredKey {
+		if q.Key == asks.SelfRegisteredNoRequestsKey {
 			pending++
 		}
 	}
@@ -484,7 +484,7 @@ func TestRegistryV3ExpiredKeepIsAskedOnceForNeedsTogether(t *testing.T) {
 	wg.Wait()
 	pending := 0
 	for _, q := range run.f.a.book.List(true) {
-		if q.Key == asks.SelfRegisteredKey {
+		if q.Key == asks.SelfRegisteredNoRequestsKey {
 			pending++
 		}
 	}
@@ -544,19 +544,21 @@ func TestRegistryV3ServedCopyEndsOnAnotherImageAndOnRemove(t *testing.T) {
 	reserved, finish := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(finish) })
 	defer release()
-	run.d.programConfigRemove = func(ctx context.Context, _ string) error {
-		close(reserved)
-		select {
-		case <-finish:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	run.k.programRemovalReady.Store(false)
 	question := programKeepQuestion(t, run, record.Key).ID
-	answer(t, run.f, question, "remove")
-	waitUnfollowed(t, run.k, question)
+	answerEarlierRemove(t, run, question, true, func(d *applicationDirectory) {
+		d.roleDecode = func([]byte, string) (bool, error) { return false, nil }
+		rightsOwner.applications = d
+		d.hostBindingOwner.Store(p)
+		d.programConfigRemove = func(ctx context.Context, _ string) error {
+			close(reserved)
+			select {
+			case <-finish:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	})
 	if !keptServes(t, run) {
 		t.Fatal("Remove replay acted before the host profile was ready")
 	}
@@ -662,7 +664,11 @@ func TestProgramRemoveKeepsConsentForContinuingSibling(t *testing.T) {
 		t.Fatal(err)
 	}
 	question = programKeepQuestion(t, run, record.Key).ID
-	answer(t, run.f, question, "remove")
+	answerEarlierRemove(t, run, question, false, func(d *applicationDirectory) {
+		d.roleDecode = func([]byte, string) (bool, error) { return false, nil }
+		rightsOwner.applications = d
+		d.hostBindingOwner.Store(p)
+	})
 	waitDirectory(t, run.d, func() bool {
 		current, found := programRegistrationNow(run.d, record.Key)
 		return found && len(current.Spec.Providers) == 1 && current.Spec.Providers[0].Name == sibling.Name

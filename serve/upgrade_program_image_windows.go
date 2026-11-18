@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -75,14 +76,29 @@ func checkMachineUpgradeImage(held *os.File) error {
 	return trustedpath.CheckExecutable(held.Name(), owners)
 }
 
+// checkMachineUpgradeTools proves the held tools folder itself is owned by and
+// writable only for the machine owners. It needs no program inside, so an
+// update can repair a folder whose programs a power cut left aside.
 func checkMachineUpgradeTools(tools *os.File) error {
-	const access = windows.FILE_READ_ATTRIBUTES | windows.READ_CONTROL
-	console, err := openUpgradeFile(filepath.Join(tools.Name(), upgradeConsoleProgram), access, windows.FILE_SHARE_READ)
+	path, err := windows.UTF16PtrFromString(tools.Name())
+	if err != nil {
+		return err
+	}
+	handle, err := windows.CreateFile(path, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
 		return errors.New("the machine-wide tools folder could not be verified")
 	}
-	if err := errors.Join(checkMachineUpgradeImage(console), console.Close()); err != nil {
+	folder := os.NewFile(uintptr(handle), tools.Name())
+	defer folder.Close()
+	held, heldErr := fileid.FileKeyOf(tools)
+	opened, openedErr := fileid.FileKeyOf(folder)
+	if heldErr != nil || openedErr != nil || held != opened {
 		return errors.New("the machine-wide tools folder could not be verified")
+	}
+	if err := trustedpath.CheckHandle(handle, true, trustedpath.MachineOwners()); err != nil {
+		return fmt.Errorf("the machine-wide tools folder could not be verified: %w", err)
 	}
 	return nil
 }

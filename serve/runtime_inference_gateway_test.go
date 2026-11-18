@@ -68,7 +68,12 @@ func TestGatewayEngineProcess(t *testing.T) {
 	if home == "" {
 		return
 	}
-	server, _ := fakeOllama(t)
+	var server *httptest.Server
+	if os.Getenv("OA_GATEWAY_ENGINE_LONG_CHAT") != "" {
+		server = newLongChatHost(t).Server
+	} else {
+		server, _ = fakeOllama(t)
+	}
 	_, port, err := net.SplitHostPort(strings.TrimPrefix(server.URL, "http://"))
 	if err != nil {
 		t.Fatal(err)
@@ -92,10 +97,17 @@ type gatewayFixtureEngine struct{ home, base, program string }
 
 func startGatewayEngine(t *testing.T) gatewayFixtureEngine {
 	t.Helper()
+	return startGatewayEngineWith(t)
+}
+
+// startGatewayEngineWith starts the fixture engine with env added to its
+// environment.
+func startGatewayEngineWith(t *testing.T, env ...string) gatewayFixtureEngine {
+	t.Helper()
 	home := t.TempDir()
 	image := copyTestBinary(t, "gateway-fixture-engine")
 	cmd := exec.Command(image, "-test.run=^TestGatewayEngineProcess$")
-	cmd.Env = append(os.Environ(), "OA_GATEWAY_ENGINE_FIXTURE="+home)
+	cmd.Env = append(append(os.Environ(), "OA_GATEWAY_ENGINE_FIXTURE="+home), env...)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	input, err := cmd.StdinPipe()
 	if err != nil {

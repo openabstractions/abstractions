@@ -11,10 +11,10 @@ func TestHandedOverTurnThatFailsIsNotStarted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := startTurn(t.Context(), Command{Program: self, Args: []string{"-oa-no-such-flag"}, HandsOver: true}); err == nil {
+	if err := startTurn(t.Context(), Command{Program: self, Args: []string{"-oa-no-such-flag"}, HandsOver: true}, nil, ""); err == nil {
 		t.Fatal("a queue command that exited with an error counted as a started turn")
 	}
-	if err := startTurn(t.Context(), Command{Program: self, Args: []string{"-test.run=^$"}, HandsOver: true}); err != nil {
+	if err := startTurn(t.Context(), Command{Program: self, Args: []string{"-test.run=^$"}, HandsOver: true}, nil, ""); err != nil {
 		t.Fatalf("a queue command that exited cleanly: %v", err)
 	}
 }

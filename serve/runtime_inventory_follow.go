@@ -194,6 +194,12 @@ func (t inventorySessionTransport) ExchangeFrame(frame []byte) ([]byte, error) {
 	return t.session.ExchangeFrameContext(t.ctx, frame)
 }
 
+// ExchangeFrameTimed carries the caller's remaining time to a server that
+// reads timeout_ms.
+func (t inventorySessionTransport) ExchangeFrameTimed(frame []byte, timed func(int64) ([]byte, error)) ([]byte, error) {
+	return t.session.ExchangeFrameTimedContext(t.ctx, frame, timed)
+}
+
 func (t inventorySessionTransport) ExchangeFrameParked(frame []byte, timed func(int64) ([]byte, error), parked func(*int64) ([]byte, error)) ([]byte, bool, error) {
 	return t.session.ExchangeFrameParkedContext(t.ctx, frame, timed, parked)
 }

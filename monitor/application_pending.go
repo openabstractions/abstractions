@@ -280,7 +280,7 @@ func (p *servicePanel) installedManifest(ctx context.Context, name, manifest str
 		}
 		return p.stepRecordedProgram(ctx, name)
 	}
-	descriptor, err := readApplicationManifest(manifest)
+	descriptor, err := readApplicationManifest(ctx, manifest)
 	reason := ""
 	switch {
 	case err != nil:
@@ -430,7 +430,7 @@ func (p *servicePanel) pendingApplications(ctx context.Context) ([]pendingApplic
 			descriptor, ok = p.installedManifest(ctx, name, manifest)
 		}
 		if manifest, has := recorded[name]; !ok && has {
-			read, err := readApplicationManifest(manifest)
+			read, err := readApplicationManifest(ctx, manifest)
 			descriptor, ok = read, err == nil && read.Name == name
 		}
 		if !ok || reservedTitle(descriptor.Title) {

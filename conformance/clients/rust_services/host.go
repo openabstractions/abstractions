@@ -91,7 +91,7 @@ func main() {
 			}
 			defer call.Close()
 			dispatcher := wire.ResolverDispatcher{Handler: forged{}}
-			reply, err := dispatcher.ExchangeFrame(call.Frame)
+			reply, err := dispatcher.ExchangeFrameContext(listen.CallContext(call), call.Frame)
 			if err != nil {
 				panic(err)
 			}

@@ -337,6 +337,7 @@ func (d *applicationDirectory) prepareMessagePartyFacts(ctx context.Context) (pu
 					paths = append(paths, messagePartyInput{path: d.v3.filePath(entry.FileRevision), limit: applicationV3ManifestFileLimit})
 				}
 			}
+			paths = append(paths, messagePartyInput{path: filepath.Join(d.dir, connectionsFile), limit: connectionsLimit})
 			for i := range paths {
 				if i == 1 {
 					continue

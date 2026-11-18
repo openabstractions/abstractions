@@ -5,7 +5,6 @@ import (
 	"context"
 	"io"
 	"os"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -99,9 +98,6 @@ func TestAgentStartOwnedProcessCapture(t *testing.T) {
 		_, _ = io.WriteString(os.Stdout, "fixture result")
 		os.Exit(0)
 	}
-	if runtime.GOOS != "windows" {
-		t.Skip("owned process supervision currently Windows-only")
-	}
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -119,9 +115,6 @@ func TestAgentStartOwnedProcessDeadline(t *testing.T) {
 	if os.Getenv("OA_AGENT_START_FIXTURE") == "wait" {
 		time.Sleep(time.Minute)
 		os.Exit(0)
-	}
-	if runtime.GOOS != "windows" {
-		t.Skip("owned process supervision currently Windows-only")
 	}
 	exe, err := os.Executable()
 	if err != nil {

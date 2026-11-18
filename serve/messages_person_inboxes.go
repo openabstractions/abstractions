@@ -70,7 +70,7 @@ func (r *messagesReceiver) InboxesForPerson(cursor string) (msg.InboxPage, error
 			if subject.Account != row.subject.Account || session != row.session || !sameInboxProcess(current, row.process) {
 				return nil, "", errors.New("messages: chat owner changed")
 			}
-			admission, allowed, err := d.captureApplicationAgent(r.ctx, peer, row.application)
+			admission, allowed, err := d.captureChatHolder(r.ctx, peer, row.application)
 			if err != nil {
 				return nil, "", err
 			}

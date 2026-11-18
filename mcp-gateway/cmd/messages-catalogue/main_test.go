@@ -182,7 +182,7 @@ func TestMessagesCatalogueEmptyDiscoveryGuidance(t *testing.T) {
 	}
 	for _, name := range []string{
 		"mcp-gateway/gateway/connector/generated/messages-tools.json",
-		"mcp-gateway/gateway/connector/claude-plugin/hooks/messages-tools.json",
+		"mcp-gateway/gateway/catalogue/messages-tools.json",
 	} {
 		data, err := os.ReadFile(filepath.Join("..", "..", "..", filepath.FromSlash(name)))
 		if err != nil {
@@ -262,7 +262,7 @@ func TestMessagesHookCatalogueFresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	current, err := os.ReadFile(filepath.Join("..", "..", "gateway", "connector", "claude-plugin", "hooks", "messages-tools.json"))
+	current, err := os.ReadFile(filepath.Join("..", "..", "gateway", "catalogue", "messages-tools.json"))
 	if err != nil || !bytes.Equal(current, data) {
 		t.Fatal("compiled Claude wake catalogue drift", err)
 	}

@@ -1362,6 +1362,15 @@ nothing whatever the trait says (`IPC-I2`). `idl/inventory.py` rule R10 holds
 every method to a trait: the methods that declared none when the rule came are
 its shrink-only list in `idl/contract_rules.recorded`.
 
+A method that may hold its reply for an event is a declared wait: it has an
+`i64` argument named `wait_ms`, or the annotation `waits = "true"`. Generated
+Go dispatch charges each call of a declared wait to its caller's request
+bytes and runs it without the host's place (abstraction-ipc `IPC-D7`). A
+`wait_ms` wait that finds no room runs with `wait_ms` 0 once `wait_ms` has
+passed. `waits = "false"` keeps a `wait_ms` method in its place, for a method
+that raises a question for the person and has no bound of its own on pending
+questions per program.
+
 A caller MAY repeat a `readonly` call after an unknown outcome, and an
 `idempotent` call with the same arguments when no later call of its own
 changed the same state (`IPC-I2`). A keyed call is reconciled through its key

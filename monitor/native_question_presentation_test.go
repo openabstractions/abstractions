@@ -76,11 +76,11 @@ func programReviewNativeView(t *testing.T, targets ...asks.ProgramReviewTarget) 
 }
 
 func TestProgramReviewNamedToolsKeepNativeRoute(t *testing.T) {
-	lemonade := asks.ProgramReviewTarget{Program: `C:\fixture\lemonaded.exe`, Revision: "one", FileKey: "first-file",
+	first := asks.ProgramReviewTarget{Program: `C:\fixture\lemonaded.exe`, Revision: "one", FileKey: "first-file",
 		Image: strings.Repeat("a", 64), Spec: strings.Repeat("b", 64), Cause: "identity:unavailable", Supported: true, Title: "Lemonade"}
-	diffusers := lemonade
+	diffusers := first
 	diffusers.Program, diffusers.Revision, diffusers.FileKey, diffusers.Title = `C:\fixture\pytorchd.exe`, "two", "second-file", "Diffusers"
-	view := programReviewNativeView(t, lemonade, diffusers)
+	view := programReviewNativeView(t, first, diffusers)
 	selection, err := selectNativeQuestionPresentation(view)
 	if err != nil || !selection.consent || view.panelOnly || view.Default != "not_now" || view.Dismiss != "not_now" ||
 		len(view.Choices) != 2 || view.Choices[0] != (trayQuestionChoice{Option: "keep", Label: "Use them"}) ||

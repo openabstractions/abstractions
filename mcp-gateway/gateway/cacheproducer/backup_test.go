@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/openabstractions/abstraction-identity/fileid"
-	"github.com/openabstractions/abstraction-identity/go/privatedir"
 )
 
 type companionBackupFixture struct {
@@ -43,7 +42,7 @@ func backupClaudeFixture(t *testing.T) companionBackupFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prior, err := captureCompanionBackup(ctx, aggregate, strings.Repeat("a", 48), func() error { return nil }, vendor.run, nil)
+	prior, err := captureCompanionBackup(ctx, aggregate, strings.Repeat("a", 48), func() error { return nil }, vendor.run)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +70,7 @@ func backupClaudeFixture(t *testing.T) companionBackupFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	current, err := captureCompanionBackup(ctx, newAggregate, strings.Repeat("b", 48), func() error { return nil }, vendor.run, nil)
+	current, err := captureCompanionBackup(ctx, newAggregate, strings.Repeat("b", 48), func() error { return nil }, vendor.run)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +111,7 @@ func TestCompanionBackupRetainsPriorBytesAndRestoresWithoutOldHelperExecution(t 
 	if bytes.Equal(prior.Members[0].Files["plugin/hooks/register.js"], current.Members[0].Files["plugin/hooks/register.js"]) {
 		t.Fatal("fixture did not overwrite predecessor source")
 	}
-	if err := restoreCompanionBackup(t.Context(), f.prior, f.current, f.goal, func() error { return nil }, f.vendor.run, nil); err != nil {
+	if err := restoreCompanionBackup(t.Context(), f.prior, f.current, f.goal, func() error { return nil }, f.vendor.run); err != nil {
 		t.Fatal(err)
 	}
 	for name, want := range prior.Members[0].Files {
@@ -122,10 +121,10 @@ func TestCompanionBackupRetainsPriorBytesAndRestoresWithoutOldHelperExecution(t 
 		}
 	}
 	before := mutationCount(f.vendor)
-	if err := restoreCompanionBackup(t.Context(), f.prior, f.current, f.goal, func() error { return nil }, f.vendor.run, nil); err != nil || mutationCount(f.vendor) != before {
+	if err := restoreCompanionBackup(t.Context(), f.prior, f.current, f.goal, func() error { return nil }, f.vendor.run); err != nil || mutationCount(f.vendor) != before {
 		t.Fatal("completed restore repeated vendor mutation", err)
 	}
-	if reading, err := observeCompanionDeclaration(t.Context(), f.goal, f.vendor.run, nil); err != nil || reading.State != CopyCurrent {
+	if reading, err := observeCompanionDeclaration(t.Context(), f.goal, f.vendor.run); err != nil || reading.State != CopyCurrent {
 		t.Fatal(reading, err)
 	}
 }
@@ -158,12 +157,12 @@ func TestCompanionBackupRestoreResumesPartialSourceAndLostVendorReply(t *testing
 			if edge == "lost-reply" {
 				f.vendor.lost = true
 			}
-			if err := restoreCompanionBackup(t.Context(), f.prior, f.current, f.goal, authorize, f.vendor.run, nil); err == nil {
+			if err := restoreCompanionBackup(t.Context(), f.prior, f.current, f.goal, authorize, f.vendor.run); err == nil {
 				t.Fatal("incomplete restore claimed success")
 			}
 			f.vendor.lost = false
 			before := mutationCount(f.vendor)
-			if err := restoreCompanionBackup(t.Context(), f.prior, f.current, f.goal, func() error { return nil }, f.vendor.run, nil); err != nil {
+			if err := restoreCompanionBackup(t.Context(), f.prior, f.current, f.goal, func() error { return nil }, f.vendor.run); err != nil {
 				t.Fatal(err)
 			}
 			if edge == "lost-reply" && mutationCount(f.vendor) != before {
@@ -214,7 +213,7 @@ func TestCompanionBackupRestorePreservesForeignEditsAndRevocation(t *testing.T) 
 					return errors.New("revoked")
 				}
 				return nil
-			}, f.vendor.run, nil)
+			}, f.vendor.run)
 			after, _ := os.ReadFile(target)
 			if err == nil || !bytes.Equal(before, after) || mutationCount(f.vendor) != mutations {
 				t.Fatal("refused restoration changed data", err)
@@ -237,7 +236,7 @@ func TestCompanionBackupRestoresPriorRecipeWhenVendorCacheWasRemoved(t *testing.
 	if err := os.RemoveAll(stored.Path()); err != nil {
 		t.Fatal(err)
 	}
-	if err := restoreCompanionBackup(t.Context(), f.prior, f.current, f.goal, func() error { return nil }, f.vendor.run, nil); err != nil {
+	if err := restoreCompanionBackup(t.Context(), f.prior, f.current, f.goal, func() error { return nil }, f.vendor.run); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -270,87 +269,8 @@ func TestCompanionBackupRefusesUnknownNativeCredentialMetadata(t *testing.T) {
 		}
 		return raw, err
 	}
-	raw, err := captureCompanionBackup(t.Context(), aggregate, strings.Repeat("a", 48), func() error { return nil }, run, nil)
+	raw, err := captureCompanionBackup(t.Context(), aggregate, strings.Repeat("a", 48), func() error { return nil }, run)
 	if err == nil || raw != nil {
 		t.Fatal("unknown vendor metadata captured", err)
-	}
-}
-
-func TestCompanionBackupCodexRebindsActualRestoredHelper(t *testing.T) {
-	config, home := t.TempDir(), t.TempDir()
-	t.Setenv("CODEX_HOME", home)
-	state := filepath.Join(config, "codex-connections")
-	if err := privatedir.Make(state); err != nil {
-		t.Fatal(err)
-	}
-	self, cli := filepath.Join(t.TempDir(), "helper.exe"), filepath.Join(t.TempDir(), "cli.exe")
-	for _, path := range []string{self, cli} {
-		if err := os.WriteFile(path, []byte("inert original"), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	image, _, err := setupIdentityClosed(t.Context(), self, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	carrier := filepath.Join(state, "codex-setup-declared.json")
-	selection := CompanionSelection{Host: "codex", Requirement: "required", State: state, CLI: cli, Name: "OpenAbstractions"}
-	decl, err := DesiredCompanion(t.Context(), selection, carrier, self, image.Key())
-	if err != nil {
-		t.Fatal(err)
-	}
-	declaredCarrier(t, carrier, self, decl)
-	vendor := &copyHookVendor{home: home}
-	status := ""
-	options := CodexOptions{Action: "connect", State: state, CLI: cli, Name: "OpenAbstractions", Program: self, FileKey: image.Key()}
-	if err := ApplyCodexStatus(t.Context(), options, home, vendor.run, &status); err != nil {
-		t.Fatal(err)
-	}
-	prior, err := captureCompanionBackup(t.Context(), decl, strings.Repeat("a", 48), func() error { return nil }, nil, vendor.run)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(self, self+".old"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(self, []byte("inert new"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	newImage, _, err := setupIdentityClosed(t.Context(), self, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	options.FileKey = newImage.Key()
-	if err := ApplyCodexStatus(t.Context(), options, home, vendor.run, &status); err != nil {
-		t.Fatal(err)
-	}
-	next, err := DesiredCompanion(t.Context(), selection, carrier, self, newImage.Key())
-	if err != nil {
-		t.Fatal(err)
-	}
-	declaredCarrier(t, carrier, self, next)
-	current, err := captureCompanionBackup(t.Context(), next, strings.Repeat("b", 48), func() error { return nil }, nil, vendor.run)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(self, self+".new"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(self+".old", self); err != nil {
-		t.Fatal(err)
-	}
-	goal, err := RebindCompanionDeclaration(t.Context(), decl, self, image.Key())
-	if err != nil {
-		t.Fatal(err)
-	}
-	before := vendor.writes
-	if err := restoreCompanionBackup(t.Context(), prior, current, goal, func() error { return nil }, nil, vendor.run); err != nil {
-		t.Fatal(err)
-	}
-	if vendor.writes != before {
-		t.Fatal("unchanged native recipe reinstalled")
-	}
-	if err := restoreCompanionBackup(t.Context(), prior, current, goal, func() error { return nil }, nil, vendor.run); err != nil {
-		t.Fatal(err)
 	}
 }

@@ -14,7 +14,7 @@ func TestRuntimeEchoesAreMarkedOnAppsModelsAndSettings(t *testing.T) {
 	// line that also carries action results or verdicts writes its echo
 	// through oaRuntimeEcho (runtime_down_page_test.js).
 	marked := map[string][]string{
-		"Apps":     {`id="apps-status"`, `id="apps-providers-status"`},
+		"Apps":     {`id="apps-status"`},
 		"Models":   {`id="models-running-status"`},
 		"Settings": {`id="about-runtime"`},
 	}

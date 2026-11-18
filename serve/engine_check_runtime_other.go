@@ -5,25 +5,29 @@ package main
 import (
 	"context"
 	"os"
-	"os/exec"
-	"syscall"
+
+	"github.com/openabstractions/abstraction-facade/go/supervision"
 )
 
-type execCheckRuntime struct{ cmd *exec.Cmd }
+type supervisedCheckRuntime struct{ p *supervision.Process }
 
-func (p execCheckRuntime) pid() int    { return p.cmd.Process.Pid }
-func (p execCheckRuntime) wait() error { return p.cmd.Wait() }
+func (r supervisedCheckRuntime) pid() int { return r.p.PID() }
+
+func (r supervisedCheckRuntime) wait() error {
+	_, err := r.p.Wait()
+	return err
+}
 
 // kill ends the runtime's process group: the runtime and every process it
 // started that kept the group.
-func (p execCheckRuntime) kill() error { return syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL) }
+func (r supervisedCheckRuntime) kill() error { return r.p.Stop() }
 
-// startCheckRuntimeProcess starts the check's runtime as its child in a
-// process group of its own, which an interrupt at the terminal does not
-// reach: the check stops it. The runtime ends when its control pipe closes,
-// which this process's exit does too. It returns the write end of that pipe
-// and the read end of the runtime's standard output.
-func startCheckRuntimeProcess(_ context.Context, program string, args []string, stderr *os.File) (_ checkRuntimeProcess, control, output *os.File, err error) {
+// startCheckRuntimeProcess starts the check's runtime as a supervised
+// process group of its own, which an interrupt at the terminal
+// does not reach: the check stops it, and the group's keeper ends it when
+// this process ends. It returns the write end of the runtime's control
+// pipe and the read end of its standard output.
+func startCheckRuntimeProcess(ctx context.Context, program string, args []string, stderr *os.File) (_ checkRuntimeProcess, control, output *os.File, err error) {
 	inR, inW, err := os.Pipe()
 	if err != nil {
 		return nil, nil, nil, err
@@ -35,13 +39,14 @@ func startCheckRuntimeProcess(_ context.Context, program string, args []string, 
 		return nil, nil, nil, err
 	}
 	defer outW.Close()
-	cmd := exec.Command(program, args...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
+	p, err := supervision.Start(ctx, supervision.Options{
+		Executable: program, Args: args, Env: os.Environ(),
+		Stdin: inR, Stdout: outW, Stderr: stderr,
+	})
+	if err != nil {
 		inW.Close()
 		outR.Close()
 		return nil, nil, nil, err
 	}
-	return execCheckRuntime{cmd}, inW, outR, nil
+	return supervisedCheckRuntime{p}, inW, outR, nil
 }

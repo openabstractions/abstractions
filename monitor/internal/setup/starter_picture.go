@@ -144,6 +144,14 @@ func FixedPictureController(engine AppID) (plan ModelPlan, open func(Journal) (M
 	return recipe.plan(), recipe.fixedFactory, recipe.fixedController == livePictureController, nil
 }
 
+// LivePictureController says whether engine's picture controller is
+// reopened on each read and names the plan it serves itself, so a page
+// takes that engine's plan from the controller.
+func LivePictureController(engine AppID) bool {
+	recipe, ok := pictureRecipeFor(engine)
+	return ok && recipe.fixedController == livePictureController
+}
+
 func pictureRecipeFor(engine AppID) (starterPictureRecipe, bool) {
 	for _, recipe := range starterPictureRecipes {
 		if recipe.engine == engine {

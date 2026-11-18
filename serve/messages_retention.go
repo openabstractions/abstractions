@@ -92,6 +92,11 @@ func (s *messageStore) collectRetained(ctx context.Context, now time.Time, grace
 	if err != nil {
 		problems = append(problems, err)
 	}
+	markers, err := s.collectLauncherMarkers(ctx, folders, now, grace)
+	removed = append(removed, markers...)
+	if err != nil {
+		problems = append(problems, err)
+	}
 	tombstones, err := s.collectTombstones(ctx, folders, now, grace)
 	removed = append(removed, tombstones...)
 	if err != nil {
@@ -308,7 +313,7 @@ func (s *messageStore) removeTombstone(ctx context.Context, folders map[string]s
 	// A side file left in place keeps the record: recovery rebuilds a missing
 	// record from its state file (recordForPointer), and a later pass
 	// removes both.
-	for _, name := range []string{key + "-" + t.Token + ".json", key + "-" + t.Token + "-wake.json", key + "-" + t.Token + "-shown.json", key + "-" + t.Token + "-notice.json", key + "-" + t.Token + messageReleaseNoticeSuffix} {
+	for _, name := range []string{key + "-" + t.Token + ".json", key + "-" + t.Token + "-wake.json", key + "-" + t.Token + "-shown.json", key + "-" + t.Token + "-notice.json", key + "-" + t.Token + messageReleaseNoticeSuffix, key + "-" + t.Token + messageLauncherMarkerSuffix} {
 		path := filepath.Join(folders["states"], name)
 		if _, err := removeRecordFile(ctx, path, messageStateLimit, unchanged); err != nil {
 			return false, err
@@ -374,4 +379,47 @@ func sortedKeys(m map[string]int) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// collectLauncherMarkers removes launcher markers past the grace whose record
+// is gone or holds another acceptance: a send stopped between its marker and
+// its record.
+func (s *messageStore) collectLauncherMarkers(ctx context.Context, folders map[string]string, now time.Time, grace time.Duration) ([]recordRemoval, error) {
+	entries, err := os.ReadDir(folders["states"])
+	if err != nil {
+		return nil, err
+	}
+	var removed []recordRemoval
+	var problems []error
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return removed, errors.Join(append(problems, err)...)
+		}
+		name, ok := strings.CutSuffix(entry.Name(), messageLauncherMarkerSuffix)
+		key, token, cut := strings.Cut(name, "-")
+		if !ok || !cut || key == "" || !messageTargetValid(key, token) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() || now.Sub(info.ModTime()) < grace {
+			continue
+		}
+		record, err := s.readRecord(ctx, key)
+		if err != nil {
+			problems = append(problems, fmt.Errorf("messages retention: %s: %w", entry.Name(), err))
+			continue
+		}
+		if record != nil && record.Token == token {
+			continue
+		}
+		path := filepath.Join(folders["states"], entry.Name())
+		gone, err := removeRecordFile(ctx, path, messageStateLimit, func([]byte) bool { return true })
+		if err != nil {
+			problems = append(problems, err)
+		}
+		if gone {
+			removed = append(removed, recordRemoval{Kind: "launcher marker", Key: key, Name: filepath.Join("states", entry.Name())})
+		}
+	}
+	return removed, errors.Join(problems...)
 }

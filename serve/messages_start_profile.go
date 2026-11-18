@@ -31,26 +31,11 @@ func validateClaudeMessageStartProfile(ctx context.Context, descriptor wire.Appl
 	return validateMessageStartProfile(ctx, descriptor, profile, "oa-claude-integration", "claude-v1", nativecli.SameClaudeCLIInstall, hold)
 }
 
-// approveCodexMessageStartProfile validates a current codex-v1 recipe the same
-// way, without executing the CLI. The Codex recipe only queues a turn into an
-// existing thread of the running Codex app.
-func approveCodexMessageStartProfile(ctx context.Context, descriptor wire.ApplicationDescriptor, profile startprofile.Profile) error {
-	return validateCodexMessageStartProfile(ctx, descriptor, profile, func(ctx context.Context, stored []string) (messageStartCLIIdentity, error) {
-		return nativecli.HoldCodexSavedCLI(ctx, stored)
-	})
-}
-
-func validateCodexMessageStartProfile(ctx context.Context, descriptor wire.ApplicationDescriptor, profile startprofile.Profile, hold func(context.Context, []string) (messageStartCLIIdentity, error)) error {
-	return validateMessageStartProfile(ctx, descriptor, profile, "oa-codex-integration", "codex-v1", nativecli.SameCodexCLIInstall, hold)
-}
-
 // approveMessageStartProfile approves each agent's own recipe kind only.
 func approveMessageStartProfile(ctx context.Context, descriptor wire.ApplicationDescriptor, profile startprofile.Profile) error {
 	switch profile.Name {
 	case "claude-v1":
 		return approveClaudeMessageStartProfile(ctx, descriptor, profile)
-	case "codex-v1":
-		return approveCodexMessageStartProfile(ctx, descriptor, profile)
 	}
 	return errors.New("message start: unsupported profile")
 }
@@ -102,11 +87,11 @@ func messageStartProfileResolver(approve func(context.Context, wire.ApplicationD
 	}
 	return func(ctx context.Context, descriptor wire.ApplicationDescriptor) (applicationMessageStartRequest, error) {
 		if descriptor.Activation == nil {
-			return applicationMessageStartRequest{}, errors.New("message start: recipe unavailable")
+			return applicationMessageStartRequest{}, recipeCannotStart(errors.New("message start: recipe unavailable"))
 		}
 		profile, err := startprofile.Parse(descriptor.Activation.Arguments)
 		if err != nil {
-			return applicationMessageStartRequest{}, err
+			return applicationMessageStartRequest{}, recipeCannotStart(err)
 		}
 		if err = approve(ctx, descriptor, profile); err != nil {
 			return applicationMessageStartRequest{}, err
@@ -145,5 +130,41 @@ func messageStartProfileResolver(approve func(context.Context, wire.ApplicationD
 			}
 			return ctx.Err()
 		}}, nil
+	}
+}
+
+// errMessageStartRecipeCannotStart marks a registered recipe that is missing
+// or does not parse. Reading it again gives the same answer.
+var errMessageStartRecipeCannotStart = errors.New("message start: recipe cannot start")
+
+// recipeCannotStartError keeps the cause's text and matches
+// errMessageStartRecipeCannotStart.
+type recipeCannotStartError struct{ cause error }
+
+func (e recipeCannotStartError) Error() string { return e.cause.Error() }
+func (e recipeCannotStartError) Unwrap() []error {
+	return []error{e.cause, errMessageStartRecipeCannotStart}
+}
+
+func recipeCannotStart(cause error) error { return recipeCannotStartError{cause: cause} }
+
+// messageStartRecipeForm is the recipe's start target computed from the
+// registered recipe alone, as earlier releases bound start permits to it.
+// Only a missing recipe or one that does not parse has no form.
+func messageStartRecipeForm(session func() (string, error)) func(context.Context, wire.ApplicationDescriptor) (applicationMessageStartRequest, error) {
+	return func(_ context.Context, descriptor wire.ApplicationDescriptor) (applicationMessageStartRequest, error) {
+		if descriptor.Activation == nil {
+			return applicationMessageStartRequest{}, recipeCannotStart(errors.New("message start: recipe unavailable"))
+		}
+		profile, err := startprofile.Parse(descriptor.Activation.Arguments)
+		if err != nil {
+			return applicationMessageStartRequest{}, recipeCannotStart(err)
+		}
+		current, err := session()
+		if err != nil {
+			return applicationMessageStartRequest{}, err
+		}
+		return applicationMessageStartRequest{Session: current, Context: profile.Context, ProfileFingerprint: profile.Fingerprint(descriptor.Program),
+			PermitRecipe: profile.PermitFingerprint(descriptor.Program)}, nil
 	}
 }

@@ -110,7 +110,7 @@ func TestHistoryBlockRefusesConnectedRuntimeReads(t *testing.T) {
 	if err := decide(run.ctx, run.subject); !errors.Is(err, logservice.ErrRuntimeLogBlocked) {
 		t.Fatalf("a block on the agent's whole history left the runtime's records readable: %v", err)
 	}
-	removed, err := r.policy.RemoveConnectRules(run.ctx, run.application(), entry.Revision, r.self(), admit)
+	removed, err := r.policy.RemoveConnectRules(run.ctx, run.application(), standingReceipt(t, r, run.application()), r.self(), admit)
 	if err != nil || len(removed) != 1 || removed[0].Resource != host.RuntimeLogResource {
 		t.Fatalf("Undo: %+v, %v", removed, err)
 	}

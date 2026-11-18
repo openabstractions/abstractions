@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	asks "github.com/openabstractions/abstraction-asks/go"
 	"github.com/openabstractions/abstraction-facade/go/manifest"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/go/trustedpath"
@@ -32,6 +33,9 @@ type declaredHost struct {
 	Integration string
 	Program     string
 	Key         string
+	// Title names the host in Activity: its signed image's description or
+	// signer, cleaned of control characters.
+	Title string
 }
 
 // integrationDeclaration is one administrator-installed integration's
@@ -131,12 +135,12 @@ func realIntegrationDeclaredHost(ctx context.Context, name string) (declaredHost
 		return declaredHost{}, false
 	}
 	d := declarations[0]
-	program, key, ok := declaredHostFile(ctx, d.Program, d.Signer)
+	program, key, title, ok := declaredHostFile(ctx, d.Program, d.Signer)
 	if !ok {
 		slog.Info("applications: the installed integration's declared host is absent or not signed by its declared signer", "app", name, "integration", d.Integration, "program", d.Program)
 		return declaredHost{}, false
 	}
-	return declaredHost{Integration: d.Integration, Program: program, Key: key}, true
+	return declaredHost{Integration: d.Integration, Program: program, Key: key, Title: asks.CleanChatTitle(title)}, true
 }
 
 type declaredHostCallerKey struct{}

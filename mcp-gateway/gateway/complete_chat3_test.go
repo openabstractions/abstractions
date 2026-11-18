@@ -25,7 +25,7 @@ import (
 )
 
 type chat3CompleteFixture struct {
-	starts                []wire.RequestV3
+	starts                []wire.RequestV4
 	cancels               int
 	pages                 []wire.ChatPage
 	admission             wire.ChatAdmission
@@ -39,7 +39,7 @@ type chat3CompleteFixture struct {
 func (f *chat3CompleteFixture) GetHistoryWindow(context.Context) (wire.ChatHistoryRead, error) {
 	return wire.ChatHistoryRead{Outcome: wire.ChatHistoryOutcomeAvailable, Window: &acceptance.HistoryWindow{LogicalOwner: "owner", HistoryEpoch: f.epoch, MinimumRetentionMs: 60000}}, nil
 }
-func (f *chat3CompleteFixture) Start(_ context.Context, request wire.RequestV3) (wire.ChatAdmission, error) {
+func (f *chat3CompleteFixture) StartV4(_ context.Context, request wire.RequestV4) (wire.ChatAdmission, error) {
 	f.starts = append(f.starts, request)
 	if f.started != nil {
 		f.started()
@@ -311,7 +311,7 @@ func TestChat3CompleteNamesRevokedCredential(t *testing.T) {
 			var got CompleteOutput
 			var err error
 			if mode == "ephemeral-start" {
-				got, err = o.completeEphemeralChat3(t.Context(), f, "model", "conversation", wire.ChatContent{})
+				got, err = o.completeEphemeralChat3(t.Context(), f, "model", "conversation", wire.ChatContentV4{})
 			} else {
 				got, err = o.completeWithChat3(t.Context(), f, chat3CompletionInput())
 			}

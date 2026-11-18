@@ -1,11 +1,17 @@
 package plugtest
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
+	"testing"
 
+	"github.com/openabstractions/abstraction-facade/go/bootstrap"
 	facade "github.com/openabstractions/abstraction-facade/go/client"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
@@ -21,6 +27,42 @@ const RuntimeVariable = "OA_PLUGTEST_RUNTIME"
 // PersonVariable names the fixture home the plug test binary runs in.
 // USERPROFILE or HOME, APPDATA and LOCALAPPDATA must point into it.
 const PersonVariable = "OA_TEST_PERSON"
+
+// logsVariable names the folder where a plug test binary the runtime started
+// keeps a copy of its standard error and output. The plugs a contract test
+// starts itself keep their own logs and get it empty.
+const logsVariable = "OA_PLUGTEST_LOGS"
+
+// keepStartedOutput copies this process's standard error and output into
+// logsVariable's folder as started-<pid>.stderr.log and .stdout.log, while
+// both still reach their original destinations.
+func keepStartedOutput() {
+	dir := os.Getenv(logsVariable)
+	if dir == "" || !filepath.IsAbs(dir) {
+		return
+	}
+	tee := func(original **os.File, suffix string) {
+		file, err := os.OpenFile(filepath.Join(dir, fmt.Sprintf("started-%d.%s.log", os.Getpid(), suffix)), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return
+		}
+		read, write, err := os.Pipe()
+		if err != nil {
+			_ = file.Close()
+			return
+		}
+		destination := *original
+		*original = write
+		go func() {
+			_, _ = io.Copy(io.MultiWriter(destination, file), read)
+			_ = file.Close()
+		}()
+	}
+	tee(&os.Stderr, "stderr")
+	tee(&os.Stdout, "stdout")
+	// The standard logger kept the earlier standard error.
+	log.SetOutput(os.Stderr)
+}
 
 // Main is a plug test binary's entry. The author's TestMain calls it first:
 //
@@ -42,6 +84,11 @@ func Main(host plug.Host, application, panel []byte) (code int, ok bool) {
 	if raw == "" {
 		return 0, false
 	}
+	if err := testBinaryOnly(testing.Testing()); err != nil {
+		fmt.Fprintln(os.Stderr, "plugtest:", err)
+		return 2, true
+	}
+	keepStartedOutput()
 	var cfg struct {
 		RuntimeProgram string `json:"runtime_program"`
 		Endpoint       string `json:"endpoint"`
@@ -71,12 +118,25 @@ func Main(host plug.Host, application, panel []byte) (code int, ok bool) {
 	expected := listen.ServerExpectation{Principal: who, Program: identity.CanonicalProgramPath(filepath.Clean(cfg.RuntimeProgram))}
 	endpoint := cfg.Endpoint
 	plugruntime.Machine = func() *facade.Machine { return facade.NewVerified(endpoint, expected) }
+	plugruntime.Selection = func(context.Context) (bootstrap.Selection, error) {
+		return bootstrap.Selection{Endpoint: endpoint, Server: expected, EndpointFromEnvironment: true}, nil
+	}
 	application, panel, err = ContractDocuments(application, panel)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "plugtest:", err)
 		return 2, true
 	}
 	return plug.Main(host, application, panel), true
+}
+
+// testBinaryOnly refuses a process other than a Go test binary: only a test
+// binary takes its runtime from RuntimeVariable. A shipped plug keeps the
+// installed runtime plugruntime selects.
+func testBinaryOnly(testBinary bool) error {
+	if !testBinary {
+		return errors.New("refused; " + RuntimeVariable + " names a runtime only for a Go test binary")
+	}
+	return nil
 }
 
 func firstSet(values ...string) string {

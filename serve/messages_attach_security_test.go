@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
-	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
@@ -39,17 +38,17 @@ func TestMessageStartPermitUnderEarlierSentenceAsksAgain(t *testing.T) {
 		earlier := c.earlier
 		h, key, r, calls, _ := messagesStartProgressFixture(t)
 		consent := messageStartFixtureConsent(t, h, r)
-		if consent.resource == consent.legacy || consent.resource == consent.previous || consent.previous == "" {
+		if consent.resource == consent.earlier[2] || consent.resource == consent.earlier[1] || len(consent.earlier) != 3 {
 			t.Fatal("resource does not bind the sentence")
 		}
-		for _, resource := range []string{consent.resource, consent.legacy, consent.previous} {
+		for _, resource := range []string{consent.resource, consent.earlier[2], consent.earlier[1]} {
 			if _, ok := grants.MessageStartResource(resource); !ok {
 				t.Fatal(resource)
 			}
 		}
-		earlierResource := consent.legacy
+		earlierResource := consent.earlier[2]
 		if c.previous {
-			earlierResource = consent.previous
+			earlierResource = consent.earlier[1]
 		}
 		if err := h.messageRights.policy.Set(consent.subject, grants.ApplicationMessageStartAction, earlierResource, earlier); err != nil {
 			t.Fatal(err)
@@ -71,27 +70,24 @@ func TestMessageStartPermitUnderEarlierSentenceAsksAgain(t *testing.T) {
 	}
 }
 
-// The resource changes with the owner's sentence and with nothing the sender
-// claims; a paired subject's resource differs from every native one and
-// changes with a new pairing.
+// The resource names the receiver and binds the owner's sentence; a paired
+// subject's resource differs from every native one and changes with a new
+// pairing. The receiver's program, enrollment and recipe stay out of it.
 func TestMessageStartResourceBindsSentenceAndPairing(t *testing.T) {
-	target := applicationMessageStartRequest{Application: "receiver", Program: "C:\\receiver.exe", ProgramKey: "key", EnrollmentRevision: "1", RegistrationBinding: "b", ProfileFingerprint: "p", Session: "s", Context: "ctx"}
-	paired := messagePairedStartResource("aa", "g1", target)
-	if paired == messagePairedStartResource("aa", "g2", target) || paired == messagePairedStartResource("bb", "g1", target) {
+	paired := messagePairedStartResource("aa", "g1", "receiver")
+	if paired == messagePairedStartResource("aa", "g2", "receiver") || paired == messagePairedStartResource("bb", "g1", "receiver") || paired == messageStartResource("receiver") {
 		t.Fatal("paired resource ignores the pinned key or the pairing generation")
 	}
-	if _, ok := grants.MessageStartResource(paired); !ok {
-		t.Fatal(paired)
+	for _, resource := range []string{paired, messageStartResource("receiver")} {
+		if name, ok := grants.MessageStartResource(resource); !ok || name != "receiver" {
+			t.Fatal(resource)
+		}
 	}
-	// The bound sentence carries the display name as a slot the popup fills
-	// in; the receiver's program and recipe in the resource tie the permit.
 	if !strings.Contains(messageStartWording(), grants.MessageStartDisplaySlot) || !strings.Contains(messageStartWording(), "also while you're away") || messageStartWording() == messageStartPreviousWording() {
 		t.Fatal("bound wording", messageStartWording())
 	}
-	other := target
-	other.Application, other.Program = "other", "C:\\other.exe"
-	if messageStartResource(applications.CapturedAgentApplication{}, target) == messageStartResource(applications.CapturedAgentApplication{}, other) {
-		t.Fatal("resource not tied to the receiver program")
+	if messageStartResource("receiver") == messageStartResource("other") || messageStartResource("receiver") == messageStartResourceWorded("receiver", messageStartPreviousWording()) {
+		t.Fatal("resource not tied to the receiver name and the sentence")
 	}
 }
 

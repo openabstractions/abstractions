@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"log"
-	"maps"
 	"runtime"
 	"slices"
 
@@ -40,6 +39,13 @@ func (r *runtimeRights) configureBoxOwn(ctx context.Context, d *applicationDirec
 		log.Printf("rights: the kept box declarations did not read, so no sandbox keeps its own chats: %v", err)
 		return nil
 	}
+	return r.configureBoxOwnApps(apps)
+}
+
+// configureBoxOwnApps configures box-own for apps, the declarations that
+// carry a box and an agent section, leaving out a name outside the box
+// grammar with one log line.
+func (r *runtimeRights) configureBoxOwnApps(apps []string) error {
 	if len(apps) == 0 {
 		return nil
 	}
@@ -60,18 +66,8 @@ func (r *runtimeRights) configureBoxOwn(ctx context.Context, d *applicationDirec
 }
 
 // boxAgentDeclarations lists the enabled kept declarations whose proven
-// Panel manifest carries both a box and an agent section. An unsigned
-// runtime lists the compiled preview boxes only.
+// Panel manifest carries both a box and an agent section.
 func (d *applicationDirectory) boxAgentDeclarations(ctx context.Context) ([]string, error) {
-	unsigned, err := runtimeUnsigned(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if unsigned {
-		apps := slices.Sorted(maps.Keys(previewBoxes))
-		log.Printf("rights: this runtime is unsigned, so only the compiled preview boxes %v keep their own chats", apps)
-		return apps, nil
-	}
 	if !d.lockRead(ctx) {
 		return nil, ctx.Err()
 	}

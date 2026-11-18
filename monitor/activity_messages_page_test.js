@@ -1,4 +1,5 @@
 // Pure page receiving; no browser, service or model.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const src=fs.readFileSync(__dirname+'/activity_messages_page.go','utf8');
 const marker='const messageActivityScript = `',start=src.indexOf(marker)+marker.length;
@@ -51,7 +52,7 @@ assert.equal(context.messageDeliveryText({deliveryState:'undelivered',undelivere
  vm.runInContext("messageEvents.clear();messageEvents.set('run:start',{id:'run:start',at:1000,expiresAt:400000,from:'Sender',to:'Receiver',kind:'question',outcome:'receiver_start_ready',origin:'q-person'});renderMessageActivity()",context);
  const running=el('message-events').children[0];assert.match(running.children[1].textContent,/asked by a turn another assistant woke/);assert.equal(running.children[2].textContent,'Stop this turn');
  await running.children[2].onclick();assert.equal(stops.length,1);assert.equal(stops[0][0],'/activity/message/stop?id=run%3Astart');assert.match(el('messages-status').textContent,/This turn stopped.*can still wake/);
- for(const [response,expected] of [[{outcome:'unavailable'},/couldn’t confirm/],[{outcome:'conflict',reason:'runs_in_codex'},/Stop it in Codex/],[{outcome:'conflict',reason:'not_running'},/no new stop to perform/],[{outcome:'forbidden'},/Permission.*refused/]]){
+ for(const [response,expected] of [[{outcome:'unavailable'},/couldn’t confirm/],[{outcome:'conflict',reason:'runs_in_app'},/Stop it in Codex/],[{outcome:'conflict',reason:'runs_in_codex'},/Stop it in Codex/],[{outcome:'conflict',reason:'a_later_word'},/couldn’t confirm/],[{outcome:'conflict',reason:'not_running'},/no new stop to perform/],[{outcome:'forbidden'},/Permission.*refused/]]){
   context.call=async()=>response;await running.children[2].onclick();assert.match(el('messages-status').textContent,expected);
  }
  vm.runInContext("messageEvents.get('run:start').outcome='receiver_start_stopped';renderMessageActivity()",context);assert.match(el('message-events').children[0].children[1].textContent,/Stopped by you/);assert.equal(el('message-events').children[0].children.length,2,'a stopped turn offers no second stop');

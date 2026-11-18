@@ -5,6 +5,7 @@
 // says so once, in its banner, and the sections that failed with it stay
 // empty; once the runtime answers again the banner goes and the page's own
 // reread runs without a reload.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs = require('fs'), vm = require('vm'), assert = require('assert');
 const { fakeDocument } = require('./panel_fake_dom_test_helper.js');
 const { panelRuleViolations } = require('./static/panel_rules.js');

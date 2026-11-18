@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 
 	legacy "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
@@ -87,7 +88,7 @@ func (h *applicationsHost) exchangeApplicationFrame(ctx context.Context, call *l
 				}}
 				return dispatcher.ExchangeFrameContext(wait, call.Frame)
 			}
-			return (&applications.ApplicationsOperatorDispatcher{Handler: &applicationsOperatorReceiver{host: h, call: call, ctx: ctx}}).ExchangeFrame(call.Frame)
+			return (&applications.ApplicationsOperatorDispatcher{Handler: &applicationsOperatorReceiver{host: h, call: call, ctx: ctx}}).ExchangeFrameContext(listen.CallContext(call), call.Frame)
 		}
 		contract, method, err := legacy.ServiceMethod(call.Frame)
 		if err == nil && contract == "abstraction.facade/applications@3" {
@@ -280,12 +281,25 @@ func (r *applicationsOperatorReceiver) RemoveForPerson(request applications.Chan
 	if c.Program == "" || identity.ValidBoxSubject(c.Program) || err != nil || d.connectPeer == nil {
 		return forbidden, nil
 	}
-	return d.removeForPerson(r.ctx, c, request, func() error {
+	return r.host.turnOff(r.ctx, c, request, func() error {
 		if !d.connectPeer(r.ctx, peer) {
 			return errors.New("applications: RemoveForPerson requires the Panel")
 		}
 		return r.call.Recheck()
 	}), nil
+}
+
+// turnOff is the Apps page's Turn off. The removal record and the dropped
+// registration are its answer; the app's entry in its own settings is
+// taken out after it.
+func (h *applicationsHost) turnOff(ctx context.Context, who rwire.Subject, request applications.ChangeRequest, authorize func() error) applications.Change {
+	// The title is read before the registration that holds it is dropped.
+	title := h.directory.applicationTitle(request.Application)
+	change := h.directory.removeForPerson(ctx, who, request, authorize)
+	if change.Outcome == applications.OutcomeApplied {
+		h.removeEntryAfterTurnOff(ctx, request.Application, title)
+	}
+	return change
 }
 
 // RemovalsForPerson lists the person's removals. It admits the bound Panel
@@ -304,6 +318,27 @@ func (r *applicationsOperatorReceiver) RemovalsForPerson(cursor string) (applica
 	return d.removalsForPerson(r.ctx, c, cursor, func() error {
 		if !d.connectPeer(r.ctx, peer) {
 			return errors.New("applications: RemovalsForPerson requires the Panel")
+		}
+		return r.call.Recheck()
+	}), nil
+}
+
+// ObserveConnections is the Apps page's one read: every app of this
+// account with its state, for the bound Panel alone.
+func (r *applicationsOperatorReceiver) ObserveConnections(cursor string, waitMs int64) (applications.ApplicationConnectionPage, error) {
+	forbidden := applications.ApplicationConnectionPage{Outcome: applications.OutcomeForbidden, Applications: []applications.ApplicationConnection{}, Reason: "caller"}
+	if r.call == nil {
+		return forbidden, nil
+	}
+	d := r.host.directory
+	c := (&applicationsReceiver{host: r.host, call: r.call, ctx: r.ctx}).caller()
+	peer, err := r.call.Peer()
+	if c.Program == "" || identity.ValidBoxSubject(c.Program) || err != nil || d.connectPeer == nil {
+		return forbidden, nil
+	}
+	return d.observeConnections(r.ctx, c, cursor, waitMs, func() error {
+		if !d.connectPeer(r.ctx, peer) {
+			return errors.New("applications: ObserveConnections requires the Panel")
 		}
 		return r.call.Recheck()
 	}), nil
@@ -341,5 +376,80 @@ func (r *applicationsOperatorReceiver) Connect(request applications.ChangeReques
 	if r.host.v3 == nil {
 		return applications.ConnectResult{Outcome: applications.ConnectOutcomeUnavailable, Reason: "registration"}, nil
 	}
-	return r.host.v3.connectManifest(r.ctx, subject, request, authorize), nil
+	return r.host.turnOn(r.ctx, subject, request, authorize), nil
+}
+
+// afterPress is the context of work a press starts after its answer: it
+// ends with the runtime and keeps the press's own deadline. It carries none
+// of the call's values, as the call has ended when it runs.
+func (h *applicationsHost) afterPress(ctx context.Context) (context.Context, context.CancelFunc) {
+	after := h.ctx
+	if lifetime, ok := ctx.Value(hostLifetimeKey{}).(context.Context); ok {
+		after = lifetime
+	}
+	if after == nil {
+		// A host built without a lifetime ends the work with the call's
+		// deadline alone.
+		after = context.WithoutCancel(ctx)
+	}
+	cancel := func() {}
+	if deadline, ok := ctx.Deadline(); ok {
+		after, cancel = context.WithDeadline(after, deadline)
+	}
+	return after, cancel
+}
+
+// turnOn is the Apps page's Turn on. It completes the app's name, requests
+// and enrollment, and writes the app's own settings in the same call. An
+// installed integration the person turned off registers again from its
+// installed image first, so Turn on gives the app back in one press.
+func (h *applicationsHost) turnOn(ctx context.Context, subject rwire.Subject, request applications.ChangeRequest, authorize func() error) applications.ConnectResult {
+	d := h.directory
+	result := h.v3.connectManifest(ctx, subject, request, authorize)
+	settled := result.Outcome == applications.ConnectOutcomeApplied || result.Outcome == applications.ConnectOutcomeUnchanged
+	if settled && !d.registeredName(request.Application) {
+		if found, ok := d.installedIntegrationFound(request.Application); ok {
+			d.registerIntegration(ctx, d.registeredPrograms(ctx), found)
+			if revision, ok := d.registeredRevisions(ctx)[request.Application]; ok {
+				result = h.v3.connectManifest(ctx, subject, applications.ChangeRequest{Application: request.Application, ExpectedRevision: revision}, authorize)
+			}
+		}
+	}
+	if result.Outcome == applications.ConnectOutcomeApplied || result.Outcome == applications.ConnectOutcomeUnchanged {
+		d.forgetNotNowOfApp(ctx, request.Application)
+	}
+	if (result.Outcome == applications.ConnectOutcomeApplied || result.Outcome == applications.ConnectOutcomeUnchanged) && d.registeredName(request.Application) {
+		// An app that declares an agent section gets its agent enrollment
+		// in the same press.
+		if d.declaresAgentSection(ctx, request.Application) {
+			current := d.currentAgentEnrollment(ctx, request.Application)
+			revision := ""
+			if current.Enrollment != nil {
+				revision = current.Enrollment.Revision
+			}
+			enrolled := d.enrollByTurnOn(ctx, subject, request.Application, revision, authorize)
+			if enrolled.Outcome != applications.OutcomeApplied {
+				slog.Warn("applications: Turn on could not enroll the app's agent", "app", request.Application, "outcome", enrolled.Outcome.String(), "reason", enrolled.Reason)
+			} else {
+				if enrolled.Enrollment != nil && enrolled.Enrollment.Revision != revision {
+					// The press moved the enrollment, so it changed something
+					// even where every permit and the pin already fit.
+					result.Outcome, result.Reason = applications.ConnectOutcomeApplied, ""
+				}
+				d.endEarlierImagePresences(ctx, request.Application)
+			}
+		}
+		// The press is the answer. The Panel gets it at once, the row reads
+		// Connecting, and the app's own settings are written after it.
+		name := request.Application
+		d.connections.update(name, func(r *appConnection) { r.InProgress, r.Failure = true, "" })
+		after, cancel := h.afterPress(ctx)
+		go func() {
+			defer cancel()
+			if h.connectApp(after, subject.Account, name, applications.ConnectedByTurnOn) == nil {
+				h.writeConnectionActivity(name, applications.ConnectedByTurnOn)
+			}
+		}()
+	}
+	return result
 }

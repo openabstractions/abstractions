@@ -20,32 +20,32 @@ func TestFixedPictureControllersKeepPanelDefaultCacheAndLivePlan(t *testing.T) {
 	panel := &servicePanel{setupJournal: &journal, modelController: injected}
 
 	engine, err := fixedSetupEngine("")
-	if err != nil || engine != setup.Lemonade {
+	if err != nil || engine != setup.SelectionEngine {
 		t.Fatalf("default engine = %q, %v", engine, err)
 	}
-	if got, err := fixedSetupEngine(setup.ComfyUI); got != "" || err == nil || err.Error() != "unknown fixed picture engine" {
+	if got, err := fixedSetupEngine(setup.AppID("comfyui")); got != "" || err == nil || err.Error() != "unknown fixed picture engine" {
 		t.Fatalf("non-engine selection = %q, %v", got, err)
 	}
-	if got, plan, err := panel.setupModelForEngine(engine); got != injected || plan.ID != setup.ApprovedBF16Plan().ID || err != nil {
+	if got, plan, err := panel.setupModelForEngine(context.Background(), engine); got != injected || plan.ID != setup.ApprovedBF16Plan().ID || err != nil {
 		t.Fatalf("default controller = %T, plan %q, error %v", got, plan.ID, err)
 	}
 
 	refused := errors.New("the factory has no Setup home")
 	setup.UseNoState(refused)
 	t.Cleanup(setup.UseUserState)
-	if got, plan, err := panel.setupModelForEngine(setup.TheNoise); got != nil || plan.ID != "" || !errors.Is(err, refused) {
+	if got, plan, err := panel.setupModelForEngine(context.Background(), setup.TheNoise); got != nil || plan.ID != "" || !errors.Is(err, refused) {
 		t.Fatalf("cached engine factory error = %v, controller %T, plan %q", err, got, plan.ID)
 	}
 	cached := &setupModelControllerFake{}
 	panel.engineControllers = map[setup.AppID]setupModelController{setup.TheNoise: cached}
-	if got, plan, err := panel.setupModelForEngine(setup.TheNoise); got != cached || plan.ID != setup.TheNoiseModelPlan().ID || err != nil {
+	if got, plan, err := panel.setupModelForEngine(context.Background(), setup.TheNoise); got != cached || plan.ID != setup.TheNoiseModelPlan().ID || err != nil {
 		t.Fatalf("cached engine reopened its factory: controller %T, plan %q, error %v", got, plan.ID, err)
 	}
 	setup.UseUserState()
 
 	readLive := func(want setup.ModelPlan) {
 		t.Helper()
-		got, plan, err := panel.setupModelForEngine(setup.PyTorch)
+		got, plan, err := panel.setupModelForEngine(context.Background(), setup.PyTorch)
 		if err != nil || got == nil || plan.ID != want.ID || panel.engineControllers[setup.PyTorch] != nil {
 			t.Fatalf("live engine controller = %T, plan %q, want %q, error %v", got, plan.ID, want.ID, err)
 		}
@@ -57,12 +57,12 @@ func TestFixedPictureControllersKeepPanelDefaultCacheAndLivePlan(t *testing.T) {
 }
 
 func TestPreparedEngineDoesNotRequireOrChangeApplicationSelection(t *testing.T) {
-	for _, engine := range []setup.AppID{setup.Lemonade, setup.TheNoise, setup.PyTorch} {
+	for _, engine := range []setup.AppID{setup.SelectionEngine, setup.TheNoise, setup.PyTorch} {
 		for _, action := range []string{"configure", "reconcile"} {
 			t.Run(string(engine)+"/"+action, func(t *testing.T) {
 				ctx := context.Background()
 				journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
-				plan, err := journal.Catalog().Plan([]setup.AppID{setup.ComfyUI, engine})
+				plan, err := journal.Catalog().Plan([]setup.AppID{engine})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -70,7 +70,7 @@ func TestPreparedEngineDoesNotRequireOrChangeApplicationSelection(t *testing.T) 
 					t.Fatal(err)
 				}
 				model := setup.TheNoiseModelPlan()
-				if engine == setup.Lemonade {
+				if engine == setup.SelectionEngine {
 					model = setup.ApprovedBF16Plan()
 				}
 				if engine == setup.PyTorch {
@@ -114,7 +114,7 @@ func (f *readyingController) Configure(context.Context, bool, func(int64, int64)
 func TestReadyStarterModelBecomesThePictureDefaultOnce(t *testing.T) {
 	ctx := context.Background()
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
-	plan, err := journal.Catalog().Plan([]setup.AppID{setup.ComfyUI, setup.PyTorch})
+	plan, err := journal.Catalog().Plan([]setup.AppID{setup.PyTorch})
 	if err != nil {
 		t.Fatal(err)
 	}

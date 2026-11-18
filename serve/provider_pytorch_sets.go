@@ -8,7 +8,6 @@ import (
 
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-identity/fileid"
-	torch "github.com/openabstractions/abstraction-provider-pytorch/go/torch"
 	router "github.com/openabstractions/abstraction-router/go"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
@@ -16,6 +15,9 @@ import (
 
 // pyTorchEngineID names the PyTorch engine in the router's engine facts.
 const pyTorchEngineID = "pytorch"
+
+// pyTorchPackage is the PyTorch engine package's engines.tsv id.
+const pyTorchPackage = "pytorch"
 
 // shippedPyTorch checks the explicit installed image. Legacy declarations
 // for a custom program can still run their native host without these recipes.
@@ -56,15 +58,17 @@ func (p *runtimeProviders) shippedPyTorchAt(file providerFile, current func() (s
 }
 
 func pyTorchRecipe(model, modality string) (registration.ModelRecipe, bool) {
-	set, ok := torch.TorchModelSetNamed(model)
-	if !ok || set.Profile != modality {
-		return registration.ModelRecipe{}, false
+	for _, set := range product.CatalogEngineSets(pyTorchPackage) {
+		if set.Model != model || !slices.Equal(set.Modalities, []string{modality}) {
+			continue
+		}
+		recipe := registration.ModelRecipe{Model: model, Engine: pyTorchEngineID, Modalities: []string{modality}}
+		for _, file := range set.Files {
+			recipe.Objects = append(recipe.Objects, registration.RecipeObject{Role: file.Role, Digest: file.Artifact.Digest})
+		}
+		return recipe, true
 	}
-	recipe := registration.ModelRecipe{Model: model, Engine: pyTorchEngineID, Modalities: []string{modality}}
-	for _, file := range set.Files {
-		recipe.Objects = append(recipe.Objects, registration.RecipeObject{Role: file.Role, Digest: "sha256:" + file.SHA256})
-	}
-	return recipe, true
+	return registration.ModelRecipe{}, false
 }
 
 // attachPyTorchRecipes writes ordinary Registry recipes for the configured

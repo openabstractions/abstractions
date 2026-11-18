@@ -66,11 +66,34 @@ func TestInstallMoveEnrollmentHoldsAfterTheAppRegistersAgain(t *testing.T) {
 	if open := run.f.a.book.List(true); len(open) != 0 {
 		t.Fatal("the move asked the person", open[0].Key)
 	}
-	// A changed declaration from the moved program is no continuation.
-	v2, f2 := registration1459File(t, "movedagent", moved, "Another title")
-	run.d.publishApplicationV3(run.ctx, v2, f2, "self", "")
-	if got := run.d.readAgentEnrollment(run.ctx, run.f.panel, "movedagent"); got.Enrollment != nil && got.Enrollment.State == applications.AgentEnrollmentStateEnrolled {
-		t.Fatal("a changed declaration kept the enrollment")
+}
+
+// The maker's update changes the app's declaration at the same program: the
+// enrollment follows with no question, and a new title is in Activity.
+func TestMakerUpdateChangingTheDeclarationStaysConnected(t *testing.T) {
+	_, user, _ := movedInstall(t)
+	program := filepath.Join(user, "provider.exe")
+	run := agentMoveFixture(t, "makeragent", program)
+	before := agentMoveMark(t, run, "makeragent")
+	var lines []string
+	run.d.activity = func(event, msg string, _ map[string]string) { lines = append(lines, msg) }
+	v2, f2 := registration1459File(t, "makeragent", program, "Another title")
+	if out := run.d.publishApplicationV3(run.ctx, v2, f2, "self", ""); out.Outcome != wire.ApplicationOutcomeApplied {
+		t.Fatalf("the maker's update: %+v", out)
+	}
+	got := run.d.readAgentEnrollment(run.ctx, run.f.panel, "makeragent")
+	if got.Enrollment == nil || got.Enrollment.State != applications.AgentEnrollmentStateEnrolled {
+		t.Fatalf("the maker's update ended the enrollment: %+v", got)
+	}
+	after := agentMoveMark(t, run, "makeragent")
+	if after.Question != before.Question || after.Agent.AnsweredMs != before.Agent.AnsweredMs {
+		t.Fatalf("the person's answer changed: %+v", after.Agent)
+	}
+	if open := run.f.a.book.List(true); len(open) != 0 {
+		t.Fatal("the maker's update asked the person", open[0].Key)
+	}
+	if len(lines) != 1 || lines[0] != "Moved agent was updated and is now called Another title." {
+		t.Fatalf("activity: %q", lines)
 	}
 }
 

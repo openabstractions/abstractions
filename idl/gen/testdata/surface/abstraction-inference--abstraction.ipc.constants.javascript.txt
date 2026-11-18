@@ -1,2 +1,3 @@
 class Refusal
 number ipcDefaultCallBudgetMs
+number ipcDefaultMaxFrame

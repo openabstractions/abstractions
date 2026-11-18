@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"github.com/openabstractions/abstraction-asks/go/catalogue"
 	"slices"
 	"testing"
 	"time"
@@ -93,9 +95,9 @@ func TestProgramSelfRegistrationKeepsProviderOnlyWithCapturedPublisher(t *testin
 			run := newSelfRegisteredRun(t)
 			candidate := pendingProgramRegistration(t, run, "provider", source)
 			q := programKeepQuestion(t, run, candidate.Key)
-			if q.Key != asks.SelfRegisteredKey || q.About != selfRegisteredSlot(candidate.Spec.Program) || q.AskerProgram != "" ||
-				q.Text != "Let Captured provider work with OpenAbstractions?" ||
-				q.Publisher != "synthetic test provenance" || !q.PublisherTrusted || !slices.Equal(q.Options, []string{"keep", "remove"}) {
+			if q.Key != asks.SelfRegisteredNoRequestsKey || q.About != selfRegisteredSlot(candidate.Spec.Program) || q.AskerProgram != "" ||
+				q.Text != "Let Captured provider use OpenAbstractions? You can turn it off on the Apps page in OpenAbstractions." ||
+				q.Publisher != "synthetic test provenance" || !q.PublisherTrusted || !slices.Equal(q.Options, []string{"keep", "not_now"}) {
 				t.Fatalf("PROGRAM question lost captured source/person semantics: %+v", q)
 			}
 			run.f.enroll(t, run.f.answerer)
@@ -127,7 +129,7 @@ func TestProgramSelfRegistrationRemoveBlocksOnlySelfRegistration(t *testing.T) {
 	}
 	candidate := pendingProgramRegistration(t, run, "provider", registration.SourceOperator)
 	q := programKeepQuestion(t, run, candidate.Key)
-	answer(t, run.f, q.ID, "remove")
+	answerEarlierRemove(t, run, q.ID, false, nil)
 	waitDirectory(t, run.d, func() bool { _, ok := programRegistrationNow(run.d, candidate.Key); return !ok })
 	read := run.f.a.rights.policy.ReadRule(run.f.comfy, ActionApplicationRegisterSelf, "account")
 	if read.Record == nil || read.Record.Rule.Permit || read.Record.Why != "removed by the person from OpenAbstractions" {
@@ -139,6 +141,71 @@ func TestProgramSelfRegistrationRemoveBlocksOnlySelfRegistration(t *testing.T) {
 	management := run.f.a.rights.policy.ReadRule(run.f.panel, ActionProviderManage, "account")
 	if management.Record == nil || !management.Record.Rule.Permit {
 		t.Fatal("Remove changed separately authorized operator management", management)
+	}
+}
+
+// A question 0.9.0 left waiting, with Keep and Remove, is retired at the
+// first start and asked again with Allow and Not now. Its Remove is never
+// offered after the update, and the program stays registered and waiting.
+func TestAnEarlierWaitingProgramQuestionIsAskedAgainInTheNewForm(t *testing.T) {
+	run := newSelfRegisteredRun(t)
+	candidate := pendingProgramRegistration(t, run, "provider", registration.SourceOperator)
+	earlier := programKeepQuestion(t, run, candidate.Key)
+	run.cancel()
+	waitUnfollowed(t, run.k, earlier.ID)
+	asEarlierQuestion(t, run.f.bookPath, earlier, earlier.Content.Slots["title"])
+	if read, _, err := run.f.a.book.ApplicationRecord(earlier.ID); err != nil || !slices.Equal(read.Options, []string{"keep", "remove"}) {
+		t.Fatal("the fixture is not the 0.9.0 question", read.Options, err)
+	}
+	run.start(t)
+	if err := run.d.attachApplicationV3(run.ctx, registration1459Decoder); err != nil {
+		t.Fatal(err)
+	}
+	run.k.resume()
+	retired, found, err := run.f.a.book.ApplicationRecord(earlier.ID)
+	if err != nil || found && (retired.Pending() || retired.Option != "") {
+		t.Fatalf("the earlier question was not retired unanswered: %+v %v %v", retired, found, err)
+	}
+	if _, outcome, _ := run.f.a.book.AnswerApplication(earlier.ID, "remove"); outcome == "answered" {
+		t.Fatal("the retired question still takes a Remove")
+	}
+	again := programKeepQuestion(t, run, candidate.Key)
+	if again.ID == earlier.ID || !slices.Equal(again.Options, []string{"keep", "not_now"}) {
+		t.Fatalf("the question was not asked again in the new form: %+v", again)
+	}
+	choices, _ := catalogue.QuestionPopupChoices(again.Key)
+	if choices.Labels["keep"] != "Allow" || choices.Labels["not_now"] != "Not now" {
+		t.Fatalf("the new question's buttons: %+v", choices.Labels)
+	}
+	if v, ok := programRegistrationNow(run.d, candidate.Key); !ok || v.State != registration.StatePendingApproval {
+		t.Fatal("the program did not stay registered and waiting", v, ok)
+	}
+}
+
+// A stop between retiring the 0.9.0 question and asking the new one leaves
+// the program with no waiting question; the next start asks it.
+func TestAStopAfterRetiringTheEarlierQuestionAsksAtTheNextStart(t *testing.T) {
+	run := newSelfRegisteredRun(t)
+	candidate := pendingProgramRegistration(t, run, "provider", registration.SourceOperator)
+	earlier := programKeepQuestion(t, run, candidate.Key)
+	run.cancel()
+	waitUnfollowed(t, run.k, earlier.ID)
+	asEarlierQuestion(t, run.f.bookPath, earlier, earlier.Content.Slots["title"])
+	if _, _, err := run.f.a.book.RetirePendingApplicationAuthorized(earlier.ID, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	run.start(t)
+	if err := run.d.attachApplicationV3(run.ctx, registration1459Decoder); err != nil {
+		t.Fatal(err)
+	}
+	run.k.resume()
+	_, _, mark, ok := run.d.programSelfEntry(candidate.Key)
+	if !ok || mark.Question == "" || mark.Question == earlier.ID {
+		t.Fatalf("the start did not ask: %+v %v", mark, ok)
+	}
+	again, found, err := run.f.a.book.ApplicationRecord(mark.Question)
+	if err != nil || !found || !again.Pending() || !slices.Equal(again.Options, []string{"keep", "not_now"}) {
+		t.Fatalf("the question the start asked: %+v %v %v", again, found, err)
 	}
 }
 
@@ -284,13 +351,13 @@ func (run *selfRegisteredRun) start(t *testing.T) {
 		run.cancel()
 	}
 	f := run.f
-	d, err := openApplications(run.state, f.answerer.Account, func(ctx context.Context, s rwire.Subject, action, resource string) (bool, error) {
-		return f.a.rights.decide(ctx, s, action, resource).Outcome == rwire.DecisionOutcomePermitted, nil
+	d, err := openTestApplications(run.state, f.answerer.Account, func(ctx context.Context, s rwire.Subject, action, resource string) (bool, error) {
+		return fixtureDecision(f.a.rights.decide(ctx, s, action, resource).Outcome)
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	run.ctx, run.cancel = context.WithCancel(context.Background())
+	run.ctx, run.cancel = context.WithCancel(context.Background()) // the runtime's lifetime has no deadline
 	t.Cleanup(run.cancel)
 	run.d = d
 	if run.syntheticProgramImage {
@@ -409,6 +476,51 @@ func answer(t *testing.T, f *answererFixture, id, option string) {
 	}
 }
 
+// answerEarlierRemove is a Remove the person answered in 0.9.0 on question
+// id, Keep and Remove, that 0.9.0 had not carried out when the update came.
+// The run stops, the Book holds the answered 0.9.0 record, and the run
+// starts again as the update's first start: the registrations attach, setup
+// binds what the start binds, and the questions resume. With deferRemovals
+// the start holds program removals until the host profile is ready.
+func answerEarlierRemove(t *testing.T, run *selfRegisteredRun, id string, deferRemovals bool, setup func(*applicationDirectory)) {
+	t.Helper()
+	record, found, err := run.f.a.book.ApplicationRecord(id)
+	if err != nil || !found || !record.Pending() || record.Content == nil {
+		t.Fatal("the waiting question", record, found, err)
+	}
+	run.cancel()
+	waitUnfollowed(t, run.k, id)
+	run.k.work.Wait()
+	asEarlierQuestion(t, run.f.bookPath, record, record.Content.Slots["title"])
+	answer(t, run.f, id, "remove")
+	f := run.f
+	d, err := openTestApplications(run.state, f.answerer.Account, func(ctx context.Context, s rwire.Subject, action, resource string) (bool, error) {
+		return fixtureDecision(f.a.rights.decide(ctx, s, action, resource).Outcome)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.ctx, run.cancel = context.WithCancel(context.Background()) // the runtime's lifetime has no deadline
+	t.Cleanup(run.cancel)
+	run.d = d
+	if run.syntheticProgramImage {
+		d.programKeepImage = registry3SyntheticKeepImage
+	}
+	if err := d.attachApplicationV3(run.ctx, registration1459Decoder); err != nil {
+		t.Fatal(err)
+	}
+	if setup != nil {
+		setup(d)
+	}
+	run.k = f.a.keepSelfRegisteredWithProgramReview(run.ctx, d, nil, deferRemovals)
+	run.k.resume()
+	k, cancel := run.k, run.cancel
+	t.Cleanup(func() {
+		cancel()
+		k.work.Wait()
+	})
+}
+
 // A title that reads as OpenAbstractions is refused whether the app registers
 // itself or an operator registers it (appservice.ReservedApplicationTitle).
 func TestReservedTitlesAreRefusedOnBothRegistrationPaths(t *testing.T) {
@@ -420,4 +532,13 @@ func TestReservedTitlesAreRefusedOnBothRegistrationPaths(t *testing.T) {
 	if r := d.register(ctx, f.panel, helper); r.Outcome != wire.ApplicationOutcomeInvalid || r.Reason != "title" {
 		t.Fatal("Register took a reserved title", r)
 	}
+}
+
+// fixtureDecision answers as the runtime's adapter does: an unavailable
+// policy is an error, so the directory answers unavailable.
+func fixtureDecision(outcome rwire.DecisionOutcome) (bool, error) {
+	if outcome == rwire.DecisionOutcomeUnavailable {
+		return false, errors.New("applications: policy unavailable")
+	}
+	return outcome == rwire.DecisionOutcomePermitted, nil
 }

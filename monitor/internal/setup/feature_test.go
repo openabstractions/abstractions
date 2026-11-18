@@ -29,7 +29,7 @@ func TestAddModelHostFeatureNeedsAnApprovedPlan(t *testing.T) {
 		t.Fatal("feature add ran before plan approval")
 	}
 
-	plan, err := NewCatalog().Plan([]AppID{ComfyUI})
+	plan, err := NewCatalog().Plan([]AppID{SelectionEngine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestAddModelHostFeatureNeedsAnApprovedPlan(t *testing.T) {
 func TestAddModelHostFeatureRefusesAnIsolatedSetupHome(t *testing.T) {
 	ctx := context.Background()
 	called := false
-	plan, err := NewCatalog().Plan([]AppID{ComfyUI})
+	plan, err := NewCatalog().Plan([]AppID{SelectionEngine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestAdapterPresenceReadsTheProgramBesideThePanel(t *testing.T) {
 func TestAddEngineFeatureOnlyReadsAnAdapter(t *testing.T) {
 	ctx := context.Background()
 	runner := NewRunner(Journal{Path: filepath.Join(t.TempDir(), "setup", "plan.json")}, nil)
-	for _, engine := range []AppID{Lemonade, PyTorch, TheNoise} {
+	for _, engine := range []AppID{SelectionEngine, PyTorch, TheNoise} {
 		reads := 0
 		runner.featureCheck = func() (FeatureStatus, error) { reads++; return FeatureStatus{Available: true, Installed: true}, nil }
 		if status, err := runner.AddEngineFeature(ctx, engine); err != nil || !status.Installed || reads != 1 {

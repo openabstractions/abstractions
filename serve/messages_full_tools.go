@@ -62,6 +62,11 @@ func (r *messagesReceiver) RequestFullTools(instance, sourceContext string, requ
 	if store == nil || questions == nil || questions.rights == nil {
 		return refuse(msg.FullToolsOutcomeUnavailable, "messages store or questions unavailable")
 	}
+	// After a lost removals record, no rule is known and no question is
+	// admitted until a sweep has run; the request asks for one.
+	if !questions.rights.fullToolsReady(r.ctx) {
+		return refuse(msg.FullToolsOutcomeUnavailable, "the full-tools rules are being checked after a lost record")
+	}
 	// The requester is the program bound to this call, never a name the
 	// request carries.
 	peer, err := r.call.Peer()

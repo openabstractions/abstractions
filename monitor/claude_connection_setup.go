@@ -56,6 +56,13 @@ func (c *claudePanelConnections) saveProject(ctx context.Context, project fileid
 	if c.prepare == nil || c.enroll == nil || c.cli == nil {
 		return result, errors.New("native connection setup unavailable")
 	}
+	if c.heldImage != nil {
+		resumed, err := resumePendingImage(ctx, c.heldImage, c.prepare)
+		c.heldImage = resumed
+		if err != nil {
+			return result, err
+		}
+	}
 	if c.heldImage != nil && c.heldImage.Check(ctx) != nil {
 		if ctx.Err() != nil {
 			return result, ctx.Err()
@@ -89,7 +96,9 @@ func (c *claudePanelConnections) saveProject(ctx context.Context, project fileid
 	}
 	if enrollment != "enrolled" {
 		result.Outcome = "permission_pending"
-		return result, ctx.Err()
+		parked, err := parkPendingImage(ctx, image)
+		c.heldImage = parked
+		return result, errors.Join(err, ctx.Err())
 	}
 	if c.admit == nil {
 		return result, errors.New("native integration admission unavailable")
@@ -103,7 +112,7 @@ func (c *claudePanelConnections) saveProject(ctx context.Context, project fileid
 	}
 	if admitted.FileKey() != image.FileKey() {
 		_ = admitted.Close()
-		return result, errors.New("integration changed during permission review")
+		return result, errAgentChangedDuringReview
 	}
 	if err := image.Close(); err != nil {
 		_ = admitted.Close()
@@ -139,6 +148,9 @@ func (c *claudePanelConnections) saveProject(ctx context.Context, project fileid
 	args := []string{"connect", "claude", "--state-dir", state, "--claude", cli.Program()}
 	if c.projectRequired {
 		args = []string{"plugin", "claude", "install", "--project", project.Path(), "--state-dir", state, "--claude", cli.Program()}
+	}
+	if err := mayWriteHostPieces(ctx, c.hostPieces); err != nil {
+		return result, err
 	}
 	if _, err = runAgentSetup(ctx, c.image, image, c.command, args...); err != nil {
 		return result, err
@@ -207,6 +219,9 @@ func (c *claudePanelConnections) installUserMod(ctx context.Context, image claud
 		if asks.State != "owned" && asks.State != "preexisting" {
 			return false, nil
 		}
+	}
+	if err := mayWriteHostPieces(ctx, c.hostPieces); err != nil {
+		return false, err
 	}
 	_, err = runAgentSetup(ctx, c.image, image, c.command, "plugin", "claude", "install", "--scope", "user", "--state-dir", state, "--claude", cli.Program())
 	err = errors.Join(err, image.Check(ctx), cli.Check(ctx), ctx.Err())
@@ -308,6 +323,9 @@ func (c *claudePanelConnections) updatePlugin(ctx context.Context, row claudeSav
 	if err := errors.Join(image.Check(ctx), cli.Check(ctx)); err != nil {
 		return err
 	}
+	if err := mayWriteHostPieces(ctx, c.hostPieces); err != nil {
+		return err
+	}
 	if _, err := runAgentSetup(ctx, c.image, image, c.command, "plugin", "claude", "update", "--project", project.Path(), "--state-dir", state, "--claude", cli.Program()); err != nil {
 		return fmt.Errorf("helper checked; personal plugin update could not be confirmed: %w", err)
 	}
@@ -389,6 +407,9 @@ func (c *claudePanelConnections) disconnect(ctx context.Context, request claudeD
 	}
 	if row.Kind == "plugin" {
 		args = []string{"plugin", "claude", "remove", "--project", project.Path(), "--state-dir", state, "--claude", cli.Program(), "--registered-program", row.Program}
+	}
+	if err = mayWriteHostPieces(ctx, c.hostPieces); err != nil {
+		return err
 	}
 	if _, err = c.command(ctx, image.Program(), args...); err != nil {
 		return err

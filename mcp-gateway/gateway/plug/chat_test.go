@@ -42,7 +42,7 @@ func TestStartTurnOpenChat(t *testing.T) {
 	})
 	t.Run("unsupported host changes nothing", func(t *testing.T) {
 		h := &startTurnHost{}
-		if started, err := (hostChat{host: h}).StartTurn(ctx, "inbox", "pointer", "chat-1"); err != nil || started {
+		if started, err := (hostChat{host: h}).StartTurn(ctx, "inbox", "pointer", "chat-1", nil); err != nil || started {
 			t.Fatalf("StartTurn on an unsupported host = %v, %v", started, err)
 		}
 		if h.calls != 1 {
@@ -65,7 +65,7 @@ func TestStartTurnOpenChat(t *testing.T) {
 				Env:     []string{"OA_STANDIN_MARKER=" + marker},
 			}, nil
 		}}
-		if started, err := (hostChat{host: h}).StartTurn(ctx, "inbox", "pointer", "chat-1"); err != nil || !started {
+		if started, err := (hostChat{host: h}).StartTurn(ctx, "inbox", "pointer", "chat-1", nil); err != nil || !started {
 			t.Fatalf("StartTurn on a Codex host = %v, %v", started, err)
 		}
 		if h.calls != 1 {
@@ -94,7 +94,7 @@ func TestStartTurnOpenChat(t *testing.T) {
 		h := &startTurnHost{run: func(Turn) (Command, error) {
 			return Command{}, errors.New("refused")
 		}}
-		if started, err := (hostChat{host: h}).StartTurn(ctx, "inbox", "pointer", "chat-1"); err == nil || started {
+		if started, err := (hostChat{host: h}).StartTurn(ctx, "inbox", "pointer", "chat-1", nil); err == nil || started {
 			t.Fatalf("StartTurn with a refused start = %v, %v", started, err)
 		}
 	})

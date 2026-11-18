@@ -38,11 +38,16 @@ func committedAgentUpdateCurrent(d *applicationDirectory, legacy map[string]wire
 }
 
 // Only the producer's actual matching registry/cache readback advances the
-// terminal helper Commit to Ready. Calls and acknowledgements supply no proof.
+// terminal helper Commit to Ready. A member the batch no longer serves keeps
+// its declaration as recorded and is not read back. Calls and acknowledgements supply no proof.
 func (d *applicationDirectory) readyAgentUpdate(ctx context.Context, s rights.Subject, u *applicationAgentUpdate, result applications.AgentUpdateResult) applications.AgentUpdateResult {
 	goals := make([]json.RawMessage, len(u.Members))
 	for i, c := range u.Members {
 		goal := c.CompanionsAfter
+		if agentUpdateUnserved(c.Application) {
+			goals[i] = bytes.Clone(goal)
+			continue
+		}
 		if len(goal) == 0 {
 			var err error
 			goal, err = d.readAgentCompanions(ctx, c.Old.Program, c.Staged.Key)

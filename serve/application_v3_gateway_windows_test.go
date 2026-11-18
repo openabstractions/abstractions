@@ -96,7 +96,7 @@ func newApplicationV3GatewayFixtureWith(t *testing.T, newHost func(string, *appl
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := openApplications(state, subject.Account, func(context.Context, rwire.Subject, string, string) (bool, error) { return true, nil })
+	d, err := openTestApplications(state, subject.Account, func(context.Context, rwire.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +392,7 @@ func TestApplicationsNativeCloseBeforeServe(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := t.TempDir()
-	d, err := openApplications(state, subject.Account, func(context.Context, rwire.Subject, string, string) (bool, error) { return true, nil })
+	d, err := openTestApplications(state, subject.Account, func(context.Context, rwire.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

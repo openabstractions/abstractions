@@ -12,6 +12,7 @@ dataclass AgentHost
   tested: TestedVersions | None
   package_family: str
   bundle_id: str
+  programs: list[str]
 dataclass AgentWake
   limits_host_tools: bool
 dataclass ApplicationFacet
@@ -208,6 +209,7 @@ dataclass PanelSection
   pane: PanelPane | None
   inputs: list[PanelInput]
   commands: list[str]
+  description: str
 enum PanelSectionKind
   STATUS = 'status'
   COMMANDS = 'commands'

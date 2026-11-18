@@ -55,9 +55,9 @@ var parser = NativeLineParser()
 var frames: [NativeAsksFrame] = []
 let attempt = "0123456789abcdef0123456789abcdef"
 let payload: [String: Any] = ["kind": "notification", "id": "a1", "notification_attempt": attempt, "notification_deadline_ms": 1200, "notification": [
-    "title": "Download finished", "body": "slow.bin is ready.", "sender": "pretend-lemonade", "open": "oa-notification:id=a1&t=t1",
+    "title": "Download finished", "body": "slow.bin is ready.", "sender": "pretend-engine", "open": "oa-notification:id=a1&t=t1",
     "actions": [["title": "Copy now", "args": "oa-notification:a=copy&id=a1&t=t1"],
-                ["title": "Turn off notifications from pretend-lemonade", "args": "oa-notification:id=a1&off=1&t=t1"]],
+                ["title": "Turn off notifications from pretend-engine", "args": "oa-notification:id=a1&off=1&t=t1"]],
     "silently": false]]
 let data = try! JSONSerialization.data(withJSONObject: payload)
 parser.consume(Data((nativeAsksPrefix + String(data: data, encoding: .utf8)! + "\n").utf8), onPanelURL: { _ in }, onNative: { frames.append($0) })
@@ -92,7 +92,7 @@ precondition(category.actions[0].identifier == "oa-notification:a=copy&id=a1&t=t
 precondition(category.actions[1].options.contains(.destructive))
 precondition(category.options.contains(.customDismissAction))
 let content = appNotificationContent("a1", n)
-precondition(content.subtitle == "From pretend-lemonade" && content.categoryIdentifier == "oa.n.a1")
+precondition(content.subtitle == "From pretend-engine" && content.categoryIdentifier == "oa.n.a1")
 let info = content.userInfo
 let click = appNotificationReply(category: "oa.n.a1", action: "oa-notification:a=copy&id=a1&t=t1", userInfo: info)!
 precondition(click["kind"] as! String == "notification-click" && click["args"] as! String == "oa-notification:a=copy&id=a1&t=t1")

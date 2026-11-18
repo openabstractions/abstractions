@@ -257,7 +257,7 @@ func TestAgentAppPageOnTheDirectoryPathOffersConnect(t *testing.T) {
 // presentHost has every agent's host program count as installed.
 func presentHost(t *testing.T) {
 	previous := agentHostMissing
-	agentHostMissing = func(setup.AgentParty) bool { return false }
+	agentHostMissing = func(context.Context, setup.AgentParty) bool { return false }
 	t.Cleanup(func() { agentHostMissing = previous })
 }
 
@@ -272,7 +272,7 @@ func TestOpenCodeConnectWithoutOpenCodeAsksToInstallItFirst(t *testing.T) {
 	}
 	t.Cleanup(func() { appConnectEnrollStep = previousStep })
 	previous := agentHostMissing
-	agentHostMissing = func(party setup.AgentParty) bool { return party == setup.AgentOpenCode }
+	agentHostMissing = func(_ context.Context, party setup.AgentParty) bool { return party == setup.AgentOpenCode }
 	t.Cleanup(func() { agentHostMissing = previous })
 	body, err := json.Marshal(appActionBody{Confirm: true})
 	if err != nil {

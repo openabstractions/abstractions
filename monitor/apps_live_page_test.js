@@ -2,6 +2,7 @@
 // Check again finds the fake runtime recovered and writes its sentence; the
 // page's own timer checks again, and the sentence, the banner and the app
 // rows are the same elements as before (the S5 review rule).
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs=require('fs'),vm=require('./panel_record_test_helper.js').vm,assert=require('assert');
 const {assertPanelRules}=require('./static/panel_rules.js');
 const {assertLiveUpdateKeepsRow,allowlistedClasses}=require('./panel_fake_dom_test_helper.js');

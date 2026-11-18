@@ -8,27 +8,6 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/runtime/packaged"
 )
 
-// FollowCodexCLI maps a saved CLI path in Codex Desktop's package layout to
-// the CLI of the package version the OS registers now for Codex's publisher.
-// Codex Desktop removes the earlier package folder on update. Any other path,
-// or a Codex Desktop that is no longer registered, is returned unchanged; the
-// caller authenticates the result as before.
-func FollowCodexCLI(ctx context.Context, program string) (string, error) {
-	return followCodexCLI(ctx, program, registeredCodexCLI)
-}
-
-func registeredCodexCLI(ctx context.Context) (string, bool, error) {
-	image, err := packaged.OpenImage(ctx, codexProductFamily, "app/resources/codex.exe")
-	if errors.Is(err, packaged.ErrNotRegistered) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	program := image.Program()
-	return program, true, image.Close()
-}
-
 func currentCodexDesktop(ctx context.Context) (*CodexCLI, error) {
 	rows, err := packaged.Registrations(ctx, codexProductFamily)
 	if err != nil {
@@ -58,23 +37,6 @@ func currentCodexDesktop(ctx context.Context) (*CodexCLI, error) {
 		}
 		return image, nil
 	})
-}
-
-// CodexDesktopRunning reports a Codex Desktop window process of this account
-// in this logon session. It reads the process inventory only. While it runs,
-// the Desktop owns its conversations and OA queues into them.
-func CodexDesktopRunning(ctx context.Context) (bool, error) {
-	rows, err := currentProductImages(ctx, codexProductFamily, "ChatGPT.exe", pe.IMAGE_SUBSYSTEM_WINDOWS_GUI)
-	if err != nil {
-		return false, err
-	}
-	var errs []error
-	for _, row := range rows {
-		if row.close != nil {
-			errs = append(errs, row.close())
-		}
-	}
-	return len(rows) > 0, errors.Join(errs...)
 }
 
 func selectCodexDesktop(ctx context.Context, rows []claudeProcessImage, open func(context.Context, string) (nativeProductImage, error)) (*CodexCLI, error) {

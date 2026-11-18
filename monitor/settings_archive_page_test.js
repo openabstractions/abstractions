@@ -4,6 +4,7 @@
 // arrival with the path on the title, the reachability probe after it, the
 // folder chooser, a typed folder where no chooser exists, Look again, Keep a
 // copy of new downloads here, Stop using, and one status per action.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs=require('fs'),vm=require('./panel_record_test_helper.js').vm,assert=require('assert');
 const go=fs.readFileSync(__dirname+'/settings_page.go','utf8');
 {

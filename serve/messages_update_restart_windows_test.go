@@ -272,7 +272,7 @@ func TestChangedAllowResumesEnrollmentAfterPinRestart(t *testing.T) {
 	if got := run.d.currentAgentEnrollment(run.ctx, name); got.Enrollment == nil || got.Enrollment.State != applications.AgentEnrollmentStateNone {
 		t.Fatal("before Allow", got)
 	}
-	if ok, err := r.policy.ResolveChangedProgram(run.ctx, subject, buildSHA(first), buildSHA(second), true); err != nil || !ok {
+	if ok, err := r.policy.ResolveChangedProgram(run.ctx, subject, buildSHA(first), buildSHA(second)); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	// Stop before any enrollment read or write, then reopen both owners.

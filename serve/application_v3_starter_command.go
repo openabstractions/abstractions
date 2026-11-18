@@ -10,6 +10,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
 	registrationwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-facade/go/grants"
+	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
 // A kept manifest restricts one of its commands to the instance's starter
@@ -79,14 +80,57 @@ func applicationV3BindingTool(tool string) bool {
 // no operator here (security review 2026-11-26), and an agent never
 // qualifies, whatever rules it holds.
 func (g *applicationV3Gateway) starterOperator(ctx context.Context, c applicationV3Caller) bool {
-	if g.policy == nil || !g.policy.isPanelPeer(ctx, c.peer) || !g.policy.isPanel(c.subject.Program) {
+	return g.boundPanel(ctx, c) && g.directory.authorized(ctx, c.subject, ActionApplicationManage, "account") == legacy.ApplicationOutcomeApplied
+}
+
+// boundPanel reports whether c is the person's bound Panel at live ingress
+// and no agent.
+func (g *applicationV3Gateway) boundPanel(ctx context.Context, c applicationV3Caller) bool {
+	if !g.panelImage(ctx, c) {
 		return false
 	}
 	agent, err := g.agentSubject(ctx, c)
-	if err != nil || agent {
-		return false
+	return err == nil && !agent
+}
+
+// panelImage reports whether c runs the person's bound Panel at live ingress.
+// An agent may have started it.
+func (g *applicationV3Gateway) panelImage(ctx context.Context, c applicationV3Caller) bool {
+	return g.policy != nil && g.policy.isPanelPeer(ctx, c.peer) && g.policy.isPanel(c.subject.Program)
+}
+
+// panelReads reports whether c's reads of an app's page are decided by
+// quietRead alone: the Panel draws the page and never asks for it.
+func (g *applicationV3Gateway) panelReads(ctx context.Context, c applicationV3Caller, k *applicationV3Kept) bool {
+	return g.policy.decide(ctx, c.subject, "abstraction.facade/command.read", "app:"+k.manifest.Name).Outcome != rights.DecisionOutcomePermitted &&
+		g.panelImage(ctx, c)
+}
+
+// quietRead is the read decision of app_describe, app_contexts, app_read,
+// app_changes, app_job and Commands without a question. A stored rule on
+// command.read decides. Without one, the bound Panel's application.read on
+// the app, which decides the Apps page, also covers the app's page.
+func (g *applicationV3Gateway) quietRead(ctx context.Context, c applicationV3Caller, k *applicationV3Kept) error {
+	err := g.quiet(ctx, c, k, "abstraction.facade/command.read")
+	if !errors.Is(err, errQuietNotGranted) || !g.panelImage(ctx, c) {
+		return err
 	}
-	return g.directory.authorized(ctx, c.subject, ActionApplicationManage, "account") == legacy.ApplicationOutcomeApplied
+	switch agent, unread := g.agentSubject(ctx, c); {
+	case unread != nil:
+		return errQuietUnavailable
+	case agent:
+		return err
+	}
+	return g.quiet(ctx, c, k, ActionApplicationRead)
+}
+
+// quietReadRefusal is the outcome and reason of a read quietRead did not
+// permit. Only a decision that was made answers not_permitted.
+func quietReadRefusal(err error) (outcome, reason string) {
+	if errors.Is(err, errQuietRefused) {
+		return "not_permitted", "rights:not_granted"
+	}
+	return "unavailable", "rights"
 }
 
 // starterHidden reports whether discovery leaves tool out for c: a

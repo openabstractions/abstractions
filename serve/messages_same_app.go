@@ -57,3 +57,25 @@ func (h *applicationsHost) messageSameAppInProject(ctx context.Context, actor me
 	sender := messageSameAppSenderProject(actor, projects, nil)
 	return sender != "" && projects[contextName] == sender
 }
+
+// messageSameAppInProjectAfterDiscovery is messageSameAppInProject. When the
+// sender's or the target's project is unknown, as for a chat its host has
+// not saved yet, it first waits for discovery of both apps within the
+// caller's context, and then decides.
+func (h *applicationsHost) messageSameAppInProjectAfterDiscovery(ctx context.Context, actor messageActor, application, program, contextName string) bool {
+	projects := h.messageSameAppProjects(ctx, actor.Application, program)
+	sender := messageSameAppSenderProject(actor, projects, nil)
+	if sender != "" && projects[contextName] != "" {
+		return projects[contextName] == sender
+	}
+	d := h.directory
+	if d == nil || d.messageAttachWarm == nil {
+		return false
+	}
+	apps := []string{actor.Application}
+	if application != "" && application != actor.Application {
+		apps = append(apps, application)
+	}
+	d.messageAttachWarm(ctx, apps)
+	return h.messageSameAppInProject(ctx, actor, program, contextName)
+}

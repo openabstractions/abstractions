@@ -32,8 +32,20 @@ func coldClaudeFixtureMain() bool {
 	if os.WriteFile(os.Getenv("OA_COLD_CLAUDE_MARKER"), raw, 0o600) != nil {
 		os.Exit(4)
 	}
-	out, _ := json.Marshal(map[string]any{"type": "result", "subtype": "success", "is_error": false, "session_id": session, "result": "fixture"})
+	result := map[string]any{"type": "result", "subtype": "success", "is_error": false, "session_id": session, "result": "fixture"}
+	switch os.Getenv("OA_COLD_CLAUDE_OUTCOME") {
+	case "spending_limit":
+		result["subtype"], result["is_error"] = "error_max_budget_usd", true
+	case "error":
+		result["is_error"] = true
+	case "no_result":
+		return true
+	}
+	out, _ := json.Marshal(result)
 	_, _ = os.Stdout.Write(out)
+	if os.Getenv("OA_COLD_CLAUDE_OUTCOME") == "exit" {
+		os.Exit(3)
+	}
 	return true
 }
 

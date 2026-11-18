@@ -36,6 +36,8 @@ func buildEngineTemplate(t *testing.T, vcvars string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A public checkout may hold openabstractions-flat with other siblings only.
+	privateInput(t, "..", "openabstractions-flat", "abstraction-identity", "cpp", "include", "abstraction", "ipc", "receiver.hpp")
 	work := t.TempDir()
 	built := filepath.Join(work, "built")
 	bat := filepath.Join(work, "build.bat")

@@ -24,7 +24,6 @@ import (
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/handover"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/nativecli"
 	"golang.org/x/sys/windows"
 )
 
@@ -445,14 +444,21 @@ func TestWindowsAgentSuccessorStopRefusalKeepsOldRoute(t *testing.T) {
 		}
 	})
 	probe := replayPipeProbe{WriteCloser: successor.In, entered: make(chan struct{}), returned: make(chan struct{})}
-	successor.In = probe
+	// The inert child answers nothing; the fixture answers the hand-over's
+	// ping for it, and the binding replay after the ping blocks in the pipe.
+	pong, answer := io.Pipe()
+	successor.In = answeredPing{WriteCloser: probe, answer: answer}
+	successor.Out = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(pong, successor.Out), successor.Out}
 	fromHost, toHelper := io.Pipe()
 	defer toHelper.Close()
 	var launches atomic.Int32
 	s := newAgentStdio(fromHost, io.Discard, nil, func(context.Context) (*handover.Successor, error) {
 		launches.Add(1)
 		return successor, nil
-	}, false, nil)
+	}, nil)
 	defer s.Transport().Reader.Close()
 	local := bufio.NewReader(s.Transport().Reader)
 	const id = 31
@@ -590,144 +596,6 @@ func TestWindowsAgentSuccessorUsesExactExitReceiptWhenStopRaces(t *testing.T) {
 	successor.Close()
 	if asked.Load() != 0 {
 		t.Fatal("close requested Stop after the exact exit receipt")
-	}
-}
-
-func TestRuntimeOwnedOpenCodeNeverHandsOffAfterImageUpdate(t *testing.T) {
-	const observation = 2 * handoverWaitObservation
-	image := integrationsImage(t, "oa-opencode-integration")
-	p := startProcessHelperWithArgs(t, image, []string{"--" + nativecli.RuntimeOwnedOpenCodeFlag},
-		"OA_HANDOVER_OPENCODE_FIXTURE=1", "OA_HANDOVER_TEST_ENROLLED=published",
-		"OA_OPENCODE_ADAPTER_KEY=0123456789abcdef0123456789abcdef", "OA_OPENCODE_HOST_CHAT_ID=owned_opencode_chat")
-	for {
-		answer := p.call(openCodeChatStartTool, map[string]any{})
-		if strings.Contains(answer, "observed") {
-			break
-		}
-		if p.ctx.Err() != nil {
-			t.Fatalf("native OpenCode fixture did not bind: %s", answer)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	publishHelperImage(t, image)
-	deadline := time.Now().Add(observation)
-	for time.Now().Before(deadline) {
-		if got := p.wait(); got != nativecli.MovedAgentImageSentence("OpenCode") {
-			t.Fatalf("runtime-owned stdio switched away from its original helper: %s", got)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if rows := diagnostic.Read(p.ctx, p.state); len(rows) != 1 {
-		t.Fatalf("Setup's new image started outside the owner: %+v", rows)
-	}
-}
-
-// The generic box chat start (--box-chat with OA_BOX_CHAT_ID and
-// OA_BOX_HELPER) binds the OpenCode helper to the runtime's chat as its
-// runtime-owned start does.
-func TestOpenCodeHelperServesTheGenericBoxChatStart(t *testing.T) {
-	image := integrationsImage(t, "oa-opencode-integration")
-	p := startProcessHelperWithArgs(t, image, []string{"--" + boxChatFlag},
-		"OA_HANDOVER_OPENCODE_FIXTURE=1", "OA_HANDOVER_TEST_ENROLLED=published",
-		boxHelperEnvironment+"=0123456789abcdef0123456789abcdef", boxChatEnvironment+"=generic_box_chat")
-	for {
-		answer := p.call(openCodeChatStartTool, map[string]any{})
-		if strings.Contains(answer, "observed") {
-			if !strings.Contains(answer, "generic_box_chat") {
-				t.Fatalf("the helper bound another chat: %s", answer)
-			}
-			return
-		}
-		if p.ctx.Err() != nil {
-			t.Fatalf("the generic box chat start did not bind: %s", answer)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-}
-
-// The original OpenCode stdio keeps its canonical inbox and adapter key
-// across a real image replacement. The host only watches after publication;
-// the relay must supply the successor's binding from the original start.
-func TestAgentHandoverOpenCodeSuccessorKeepsAdapterKey(t *testing.T) {
-	image := integrationsImage(t, "oa-opencode-integration")
-	const chat = "opencode_handover_chat"
-	const key = "0123456789abcdef0123456789abcdef"
-	p := startProcessHelper(t, image, "OA_HANDOVER_OPENCODE_FIXTURE=1", "OA_HANDOVER_TEST_ENROLLED=published", "OA_OPENCODE_ADAPTER_KEY="+key, "OA_OPENCODE_HOST_CHAT_ID="+chat)
-	var binding struct{ Outcome, Context, Adapter string }
-	deadline := time.Now().Add(testBound(t))
-	for {
-		text := p.call(openCodeChatStartTool, map[string]any{})
-		if json.Unmarshal([]byte(text), &binding) == nil && binding.Outcome == "observed" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the OpenCode chat was not observed", text)
-		}
-		time.Sleep(handoverRetryPoll)
-	}
-	if binding.Context != fixtureNativeChatContext(chat) || binding.Adapter != "accepted" {
-		t.Fatalf("original OpenCode binding: %+v", binding)
-	}
-	watch := func() (string, string, string, string) {
-		text := p.call("oa_messages_watch", map[string]any{"turn": "ended", "adapter_key": key, "wait_ms": 0})
-		var page struct{ Outcome, Context, Reason string }
-		_ = json.Unmarshal([]byte(text), &page)
-		return page.Outcome, page.Context, page.Reason, text
-	}
-	if outcome, context, _, text := watch(); outcome != "page" || context != binding.Context {
-		t.Fatal("the original Watch did not reach its inbox", text)
-	}
-	publishHelperImage(t, image)
-	p.rows(2)
-	deadline = time.Now().Add(testBound(t))
-	for {
-		outcome, context, reason, text := watch()
-		if outcome == "page" && context == binding.Context {
-			break
-		}
-		if outcome == "page" || outcome == "invalid" || reason == "adapter_key" || time.Now().After(deadline) {
-			t.Fatal("the successor Watch did not reach the original inbox", text)
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-}
-
-// The Codex helper process, bound to its chat by host thread metadata, hands
-// that binding to the published connector across a real image replacement:
-// with no further host call, the successor's lifecycle row is bound to the
-// thread (owner's PC, 2026-11-28: the successor sat on missing_thread_metadata).
-func TestAgentHandoverCodexSuccessorKeepsThreadAfterImageMovedAside(t *testing.T) {
-	image := integrationsImage(t, "oa-codex-integration")
-	p := startProcessHelper(t, image, "OA_HANDOVER_CODEX_FIXTURE=1", "OA_HANDOVER_TEST_ENROLLED=published")
-	deadline := time.Now().Add(testBound(t))
-	for {
-		out, err := p.session.CallTool(p.ctx, &mcp.CallToolParams{Name: codexSessionStartTool, Arguments: map[string]any{}, Meta: mcp.Meta{"threadId": codexMainThreadV7}})
-		if err != nil {
-			t.Fatal("the host session failed", err)
-		}
-		if !out.IsError && outcomeOf(out) == "observed" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the Codex chat was not bound", out.Content[0].(*mcp.TextContent).Text)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	p.rows(1)
-	old := diagnostic.Read(context.Background(), p.state)[0].PID
-	publishHelperImage(t, image)
-	p.rows(2)
-	deadline = time.Now().Add(testBound(t))
-	for {
-		for _, row := range diagnostic.Read(context.Background(), p.state) {
-			if row.PID != old && row.Receiving != nil && row.Receiving.Thread == codexMainThreadV7 {
-				return
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the successor is not bound to the thread: %+v", diagnostic.Read(context.Background(), p.state))
-		}
-		time.Sleep(50 * time.Millisecond)
 	}
 }
 

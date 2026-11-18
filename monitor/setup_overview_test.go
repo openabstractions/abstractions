@@ -124,7 +124,7 @@ func TestSetupEnginesAreTheUpstreamEngines(t *testing.T) {
 	facts := setupInstalledEngineOverview
 	t.Cleanup(func() { setupInstalledEngineOverview = facts })
 	setupInstalledEngineOverview = func(_ context.Context, _ setup.Journal, engine setup.AppID) (bool, bool) {
-		return engine == setup.Lemonade, engine == setup.Lemonade
+		return engine == setup.SelectionEngine, engine == setup.SelectionEngine
 	}
 	catalog := setup.NewCatalog()
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
@@ -134,7 +134,7 @@ func TestSetupEnginesAreTheUpstreamEngines(t *testing.T) {
 			if strings.Contains(e.Title+e.Caption, "PyTorch") || strings.Contains(e.Title+e.Caption, "ROCm") {
 				t.Fatalf("an engine row names a runtime: %+v", e)
 			}
-			if e.Ready != (e.Kind == "provider" && e.ID == setup.Lemonade) {
+			if e.Ready != (e.Kind == "provider" && e.ID == setup.SelectionEngine) {
 				t.Fatalf("unexpected engine readiness: %+v", e)
 			}
 			if e.CanRemove {
@@ -146,7 +146,7 @@ func TestSetupEnginesAreTheUpstreamEngines(t *testing.T) {
 	}
 	want := []string{"llama.cpp — Chat and embeddings (included)", "Diffusers — Pictures and video on AMD graphics (package)",
 		"Lemonade — Pictures, speech and transcription (provider)", "TheNoise — Pictures on the processor (package)"}
-	if got := rows(setup.ComfyUI, setup.PyTorch, setup.TheNoise); !slices.Equal(got, want) {
+	if got := rows(setup.AppID("comfyui"), setup.PyTorch, setup.TheNoise); !slices.Equal(got, want) {
 		t.Fatalf("on gfx1151:\n%s", strings.Join(got, "\n"))
 	}
 	if got := rows(setup.TheNoise); !slices.Equal(got, []string{want[0], want[2], want[3]}) {
@@ -165,7 +165,7 @@ func TestSetupEngineRowsCarryTheirInstaller(t *testing.T) {
 	facts, adapter := setupInstalledEngineOverview, setupEngineAdapter
 	t.Cleanup(func() { setupInstalledEngineOverview, setupEngineAdapter = facts, adapter })
 	setupInstalledEngineOverview = func(_ context.Context, _ setup.Journal, engine setup.AppID) (bool, bool) {
-		return engine == setup.Lemonade, false
+		return engine == setup.SelectionEngine, false
 	}
 	read := map[setup.AppID]int{}
 	setupEngineAdapter = func(engine setup.AppID) (setup.FeatureStatus, error) {
@@ -182,10 +182,10 @@ func TestSetupEngineRowsCarryTheirInstaller(t *testing.T) {
 	for _, e := range setupEngines(context.Background(), catalog, journal, []setup.AppID{setup.PyTorch, setup.TheNoise}) {
 		rows[e.ID] = e
 	}
-	lemonade := rows[setup.Lemonade].Adapter
-	if lemonade == nil || lemonade.Installed || lemonade.Download != "https://github.com/openabstractions/abstraction-provider-lemonade/releases/latest" ||
-		lemonade.Reason != "Install OpenAbstractions for Lemonade Image from its own installer." {
-		t.Fatalf("Lemonade row adapter = %+v", lemonade)
+	selection := rows[setup.SelectionEngine].Adapter
+	if selection == nil || selection.Installed || selection.Download != "https://github.com/openabstractions/abstraction-provider-lemonade/releases/latest" ||
+		selection.Reason != "Install OpenAbstractions for Lemonade Image from its own installer." {
+		t.Fatalf("Lemonade row adapter = %+v", selection)
 	}
 	if rows[setup.PyTorch].Adapter != nil || rows[setup.TheNoise].Adapter != nil || read[setup.TheNoise] != 0 || read[setup.PyTorch] != 1 {
 		t.Fatalf("PyTorch (unreadable) and TheNoise (no installer) rows = %+v %+v; reads %v", rows[setup.PyTorch], rows[setup.TheNoise], read)
@@ -195,7 +195,7 @@ func TestSetupEngineRowsCarryTheirInstaller(t *testing.T) {
 // On Windows x64 the release pins Lemonade's engine package: the overview
 // offers it with a tick, and on a computer without it the package reads
 // offered and not installed, even where the core's adapter is present.
-func TestSetupOverviewOffersThePinnedLemonadeEngine(t *testing.T) {
+func TestSetupOverviewOffersThePinnedSelectionProviderEngine(t *testing.T) {
 	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
 		t.Skip("the release pins Lemonade's package for Windows x64")
 	}
@@ -203,7 +203,7 @@ func TestSetupOverviewOffersThePinnedLemonadeEngine(t *testing.T) {
 	facts := setupInstalledEngineOverview
 	t.Cleanup(func() { setupInstalledEngineOverview = facts })
 	setupInstalledEngineOverview = func(_ context.Context, _ setup.Journal, engine setup.AppID) (bool, bool) {
-		if engine == setup.Lemonade {
+		if engine == setup.SelectionEngine {
 			t.Fatal("an offered engine should not probe its installed-provider fallback")
 		}
 		return false, false
@@ -211,17 +211,17 @@ func TestSetupOverviewOffersThePinnedLemonadeEngine(t *testing.T) {
 	journal := setup.Journal{Path: filepath.Join(t.TempDir(), "plan.json")}
 	p := &servicePanel{setupJournal: &journal}
 	overview := readOverview(t, p)
-	if !slices.Contains(overview.Offered, setup.Lemonade) {
+	if !slices.Contains(overview.Offered, setup.SelectionEngine) {
 		t.Fatalf("Lemonade's pinned package is not offered: %v", overview.Offered)
 	}
 	if _, ok := overview.Installed["lemonade-engine"]; ok {
 		t.Fatalf("Lemonade reads installed with no package on this computer: %+v", overview.Installed)
 	}
-	row := slices.IndexFunc(overview.Engines, func(e setupEngine) bool { return e.ID == setup.Lemonade })
+	row := slices.IndexFunc(overview.Engines, func(e setupEngine) bool { return e.ID == setup.SelectionEngine })
 	if row < 0 || overview.Engines[row].Kind != "package" || overview.Engines[row].Title != "Lemonade" || overview.Engines[row].Ready || overview.Engines[row].CanRemove {
 		t.Fatalf("Lemonade's Engines row: %+v", overview.Engines)
 	}
-	plan, err := journal.Catalog().Plan([]setup.AppID{setup.Lemonade})
+	plan, err := journal.Catalog().Plan([]setup.AppID{setup.SelectionEngine})
 	if err != nil || !plan.Preparable {
 		t.Fatalf("Lemonade cannot be installed: %+v, %v", plan, err)
 	}

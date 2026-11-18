@@ -2,6 +2,7 @@
 // Settings (settings_page.go, research/panel-redesign/SPEC.md §4, S9):
 // About on arrival, Locations and Downloads behind expanders, choosers
 // instead of typed paths, and one sentence in a row's status per save.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs=require('fs'),vm=require('./panel_record_test_helper.js').vm,assert=require('assert');
 const go=fs.readFileSync(__dirname+'/settings_page.go','utf8');
 {

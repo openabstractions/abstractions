@@ -37,7 +37,7 @@ func registration1459Decoder(raw []byte, program string, _ *heldApplicationManif
 
 func registration1459Directory(t *testing.T, state string) *applicationDirectory {
 	t.Helper()
-	d, err := openApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+	d, err := openTestApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,8 +5,13 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	registrationwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	"github.com/openabstractions/abstraction-facade/go/grants"
+	"log"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,9 +19,12 @@ import (
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
+	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // A pending program registration, including a legacy application registered
@@ -88,6 +96,7 @@ func (a *runtimeAsks) keepSelfRegisteredWithProgramReview(ctx context.Context, d
 	k.programRemovalReady.Store(!deferProgramRemovals)
 	a.retireKeepQuestions(d)
 	d.askKeep = k.ask
+	d.questionRecord = a.book.ApplicationRecord
 	d.askKeepForReview = k.askReviewedProgram
 	d.keepConnected = k.keepConnected
 	a.keepAgentEnrollments(ctx, d)
@@ -123,7 +132,7 @@ func selfRegisteredRequestKey() (string, error) {
 // selfRegisteredSlot bounds one line of text to the question's slot bound;
 // a longer one keeps its end, where a path keeps its file name.
 func selfRegisteredSlot(text string) string {
-	text = strings.Join(strings.Fields(text), " ")
+	text = appservice.CleanTitleText(text)
 	if utf8.RuneCountInString(text) <= 200 {
 		return text
 	}
@@ -136,7 +145,7 @@ func selfRegisteredSlot(text string) string {
 // name: an empty or path-like one reads as the program's file name without
 // its extension.
 func selfRegisteredTitle(v wire.ApplicationDescriptor) string {
-	title := strings.Join(strings.Fields(v.Title), " ")
+	title := appservice.CleanTitleText(v.Title)
 	if title == "" {
 		title = v.Name
 	}
@@ -150,6 +159,32 @@ func selfRegisteredTitle(v wire.ApplicationDescriptor) string {
 	if utf8.RuneCountInString(title) > 200 {
 		runes := []rune(title)
 		title = string(runes[:199]) + "…"
+	}
+	return title
+}
+
+// questionTitle is the title name's question shows: its registered title,
+// or its program's file name when the title could be taken for
+// OpenAbstractions, for another live app or for an integration.
+func (d *applicationDirectory) questionTitle(ctx context.Context, name string, v wire.ApplicationDescriptor, program string) string {
+	title := selfRegisteredTitle(v)
+	var others []string
+	for _, party := range product.AgentConnectionParties() {
+		others = append(others, product.AgentConnectionTitle(party))
+	}
+	if d.lockRead(ctx) {
+		for other, e := range d.descriptors {
+			// A program's own other titles count only for a shared
+			// interpreter, which runs scripts that are not one app.
+			if other != name && (!identity.SameSubjectProgram(e.Program, program) || identity.ScriptHostProgram(program, identity.Code{})) {
+				others = append(others, e.Title)
+			}
+		}
+		d.mu.RUnlock()
+	}
+	if appservice.LookAlikeTitle(title, others...) {
+		log.Printf("applications: the title of %s could be taken for another name, so its question shows the program's file name", name)
+		return programFileStem(program)
 	}
 	return title
 }
@@ -202,7 +237,7 @@ func (k *selfRegisteredQuestions) askWithReview(ctx context.Context, name string
 	if review != nil && !k.d.ordinaryProgramReviewCurrent(ctx, *review) {
 		return errors.New("asks: reviewed program no longer accepts an ordinary question")
 	}
-	if mark.Question != "" {
+	if _, again := ctx.Value(askAgainKey{}).(bool); mark.Question != "" && !again {
 		record, found, err := k.a.book.ApplicationRecord(mark.Question)
 		if err != nil {
 			return err
@@ -221,12 +256,27 @@ func (k *selfRegisteredQuestions) askWithReview(ctx context.Context, name string
 			if mark.Removing && record.Option != "remove" {
 				return errors.New("asks: Remove intent has no retained Remove answer")
 			}
+			// Not now leaves the app waiting: apply records it, a new
+			// registration asks nothing, and Turn on is the person's next
+			// answer.
 			k.apply(record, name, mark.boundProgram(v))
 			return nil
 		}
 	}
 	if mark.Removing {
 		return errors.New("asks: retained Remove answer unavailable")
+	}
+	if review == nil {
+		if held, ok := k.d.notNowFor(readCtx, name, mark.boundProgram(v)); ok {
+			// Not now holds for the app and its program whatever its
+			// manifest; Turn on is the person's next answer.
+			log.Printf("applications: %s registered again after Not now (%s); no question until Turn on", name, held.Question)
+			// The new registration names the Not now answer it waits on.
+			if held.Question != "" {
+				k.setQuestion(name, mark.boundProgram(v), held.Question, mark.registrationRevision())
+			}
+			return nil
+		}
 	}
 	if review != nil && ctx.Err() != nil {
 		return ctx.Err()
@@ -235,7 +285,37 @@ func (k *selfRegisteredQuestions) askWithReview(ctx context.Context, name string
 	if err != nil {
 		return err
 	}
-	slots := map[string]string{"program": selfRegisteredSlot(mark.boundProgram(v)), "title": selfRegisteredTitle(v)}
+	title := k.d.questionTitle(readCtx, name, v, mark.boundProgram(v))
+	slots := map[string]string{"program": selfRegisteredSlot(mark.boundProgram(v)), "title": title}
+	key := asks.SelfRegisteredNoRequestsKey
+	grantDigest := ""
+	grantEntry := questionGrantsEntry{App: name, Revision: mark.registrationRevision()}
+	if key, program := strings.CutPrefix(name, selfRegisteredProgramPrefix); program {
+		grantEntry.Program = key
+		grantEntry.App, _ = k.d.programApplication(readCtx, key)
+	}
+	if list, ok := k.d.currentQuestionGrants(readCtx, grantEntry.App, k.a.tierFacts); grantEntry.App != "" && ok {
+		// The question shows the list Allow grants, kept under its digest.
+		if len(list) != 0 {
+			key = asks.SelfRegisteredKey
+			slots["requests"], slots["purposes"] = questionGrantWords(list, title)
+			raw, digest := encodeQuestionGrants(list)
+			if err := k.d.storeQuestionGrants(raw, digest); err != nil {
+				log.Printf("applications: the request list of %s could not be kept, so Allow on its question grants nothing: %v", name, err)
+			} else {
+				grantDigest = digest
+				grantEntry.FileKey, grantEntry.Image = k.d.questionProgramFile(readCtx, grantEntry.App)
+				if grantEntry.FileKey == "" || grantEntry.Image == "" {
+					// Without the program's file Allow could not be bound to it.
+					log.Printf("applications: the program file of %s does not read, so Allow on its question grants nothing", name)
+					grantDigest = ""
+				}
+			}
+		}
+	} else if requests, purposes := k.d.selfRegisteredRequests(readCtx, name, title); requests != "" {
+		key = asks.SelfRegisteredKey
+		slots["requests"], slots["purposes"] = requests, purposes
+	}
 	via := listen.Seen{Why: "admitted by the runtime after a program registered itself"}
 	if strings.HasPrefix(name, selfRegisteredProgramPrefix) {
 		via.Why = "admitted by the runtime for the current pending program registration"
@@ -244,7 +324,7 @@ func (k *selfRegisteredQuestions) askWithReview(ctx context.Context, name string
 	if revision := mark.registrationRevision(); revision != "" {
 		scope = selfRegistrationScope(k.a.scope, revision)
 	}
-	record, outcome, err := k.a.book.AskApplicationFrom(scope, k.a.display, requestKey, asks.SelfRegisteredKey, slots, via, mark.publisher())
+	record, outcome, err := k.a.book.AskApplicationFrom(scope, k.a.display, requestKey, key, slots, via, mark.publisher())
 	if err != nil {
 		return err
 	}
@@ -260,6 +340,12 @@ func (k *selfRegisteredQuestions) askWithReview(ctx context.Context, name string
 	if !pinned {
 		return errors.New("asks: the self-registered entry changed while it was asked about")
 	}
+	if grantDigest != "" {
+		grantEntry.Digest = grantDigest
+		if err := k.d.changeQuestionGrants(ctx, record.ID, func(questionGrantsEntry, bool) *questionGrantsEntry { return &grantEntry }); err != nil {
+			log.Printf("applications: the request list of question %s could not be recorded, so its Allow grants nothing: %v", record.ID, err)
+		}
+	}
 	k.follow(record.ID, name, mark.boundProgram(v))
 	return nil
 }
@@ -272,6 +358,7 @@ func (k *selfRegisteredQuestions) askWithReview(ctx context.Context, name string
 // waits for an answer, and a restart or an upgrade never drops it.
 func (k *selfRegisteredQuestions) resume() {
 	k.resumeQuestions(false)
+	k.finishAllowedAtStart()
 }
 
 func (k *selfRegisteredQuestions) resumeQuestions(programRemovalsOnly bool) {
@@ -309,14 +396,30 @@ func (k *selfRegisteredQuestions) resumeQuestions(programRemovalsOnly bool) {
 			}
 			continue
 		}
-		if mark.Removing && (record.Pending() || record.Option != "remove" || record.Key != asks.SelfRegisteredKey) {
+		if mark.Removing && (record.Pending() || record.Option != "remove" || !asks.IsSelfRegistered(record.Key)) {
 			continue
 		}
-		if record.Pending() {
+		if record.Pending() && slices.Contains(record.Options, "remove") {
+			k.askInNewForm(record, name)
+		} else if record.Pending() {
 			k.follow(record.ID, name, mark.boundProgram(v))
 		} else {
 			k.apply(record, name, mark.boundProgram(v))
 		}
+	}
+}
+
+// askInNewForm retires a waiting question an earlier version asked, whose
+// options were Keep and Remove, and asks the app's question again with Allow
+// and Not now. The person never sees a Remove under the Not now button.
+func (k *selfRegisteredQuestions) askInNewForm(record asks.Record, name string) {
+	if _, _, err := k.a.book.RetirePendingApplicationAuthorized(record.ID, func() error { return nil }); err != nil {
+		k.a.report(fmt.Errorf("asks: retiring the earlier question %s about %s: %w", record.ID, name, err))
+		return
+	}
+	log.Printf("applications: question %s about %s was asked by an earlier version; it is retired and asked again", record.ID, name)
+	if err := k.askWithReview(context.WithValue(k.ctx, askAgainKey{}, true), name, nil); err != nil {
+		k.a.report(fmt.Errorf("asks: asking again about %s after an earlier version's question: %w", name, err))
 	}
 }
 
@@ -397,14 +500,40 @@ func (k *selfRegisteredQuestions) followed(id string) bool {
 // apply carries out one answered question, when it is the question of the
 // entry's current registration.
 func (k *selfRegisteredQuestions) apply(record asks.Record, name, program string) {
-	if record.Key != asks.SelfRegisteredKey || record.Pending() {
+	if !asks.IsSelfRegistered(record.Key) || record.Pending() {
 		return
 	}
 	switch record.Option {
 	case "keep":
+		entry, listed := k.d.readQuestionGrants(record.ID)
+		listed = listed && !entry.Done && record.Key == asks.SelfRegisteredKey && entry.questionFor(name)
+		if listed && !k.questionGrantsCurrent(entry) {
+			k.askAgainForChangedGrants(record, name)
+			return
+		}
+		if listed {
+			if err := k.questionShowedItsList(record, entry); err != nil {
+				log.Printf("applications: question %s does not match its recorded list (%v)", record.ID, err)
+				k.askAgainForChangedGrants(record, name)
+				return
+			}
+		}
+		if !listed && record.Key == asks.SelfRegisteredKey && record.Content != nil && record.Content.Slots["requests"] != "" {
+			if _, recorded := k.d.readQuestionGrants(record.ID); !recorded {
+				log.Printf("applications: question %s has no recorded list", record.ID)
+				k.askAgainForChangedGrants(record, name)
+				return
+			}
+		}
 		if !k.keepOwned(name, program, record.ID) {
 			k.a.report(fmt.Errorf("asks: the Keep answer %s is not the question of %s's current registration", record.ID, name))
+			return
 		}
+		if listed {
+			k.grantAllowed(record, entry)
+		}
+	case "not_now":
+		k.d.rememberNotNow(k.ctx, name, program, record.ID, record.Answered)
 	case "remove":
 		if err := k.removeOwned(name, program, record, func() error { return k.blockRegisterSelf(name, program) }); err != nil {
 			k.a.report(fmt.Errorf("asks: applying the current Remove answer %s: %w", record.ID, err))
@@ -443,4 +572,84 @@ func (r *runtimeRights) blockRegisterSelfBecause(program, why string) error {
 		return fmt.Errorf("edit %s", edit.Outcome)
 	}
 	return errors.New("the policy kept changing")
+}
+
+// selfRegisteredSlotLimit is the Asks slot bound in characters.
+const selfRegisteredSlotLimit = 200
+
+// selfRegisteredRequests words the requests of name's kept manifest for its
+// question: one entry per distinct request in the definition table's words,
+// and the app's own purpose sentence for each. Entries that do not fit the
+// slot end in one that sends the person to the app's page, which lists
+// every request.
+func (d *applicationDirectory) selfRegisteredRequests(ctx context.Context, name, title string) (string, string) {
+	if !d.lockRead(ctx) {
+		return "", ""
+	}
+	var raw []byte
+	if d.v3 != nil {
+		raw = d.v3.files[name].Raw
+	}
+	d.mu.RUnlock()
+	if raw == nil {
+		return "", ""
+	}
+	current, _ := applicationV3RetainedManifest(raw)
+	m, err := registrationwire.DecodeManifest(current)
+	if err != nil {
+		log.Printf("applications: the manifest of %s does not read, so its question lists no requests: %v", name, err)
+		return "", ""
+	}
+	var lines, purposes []string
+	seen := map[string]bool{}
+	for _, r := range m.Requests {
+		line := r.Action
+		var resource string
+		_ = json.Unmarshal([]byte(r.Resource), &resource)
+		if verb, object, ok := grants.FirstUseWords(r.Action, resource); ok {
+			line = strings.TrimSpace(verb + " " + object)
+		}
+		if seen[line] {
+			continue
+		}
+		seen[line] = true
+		lines = append(lines, line)
+		if p := strings.Join(strings.Fields(r.Purpose), " "); p != "" {
+			purposes = append(purposes, line+": "+p)
+		}
+	}
+	return selfRegisteredJoin(lines, title), selfRegisteredJoin(purposes, title)
+}
+
+// questionGrantWords are the question's requests and purposes slots for list.
+func questionGrantWords(list []questionGrant, title string) (string, string) {
+	var lines, purposes []string
+	for _, g := range list {
+		if slices.Contains(lines, g.Words) {
+			continue
+		}
+		lines = append(lines, g.Words)
+		if g.Purpose != "" {
+			purposes = append(purposes, g.Words+": "+g.Purpose)
+		}
+	}
+	return selfRegisteredJoin(lines, title), selfRegisteredJoin(purposes, title)
+}
+
+// selfRegisteredJoin joins entries with the question's separator within
+// the slot bound; the entries that do not fit become one last entry.
+func selfRegisteredJoin(entries []string, title string) string {
+	for n := len(entries); n > 0; n-- {
+		kept := entries[:n]
+		if rest := len(entries) - n; rest > 0 {
+			kept = append(slices.Clone(kept), fmt.Sprintf("and %d more, listed under Details", rest))
+		}
+		if joined := strings.Join(kept, asks.SelfRegisteredSeparator); utf8.RuneCountInString(joined) <= selfRegisteredSlotLimit {
+			return joined
+		}
+	}
+	if len(entries) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d requests, listed under Details", len(entries))
 }

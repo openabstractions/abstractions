@@ -46,7 +46,7 @@ func parseClaudeColdBinding(raw, cwdKey, canonical string, replyOnly bool) (*cla
 		return nil, errors.New("Claude cold binding requires a fixed reply-only startup")
 	}
 	claim, err := wire.DecodeChatBinding([]byte(raw))
-	if err != nil || claim.Launch == nil || claim.ChatID != claim.Launch.Session || !codexQueueThread.MatchString(claim.ChatID) || claim.SourceInstance != "" || claim.ChatTitle != "" {
+	if err != nil || claim.Launch == nil || claim.ChatID != claim.Launch.Session || !hostThreadID.MatchString(claim.ChatID) || claim.SourceInstance != "" || claim.ChatTitle != "" {
 		return nil, errors.New("Claude cold binding correlation unavailable")
 	}
 	if !filepath.IsAbs(claim.Launch.Cwd) || identity.LocalPath(claim.Launch.Cwd) != nil {
@@ -104,7 +104,7 @@ func runConfiguredClaudeReceiver(ctx context.Context, b *messagesBackend, c *cla
 			<-ctx.Done()
 			return
 		}
-		if codexReceivingRetired(b) || chatpresence.Final(ctx, err) {
+		if receivingRetired(b) || chatpresence.Final(ctx, err) {
 			return
 		}
 		timer := time.NewTimer(delay)

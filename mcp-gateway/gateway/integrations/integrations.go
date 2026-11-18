@@ -104,6 +104,32 @@ func Named(name string) (Integration, bool) {
 	return Integration{}, false
 }
 
+// FormerStartProfileOf is the start profile an earlier release stored for
+// application, an app's declaration name or its helper's routing label, and
+// reports whether its catalogue entry names one.
+func FormerStartProfileOf(application string) (applications.FormerStartProfile, bool) {
+	e, ok := Named(application)
+	if !ok {
+		e, ok = ForHelper(Family(application))
+	}
+	if !ok || e.FormerStartProfile == nil {
+		return applications.FormerStartProfile{}, false
+	}
+	return *e.FormerStartProfile, true
+}
+
+// FormerStartProfileNames are the names of every start profile an earlier
+// release stored, in catalogue order.
+func FormerStartProfileNames() []string {
+	var out []string
+	for _, e := range All() {
+		if e.FormerStartProfile != nil {
+			out = append(out, e.FormerStartProfile.Name)
+		}
+	}
+	return out
+}
+
 // HelperBase is the entry's helper image name without an executable suffix
 // on platform: the helper's routing label and inbox name.
 func HelperBase(e Integration, platform string) string {

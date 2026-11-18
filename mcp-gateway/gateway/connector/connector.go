@@ -27,3 +27,23 @@ func Main(p Product) { agentconn.Main(p) }
 // Run runs the openabstractions-mcp program with p's facts against the
 // runtime machine names.
 func Run(p Product, machine func() *facade.Machine) { agentconn.Run(p, machine) }
+
+// Kind names the chat protocol a helper speaks. It names no app and grants
+// nothing.
+type Kind = agentconn.Kind
+
+// The kinds a helper's main passes.
+const (
+	KindMCP    = agentconn.KindMCP
+	KindClaude = agentconn.KindClaude
+)
+
+// MainAs runs a helper whose main names its chat kind and passes its
+// stamped application manifest, against the runtime it discovers. The
+// chat's app is the one the runtime registered for this program.
+func MainAs(p Product, kind Kind, application []byte) { agentconn.MainAs(p, kind, application) }
+
+// RunAs is MainAs against the runtime machine names.
+func RunAs(p Product, machine func() *facade.Machine, kind Kind, application []byte) {
+	agentconn.RunAs(p, machine, kind, application)
+}

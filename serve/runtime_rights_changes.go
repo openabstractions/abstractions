@@ -74,8 +74,9 @@ type rightsChanges struct {
 	// none (operatorRoute).
 	presenter func() bool
 	// title is the registered title of the app whose program is program,
-	// empty for an unregistered one; nil reads none.
-	title func(program string) string
+	// read on ctx: empty for an unregistered one, an error for one that
+	// could not be read. Nil reads none.
+	title func(ctx context.Context, program string) (string, error)
 	// launcherOf reads a peer's launcher, its path, account and code
 	// (identity ID-S2); nil uses readLauncherStep.
 	launcherOf func(*identity.Peer) (parent *identity.Peer, path, account string, code identity.Code, ok bool)
@@ -592,7 +593,7 @@ func (c *rightsChanges) admitKeyed(by rwire.Subject, who requester, key string, 
 	now := c.now()
 	expires := now.Add(c.lifetime)
 	code := newChangeCode()
-	slots, questionKey := c.questionSlots(who, change, code, expires), asks.RightsChangeKey
+	slots, questionKey := c.questionSlots(c.ctx, who, change, code, expires), asks.RightsChangeKey
 	if asked != nil {
 		questionKey, slots = asked.key, map[string]string{"code": code, "until": expires.UTC().Format(time.RFC3339)}
 		for name, value := range asked.slots {
@@ -759,7 +760,7 @@ func (c *rightsChanges) applyNow(ctx context.Context, by rwire.Subject, change r
 	}
 	result, undo, written, hostUndoUnavailable := c.apply(ctx, by, change)
 	if result.State.Outcome == rwire.ChangeRequestOutcomeApplied && route != routeDirect {
-		c.recordActivity(by, change, undo, written, route == routeExempt, hostUndoUnavailable)
+		c.recordActivity(ctx, by, change, undo, written, route == routeExempt, hostUndoUnavailable)
 	}
 	if route == routeAllowed {
 		return result
@@ -985,19 +986,19 @@ func (c *rightsChanges) actionUndo(ctx context.Context, change rwire.PolicyChang
 // upgrade (RULING-2026-12-06-presenter-declarer item 4). Every other operator
 // program but the Panel window, which edits directly, is an image of the
 // runtime itself: the command line. Any other program reads by its file name.
-func (c *rightsChanges) requesterWords(program string) string {
+func (c *rightsChanges) requesterWords(ctx context.Context, program string) string {
 	if c.r.matchesPresenter(context.Background(), fileid.Self, program, fileid.RefuseLinks) {
 		return "OpenAbstractions"
 	}
 	if c.r.isOperator(program) {
 		return "the command line"
 	}
-	return c.appWords(program)
+	return c.appWords(ctx, program)
 }
 
 // changeWords is the service's own wording of a change, completing "Let
 // <requester> ...?": e.g. "give opencode permission to download files".
-func changeWords(change rwire.PolicyChange) string {
+func changeWords(change rwire.PolicyChange, source func(string) string) string {
 	switch change.Kind {
 	case rwire.ChangeKindSetRule, rwire.ChangeKindRevokeRule:
 		rule := change.Rule
@@ -1005,7 +1006,7 @@ func changeWords(change rwire.PolicyChange) string {
 		if app == "" {
 			app = "an app"
 		}
-		verb, object, ok := grants.FirstUseWords(rule.Action, rule.Resource)
+		verb, object, ok := grants.FirstUseWordsTitled(rule.Action, rule.Resource, source)
 		phrase := verb
 		if !ok {
 			phrase = "use " + rule.Action
@@ -1031,7 +1032,7 @@ func changeWords(change rwire.PolicyChange) string {
 	case rwire.ChangeKindDeclaration:
 		return declarationWords(change)
 	case changeKindSet:
-		words, _ := setChangeWords(change, "")
+		words, _ := setChangeWords(change, "", source)
 		return words
 	}
 	return "change permissions"
@@ -1083,7 +1084,7 @@ func programFit(program string, limit int) string {
 	return slotWords(string(head[:min(keep, len(head))]) + "…" + string(base))
 }
 
-func (c *rightsChanges) questionSlots(who requester, change rwire.PolicyChange, code string, expires time.Time) map[string]string {
+func (c *rightsChanges) questionSlots(ctx context.Context, who requester, change rwire.PolicyChange, code string, expires time.Time) map[string]string {
 	program, action, resource := "-", "-", "-"
 	switch change.Kind {
 	case rwire.ChangeKindSetRule, rwire.ChangeKindRevokeRule:
@@ -1107,22 +1108,22 @@ func (c *rightsChanges) questionSlots(who requester, change rwire.PolicyChange, 
 			program = "-"
 		}
 	}
-	return map[string]string{"requester": slotWords(who.words), "change": slotWords(c.changeText(change)),
+	return map[string]string{"requester": slotWords(who.words), "change": slotWords(c.changeText(ctx, change)),
 		"program": programSlot(program), "action": slotWords(action), "resource": slotWords(resource),
 		"code": code, "until": expires.UTC().Format(time.RFC3339)}
 }
 
 // recordActivity writes the Activity line of an applied change (monitor
 // activity_rights_changes.go): who asked, what changed and its Undo.
-func (c *rightsChanges) recordActivity(by rwire.Subject, change rwire.PolicyChange, undo []rwire.PolicyChange, written []string, exempt, hostUndoUnavailable bool) {
+func (c *rightsChanges) recordActivity(ctx context.Context, by rwire.Subject, change rwire.PolicyChange, undo []rwire.PolicyChange, written []string, exempt, hostUndoUnavailable bool) {
 	c.r.elevated.mu.Lock()
 	sink := c.r.elevated.logs
 	c.r.elevated.mu.Unlock()
 	if sink == nil {
 		return
 	}
-	attrs := map[string]string{"oa_event": rightsChangeEvent, "program": by.Program, "requester": c.requesterWords(by.Program),
-		"change": c.changeText(change), "exempt": "false", "line": newChangeCode()}
+	attrs := map[string]string{"oa_event": rightsChangeEvent, "program": by.Program, "requester": c.requesterWords(ctx, by.Program),
+		"change": c.changeText(ctx, change), "exempt": "false", "line": newChangeCode()}
 	if exempt {
 		attrs["exempt"] = "true"
 	}

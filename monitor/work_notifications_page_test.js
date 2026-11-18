@@ -5,6 +5,7 @@
 // /notifications/act, writes one sentence, and an Open Activity action points
 // at its job's row. The answered row leaves on the reread and its sentence
 // moves to the group.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs = require('fs'), vm = require('./panel_record_test_helper.js').vm, assert = require('assert');
 const { assertPanelRules } = require('./static/panel_rules.js');
 

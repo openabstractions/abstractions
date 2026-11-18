@@ -755,6 +755,7 @@ func (s SetupStep) run(ctx context.Context) (stepOutcome, StepTitles, error) {
 	// pictures.
 	code := r == nil || r.Use == UseCode
 	var pictures *stepPictureWork
+	var picturesLate bool
 	if r != nil && r.Use == UseCode {
 		subject.Chat = r.App
 	}
@@ -767,9 +768,12 @@ func (s SetupStep) run(ctx context.Context) (stepOutcome, StepTitles, error) {
 				return stepAlreadySetUp, subject, s.notify(ctx, StepNotice{Title: "Picture default is ready", Body: model + " is the default picture model on this account.", Tag: "setup"})
 			}
 		}
-		if pictures, err = s.pictureWork(ctx); err != nil {
+		if pictures, picturesLate, err = s.pictureWork(ctx); err != nil {
 			return "", subject, err
 		}
+	}
+	if r != nil && r.Use == UseImage && pictures == nil && picturesLate {
+		return stepCannotRun, subject, s.notify(ctx, StepNotice{Title: "Pictures are unavailable", Body: "The picture engine didn't answer in time. Try again.", Tag: "setup"})
 	}
 	if r != nil && r.Use == UseImage && pictures == nil {
 		return stepCannotRun, subject, s.notify(ctx, StepNotice{Title: "Pictures are unavailable", Body: r.App + " asked for pictures. Install a reviewed picture engine from Setup first.", Tag: "setup"})
@@ -1010,21 +1014,27 @@ func (s SetupStep) installedPicture(ctx context.Context) string {
 	return model
 }
 
+// PictureProviderLate is the Reason of an offer whose picture provider did
+// not answer within the step's limit. It says nothing about whether the
+// engine is installed.
+const PictureProviderLate = "the picture engine did not answer in time"
+
 // pictureWork is the picture part on this computer: the reviewed picture
-// model on an installed picture engine, or nil when none is installed.
-func (s SetupStep) pictureWork(ctx context.Context) (*stepPictureWork, error) {
+// model on an installed picture engine, or nil when none is installed or
+// its provider did not answer in time (late).
+func (s SetupStep) pictureWork(ctx context.Context) (work *stepPictureWork, late bool, err error) {
 	p := s.Owners.Pictures
 	if p == nil || p.Offer == nil {
-		return nil, nil
+		return nil, false, nil
 	}
 	offer, err := p.Offer(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errStepPictures, err)
+		return nil, false, fmt.Errorf("%w: %w", errStepPictures, err)
 	}
 	if offer.Reason != "" {
-		return nil, nil
+		return nil, offer.Reason == PictureProviderLate, nil
 	}
-	return &stepPictureWork{offer: offer, plan: p.Model.ReviewedPlan()}, nil
+	return &stepPictureWork{offer: offer, plan: p.Model.ReviewedPlan()}, false, nil
 }
 
 // localPick is Fit's pick when this computer runs or serves it. Slice 1

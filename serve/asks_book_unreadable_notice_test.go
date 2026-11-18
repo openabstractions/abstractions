@@ -24,7 +24,7 @@ func TestBookWithOneUnreadableNotifierRowLoads(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(policy.close)
-		questions, err := composeAsks(options, policy, func(error) {})
+		questions, err := composeOpenAsks(t, options, policy, func(error) {})
 		if err != nil {
 			t.Fatalf("the runtime did not start: %v", err)
 		}
@@ -45,7 +45,7 @@ func TestBookWithOneUnreadableNotifierRowLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(state, "asks", "application.json")
+	path := filepath.Join(state, "asks", asks.BookFileName)
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

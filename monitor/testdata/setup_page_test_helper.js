@@ -5,11 +5,14 @@ const fs = require('fs'), vm = require('../panel_record_test_helper.js').vm, ass
 
 function source() {
   const go = fs.readFileSync(__dirname + '/../setup_page.go', 'utf8');
-  const marker = 'const setupPageBody = `', start = go.indexOf(marker) + marker.length;
+  const marker = 'var setupPageBody = `', start = go.indexOf(marker) + marker.length;
   assert(start >= marker.length, 'setupPageBody not found');
   let script = go.slice(start, go.indexOf('</script>`', start)).split('<script>')[1];
   const glue = '` + serviceCommonScript + `';
   assert(script.includes(glue), 'serviceCommonScript glue not found');
+  const publishers = '` + setupPublishersJSON + `';
+  assert(script.includes(publishers), 'setupPublishersJSON glue not found');
+  script = script.replace(publishers, fs.readFileSync(__dirname + '/../setup_publishers.json', 'utf8'));
   const common = fs.readFileSync(__dirname + '/../service_page.go', 'utf8'), commonMarker = 'const serviceCommonScript = `';
   const commonStart = common.indexOf(commonMarker) + commonMarker.length;
   script = script.replace(glue, common.slice(commonStart, common.indexOf('`', commonStart)));
@@ -82,6 +85,10 @@ function planFor(body, installed = [], over = {}) {
     disk: {volume: 'C:', free_bytes: 400 * GB}, ...over};
 }
 
+// stateEngines are the release's Setup engine facts, as /setup/state sends
+// them (TestSetupPageEnginesMatchTheScriptsFormerLists).
+const stateEngines = {features: ['lemonade', 'thenoise', 'pytorch'], pictures: ['lemonade', 'pytorch'], starter: 'lemonade'};
+
 // page starts the page with handle(path, body) answering each request and
 // returns the fake DOM, every request and every notice.
 async function page(handle, extra = {}) {
@@ -97,7 +104,10 @@ async function page(handle, extra = {}) {
       const reply = await handle(path, body);
       if (reply === undefined) return {ok: false, text: async () => 'unexpected request ' + path};
       if (reply instanceof Error) return {ok: false, text: async () => reply.message};
-      return {ok: true, json: async () => JSON.parse(JSON.stringify(reply))};
+      // Every Setup state reply of the service carries its engine facts
+      // (setupPanelStatus.Engines); a fixture reply gets the release's.
+      const sent = reply && typeof reply === 'object' && !Array.isArray(reply) && ('plan' in reply || 'components' in reply) && !('engines' in reply) ? {...reply, engines: stateEngines} : reply;
+      return {ok: true, json: async () => JSON.parse(JSON.stringify(sent))};
     },
     ...extra,
   };

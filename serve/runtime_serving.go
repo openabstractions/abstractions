@@ -54,21 +54,23 @@ func runtimeWrittenWhy(why string) bool {
 
 // runtimeImage reports a program that is one of the runtime's images: this
 // runtime's own, or the console or windowless twin installed beside it.
-func (r *runtimeRights) runtimeImage(program string) bool {
-	return r != nil && len(r.operators) > 0 && runtimeImageOf(r.operators[0], program)
+func (r *runtimeRights) runtimeImage(ctx context.Context, program string) bool {
+	return r != nil && len(r.operators) > 0 && runtimeImageOf(ctx, r.operators[0], program)
 }
 
 // runtimeImageOf reports whether program is own, the runtime's own image, or
 // the console or windowless twin installed beside it.
-func runtimeImageOf(own, program string) bool {
+//
+// Each file's identity is read once per call (identity.WithCallPrograms).
+func runtimeImageOf(ctx context.Context, own, program string) bool {
 	if own == "" || program == "" {
 		return false
 	}
-	if identity.SameSubjectProgram(program, own) {
+	if identity.SameCallSubjectProgram(ctx, program, own) {
 		return true
 	}
 	for _, name := range oaProgramFiles(oaRuntimeProgramStems) {
-		if identity.SameSubjectProgram(program, filepath.Join(filepath.Dir(own), name)) {
+		if identity.SameCallSubjectProgram(ctx, program, filepath.Join(filepath.Dir(own), name)) {
 			return true
 		}
 	}
@@ -79,14 +81,15 @@ func runtimeImageOf(own, program string) bool {
 // that has no other way to name it (withCallerPeer).
 type callerPeerKey struct{}
 
-// withCallerPeer names the process a policy decides for to servingStanding
-// alone. It is no rights.WithBoundPeer: the elevated-callers default reads
-// that one, and these decisions never admitted it.
+// withCallerPeer names the process a policy decides for to servingStanding,
+// and to rights as the observed peer whose image digest a pin check reads.
+// It is no rights.WithBoundPeer: the elevated-callers default reads that
+// one, and these decisions never admitted it.
 func withCallerPeer(ctx context.Context, peer *identity.Peer) context.Context {
 	if peer == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, callerPeerKey{}, peer)
+	return context.WithValue(rights.WithObservedPeer(identity.WithCallPrograms(ctx), peer), callerPeerKey{}, peer)
 }
 
 // decidingPeer is the live process a decision is about: the peer the
@@ -154,7 +157,7 @@ func (r *runtimeRights) ownSubject(subject rwire.Subject) bool {
 // subject and one bound to another process of a runtime image. A spending
 // action then admits its first-use question as for any program.
 func (r *runtimeRights) servingStanding(ctx context.Context, subject rwire.Subject, action, resource string, decision rwire.Decision) rwire.Decision {
-	if decision.Outcome != rwire.DecisionOutcomePermitted || operatorAdministration(action) || !r.runtimeImage(subject.Program) {
+	if decision.Outcome != rwire.DecisionOutcomePermitted || operatorAdministration(action) || !r.runtimeImage(ctx, subject.Program) {
 		return decision
 	}
 	if servingSelf(ctx) && r.ownSubject(subject) {

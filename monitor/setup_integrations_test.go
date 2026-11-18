@@ -206,7 +206,7 @@ func TestIntegrationRenderFixtures(t *testing.T) {
 		t.Skip("inert screenshot output is opt-in")
 	}
 	for name, page := range map[string]struct{ active, title, markup string }{
-		"setup.html": {"setup", "Catalog", setupPage},
+		"setup.html": {"setup", "Set up engines", setupPage},
 		"apps.html":  {"status", "Apps", servicePage},
 	} {
 		r := httptest.NewRequest("GET", "http://127.0.0.1/?platform=windows", nil)

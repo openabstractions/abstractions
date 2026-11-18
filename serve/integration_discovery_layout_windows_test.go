@@ -113,8 +113,8 @@ var agentHelperNames = []string{"oa-claude-integration", "oa-codex-integration",
 func discoverAgentHelpers(t *testing.T, before func(run *unsignedRun, helper string)) (*unsignedRun, string) {
 	manifests := map[string]string{
 		"oa-claude-integration":   privateInput(t, "..", "adopters", "claude", "cmd", "oa-claude-integration"),
-		"oa-codex-integration":    privateInput(t, "..", "adopters", "codex", "cmd", "oa-codex-integration"),
-		"oa-opencode-integration": privateInput(t, "..", "installer", "integrations", "opencode"),
+		"oa-codex-integration":    filepath.Join("testdata", "agent-helpers", "oa-codex-integration"),
+		"oa-opencode-integration": privateInput(t, "..", "adopters", "opencode", "integration", "cmd", "oa-opencode-integration"),
 	}
 	run, root := newIntegrationRun(t)
 	// The runtime's selector catalogue, as a start with application logs loads it.

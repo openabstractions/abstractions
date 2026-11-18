@@ -64,6 +64,9 @@ const (
 	callerNoAccount      = "caller:no_account"
 	callerNoBinding      = "caller:no_binding"
 	callerSandboxed      = "caller:sandboxed"
+	// appNotTurnedOn: the caller's app is on this computer and not turned on
+	// in this account.
+	appNotTurnedOn = "app:not_turned_on"
 )
 
 // presenceCallerRefusal is a refused caller fact with its reason word. It is

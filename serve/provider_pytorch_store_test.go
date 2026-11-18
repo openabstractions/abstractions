@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/openabstractions/abstraction-identity/listen"
-	torch "github.com/openabstractions/abstraction-provider-pytorch/go/torch"
 	router "github.com/openabstractions/abstraction-router/go"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
@@ -15,7 +14,7 @@ import (
 // pictureStoreWith is OA's picture store as inventoryd reports it when every
 // file of sets lies at its pinned path and size: each file one object by its
 // catalogue digest, and each set one model manifest named by it.
-func pictureStoreWith(sets ...torch.TorchModelSet) storageservice.ComposedInventory {
+func pictureStoreWith(sets ...catalogSet) storageservice.ComposedInventory {
 	composed := storageservice.ComposedInventory{Stores: []content.Store{{Name: setupPictureStore, Present: true}}}
 	seen := map[string]bool{}
 	for _, set := range sets {
@@ -54,7 +53,7 @@ func familyNamed(families []router.Family, name string) (router.Family, bool) {
 func TestPinnedPlainFilesAreNeverAModel(t *testing.T) {
 	models := []string{"image:flux2-klein-4b-compact", "image:z-image-turbo"}
 	routes := router.New(pyTorchImageHost(t, models...))
-	routes.SetHeld(heldObjects(pictureStoreWith(torch.Flux2Klein4BCompactTorch, torch.ZImageTurboTorch)))
+	routes.SetHeld(heldObjects(pictureStoreWith(flux2Klein4BCompactSet, zImageTurboSet)))
 	if got := offeredNames(t, routes, router.ProfileImage); !slices.Equal(got, []string{"flux2-klein-4b-compact", "z-image-turbo"}) {
 		t.Fatalf("image offers %v", got)
 	}
@@ -82,7 +81,7 @@ func TestPinnedPlainFilesAreNeverAModel(t *testing.T) {
 func TestThirdInstalledSetIsHeldAndNotServable(t *testing.T) {
 	models := []string{"image:flux2-klein-4b-compact", "image:z-image-turbo"}
 	routes := router.New(pyTorchImageHost(t, models...))
-	routes.SetHeld(heldObjects(pictureStoreWith(torch.Flux2Klein4BTorch, torch.Flux2Klein4BCompactTorch, torch.ZImageTurboTorch)))
+	routes.SetHeld(heldObjects(pictureStoreWith(flux2Klein4BSet, flux2Klein4BCompactSet, zImageTurboSet)))
 	if got := offeredNames(t, routes, router.ProfileImage); !slices.Equal(got, []string{"flux2-klein-4b-compact", "z-image-turbo"}) {
 		t.Fatalf("image offers %v", got)
 	}
@@ -123,7 +122,7 @@ func TestKleinStaysListedThroughTheUpgradeSwap(t *testing.T) {
 		t.Fatalf("before the store is read: %v", got)
 	}
 	// The store is registered and read; hosts are built again.
-	read := pictureStoreWith(torch.Flux2Klein4BCompactTorch, torch.ZImageTurboTorch)
+	read := pictureStoreWith(flux2Klein4BCompactSet, zImageTurboSet)
 	if pictureStoreReadIn(storageservice.ComposedInventory{Stores: []content.Store{{Name: setupPictureStore}}}) {
 		t.Fatal("an absent store reads as read")
 	}

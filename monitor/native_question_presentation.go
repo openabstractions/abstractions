@@ -150,7 +150,11 @@ func selectNativeQuestionPresentation(prompt trayQuestionPresentation) (nativeQu
 		if prompt.Permission == nil {
 			return nativeQuestionSelection{}, errors.New("native question: consent display payload is missing")
 		}
-		return nativeQuestionSelection{consent: true, pairing: prompt.presentation == nativeQuestionPairing, card: prompt.Permission}, nil
+		// The card shows the view's Details as they stand now, whatever
+		// changed them after the card was built.
+		card := *prompt.Permission
+		card.Details = prompt.Details
+		return nativeQuestionSelection{consent: true, pairing: prompt.presentation == nativeQuestionPairing, card: &card}, nil
 	default:
 		return nativeQuestionSelection{}, errors.New("native question: presentation family is missing or invalid")
 	}

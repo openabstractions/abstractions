@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 
@@ -123,8 +124,11 @@ type MessagesWatchBackend interface {
 
 func addMessagesWatch(s *mcp.Server, b MessagesWatchBackend, bounded func(context.Context, func(context.Context) error) error) {
 	mcp.AddTool(s, &mcp.Tool{Name: ToolMessagesWatch, Description: "For this agent program's OpenAbstractions plugin: unread counts used to wake the chat. A chat reads its messages with oa_messages_read.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: boolp(false), IdempotentHint: true, OpenWorldHint: boolp(false)}, InputSchema: map[string]any{
-		"type": "object", "properties": map[string]any{"revision": map[string]any{"type": "string", "maxLength": 256}, "wait_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": 25000}, "adapter_key": map[string]any{"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Host adapter key."}, "reserve_wake": map[string]any{"type": "string", "maxLength": 128, "description": "Wake key to reserve; needs adapter_key."}, "wake_ticket": map[string]any{"type": "string", "maxLength": 64, "description": "Reservation to refresh; needs adapter_key."}, "prompt_id": map[string]any{"type": "string", "maxLength": 128, "description": "Host prompt id whose step is asking the reply-only limit."}, "health": map[string]any{"type": "string", "enum": []string{"watching", "recovering", "stopped_forbidden", "stopped_protocol", "stopped_context", "paused"}}, "turn": map[string]any{"type": "string", "enum": []string{"ended", "person"}, "description": "Turn change; needs adapter_key."}}, "required": []string{"wait_ms"}, "additionalProperties": false,
+		"type": "object", "properties": map[string]any{"revision": map[string]any{"type": "string", "maxLength": 256}, "wait_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": maxWatchWaitMs, "description": "Longest wait. Past 25000 the call answers when the page or its Asks keys change, or when the wait ends."}, "adapter_key": map[string]any{"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Host adapter key."}, "reserve_wake": map[string]any{"type": "string", "maxLength": 128, "description": "Wake key to reserve; needs adapter_key."}, "wake_ticket": map[string]any{"type": "string", "maxLength": 64, "description": "Reservation to refresh; needs adapter_key."}, "prompt_id": map[string]any{"type": "string", "maxLength": 128, "description": "Host prompt id whose step is asking the reply-only limit."}, "health": map[string]any{"type": "string", "enum": []string{"watching", "recovering", "stopped_forbidden", "stopped_protocol", "stopped_context", "paused"}}, "turn": map[string]any{"type": "string", "enum": []string{"ended", "person"}, "description": "Turn change; needs adapter_key."}}, "required": []string{"wait_ms"}, "additionalProperties": false,
 	}, OutputSchema: messagesWatchOutputSchema()}, func(ctx context.Context, _ *mcp.CallToolRequest, in MessagesWatchInput) (r *mcp.CallToolResult, _ any, err error) {
+		if wait := time.Duration(in.WaitMs) * time.Millisecond; wait > watchNativeWait {
+			ctx = withBoundedBudget(ctx, wait+callStartRoom)
+		}
 		err = bounded(ctx, func(ctx context.Context) error {
 			out, e := b.MessagesWatch(ctx, in)
 			if e != nil {
@@ -140,3 +144,10 @@ func addMessagesWatch(s *mcp.Server, b MessagesWatchBackend, bounded func(contex
 		return
 	})
 }
+
+// maxWatchWaitMs is the longest wait_ms oa_messages_watch takes, one day.
+const maxWatchWaitMs = 86_400_000
+
+// watchNativeWait is the longest wait one native headers Wait holds; a longer
+// watch parks until a change.
+const watchNativeWait = 25 * time.Second

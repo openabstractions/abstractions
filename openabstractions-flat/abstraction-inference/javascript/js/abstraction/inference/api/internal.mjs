@@ -7,11 +7,28 @@ const HEX = "0123456789abcdef";
 const ENC = new TextEncoder();
 const SHORT = { 0x22: '\\"', 0x5c: "\\\\", 0x08: "\\b", 0x0c: "\\f", 0x0a: "\\n", 0x0d: "\\r", 0x09: "\\t" };
 
+// Out writes into one growing byte buffer; b is a view of the bytes written.
 class Out {
-  constructor() { this.b = []; }
-  byte(c) { this.b.push(c); }
-  ascii(s) { for (let i = 0; i < s.length; i++) this.b.push(s.charCodeAt(i)); }
-  bytes() { return Uint8Array.from(this.b); }
+  constructor() { this.buf = new Uint8Array(256); this.n = 0; }
+  get b() { return this.buf.subarray(0, this.n); }
+  room(k) {
+    if (this.n + k <= this.buf.length) return;
+    let size = this.buf.length * 2;
+    while (size < this.n + k) size *= 2;
+    const grown = new Uint8Array(size);
+    grown.set(this.buf.subarray(0, this.n));
+    this.buf = grown;
+  }
+  byte(c) { this.room(1); this.buf[this.n++] = c; }
+  ascii(s) { this.room(s.length); for (let i = 0; i < s.length; i++) this.buf[this.n++] = s.charCodeAt(i); }
+  // utf8 writes s as UTF-8 and returns the offset where it starts.
+  utf8(s) {
+    this.room(s.length * 3);
+    const at = this.n;
+    this.n += ENC.encodeInto(s, this.buf.subarray(at)).written;
+    return at;
+  }
+  bytes() { return this.buf.slice(0, this.n); }
 }
 
 function escByte(out, c) {
@@ -80,7 +97,14 @@ function rawmap(out, m, depth) {
 
 function esc(out, s) {
   out.byte(0x22);
-  for (const c of ENC.encode(s)) escByte(out, c);
+  const at = out.utf8(s), end = out.n;
+  let i = at;
+  while (i < end) { const c = out.buf[i]; if (c < 0x20 || c === 0x22 || c === 0x5c) break; i++; }
+  if (i < end) {
+    const rest = out.buf.slice(i, end);
+    out.n = i;
+    for (const c of rest) escByte(out, c);
+  }
   out.byte(0x22);
 }
 
@@ -88,30 +112,37 @@ function binaryPresent(value) {
   if (!(value instanceof Uint8Array)) throw new Refusal("wrong_type", 0);
   return value.length !== 0;
 }
+const BASE64 = new TextEncoder().encode("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
+const BASE64_DIGIT = (() => { const t = new Int8Array(256).fill(-1); BASE64.forEach((c, i) => { t[c] = i; }); return t; })();
+const ASCII = new TextDecoder("latin1");
 function encodeBinary(value) {
   binaryPresent(value);
-  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  const out = [];
-  for (let i = 0; i < value.length; i += 3) {
-    const left = value.length - i;
-    const v = (value[i] << 16) | ((left > 1 ? value[i+1] : 0) << 8) | (left > 2 ? value[i+2] : 0);
-    out.push(alphabet[(v >>> 18) & 63], alphabet[(v >>> 12) & 63], left > 1 ? alphabet[(v >>> 6) & 63] : "=", left > 2 ? alphabet[v & 63] : "=");
+  const out = new Uint8Array(Math.ceil(value.length / 3) * 4);
+  let o = 0, i = 0;
+  for (const whole = value.length - value.length % 3; i < whole; i += 3) {
+    const v = (value[i] << 16) | (value[i+1] << 8) | value[i+2];
+    out[o++] = BASE64[v >>> 18]; out[o++] = BASE64[(v >>> 12) & 63]; out[o++] = BASE64[(v >>> 6) & 63]; out[o++] = BASE64[v & 63];
   }
-  return out.join("");
+  const left = value.length - i;
+  if (left) {
+    const v = (value[i] << 16) | (left > 1 ? value[i+1] << 8 : 0);
+    out[o++] = BASE64[v >>> 18]; out[o++] = BASE64[(v >>> 12) & 63];
+    out[o++] = left > 1 ? BASE64[(v >>> 6) & 63] : 61; out[o++] = 61;
+  }
+  return ASCII.decode(out);
 }
 function readBinary(r) {
   const text = r.string();
   const bad = () => { throw r.refuse("bad_binary"); };
   if (text.length % 4 !== 0) bad();
-  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   const out = new Uint8Array(text.length / 4 * 3);
   let size = 0;
   for (let i = 0; i < text.length; i += 4) {
     let v = 0, pad = 0;
     for (let j = 0; j < 4; j++) {
-      const c = text[i+j]; let digit = 0;
-      if (c === "=") { if (j < 2 || i+4 !== text.length) bad(); pad++; }
-      else { if (pad !== 0) bad(); digit = alphabet.indexOf(c); if (digit < 0) bad(); }
+      const c = text.charCodeAt(i+j); let digit = 0;
+      if (c === 61) { if (j < 2 || i+4 !== text.length) bad(); pad++; }
+      else { if (pad !== 0) bad(); digit = c < 256 ? BASE64_DIGIT[c] : -1; if (digit < 0) bad(); }
       v = (v << 6) | digit;
     }
     out[size++] = (v >>> 16) & 255;
@@ -296,6 +327,8 @@ export const ChatReasoningLevel = Object.freeze({
 export const SealOmission = Object.freeze({
   EncodedSize: "encoded_size",
   IncompatibleOrigin: "incompatible_origin",
+  ReasoningOff: "reasoning_off",
+  IncompleteHistory: "incomplete_history",
 });
 
 export const ServedPlace = Object.freeze({
@@ -1617,6 +1650,117 @@ function writeChatOptions(out, v, depth) {
   encodedCounter.check(out.b, 1048576);
 }
 
+function writeChatReasoningV4(out, v, depth) {
+  if (v.budget !== undefined && (typeof v.budget !== "bigint")) throw new Refusal("wrong_type", 0);
+  if (v.budget !== undefined && v.budget !== null && (v.budget < -9223372036854775808n || v.budget > 9223372036854775807n)) throw new Refusal("number_spelling", 0);
+  if (v.budget !== undefined && v.budget !== null) {
+  if (v.budget < 1n || v.budget > 1048576n) throw new Refusal("bad_value",0);
+  }
+    if (typeof v.level !== "string") throw new Refusal("wrong_type",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "level");
+  out.ascii(": ");
+  esc(out, v.level);
+  if (v.budget !== undefined) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "budget");
+    out.ascii(": ");
+    num(out, v.budget);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeChatOptionsV4(out, v, depth) {
+  const encodedCounter = new CompactEncodedCounter(out.b.length);
+  if (v.parallelTools !== undefined && (typeof v.parallelTools !== "boolean")) throw new Refusal("wrong_type", 0);
+  if (v.maxOutput < 0n || v.maxOutput > 9223372036854775807n) throw new Refusal("bad_value",0);
+  { const n = v.stop.length; if (n > 8) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.stop)) { for (const oaElement of v.stop) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n > 1048576) throw new Refusal("bad_value",0); }
+  } } }
+  { const n = ENC.encode(v.jsonSchema).length; if (n !== 0 && (n < 1 || n > 1048576)) throw new Refusal("bad_value",0); }
+  out.byte(0x7b);
+  let first = true;
+  if (v.maxOutput !== 0n) {
+    first = false;
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "max_output");
+    out.ascii(": ");
+    num(out, v.maxOutput);
+  }
+  encodedCounter.check(out.b, 1048576);
+  if (v.temperature !== undefined && v.temperature !== null) {
+    if (!first) out.byte(0x2c);
+    first = false;
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "temperature");
+    out.ascii(": ");
+    writeTemperature(out, v.temperature, depth + 1);
+  }
+  encodedCounter.check(out.b, 1048576);
+  if (v.stop.length !== 0) {
+    if (!first) out.byte(0x2c);
+    first = false;
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "stop");
+    out.ascii(": ");
+    strs(out, v.stop, depth + 1);
+  }
+  encodedCounter.check(out.b, 1048576);
+  if (v.jsonSchema !== "") {
+    if (!first) out.byte(0x2c);
+    first = false;
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "json_schema");
+    out.ascii(": ");
+    esc(out, v.jsonSchema);
+  }
+  encodedCounter.check(out.b, 1048576);
+  if (v.toolChoice !== undefined && v.toolChoice !== null) {
+    if (!first) out.byte(0x2c);
+    first = false;
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "tool_choice");
+    out.ascii(": ");
+    writeChatToolChoice(out, v.toolChoice, depth + 1);
+  }
+  encodedCounter.check(out.b, 1048576);
+  if (v.parallelTools !== undefined) {
+    if (!first) out.byte(0x2c);
+    first = false;
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "parallel_tools");
+    out.ascii(": ");
+    out.ascii(v.parallelTools ? "true" : "false");
+  }
+  encodedCounter.check(out.b, 1048576);
+  if (v.reasoning !== undefined && v.reasoning !== null) {
+    if (!first) out.byte(0x2c);
+    first = false;
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "reasoning");
+    out.ascii(": ");
+    writeChatReasoningV4(out, v.reasoning, depth + 1);
+  }
+  encodedCounter.check(out.b, 1048576);
+  if (!first) { out.byte(0x0a); pad(out, depth); }
+  out.byte(0x7d);
+  encodedCounter.check(out.b, 1048576);
+}
+
 function writeChatPart(out, v, depth) {
   const encodedCounter = new CompactEncodedCounter(out.b.length);
   if (v.block < 0n || v.block > 4294967295n) throw new Refusal("bad_value",0);
@@ -2093,6 +2237,181 @@ function writeRequestV3(out, v, depth) {
   esc(out, "content");
   out.ascii(": ");
   writeChatContent(out, v.content, depth + 1);
+  encodedCounter.check(out.b, 67108864);
+  if (v.modelRef !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "model_ref");
+    out.ascii(": ");
+    esc(out, v.modelRef);
+  }
+  encodedCounter.check(out.b, 67108864);
+  if (v.conversation !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "conversation");
+    out.ascii(": ");
+    esc(out, v.conversation);
+  }
+  encodedCounter.check(out.b, 67108864);
+  if (v.use !== undefined && v.use !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "use");
+    out.ascii(": ");
+    esc(out, v.use);
+  }
+  encodedCounter.check(out.b, 67108864);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+  encodedCounter.check(out.b, 67108864);
+}
+
+function writeChatContentV4(out, v, depth) {
+  const encodedCounter = new CompactEncodedCounter(out.b.length);
+  { const n = v.messages.length; if (n > 65536) throw new Refusal("bad_value",0); }
+  { const n = v.tools.length; if (n > 4096) throw new Refusal("bad_value",0); }
+  { const n = Object.keys(v.extensions).length; if (n > 1048576) throw new Refusal("bad_value",0); }
+  if (v.extensions && typeof v.extensions === "object" && !Array.isArray(v.extensions)) { for (const oaElement of Object.keys(v.extensions)) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  } } }
+  if (v.extensions && typeof v.extensions === "object" && !Array.isArray(v.extensions)) { for (const oaElement of Object.values(v.extensions)) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n > 67108864) throw new Refusal("bad_value",0); }
+  } } }
+  { const n = v.requiredExtensions.length; if (n > 1048576) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.requiredExtensions)) { for (const oaElement of v.requiredExtensions) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  } } }
+  { const n = v.guarantees.length; if (n > 4) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.credential).length; if (n !== 0 && (n < 1 || n > 64)) throw new Refusal("bad_value",0); }
+  if (!/^[A-Za-z0-9_.-]*$/.test(v.credential)) throw new Refusal("bad_value",0);
+  { const n = v.messageLists.length; if (n > 8192) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.messageLists)) { for (const oaElement of v.messageLists) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 71 || n > 71) throw new Refusal("bad_value",0); }
+  } } }
+  { const n = v.toolLists.length; if (n > 8192) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.toolLists)) { for (const oaElement of v.toolLists) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 71 || n > 71) throw new Refusal("bad_value",0); }
+  } } }
+    for (const item of v.guarantees) {
+        if (typeof item !== "string") throw new Refusal("wrong_type",0);
+    }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "messages");
+  out.ascii(": ");
+  writeList(out, v.messages, depth + 1, writeChatMessage);
+  encodedCounter.check(out.b, 67108864);
+  if (v.tools.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "tools");
+    out.ascii(": ");
+    writeList(out, v.tools, depth + 1, writeChatTool);
+  }
+  encodedCounter.check(out.b, 67108864);
+  if (v.options !== undefined && v.options !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "options");
+    out.ascii(": ");
+    writeChatOptionsV4(out, v.options, depth + 1);
+  }
+  encodedCounter.check(out.b, 67108864);
+  if (Object.keys(v.extensions).length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "extensions");
+    out.ascii(": ");
+    strmap(out, v.extensions, depth + 1);
+  }
+  encodedCounter.check(out.b, 67108864);
+  if (v.requiredExtensions.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "required_extensions");
+    out.ascii(": ");
+    strs(out, v.requiredExtensions, depth + 1);
+  }
+  encodedCounter.check(out.b, 67108864);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "guarantees");
+  out.ascii(": ");
+  strs(out, v.guarantees, depth + 1);
+  encodedCounter.check(out.b, 67108864);
+  if (v.credential !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "credential");
+    out.ascii(": ");
+    esc(out, v.credential);
+  }
+  encodedCounter.check(out.b, 67108864);
+  if (v.messageLists.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "message_lists");
+    out.ascii(": ");
+    strs(out, v.messageLists, depth + 1);
+  }
+  encodedCounter.check(out.b, 67108864);
+  if (v.toolLists.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "tool_lists");
+    out.ascii(": ");
+    strs(out, v.toolLists, depth + 1);
+  }
+  encodedCounter.check(out.b, 67108864);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+  encodedCounter.check(out.b, 67108864);
+}
+
+function writeRequestV4(out, v, depth) {
+  const encodedCounter = new CompactEncodedCounter(out.b.length);
+  { const n = ENC.encode(v.modelRef).length; if (n !== 0 && (n < 71 || n > 135)) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.conversation).length; if (n !== 0 && (n < 1 || n > 128)) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.conversation)) throw new Refusal("bad_value",0);
+    if (v.use !== null) {
+    if (typeof v.use !== "string") throw new Refusal("wrong_type",0);
+    if (v.use !== "title") { throw new Refusal("bad_enum",0); }
+    }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "identity");
+  out.ascii(": ");
+  writeOAImported0(out, v.identity, depth + 1);
+  encodedCounter.check(out.b, 67108864);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "target");
+  out.ascii(": ");
+  writeChatTarget(out, v.target, depth + 1);
+  encodedCounter.check(out.b, 67108864);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "content");
+  out.ascii(": ");
+  writeChatContentV4(out, v.content, depth + 1);
   encodedCounter.check(out.b, 67108864);
   if (v.modelRef !== "") {
     out.byte(0x2c);
@@ -5220,6 +5539,79 @@ function writeOAChatV3CancelArguments(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOAChatV4GetHistoryWindowArguments(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x7d);
+}
+
+function writeOAChatV4StartArguments(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "request");
+  out.ascii(": ");
+  writeRequestV4(out, v.request, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAChatV4ObserveArguments(out, v, depth) {
+  { const n = ENC.encode(v.request).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.request)) throw new Refusal("bad_value",0);
+  if (v.cursor < 0n || v.cursor > 9223372036854775807n) throw new Refusal("bad_value",0);
+  if (v.maxDeltas < 1n || v.maxDeltas > 256n) throw new Refusal("bad_value",0);
+  if (v.maxBytes < 1n || v.maxBytes > 65536n) throw new Refusal("bad_value",0);
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "request");
+  out.ascii(": ");
+  esc(out, v.request);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "cursor");
+  out.ascii(": ");
+  num(out, v.cursor);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "max_deltas");
+  out.ascii(": ");
+  num(out, v.maxDeltas);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "max_bytes");
+  out.ascii(": ");
+  num(out, v.maxBytes);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "wait_ms");
+  out.ascii(": ");
+  num(out, v.waitMs);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAChatV4CancelArguments(out, v, depth) {
+  { const n = ENC.encode(v.request).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.request)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "request");
+  out.ascii(": ");
+  esc(out, v.request);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAPreloaderPreloadArguments(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
@@ -6256,6 +6648,54 @@ function writeOAChatV3CancelResult(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOAChatV4GetHistoryWindowResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeChatHistoryRead(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAChatV4StartResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeChatAdmission(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAChatV4ObserveResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeChatPage(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOAChatV4CancelResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeChatCancellation(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAPreloaderPreloadResult(out, v, depth) {
   out.byte(0x7b);
   out.byte(0x0a);
@@ -6826,6 +7266,8 @@ export function encode(v) {
 
 // A BOM inside a JSON string is data, not a stream signature.
 const DEC = new TextDecoder("utf-8", {ignoreBOM: true});
+// STRICT refuses every byte sequence that is not well-formed UTF-8.
+const STRICT = new TextDecoder("utf-8", {ignoreBOM: true, fatal: true});
 const DEPTH_LIMIT = 64;
 const I64_DIGITS = 19;
 const UNESCAPE = { 0x22: 0x22, 0x5c: 0x5c, 0x2f: 0x2f, 0x62: 0x08, 0x66: 0x0c, 0x6e: 0x0a, 0x72: 0x0d, 0x74: 0x09 };
@@ -6870,7 +7312,7 @@ function validUtf8(b) {
 }
 
 class Reader {
-  constructor(buf) { this.buf = buf; this.pos = 0; this.depth = 0; this.limit = DEPTH_LIMIT; }
+  constructor(buf) { this.buf = buf; this.pos = 0; this.depth = 0; this.limit = DEPTH_LIMIT; this.proven = 0; this.provenEnd = 0; }
 
   refuse(word) { return new Refusal(word, this.pos); }
 
@@ -6888,7 +7330,22 @@ class Reader {
   string() {
     if (this.at() !== 0x22) throw this.refuse("wrong_type");
     this.pos++;
-    const out = [];
+    // A run without escapes or control bytes decodes in place.
+    const start = this.pos;
+    let end = start;
+    while (end < this.buf.length) {
+      const c = this.buf[end];
+      if (c === 0x22 || c === 0x5c || c < 0x20) break;
+      end++;
+    }
+    if (end < this.buf.length && this.buf[end] === 0x22) {
+      let text;
+      try { text = STRICT.decode(this.buf.subarray(start, end)); } catch { this.pos = end + 1; throw this.refuse("bad_string"); }
+      this.pos = end + 1;
+      return text;
+    }
+    const out = Array.from(this.buf.subarray(start, end));
+    this.pos = end;
     for (;;) {
       if (this.pos >= this.buf.length) throw this.refuse("malformed");
       const c = this.buf[this.pos];
@@ -7167,6 +7624,7 @@ class CompactEncodedCounter {
 }
 
 function checkEncodedSize(r, limit) {
+  if (r.proven > 0 && limit >= r.proven && r.pos < r.provenEnd) return;
   let depth = r.depth, quoted = false, escaped = false, count = 0;
   for (let i = r.pos; i < r.buf.length; i++) {
     if (i-r.pos >= Math.max(limit, 1048576)) throw r.refuse("encoded_size");
@@ -7179,7 +7637,7 @@ function checkEncodedSize(r, limit) {
       else if (c === 0x22) quoted = false;
     } else if (c === 0x22) quoted = true;
     else if (c === 0x7b || c === 0x5b) { if (++depth > 64) throw r.refuse("depth_exceeded"); }
-    else if (c === 0x7d || c === 0x5d) { if (--depth <= r.depth) return; }
+    else if (c === 0x7d || c === 0x5d) { if (--depth <= r.depth) { r.proven = limit; r.provenEnd = i; return; } }
   }
 }
 
@@ -7308,7 +7766,8 @@ export function newDelta() {
 // retained_deltas deltas stay readable. Every refusal carries the same reason
 // words as Reply, an empty operation, host and model, and zero bounds.
 // exhausted means the caller's concurrent operations are at the provider's
-// bound.
+// bound. unavailable may carry integration_update:<app>: an installed
+// integration that brings this capability waits for its update.
 export function newAdmission() {
   return { outcome: "", reason: "", operation: "", host: "", model: "", retentionMs: 0n, idleMs: 0n, retainedDeltas: 0n };
 }
@@ -7407,6 +7866,28 @@ export function newChatOptions() {
   return { maxOutput: 0n, temperature: null, stop: [], jsonSchema: "", toolChoice: null, parallelTools: undefined, reasoning: null };
 }
 
+// The caller's reasoning choice. budget is a token cap on reasoning: where the
+// model takes a budget it wins over level, and elsewhere it is ignored and
+// reported in ChatResult reasoning_applied. An unsupported choice never refuses
+// the call; the answer proceeds and reasoning_applied says what happened.
+export function newChatReasoningV4() {
+  return { level: "", budget: undefined };
+}
+
+// chat@4 controls, as ChatOptions, with reasoning in ChatReasoningV4.
+// max_output is the total generated-output token cap, including reasoning where
+// the provider counts it; zero keeps the provider default. reasoning is the
+// caller's reasoning level and optional reasoning budget; absent sends no
+// reasoning parameter, and the model reasons as it does by itself. stop retains
+// the existing eight-sequence bound. JSON Schema and stop payload ceilings
+// derive from IPC-F1; the whole request must fit one frame. Required
+// tool/schema semantics are checked against router-owned capabilities before
+// upstream bytes. No option promises an answer or increases a declared
+// cost/resource/operation bound.
+export function newChatOptionsV4() {
+  return { maxOutput: 0n, temperature: null, stop: [], jsonSchema: "", toolChoice: null, parallelTools: undefined, reasoning: null };
+}
+
 // One append to a uint32-indexed output block. text belongs to text, reasoning,
 // reasoning_summary or model_refusal; arguments belongs to tool_call.
 // call_id/name are set on that tool block's first event. The event owner splits
@@ -7422,12 +7903,16 @@ export function newChatBlockEnd() {
   return { block: 0n, sealOmitted: null };
 }
 
-// Byte-preserved replay material for its originating wire family, never display
-// text. The 512 KiB raw byte bound is the largest power of two whose base64
-// leaves at least one quarter of IPC-F1's 1 MiB frame for envelope/block
-// fields. Whole events also enforce their encoded ceiling. Oversized or
-// incompatible material is omitted whole, audited and named by SealOmission;
-// the answer still completes. OA never truncates or reconstructs a seal.
+// Replay material for its originating wire family, never display text. The 512
+// KiB raw byte bound is the largest power of two whose base64 leaves at least
+// one quarter of IPC-F1's 1 MiB frame for envelope/block fields. Whole events
+// also enforce their encoded ceiling. Oversized or incompatible material is
+// omitted whole, audited and named by SealOmission; the answer still completes.
+// On a wire that takes earlier turns' seals all or none, every earlier seal of
+// a chat is omitted as incomplete_history when an earlier assistant turn of
+// that chat carries none. OA never truncates a seal. A seal of a wire family
+// that carries seals as JSON may be sent re-encoded from its checked fields;
+// any other seal is sent byte for byte.
 export function newReasoningSeal() {
   return { origin: "", bytes: new Uint8Array(0) };
 }
@@ -7450,9 +7935,13 @@ export function newServedBy() {
 // distinct from output reasoning blocks. Images carry a CONV-T3
 // sha256:lowercase-hex or sha512:lowercase-hex reference, never image bytes,
 // and one of image/png, image/jpeg, image/gif or image/webp. Tool name retains
-// its 64-byte grammar; text, call id and argument ceilings are the largest
-// request an endpoint may state. The service checks kind-specific fields before
-// any lookup or spend. Old Part is unchanged.
+// its 64-byte grammar; text, call id and arguments hold at most 1,048,576
+// bytes. The service checks kind-specific fields before any lookup or spend.
+// Old Part is unchanged. In chat@4, a text, tool_call or tool_result part may
+// name its text or arguments by digest instead: sha256: and 64 lowercase hex
+// digits of their UTF-8 bytes, stored as a message list is. Leave media_type
+// empty; a tool_call keeps call_id and name. chat@3 refuses such a part as
+// invalid (part:text).
 export function newChatInputPart() {
   return { kind: "", text: "", digest: "", mediaType: "", callId: "", name: "", arguments: "" };
 }
@@ -7513,6 +8002,60 @@ export function newRequestV3() {
   return { identity: newOAImported0(), target: newChatTarget(), content: newChatContent(), modelRef: "", conversation: "", use: null };
 }
 
+// chat@4 content, as ChatContent, with options in ChatOptionsV4 and stored
+// message lists. A stored list of earlier chat messages, named sha256: and the
+// 64 lowercase hex digits of the SHA-256 of its bytes. The bytes are [ , each
+// message as a generated OpenAbstractions client writes it in a request, joined
+// by commas, and ], with no spaces and no final newline: at least one message
+// and at most 1,048,576 bytes. OpenAbstractions client libraries cut, store and
+// name the lists inside Start. A client of its own asks the storage content
+// reader which lists it lacks (Missing), then stores those with the content
+// writer (Begin, Append, Commit). Only requests from the program that stored a
+// list can use it, and the store drops it about ten minutes after its last use.
+// message_lists are earlier messages stored ahead of the request, oldest list
+// first, and messages follow them. messages holds at least the newest message,
+// or is empty when the newest message ends the last message list; a request
+// with neither messages nor message_lists is invalid with reason messages:none.
+// tool_lists are tools stored the same way, each list [ , each tool as a
+// generated client writes it, joined by commas, and ]; tools follow the listed
+// tools. A list passes 1,048,576 bytes only when it holds one item that alone
+// passes one frame. A list that is missing, or that another program stored,
+// makes Start answer invalid with reason content:unknown; store it again and
+// send again. Extensions retain <owner>/<name> keys up to 128 bytes; their
+// value and entry-count ceilings derive from the one-frame input limit,
+// independently enforced over the whole request. Guarantees are distinct and
+// required extensions must name present keys. For selection_policy, credential
+// stays empty and guarantees contains only distinct local_only and
+// free_capacity caller restrictions; duplicate, hosted_allowed or any other
+// inline policy guarantee is invalid. Free_capacity is retained through native
+// and remote relays and a model server without enforcement refuses before
+// effects. This restriction intersects the stored candidate and the endpoint
+// placement through the existing caller-guarantee owner. A hosted candidate
+// refuses before survey, credential or admission and never falls back to
+// another candidate. Facade service scope alone never protects model placement.
+// Stored candidates retain authority, subject to live rights and budget checks.
+export function newChatContentV4() {
+  return { messages: [], tools: [], options: null, extensions: {}, requiredExtensions: [], guarantees: [], credential: "", messageLists: [], toolLists: [] };
+}
+
+// One chat@4 request. Persist the Job-owned identity and canonical body before
+// first send; key is scoped to the attested caller and this contract. Identity
+// carries the owner-issued history epoch and explicit attempt under JOB-A2..A5.
+// Body equality is this record's canonical compact encoding excluding identity.
+// model_ref is an optional CONV-T3 digest; until descriptor resolution exists,
+// setting it refuses unsupported before upstream bytes. conversation is a
+// caller-local label granting no authority. The service derives cache scope as
+// a CONV-T3 digest of the attested account, attested program and label; an
+// absent label retains the account/program partition without chat affinity.
+// Selection is service-owned and never retried after acceptance or a possible
+// send. Every request fits the size its endpoint states (IPC-S6). A request
+// travels as one message of at most 1,048,576 bytes; longer content goes in
+// message_lists and parts by digest. A retry is compared by those digests, so
+// send it with the same lists and digests as the first attempt.
+export function newRequestV4() {
+  return { identity: newOAImported0(), target: newChatTarget(), content: newChatContentV4(), modelRef: "", conversation: "", use: null };
+}
+
 // Timing is measured by the runtime named in served_by and copied from its
 // inference operation record. At a relaying runtime these values are delegated
 // claims, passed through unchanged. Milliseconds use the serving runtime's
@@ -7524,11 +8067,11 @@ export function newChatTiming() {
   return { queueMs: undefined, loadMs: undefined, restoreMs: undefined, prefillMs: undefined, decodeMs: undefined, prefillTokens: undefined, reusedTokens: undefined, load: null, loadSource: null };
 }
 
-// The reasoning a chat@3 answer ran with. level and budget are what the model
-// was given, or the model's own default when the caller named none; effort
-// repeats level when it is none, low, medium or high, and is absent for max and
-// on. support says what became of the effort, and budget_support of a budget
-// the caller named. A display fact; it grants nothing.
+// The reasoning a chat@3 or chat@4 answer ran with. level and budget are what
+// the model was given, or the model's own default when the caller named none;
+// effort repeats level when it is none, low, medium or high, and is absent for
+// max and on. support says what became of the effort, and budget_support of a
+// budget the caller named. A display fact; it grants nothing.
 export function newChatReasoningApplied() {
   return { effort: null, budget: undefined, support: "", budgetSupport: null, level: null };
 }
@@ -7608,13 +8151,16 @@ export function newPreloadReply() {
   return { outcome: "", reason: "", host: "", model: "", tokens: 0n };
 }
 
-// model is a model family or alias as in Request. inputs is 1..64 texts of
-// 1..32768 bytes each. dimensions, when not zero, is 1..4096 and asks the host
-// for vectors of that length; a reply of another length reads unavailable with
-// reason upstream:dimensions. guarantees and credential select hosts and spend
-// exactly as in Request. extensions holds vendor-prefixed keys <owner>/<name>
-// with string values that a host ignores unless it knows them. The encoded
-// request fits one 1 MiB control frame.
+// model is a model family or alias as in Request. inputs is one or more texts,
+// as many and as long as the encoded request's one 1 MiB control frame (IPC-F1)
+// holds; a library splits a larger batch into calls of one frame, and a text
+// longer than the model's context is the host's overflow. dimensions, when not
+// zero, is 1..131072, the float32 count whose base64 still fits one reply frame
+// with its envelope (IPC-F1), and asks the host for vectors of that length; a
+// reply of another length reads unavailable with reason upstream:dimensions.
+// guarantees and credential select hosts and spend exactly as in Request.
+// extensions holds vendor-prefixed keys <owner>/<name> with string values that
+// a host ignores unless it knows them.
 export function newEmbedRequest() {
   return { model: "", inputs: [], dimensions: 0n, guarantees: [], credential: "", extensions: {} };
 }
@@ -7772,7 +8318,8 @@ export function newImageResult() {
 // The terminal result of one image operation. Completed carries exactly count
 // ordered deliveries equal to the streamed image_result deltas and images is
 // the charged output count. Other outcomes carry no deliveries. host and model
-// name what served the call.
+// name what served the call. unavailable may carry integration_update:<app>: an
+// installed integration that brings this capability waits for its update.
 export function newImageReply() {
   return { outcome: "", reason: "", deliveries: [], images: 0n, usage: newUsage(), host: "", model: "", cost: null };
 }
@@ -8140,6 +8687,22 @@ function newOAChatV3CancelArguments() {
   return { request: "" };
 }
 
+function newOAChatV4GetHistoryWindowArguments() {
+  return { };
+}
+
+function newOAChatV4StartArguments() {
+  return { request: newRequestV4() };
+}
+
+function newOAChatV4ObserveArguments() {
+  return { request: "", cursor: 0n, maxDeltas: 0n, maxBytes: 0n, waitMs: 0n };
+}
+
+function newOAChatV4CancelArguments() {
+  return { request: "" };
+}
+
 function newOAPreloaderPreloadArguments() {
   return { request: newRequest() };
 }
@@ -8381,6 +8944,22 @@ function newOAChatV3ObserveResult() {
 }
 
 function newOAChatV3CancelResult() {
+  return { value: newChatCancellation() };
+}
+
+function newOAChatV4GetHistoryWindowResult() {
+  return { value: newChatHistoryRead() };
+}
+
+function newOAChatV4StartResult() {
+  return { value: newChatAdmission() };
+}
+
+function newOAChatV4ObserveResult() {
+  return { value: newChatPage() };
+}
+
+function newOAChatV4CancelResult() {
   return { value: newChatCancellation() };
 }
 
@@ -9805,6 +10384,113 @@ function readChatOptions(r) {
   return v;
 }
 
+function readChatReasoningV4(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newChatReasoningV4();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "level") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.level = r.string();
+      } else if (key === "budget") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.budget = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  if (v.budget !== undefined && v.budget !== null) {
+  if (v.budget < 1n || v.budget > 1048576n) throw r.refuse("bad_value");
+  }
+  return v;
+}
+
+function readChatOptionsV4(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  checkEncodedSize(r, 1048576);
+  r.enter();
+  r.pos++;
+  const v = newChatOptionsV4();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "max_output") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.maxOutput = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "temperature") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.temperature = readTemperature(r);
+      } else if (key === "stop") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.stop = r.strList();
+      } else if (key === "json_schema") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.jsonSchema = r.string();
+      } else if (key === "tool_choice") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.toolChoice = readChatToolChoice(r);
+      } else if (key === "parallel_tools") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.parallelTools = r.boolean();
+      } else if (key === "reasoning") {
+        if (seen & 64) throw r.refuse("duplicate_field");
+        seen |= 64;
+        v.reasoning = readChatReasoningV4(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (v.maxOutput < 0n || v.maxOutput > 9223372036854775807n) throw r.refuse("bad_value");
+  { const n = v.stop.length; if (n > 8) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.stop)) { for (const oaElement of v.stop) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n > 1048576) throw r.refuse("bad_value"); }
+  } } }
+  { const n = ENC.encode(v.jsonSchema).length; if (n !== 0 && (n < 1 || n > 1048576)) throw r.refuse("bad_value"); }
+  return v;
+}
+
 function readChatPart(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   checkEncodedSize(r, 1048576);
@@ -10340,6 +11026,163 @@ function readRequestV3(r) {
         if (seen & 4) throw r.refuse("duplicate_field");
         seen |= 4;
         v.content = readChatContent(r);
+      } else if (key === "model_ref") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.modelRef = r.string();
+      } else if (key === "conversation") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.conversation = r.string();
+      } else if (key === "use") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.use = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.modelRef).length; if (n !== 0 && (n < 71 || n > 135)) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.conversation).length; if (n !== 0 && (n < 1 || n > 128)) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.conversation)) throw r.refuse("bad_value");
+    if (v.use !== null) {
+    if (v.use !== "title") { throw r.refuse("bad_enum"); }
+    }
+  return v;
+}
+
+function readChatContentV4(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  checkEncodedSize(r, 67108864);
+  r.enter();
+  r.pos++;
+  const v = newChatContentV4();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "messages") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.messages = readList(r, readChatMessage);
+      } else if (key === "tools") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.tools = readList(r, readChatTool);
+      } else if (key === "options") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.options = readChatOptionsV4(r);
+      } else if (key === "extensions") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.extensions = strMap(r);
+      } else if (key === "required_extensions") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.requiredExtensions = r.strList();
+      } else if (key === "guarantees") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.guarantees = r.strList();
+      } else if (key === "credential") {
+        if (seen & 64) throw r.refuse("duplicate_field");
+        seen |= 64;
+        v.credential = r.string();
+      } else if (key === "message_lists") {
+        if (seen & 128) throw r.refuse("duplicate_field");
+        seen |= 128;
+        v.messageLists = r.strList();
+      } else if (key === "tool_lists") {
+        if (seen & 256) throw r.refuse("duplicate_field");
+        seen |= 256;
+        v.toolLists = r.strList();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 33) >>> 0) !== 33) throw r.refuse("missing_field");
+  { const n = v.messages.length; if (n > 65536) throw r.refuse("bad_value"); }
+  { const n = v.tools.length; if (n > 4096) throw r.refuse("bad_value"); }
+  { const n = Object.keys(v.extensions).length; if (n > 1048576) throw r.refuse("bad_value"); }
+  if (v.extensions && typeof v.extensions === "object" && !Array.isArray(v.extensions)) { for (const oaElement of Object.keys(v.extensions)) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  } } }
+  if (v.extensions && typeof v.extensions === "object" && !Array.isArray(v.extensions)) { for (const oaElement of Object.values(v.extensions)) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n > 67108864) throw r.refuse("bad_value"); }
+  } } }
+  { const n = v.requiredExtensions.length; if (n > 1048576) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.requiredExtensions)) { for (const oaElement of v.requiredExtensions) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  } } }
+  { const n = v.guarantees.length; if (n > 4) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.credential).length; if (n !== 0 && (n < 1 || n > 64)) throw r.refuse("bad_value"); }
+  if (!/^[A-Za-z0-9_.-]*$/.test(v.credential)) throw r.refuse("bad_value");
+  { const n = v.messageLists.length; if (n > 8192) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.messageLists)) { for (const oaElement of v.messageLists) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 71 || n > 71) throw r.refuse("bad_value"); }
+  } } }
+  { const n = v.toolLists.length; if (n > 8192) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.toolLists)) { for (const oaElement of v.toolLists) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 71 || n > 71) throw r.refuse("bad_value"); }
+  } } }
+    for (const item of v.guarantees) {
+        if (typeof item !== "string") throw new Refusal("wrong_type",0);
+    }
+  return v;
+}
+
+function readRequestV4(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  checkEncodedSize(r, 67108864);
+  r.enter();
+  r.pos++;
+  const v = newRequestV4();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "identity") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.identity = readOAImported0(r);
+      } else if (key === "target") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.target = readChatTarget(r);
+      } else if (key === "content") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.content = readChatContentV4(r);
       } else if (key === "model_ref") {
         if (seen & 8) throw r.refuse("duplicate_field");
         seen |= 8;
@@ -14148,6 +14991,166 @@ function readOAChatV3CancelArguments(r) {
   return v;
 }
 
+function readOAChatV4GetHistoryWindowArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAChatV4GetHistoryWindowArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (false) {
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  return v;
+}
+
+function readOAChatV4StartArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAChatV4StartArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "request") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.request = readRequestV4(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAChatV4ObserveArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAChatV4ObserveArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "request") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.request = r.string();
+      } else if (key === "cursor") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.cursor = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "max_deltas") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.maxDeltas = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "max_bytes") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.maxBytes = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "wait_ms") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.waitMs = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 31) >>> 0) !== 31) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.request).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.request)) throw r.refuse("bad_value");
+  if (v.cursor < 0n || v.cursor > 9223372036854775807n) throw r.refuse("bad_value");
+  if (v.maxDeltas < 1n || v.maxDeltas > 256n) throw r.refuse("bad_value");
+  if (v.maxBytes < 1n || v.maxBytes > 65536n) throw r.refuse("bad_value");
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw r.refuse("bad_value");
+  return v;
+}
+
+function readOAChatV4CancelArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAChatV4CancelArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "request") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.request = r.string();
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.request).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.request)) throw r.refuse("bad_value");
+  return v;
+}
+
 function readOAPreloaderPreloadArguments(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -16493,6 +17496,146 @@ function readOAChatV3CancelResult(r) {
   return v;
 }
 
+function readOAChatV4GetHistoryWindowResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAChatV4GetHistoryWindowResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readChatHistoryRead(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAChatV4StartResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAChatV4StartResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readChatAdmission(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAChatV4ObserveResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAChatV4ObserveResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readChatPage(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
+function readOAChatV4CancelResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOAChatV4CancelResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readChatCancellation(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
 function readOAPreloaderPreloadResult(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -18171,6 +19314,8 @@ const JSON_RECORDS = Object.freeze({
   ChatTool: [writeChatTool, readChatTool],
   ChatReasoning: [writeChatReasoning, readChatReasoning],
   ChatOptions: [writeChatOptions, readChatOptions],
+  ChatReasoningV4: [writeChatReasoningV4, readChatReasoningV4],
+  ChatOptionsV4: [writeChatOptionsV4, readChatOptionsV4],
   ChatPart: [writeChatPart, readChatPart],
   ChatBlockEnd: [writeChatBlockEnd, readChatBlockEnd],
   ReasoningSeal: [writeReasoningSeal, readReasoningSeal],
@@ -18181,6 +19326,8 @@ const JSON_RECORDS = Object.freeze({
   ChatTarget: [writeChatTarget, readChatTarget],
   ChatContent: [writeChatContent, readChatContent],
   RequestV3: [writeRequestV3, readRequestV3],
+  ChatContentV4: [writeChatContentV4, readChatContentV4],
+  RequestV4: [writeRequestV4, readRequestV4],
   ChatTiming: [writeChatTiming, readChatTiming],
   ChatReasoningApplied: [writeChatReasoningApplied, readChatReasoningApplied],
   ChatResult: [writeChatResult, readChatResult],
@@ -18292,7 +19439,9 @@ function _serviceCheck(kind, value, depth = 0) {
   let valid = false;
   if (kind === "string") {
     valid = typeof value === "string";
-    if (valid) for (const ch of value) {
+    if (valid && typeof value.isWellFormed === "function") {
+      if (!value.isWellFormed()) throw new Refusal("bad_string", 0);
+    } else if (valid) for (const ch of value) {
       const cp = ch.codePointAt(0);
       if (cp >= 0xd800 && cp <= 0xdfff) throw new Refusal("bad_string", 0);
     }
@@ -18351,6 +19500,8 @@ _serviceRecords["ChatToolChoice"] = [["kind","string","never"],["name","string",
 _serviceRecords["ChatTool"] = [["name","string","never"],["description","string","never"],["parameters","string","never"],["strict","bool","absent"],];
 _serviceRecords["ChatReasoning"] = [["effort","string","never"],["budget","i64","absent"],];
 _serviceRecords["ChatOptions"] = [["maxOutput","i64","zero"],["temperature","Temperature","absent"],["stop","list<string>","zero"],["jsonSchema","string","zero"],["toolChoice","ChatToolChoice","absent"],["parallelTools","bool","absent"],["reasoning","ChatReasoning","absent"],];
+_serviceRecords["ChatReasoningV4"] = [["level","string","never"],["budget","i64","absent"],];
+_serviceRecords["ChatOptionsV4"] = [["maxOutput","i64","zero"],["temperature","Temperature","absent"],["stop","list<string>","zero"],["jsonSchema","string","zero"],["toolChoice","ChatToolChoice","absent"],["parallelTools","bool","absent"],["reasoning","ChatReasoningV4","absent"],];
 _serviceRecords["ChatPart"] = [["block","i64","never"],["kind","string","never"],["text","string","zero"],["callId","string","zero"],["name","string","zero"],["arguments","string","zero"],["seal","ReasoningSeal","absent"],];
 _serviceRecords["ChatBlockEnd"] = [["block","i64","never"],["sealOmitted","string","absent"],];
 _serviceRecords["ReasoningSeal"] = [["origin","string","never"],["bytes","binary","never"],];
@@ -18361,6 +19512,8 @@ _serviceRecords["ChatMessage"] = [["role","string","never"],["parts","list<ChatI
 _serviceRecords["ChatTarget"] = [["model","string","zero"],["selectionPolicy","string","zero"],];
 _serviceRecords["ChatContent"] = [["messages","list<ChatMessage>","never"],["tools","list<ChatTool>","zero"],["options","ChatOptions","absent"],["extensions","map<string,string>","zero"],["requiredExtensions","list<string>","zero"],["guarantees","list<string>","never"],["credential","string","zero"],];
 _serviceRecords["RequestV3"] = [["identity","OAImported0","never"],["target","ChatTarget","never"],["content","ChatContent","never"],["modelRef","string","absent"],["conversation","string","zero"],["use","string","absent"],];
+_serviceRecords["ChatContentV4"] = [["messages","list<ChatMessage>","never"],["tools","list<ChatTool>","zero"],["options","ChatOptionsV4","absent"],["extensions","map<string,string>","zero"],["requiredExtensions","list<string>","zero"],["guarantees","list<string>","never"],["credential","string","zero"],["messageLists","list<string>","zero"],["toolLists","list<string>","zero"],];
+_serviceRecords["RequestV4"] = [["identity","OAImported0","never"],["target","ChatTarget","never"],["content","ChatContentV4","never"],["modelRef","string","absent"],["conversation","string","zero"],["use","string","absent"],];
 _serviceRecords["ChatTiming"] = [["queueMs","i64","absent"],["loadMs","i64","absent"],["restoreMs","i64","absent"],["prefillMs","i64","absent"],["decodeMs","i64","absent"],["prefillTokens","i64","absent"],["reusedTokens","i64","absent"],["load","string","absent"],["loadSource","string","absent"],];
 _serviceRecords["ChatReasoningApplied"] = [["effort","string","absent"],["budget","i64","absent"],["support","string","never"],["budgetSupport","string","absent"],["level","string","absent"],];
 _serviceRecords["ChatResult"] = [["outcome","string","never"],["cause","string","never"],["finishReason","string","absent"],["stopSequence","string","absent"],["usage","ChatUsage","never"],["servedBy","ServedBy","absent"],["cost","Cost","absent"],["refusal","OAImported1","absent"],["retryAfterMs","i64","absent"],["timing","ChatTiming","absent"],["reasoningApplied","ChatReasoningApplied","absent"],["droppedExtensions","list<string>","zero"],];
@@ -18431,6 +19584,10 @@ _serviceRecords["OAChatV3GetHistoryWindowArguments"] = [];
 _serviceRecords["OAChatV3StartArguments"] = [["request","RequestV3","never"],];
 _serviceRecords["OAChatV3ObserveArguments"] = [["request","string","never"],["cursor","i64","never"],["maxDeltas","i64","never"],["maxBytes","i64","never"],["waitMs","i64","never"],];
 _serviceRecords["OAChatV3CancelArguments"] = [["request","string","never"],];
+_serviceRecords["OAChatV4GetHistoryWindowArguments"] = [];
+_serviceRecords["OAChatV4StartArguments"] = [["request","RequestV4","never"],];
+_serviceRecords["OAChatV4ObserveArguments"] = [["request","string","never"],["cursor","i64","never"],["maxDeltas","i64","never"],["maxBytes","i64","never"],["waitMs","i64","never"],];
+_serviceRecords["OAChatV4CancelArguments"] = [["request","string","never"],];
 _serviceRecords["OAPreloaderPreloadArguments"] = [["request","Request","never"],];
 _serviceRecords["OAEmbedderEmbedArguments"] = [["request","EmbedRequest","never"],];
 _serviceRecords["OATranscriptionStartArguments"] = [["request","TranscriptionRequest","never"],];
@@ -18492,6 +19649,10 @@ _serviceRecords["OAChatV3GetHistoryWindowResult"] = [["value","ChatHistoryRead",
 _serviceRecords["OAChatV3StartResult"] = [["value","ChatAdmission","never"],];
 _serviceRecords["OAChatV3ObserveResult"] = [["value","ChatPage","never"],];
 _serviceRecords["OAChatV3CancelResult"] = [["value","ChatCancellation","never"],];
+_serviceRecords["OAChatV4GetHistoryWindowResult"] = [["value","ChatHistoryRead","never"],];
+_serviceRecords["OAChatV4StartResult"] = [["value","ChatAdmission","never"],];
+_serviceRecords["OAChatV4ObserveResult"] = [["value","ChatPage","never"],];
+_serviceRecords["OAChatV4CancelResult"] = [["value","ChatCancellation","never"],];
 _serviceRecords["OAPreloaderPreloadResult"] = [["value","PreloadReply","never"],];
 _serviceRecords["OAEmbedderEmbedResult"] = [["value","Embeddings","never"],];
 _serviceRecords["OATranscriptionStartResult"] = [["value","Admission","never"],];
@@ -18546,14 +19707,16 @@ function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   },0);
 }
 
-function _serviceExchange(transport, frame, service, method, argumentsBytes) {
+// The frame is encoded once. Its arguments were checked before encoding;
+// the receiver decodes them.
+function _serviceExchange(transport, service, method, argumentsBytes) {
+  const frame = _serviceRequest(service, method, argumentsBytes);
   const timedExchange = transport.exchangeFrameTimed;
   if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
   const timed = _serviceRequest(service, method, argumentsBytes, 0n);
-  const decoded = _serviceDecode(readOAServiceFrame, timed, 0);
   // The generated depth-zero writer ends its last member with 0, LF, and }.
   const at = timed.length - 3;
-  if (decoded.timeoutMs !== 0n || timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
+  if (timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
     throw new Refusal("malformed", Math.max(0,at));
   }
   return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
@@ -18579,9 +19742,7 @@ export class ChatClient {
     _args.request = request;
     _serviceCheck("OAChatStartArguments", _args);
     const _payload = _serviceEncode(writeOAChatStartArguments, _args, 1);
-    _serviceDecode(readOAChatStartArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/chat@1", "Start", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/chat@1", "Start", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/chat@1", "Start", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/chat@1", "Start");
     const _result = _serviceDecode(readOAChatStartResult, _reply, 1);
     return _result.value;
@@ -18596,9 +19757,7 @@ export class ChatClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAChatObserveArguments", _args);
     const _payload = _serviceEncode(writeOAChatObserveArguments, _args, 1);
-    _serviceDecode(readOAChatObserveArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/chat@1", "Observe", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/chat@1", "Observe", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/chat@1", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/chat@1", "Observe");
     const _result = _serviceDecode(readOAChatObserveResult, _reply, 1);
     return _result.value;
@@ -18609,9 +19768,7 @@ export class ChatClient {
     _args.operation = operation;
     _serviceCheck("OAChatCancelArguments", _args);
     const _payload = _serviceEncode(writeOAChatCancelArguments, _args, 1);
-    _serviceDecode(readOAChatCancelArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/chat@1", "Cancel", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/chat@1", "Cancel", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/chat@1", "Cancel", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/chat@1", "Cancel");
     const _result = _serviceDecode(readOAChatCancelResult, _reply, 1);
     return _result.value;
@@ -18628,9 +19785,7 @@ export class ChatV2Client {
     _args.guarantees = guarantees;
     _serviceCheck("OAChatV2StartWithGuaranteesArguments", _args);
     const _payload = _serviceEncode(writeOAChatV2StartWithGuaranteesArguments, _args, 1);
-    _serviceDecode(readOAChatV2StartWithGuaranteesArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/chat@2", "StartWithGuarantees", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/chat@2", "StartWithGuarantees", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/chat@2", "StartWithGuarantees", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/chat@2", "StartWithGuarantees");
     const _result = _serviceDecode(readOAChatV2StartWithGuaranteesResult, _reply, 1);
     return _result.value;
@@ -18641,9 +19796,7 @@ export class ChatV2Client {
     _args.request = request;
     _serviceCheck("OAChatV2StartArguments", _args);
     const _payload = _serviceEncode(writeOAChatV2StartArguments, _args, 1);
-    _serviceDecode(readOAChatV2StartArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/chat@2", "Start", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/chat@2", "Start", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/chat@2", "Start", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/chat@2", "Start");
     const _result = _serviceDecode(readOAChatV2StartResult, _reply, 1);
     return _result.value;
@@ -18658,9 +19811,7 @@ export class ChatV2Client {
     _args.waitMs = waitMs;
     _serviceCheck("OAChatV2ObserveArguments", _args);
     const _payload = _serviceEncode(writeOAChatV2ObserveArguments, _args, 1);
-    _serviceDecode(readOAChatV2ObserveArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/chat@2", "Observe", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/chat@2", "Observe", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/chat@2", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/chat@2", "Observe");
     const _result = _serviceDecode(readOAChatV2ObserveResult, _reply, 1);
     return _result.value;
@@ -18671,9 +19822,7 @@ export class ChatV2Client {
     _args.operation = operation;
     _serviceCheck("OAChatV2CancelArguments", _args);
     const _payload = _serviceEncode(writeOAChatV2CancelArguments, _args, 1);
-    _serviceDecode(readOAChatV2CancelArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/chat@2", "Cancel", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/chat@2", "Cancel", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/chat@2", "Cancel", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/chat@2", "Cancel");
     const _result = _serviceDecode(readOAChatV2CancelResult, _reply, 1);
     return _result.value;
@@ -18688,9 +19837,7 @@ export class ChatV3Client {
     const _args = newOAChatV3GetHistoryWindowArguments();
     _serviceCheck("OAChatV3GetHistoryWindowArguments", _args);
     const _payload = _serviceEncode(writeOAChatV3GetHistoryWindowArguments, _args, 1);
-    _serviceDecode(readOAChatV3GetHistoryWindowArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/chat@3", "GetHistoryWindow", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/chat@3", "GetHistoryWindow", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/chat@3", "GetHistoryWindow", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/chat@3", "GetHistoryWindow");
     const _result = _serviceDecode(readOAChatV3GetHistoryWindowResult, _reply, 1);
     if ((_result.value.outcome === "available") !== (_result.value.window !== undefined && _result.value.window !== null)) throw new ServiceError("invalid_result", "");
@@ -18702,9 +19849,7 @@ export class ChatV3Client {
     _args.request = request;
     _serviceCheck("OAChatV3StartArguments", _args);
     const _payload = _serviceEncode(writeOAChatV3StartArguments, _args, 1);
-    _serviceDecode(readOAChatV3StartArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/chat@3", "Start", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/chat@3", "Start", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/chat@3", "Start", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/chat@3", "Start");
     const _result = _serviceDecode(readOAChatV3StartResult, _reply, 1);
     return _result.value;
@@ -18719,9 +19864,7 @@ export class ChatV3Client {
     _args.waitMs = waitMs;
     _serviceCheck("OAChatV3ObserveArguments", _args);
     const _payload = _serviceEncode(writeOAChatV3ObserveArguments, _args, 1);
-    _serviceDecode(readOAChatV3ObserveArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/chat@3", "Observe", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/chat@3", "Observe", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/chat@3", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/chat@3", "Observe");
     const _result = _serviceDecode(readOAChatV3ObserveResult, _reply, 1);
     return _result.value;
@@ -18732,15 +19875,66 @@ export class ChatV3Client {
     _args.request = request;
     _serviceCheck("OAChatV3CancelArguments", _args);
     const _payload = _serviceEncode(writeOAChatV3CancelArguments, _args, 1);
-    _serviceDecode(readOAChatV3CancelArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/chat@3", "Cancel", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/chat@3", "Cancel", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/chat@3", "Cancel", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/chat@3", "Cancel");
     const _result = _serviceDecode(readOAChatV3CancelResult, _reply, 1);
     return _result.value;
   }
 }
 export const ChatV3Service = Object.freeze({wireName:"abstraction.inference/chat@3",Client:ChatV3Client});
+
+export class ChatV4Client {
+  constructor(transport) { this._transport = transport; }
+
+  async getHistoryWindow() {
+    const _args = newOAChatV4GetHistoryWindowArguments();
+    _serviceCheck("OAChatV4GetHistoryWindowArguments", _args);
+    const _payload = _serviceEncode(writeOAChatV4GetHistoryWindowArguments, _args, 1);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/chat@4", "GetHistoryWindow", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.inference/chat@4", "GetHistoryWindow");
+    const _result = _serviceDecode(readOAChatV4GetHistoryWindowResult, _reply, 1);
+    if ((_result.value.outcome === "available") !== (_result.value.window !== undefined && _result.value.window !== null)) throw new ServiceError("invalid_result", "");
+    return _result.value;
+  }
+
+  async start(request) {
+    const _args = newOAChatV4StartArguments();
+    _args.request = request;
+    _serviceCheck("OAChatV4StartArguments", _args);
+    const _payload = _serviceEncode(writeOAChatV4StartArguments, _args, 1);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/chat@4", "Start", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.inference/chat@4", "Start");
+    const _result = _serviceDecode(readOAChatV4StartResult, _reply, 1);
+    return _result.value;
+  }
+
+  async observe(request, cursor, maxDeltas, maxBytes, waitMs) {
+    const _args = newOAChatV4ObserveArguments();
+    _args.request = request;
+    _args.cursor = cursor;
+    _args.maxDeltas = maxDeltas;
+    _args.maxBytes = maxBytes;
+    _args.waitMs = waitMs;
+    _serviceCheck("OAChatV4ObserveArguments", _args);
+    const _payload = _serviceEncode(writeOAChatV4ObserveArguments, _args, 1);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/chat@4", "Observe", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.inference/chat@4", "Observe");
+    const _result = _serviceDecode(readOAChatV4ObserveResult, _reply, 1);
+    return _result.value;
+  }
+
+  async cancel(request) {
+    const _args = newOAChatV4CancelArguments();
+    _args.request = request;
+    _serviceCheck("OAChatV4CancelArguments", _args);
+    const _payload = _serviceEncode(writeOAChatV4CancelArguments, _args, 1);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/chat@4", "Cancel", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.inference/chat@4", "Cancel");
+    const _result = _serviceDecode(readOAChatV4CancelResult, _reply, 1);
+    return _result.value;
+  }
+}
+export const ChatV4Service = Object.freeze({wireName:"abstraction.inference/chat@4",Client:ChatV4Client});
 
 export class PreloaderClient {
   constructor(transport) { this._transport = transport; }
@@ -18750,9 +19944,7 @@ export class PreloaderClient {
     _args.request = request;
     _serviceCheck("OAPreloaderPreloadArguments", _args);
     const _payload = _serviceEncode(writeOAPreloaderPreloadArguments, _args, 1);
-    _serviceDecode(readOAPreloaderPreloadArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/preload@1", "Preload", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/preload@1", "Preload", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/preload@1", "Preload", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/preload@1", "Preload");
     const _result = _serviceDecode(readOAPreloaderPreloadResult, _reply, 1);
     return _result.value;
@@ -18768,9 +19960,7 @@ export class EmbedderClient {
     _args.request = request;
     _serviceCheck("OAEmbedderEmbedArguments", _args);
     const _payload = _serviceEncode(writeOAEmbedderEmbedArguments, _args, 1);
-    _serviceDecode(readOAEmbedderEmbedArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/embed@1", "Embed", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/embed@1", "Embed", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/embed@1", "Embed", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/embed@1", "Embed");
     const _result = _serviceDecode(readOAEmbedderEmbedResult, _reply, 1);
     return _result.value;
@@ -18786,9 +19976,7 @@ export class TranscriptionClient {
     _args.request = request;
     _serviceCheck("OATranscriptionStartArguments", _args);
     const _payload = _serviceEncode(writeOATranscriptionStartArguments, _args, 1);
-    _serviceDecode(readOATranscriptionStartArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/transcription@1", "Start", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/transcription@1", "Start", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/transcription@1", "Start", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/transcription@1", "Start");
     const _result = _serviceDecode(readOATranscriptionStartResult, _reply, 1);
     return _result.value;
@@ -18800,9 +19988,7 @@ export class TranscriptionClient {
     _args.request = request;
     _serviceCheck("OATranscriptionStartByPolicyArguments", _args);
     const _payload = _serviceEncode(writeOATranscriptionStartByPolicyArguments, _args, 1);
-    _serviceDecode(readOATranscriptionStartByPolicyArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/transcription@1", "StartByPolicy", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/transcription@1", "StartByPolicy", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/transcription@1", "StartByPolicy", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/transcription@1", "StartByPolicy");
     const _result = _serviceDecode(readOATranscriptionStartByPolicyResult, _reply, 1);
     return _result.value;
@@ -18817,9 +20003,7 @@ export class TranscriptionClient {
     _args.waitMs = waitMs;
     _serviceCheck("OATranscriptionObserveArguments", _args);
     const _payload = _serviceEncode(writeOATranscriptionObserveArguments, _args, 1);
-    _serviceDecode(readOATranscriptionObserveArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/transcription@1", "Observe", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/transcription@1", "Observe", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/transcription@1", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/transcription@1", "Observe");
     const _result = _serviceDecode(readOATranscriptionObserveResult, _reply, 1);
     return _result.value;
@@ -18830,9 +20014,7 @@ export class TranscriptionClient {
     _args.operation = operation;
     _serviceCheck("OATranscriptionCancelArguments", _args);
     const _payload = _serviceEncode(writeOATranscriptionCancelArguments, _args, 1);
-    _serviceDecode(readOATranscriptionCancelArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/transcription@1", "Cancel", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/transcription@1", "Cancel", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/transcription@1", "Cancel", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/transcription@1", "Cancel");
     const _result = _serviceDecode(readOATranscriptionCancelResult, _reply, 1);
     return _result.value;
@@ -18848,9 +20030,7 @@ export class SpeechClient {
     _args.request = request;
     _serviceCheck("OASpeechStartArguments", _args);
     const _payload = _serviceEncode(writeOASpeechStartArguments, _args, 1);
-    _serviceDecode(readOASpeechStartArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/speech@1", "Start", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/speech@1", "Start", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/speech@1", "Start", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/speech@1", "Start");
     const _result = _serviceDecode(readOASpeechStartResult, _reply, 1);
     return _result.value;
@@ -18862,9 +20042,7 @@ export class SpeechClient {
     _args.request = request;
     _serviceCheck("OASpeechStartByPolicyArguments", _args);
     const _payload = _serviceEncode(writeOASpeechStartByPolicyArguments, _args, 1);
-    _serviceDecode(readOASpeechStartByPolicyArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/speech@1", "StartByPolicy", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/speech@1", "StartByPolicy", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/speech@1", "StartByPolicy", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/speech@1", "StartByPolicy");
     const _result = _serviceDecode(readOASpeechStartByPolicyResult, _reply, 1);
     return _result.value;
@@ -18879,9 +20057,7 @@ export class SpeechClient {
     _args.waitMs = waitMs;
     _serviceCheck("OASpeechObserveArguments", _args);
     const _payload = _serviceEncode(writeOASpeechObserveArguments, _args, 1);
-    _serviceDecode(readOASpeechObserveArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/speech@1", "Observe", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/speech@1", "Observe", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/speech@1", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/speech@1", "Observe");
     const _result = _serviceDecode(readOASpeechObserveResult, _reply, 1);
     return _result.value;
@@ -18892,9 +20068,7 @@ export class SpeechClient {
     _args.operation = operation;
     _serviceCheck("OASpeechCancelArguments", _args);
     const _payload = _serviceEncode(writeOASpeechCancelArguments, _args, 1);
-    _serviceDecode(readOASpeechCancelArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/speech@1", "Cancel", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/speech@1", "Cancel", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/speech@1", "Cancel", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/speech@1", "Cancel");
     const _result = _serviceDecode(readOASpeechCancelResult, _reply, 1);
     return _result.value;
@@ -18910,9 +20084,7 @@ export class LiveClient {
     _args.request = request;
     _serviceCheck("OALiveStartArguments", _args);
     const _payload = _serviceEncode(writeOALiveStartArguments, _args, 1);
-    _serviceDecode(readOALiveStartArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/live@1", "Start", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/live@1", "Start", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/live@1", "Start", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/live@1", "Start");
     const _result = _serviceDecode(readOALiveStartResult, _reply, 1);
     return _result.value;
@@ -18925,9 +20097,7 @@ export class LiveClient {
     _args.audio = audio;
     _serviceCheck("OALiveAppendArguments", _args);
     const _payload = _serviceEncode(writeOALiveAppendArguments, _args, 1);
-    _serviceDecode(readOALiveAppendArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/live@1", "Append", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/live@1", "Append", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/live@1", "Append", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/live@1", "Append");
     const _result = _serviceDecode(readOALiveAppendResult, _reply, 1);
     return _result.value;
@@ -18942,9 +20112,7 @@ export class LiveClient {
     _args.waitMs = waitMs;
     _serviceCheck("OALiveObserveArguments", _args);
     const _payload = _serviceEncode(writeOALiveObserveArguments, _args, 1);
-    _serviceDecode(readOALiveObserveArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/live@1", "Observe", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/live@1", "Observe", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/live@1", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/live@1", "Observe");
     const _result = _serviceDecode(readOALiveObserveResult, _reply, 1);
     return _result.value;
@@ -18955,9 +20123,7 @@ export class LiveClient {
     _args.operation = operation;
     _serviceCheck("OALiveCommitArguments", _args);
     const _payload = _serviceEncode(writeOALiveCommitArguments, _args, 1);
-    _serviceDecode(readOALiveCommitArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/live@1", "Commit", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/live@1", "Commit", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/live@1", "Commit", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/live@1", "Commit");
     const _result = _serviceDecode(readOALiveCommitResult, _reply, 1);
     return _result.value;
@@ -18968,9 +20134,7 @@ export class LiveClient {
     _args.operation = operation;
     _serviceCheck("OALiveCancelArguments", _args);
     const _payload = _serviceEncode(writeOALiveCancelArguments, _args, 1);
-    _serviceDecode(readOALiveCancelArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/live@1", "Cancel", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/live@1", "Cancel", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/live@1", "Cancel", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/live@1", "Cancel");
     const _result = _serviceDecode(readOALiveCancelResult, _reply, 1);
     return _result.value;
@@ -18986,9 +20150,7 @@ export class ImageClient {
     _args.request = request;
     _serviceCheck("OAImageStartArguments", _args);
     const _payload = _serviceEncode(writeOAImageStartArguments, _args, 1);
-    _serviceDecode(readOAImageStartArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/image@1", "Start", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/image@1", "Start", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/image@1", "Start", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/image@1", "Start");
     const _result = _serviceDecode(readOAImageStartResult, _reply, 1);
     return _result.value;
@@ -19003,9 +20165,7 @@ export class ImageClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAImageObserveArguments", _args);
     const _payload = _serviceEncode(writeOAImageObserveArguments, _args, 1);
-    _serviceDecode(readOAImageObserveArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/image@1", "Observe", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/image@1", "Observe", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/image@1", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/image@1", "Observe");
     const _result = _serviceDecode(readOAImageObserveResult, _reply, 1);
     return _result.value;
@@ -19016,9 +20176,7 @@ export class ImageClient {
     _args.operation = operation;
     _serviceCheck("OAImageCancelArguments", _args);
     const _payload = _serviceEncode(writeOAImageCancelArguments, _args, 1);
-    _serviceDecode(readOAImageCancelArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/image@1", "Cancel", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/image@1", "Cancel", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/image@1", "Cancel", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/image@1", "Cancel");
     const _result = _serviceDecode(readOAImageCancelResult, _reply, 1);
     return _result.value;
@@ -19035,9 +20193,7 @@ export class ImageV2Client {
     _args.guarantees = guarantees;
     _serviceCheck("OAImageV2StartWithGuaranteesArguments", _args);
     const _payload = _serviceEncode(writeOAImageV2StartWithGuaranteesArguments, _args, 1);
-    _serviceDecode(readOAImageV2StartWithGuaranteesArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/image@2", "StartWithGuarantees", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/image@2", "StartWithGuarantees", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/image@2", "StartWithGuarantees", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/image@2", "StartWithGuarantees");
     const _result = _serviceDecode(readOAImageV2StartWithGuaranteesResult, _reply, 1);
     return _result.value;
@@ -19048,9 +20204,7 @@ export class ImageV2Client {
     _args.request = request;
     _serviceCheck("OAImageV2StartArguments", _args);
     const _payload = _serviceEncode(writeOAImageV2StartArguments, _args, 1);
-    _serviceDecode(readOAImageV2StartArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/image@2", "Start", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/image@2", "Start", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/image@2", "Start", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/image@2", "Start");
     const _result = _serviceDecode(readOAImageV2StartResult, _reply, 1);
     return _result.value;
@@ -19065,9 +20219,7 @@ export class ImageV2Client {
     _args.waitMs = waitMs;
     _serviceCheck("OAImageV2ObserveArguments", _args);
     const _payload = _serviceEncode(writeOAImageV2ObserveArguments, _args, 1);
-    _serviceDecode(readOAImageV2ObserveArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/image@2", "Observe", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/image@2", "Observe", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/image@2", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/image@2", "Observe");
     const _result = _serviceDecode(readOAImageV2ObserveResult, _reply, 1);
     return _result.value;
@@ -19078,9 +20230,7 @@ export class ImageV2Client {
     _args.operation = operation;
     _serviceCheck("OAImageV2CancelArguments", _args);
     const _payload = _serviceEncode(writeOAImageV2CancelArguments, _args, 1);
-    _serviceDecode(readOAImageV2CancelArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/image@2", "Cancel", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/image@2", "Cancel", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/image@2", "Cancel", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/image@2", "Cancel");
     const _result = _serviceDecode(readOAImageV2CancelResult, _reply, 1);
     return _result.value;
@@ -19096,9 +20246,7 @@ export class VideoClient {
     _args.request = request;
     _serviceCheck("OAVideoStartArguments", _args);
     const _payload = _serviceEncode(writeOAVideoStartArguments, _args, 1);
-    _serviceDecode(readOAVideoStartArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/video@1", "Start", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/video@1", "Start", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/video@1", "Start", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/video@1", "Start");
     const _result = _serviceDecode(readOAVideoStartResult, _reply, 1);
     return _result.value;
@@ -19109,9 +20257,7 @@ export class VideoClient {
     _args.operation = operation;
     _serviceCheck("OAVideoObserveArguments", _args);
     const _payload = _serviceEncode(writeOAVideoObserveArguments, _args, 1);
-    _serviceDecode(readOAVideoObserveArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/video@1", "Observe", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/video@1", "Observe", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/video@1", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/video@1", "Observe");
     const _result = _serviceDecode(readOAVideoObserveResult, _reply, 1);
     return _result.value;
@@ -19122,9 +20268,7 @@ export class VideoClient {
     _args.operation = operation;
     _serviceCheck("OAVideoCancelArguments", _args);
     const _payload = _serviceEncode(writeOAVideoCancelArguments, _args, 1);
-    _serviceDecode(readOAVideoCancelArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/video@1", "Cancel", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/video@1", "Cancel", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/video@1", "Cancel", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/video@1", "Cancel");
     const _result = _serviceDecode(readOAVideoCancelResult, _reply, 1);
     return _result.value;
@@ -19139,9 +20283,7 @@ export class OperatorClient {
     const _args = newOAOperatorHostsArguments();
     _serviceCheck("OAOperatorHostsArguments", _args);
     const _payload = _serviceEncode(writeOAOperatorHostsArguments, _args, 1);
-    _serviceDecode(readOAOperatorHostsArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/operator@1", "Hosts", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/operator@1", "Hosts", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/operator@1", "Hosts", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/operator@1", "Hosts");
     const _result = _serviceDecode(readOAOperatorHostsResult, _reply, 1);
     return _result.value;
@@ -19153,9 +20295,7 @@ export class OperatorClient {
     _args.host = host;
     _serviceCheck("OAOperatorAddHostArguments", _args);
     const _payload = _serviceEncode(writeOAOperatorAddHostArguments, _args, 1);
-    _serviceDecode(readOAOperatorAddHostArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/operator@1", "AddHost", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/operator@1", "AddHost", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/operator@1", "AddHost", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/operator@1", "AddHost");
     const _result = _serviceDecode(readOAOperatorAddHostResult, _reply, 1);
     return _result.value;
@@ -19167,9 +20307,7 @@ export class OperatorClient {
     _args.name = name;
     _serviceCheck("OAOperatorRemoveHostArguments", _args);
     const _payload = _serviceEncode(writeOAOperatorRemoveHostArguments, _args, 1);
-    _serviceDecode(readOAOperatorRemoveHostArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/operator@1", "RemoveHost", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/operator@1", "RemoveHost", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/operator@1", "RemoveHost", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/operator@1", "RemoveHost");
     const _result = _serviceDecode(readOAOperatorRemoveHostResult, _reply, 1);
     return _result.value;
@@ -19179,9 +20317,7 @@ export class OperatorClient {
     const _args = newOAOperatorKeysArguments();
     _serviceCheck("OAOperatorKeysArguments", _args);
     const _payload = _serviceEncode(writeOAOperatorKeysArguments, _args, 1);
-    _serviceDecode(readOAOperatorKeysArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/operator@1", "Keys", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/operator@1", "Keys", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/operator@1", "Keys", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/operator@1", "Keys");
     const _result = _serviceDecode(readOAOperatorKeysResult, _reply, 1);
     return _result.value;
@@ -19193,9 +20329,7 @@ export class OperatorClient {
     _args.credential = credential;
     _serviceCheck("OAOperatorIssueKeyArguments", _args);
     const _payload = _serviceEncode(writeOAOperatorIssueKeyArguments, _args, 1);
-    _serviceDecode(readOAOperatorIssueKeyArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/operator@1", "IssueKey", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/operator@1", "IssueKey", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/operator@1", "IssueKey", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/operator@1", "IssueKey");
     const _result = _serviceDecode(readOAOperatorIssueKeyResult, _reply, 1);
     return _result.value;
@@ -19206,9 +20340,7 @@ export class OperatorClient {
     _args.program = program;
     _serviceCheck("OAOperatorRevokeKeyArguments", _args);
     const _payload = _serviceEncode(writeOAOperatorRevokeKeyArguments, _args, 1);
-    _serviceDecode(readOAOperatorRevokeKeyArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/operator@1", "RevokeKey", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/operator@1", "RevokeKey", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/operator@1", "RevokeKey", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/operator@1", "RevokeKey");
     const _result = _serviceDecode(readOAOperatorRevokeKeyResult, _reply, 1);
     return _result.value;
@@ -19220,9 +20352,7 @@ export class OperatorClient {
     _args.maxEntries = maxEntries;
     _serviceCheck("OAOperatorAuditArguments", _args);
     const _payload = _serviceEncode(writeOAOperatorAuditArguments, _args, 1);
-    _serviceDecode(readOAOperatorAuditArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/operator@1", "Audit", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/operator@1", "Audit", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/operator@1", "Audit", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/operator@1", "Audit");
     const _result = _serviceDecode(readOAOperatorAuditResult, _reply, 1);
     return _result.value;
@@ -19234,9 +20364,7 @@ export class OperatorClient {
     _args.maxEntries = maxEntries;
     _serviceCheck("OAOperatorRequestsArguments", _args);
     const _payload = _serviceEncode(writeOAOperatorRequestsArguments, _args, 1);
-    _serviceDecode(readOAOperatorRequestsArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/operator@1", "Requests", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/operator@1", "Requests", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/operator@1", "Requests", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/operator@1", "Requests");
     const _result = _serviceDecode(readOAOperatorRequestsResult, _reply, 1);
     return _result.value;
@@ -19246,9 +20374,7 @@ export class OperatorClient {
     const _args = newOAOperatorGatewayArguments();
     _serviceCheck("OAOperatorGatewayArguments", _args);
     const _payload = _serviceEncode(writeOAOperatorGatewayArguments, _args, 1);
-    _serviceDecode(readOAOperatorGatewayArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/operator@1", "Gateway", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/operator@1", "Gateway", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/operator@1", "Gateway", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/operator@1", "Gateway");
     const _result = _serviceDecode(readOAOperatorGatewayResult, _reply, 1);
     return _result.value;
@@ -19261,9 +20387,7 @@ export class OperatorClient {
     _args.address = address;
     _serviceCheck("OAOperatorSetGatewayArguments", _args);
     const _payload = _serviceEncode(writeOAOperatorSetGatewayArguments, _args, 1);
-    _serviceDecode(readOAOperatorSetGatewayArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/operator@1", "SetGateway", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/operator@1", "SetGateway", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/operator@1", "SetGateway", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/operator@1", "SetGateway");
     const _result = _serviceDecode(readOAOperatorSetGatewayResult, _reply, 1);
     return _result.value;
@@ -19273,9 +20397,7 @@ export class OperatorClient {
     const _args = newOAOperatorOllamaArguments();
     _serviceCheck("OAOperatorOllamaArguments", _args);
     const _payload = _serviceEncode(writeOAOperatorOllamaArguments, _args, 1);
-    _serviceDecode(readOAOperatorOllamaArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/operator@1", "Ollama", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/operator@1", "Ollama", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/operator@1", "Ollama", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/operator@1", "Ollama");
     const _result = _serviceDecode(readOAOperatorOllamaResult, _reply, 1);
     return _result.value;
@@ -19287,9 +20409,7 @@ export class OperatorClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAOperatorObserveOperatorArguments", _args);
     const _payload = _serviceEncode(writeOAOperatorObserveOperatorArguments, _args, 1);
-    _serviceDecode(readOAOperatorObserveOperatorArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/operator@1", "ObserveOperator", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/operator@1", "ObserveOperator", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/operator@1", "ObserveOperator", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/operator@1", "ObserveOperator");
     const _result = _serviceDecode(readOAOperatorObserveOperatorResult, _reply, 1);
     return _result.value;
@@ -19310,9 +20430,7 @@ export class OperatorClient {
     _args.extensionOrigins = extensionOrigins;
     _serviceCheck("OAOperatorSetOllamaArguments", _args);
     const _payload = _serviceEncode(writeOAOperatorSetOllamaArguments, _args, 1);
-    _serviceDecode(readOAOperatorSetOllamaArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/operator@1", "SetOllama", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/operator@1", "SetOllama", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/operator@1", "SetOllama", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/operator@1", "SetOllama");
     const _result = _serviceDecode(readOAOperatorSetOllamaResult, _reply, 1);
     return _result.value;
@@ -19323,9 +20441,7 @@ export class OperatorClient {
     _args.credential = credential;
     _serviceCheck("OAOperatorProgramBudgetsArguments", _args);
     const _payload = _serviceEncode(writeOAOperatorProgramBudgetsArguments, _args, 1);
-    _serviceDecode(readOAOperatorProgramBudgetsArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/operator@1", "ProgramBudgets", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/operator@1", "ProgramBudgets", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/operator@1", "ProgramBudgets", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/operator@1", "ProgramBudgets");
     const _result = _serviceDecode(readOAOperatorProgramBudgetsResult, _reply, 1);
     return _result.value;
@@ -19336,9 +20452,7 @@ export class OperatorClient {
     _args.request = request;
     _serviceCheck("OAOperatorSetProgramBudgetArguments", _args);
     const _payload = _serviceEncode(writeOAOperatorSetProgramBudgetArguments, _args, 1);
-    _serviceDecode(readOAOperatorSetProgramBudgetArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/operator@1", "SetProgramBudget", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/operator@1", "SetProgramBudget", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/operator@1", "SetProgramBudget", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/operator@1", "SetProgramBudget");
     const _result = _serviceDecode(readOAOperatorSetProgramBudgetResult, _reply, 1);
     return _result.value;
@@ -19354,9 +20468,7 @@ export class SelectionOperatorV2Client {
     _args.name = name;
     _serviceCheck("OASelectionOperatorV2ReadEffectiveArguments", _args);
     const _payload = _serviceEncode(writeOASelectionOperatorV2ReadEffectiveArguments, _args, 1);
-    _serviceDecode(readOASelectionOperatorV2ReadEffectiveArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/selection-operator@2", "ReadEffective", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/selection-operator@2", "ReadEffective", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/selection-operator@2", "ReadEffective", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/selection-operator@2", "ReadEffective");
     const _result = _serviceDecode(readOASelectionOperatorV2ReadEffectiveResult, _reply, 1);
     return _result.value;
@@ -19368,9 +20480,7 @@ export class SelectionOperatorV2Client {
     _args.name = name;
     _serviceCheck("OASelectionOperatorV2ReadArguments", _args);
     const _payload = _serviceEncode(writeOASelectionOperatorV2ReadArguments, _args, 1);
-    _serviceDecode(readOASelectionOperatorV2ReadArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/selection-operator@2", "Read", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/selection-operator@2", "Read", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/selection-operator@2", "Read", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/selection-operator@2", "Read");
     const _result = _serviceDecode(readOASelectionOperatorV2ReadResult, _reply, 1);
     return _result.value;
@@ -19383,9 +20493,7 @@ export class SelectionOperatorV2Client {
     _args.policy = policy;
     _serviceCheck("OASelectionOperatorV2PutArguments", _args);
     const _payload = _serviceEncode(writeOASelectionOperatorV2PutArguments, _args, 1);
-    _serviceDecode(readOASelectionOperatorV2PutArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/selection-operator@2", "Put", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/selection-operator@2", "Put", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/selection-operator@2", "Put", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/selection-operator@2", "Put");
     const _result = _serviceDecode(readOASelectionOperatorV2PutResult, _reply, 1);
     return _result.value;
@@ -19398,9 +20506,7 @@ export class SelectionOperatorV2Client {
     _args.name = name;
     _serviceCheck("OASelectionOperatorV2DeletePolicyArguments", _args);
     const _payload = _serviceEncode(writeOASelectionOperatorV2DeletePolicyArguments, _args, 1);
-    _serviceDecode(readOASelectionOperatorV2DeletePolicyArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/selection-operator@2", "DeletePolicy", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/selection-operator@2", "DeletePolicy", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/selection-operator@2", "DeletePolicy", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/selection-operator@2", "DeletePolicy");
     const _result = _serviceDecode(readOASelectionOperatorV2DeletePolicyResult, _reply, 1);
     return _result.value;
@@ -19411,9 +20517,7 @@ export class SelectionOperatorV2Client {
     _args.name = name;
     _serviceCheck("OASelectionOperatorV2ReadAccountDefaultArguments", _args);
     const _payload = _serviceEncode(writeOASelectionOperatorV2ReadAccountDefaultArguments, _args, 1);
-    _serviceDecode(readOASelectionOperatorV2ReadAccountDefaultArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/selection-operator@2", "ReadAccountDefault", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/selection-operator@2", "ReadAccountDefault", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/selection-operator@2", "ReadAccountDefault", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/selection-operator@2", "ReadAccountDefault");
     const _result = _serviceDecode(readOASelectionOperatorV2ReadAccountDefaultResult, _reply, 1);
     return _result.value;
@@ -19425,9 +20529,7 @@ export class SelectionOperatorV2Client {
     _args.policy = policy;
     _serviceCheck("OASelectionOperatorV2PutAccountDefaultArguments", _args);
     const _payload = _serviceEncode(writeOASelectionOperatorV2PutAccountDefaultArguments, _args, 1);
-    _serviceDecode(readOASelectionOperatorV2PutAccountDefaultArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/selection-operator@2", "PutAccountDefault", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/selection-operator@2", "PutAccountDefault", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/selection-operator@2", "PutAccountDefault", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/selection-operator@2", "PutAccountDefault");
     const _result = _serviceDecode(readOASelectionOperatorV2PutAccountDefaultResult, _reply, 1);
     return _result.value;
@@ -19439,9 +20541,7 @@ export class SelectionOperatorV2Client {
     _args.name = name;
     _serviceCheck("OASelectionOperatorV2DeleteAccountDefaultArguments", _args);
     const _payload = _serviceEncode(writeOASelectionOperatorV2DeleteAccountDefaultArguments, _args, 1);
-    _serviceDecode(readOASelectionOperatorV2DeleteAccountDefaultArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.inference/selection-operator@2", "DeleteAccountDefault", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.inference/selection-operator@2", "DeleteAccountDefault", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.inference/selection-operator@2", "DeleteAccountDefault", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.inference/selection-operator@2", "DeleteAccountDefault");
     const _result = _serviceDecode(readOASelectionOperatorV2DeleteAccountDefaultResult, _reply, 1);
     return _result.value;
@@ -19449,7 +20549,7 @@ export class SelectionOperatorV2Client {
 }
 export const SelectionOperatorV2Service = Object.freeze({wireName:"abstraction.inference/selection-operator@2",Client:SelectionOperatorV2Client});
 
-/** A fresh key for the keyed methods of abstraction.inference/chat@3: 32 base64url characters from 24 random bytes. Keep the key to retry the same request; a new operation needs a new key. */
+/** A fresh key for the keyed methods of abstraction.inference/chat@3, abstraction.inference/chat@4: 32 base64url characters from 24 random bytes. Keep the key to retry the same request; a new operation needs a new key. */
 export function newIdempotencyKey() {
   const nonce = globalThis.crypto.getRandomValues(new Uint8Array(24));
   const text = btoa(String.fromCharCode(...nonce)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -19484,6 +20584,16 @@ export async function resolveInferenceChatV3(machine, options = {}) {
   const binding = await machine.resolveService(inferenceChatV3Contract, {guarantees, scope});
   const {ChatV3} = await import("../../../../index.js");
   return new ChatV3(binding);
+}
+
+/** The contract identity resolveInferenceChatV4 requests. */
+export const inferenceChatV4Contract = "abstraction.inference/chat@4";
+/** Bind abstraction.inference/chat@4 through a facade Machine. The chat service, version 4: reasoning levels max and on, stored message lists and text parts by digest. */
+export async function resolveInferenceChatV4(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(inferenceChatV4Contract, {guarantees, scope});
+  const {ChatV4} = await import("../../../../index.js");
+  return new ChatV4(binding);
 }
 
 /** The contract identity resolveInferencePreload requests. */
@@ -19704,6 +20814,8 @@ _namedRecords["ChatToolChoice"] = [["kind","string","never"],["name","string","z
 _namedRecords["ChatTool"] = [["name","string","never"],["description","string","never"],["parameters","string","never"],["strict","bool","absent"],];
 _namedRecords["ChatReasoning"] = [["effort","string","never"],["budget","i64","absent"],];
 _namedRecords["ChatOptions"] = [["maxOutput","i64","zero"],["temperature","Temperature","absent"],["stop","list<string>","zero"],["jsonSchema","string","zero"],["toolChoice","ChatToolChoice","absent"],["parallelTools","bool","absent"],["reasoning","ChatReasoning","absent"],];
+_namedRecords["ChatReasoningV4"] = [["level","string","never"],["budget","i64","absent"],];
+_namedRecords["ChatOptionsV4"] = [["maxOutput","i64","zero"],["temperature","Temperature","absent"],["stop","list<string>","zero"],["jsonSchema","string","zero"],["toolChoice","ChatToolChoice","absent"],["parallelTools","bool","absent"],["reasoning","ChatReasoningV4","absent"],];
 _namedRecords["ChatPart"] = [["block","i64","never"],["kind","string","never"],["text","string","zero"],["callId","string","zero"],["name","string","zero"],["arguments","string","zero"],["seal","ReasoningSeal","absent"],];
 _namedRecords["ChatBlockEnd"] = [["block","i64","never"],["sealOmitted","string","absent"],];
 _namedRecords["ReasoningSeal"] = [["origin","string","never"],["bytes","binary","never"],];
@@ -19714,6 +20826,8 @@ _namedRecords["ChatMessage"] = [["role","string","never"],["parts","list<ChatInp
 _namedRecords["ChatTarget"] = [["model","string","zero"],["selectionPolicy","string","zero"],];
 _namedRecords["ChatContent"] = [["messages","list<ChatMessage>","never"],["tools","list<ChatTool>","zero"],["options","ChatOptions","absent"],["extensions","map<string,string>","zero"],["requiredExtensions","list<string>","zero"],["guarantees","list<string>","never"],["credential","string","zero"],];
 _namedRecords["RequestV3"] = [["identity","OAImported0","never"],["target","ChatTarget","never"],["content","ChatContent","never"],["modelRef","string","absent"],["conversation","string","zero"],["use","string","absent"],];
+_namedRecords["ChatContentV4"] = [["messages","list<ChatMessage>","never"],["tools","list<ChatTool>","zero"],["options","ChatOptionsV4","absent"],["extensions","map<string,string>","zero"],["requiredExtensions","list<string>","zero"],["guarantees","list<string>","never"],["credential","string","zero"],["messageLists","list<string>","zero"],["toolLists","list<string>","zero"],];
+_namedRecords["RequestV4"] = [["identity","OAImported0","never"],["target","ChatTarget","never"],["content","ChatContentV4","never"],["modelRef","string","absent"],["conversation","string","zero"],["use","string","absent"],];
 _namedRecords["ChatTiming"] = [["queueMs","i64","absent"],["loadMs","i64","absent"],["restoreMs","i64","absent"],["prefillMs","i64","absent"],["decodeMs","i64","absent"],["prefillTokens","i64","absent"],["reusedTokens","i64","absent"],["load","string","absent"],["loadSource","string","absent"],];
 _namedRecords["ChatReasoningApplied"] = [["effort","string","absent"],["budget","i64","absent"],["support","string","never"],["budgetSupport","string","absent"],["level","string","absent"],];
 _namedRecords["ChatResult"] = [["outcome","string","never"],["cause","string","never"],["finishReason","string","absent"],["stopSequence","string","absent"],["usage","ChatUsage","never"],["servedBy","ServedBy","absent"],["cost","Cost","absent"],["refusal","OAImported1","absent"],["retryAfterMs","i64","absent"],["timing","ChatTiming","absent"],["reasoningApplied","ChatReasoningApplied","absent"],["droppedExtensions","list<string>","zero"],];
@@ -19778,7 +20892,9 @@ function _namedCheck(kind, value, depth = 0, limit = DEPTH_LIMIT) {
   let valid = false;
   if (kind === "string") {
     valid = typeof value === "string";
-    if (valid) for (const ch of value) {
+    if (valid && typeof value.isWellFormed === "function") {
+      if (!value.isWellFormed()) throw new Refusal("bad_string", 0);
+    } else if (valid) for (const ch of value) {
       const cp = ch.codePointAt(0);
       if (cp >= 0xd800 && cp <= 0xdfff) throw new Refusal("bad_string", 0);
     }
@@ -19905,6 +21021,14 @@ export function checkChatOptions(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("ChatOptions", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
+export function checkChatReasoningV4(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("ChatReasoningV4", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkChatOptionsV4(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("ChatOptionsV4", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
 export function checkChatPart(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("ChatPart", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
@@ -19943,6 +21067,14 @@ export function checkChatContent(v, depth = 0, limit = DEPTH_LIMIT) {
 
 export function checkRequestV3(v, depth = 0, limit = DEPTH_LIMIT) {
   _namedCheck("RequestV3", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkChatContentV4(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("ChatContentV4", v, depth, Math.min(limit, DEPTH_LIMIT));
+}
+
+export function checkRequestV4(v, depth = 0, limit = DEPTH_LIMIT) {
+  _namedCheck("RequestV4", v, depth, Math.min(limit, DEPTH_LIMIT));
 }
 
 export function checkChatTiming(v, depth = 0, limit = DEPTH_LIMIT) {
@@ -20196,9 +21328,7 @@ export function encodePartAt(v, depth) {
   checkPart(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePart(out, v, depth);
-  const bytes = out.bytes();
-  decodePartAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePart(v) {
@@ -20233,9 +21363,7 @@ export function encodeMessageAt(v, depth) {
   checkMessage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeMessage(out, v, depth);
-  const bytes = out.bytes();
-  decodeMessageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeMessage(v) {
@@ -20270,9 +21398,7 @@ export function encodeToolAt(v, depth) {
   checkTool(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeTool(out, v, depth);
-  const bytes = out.bytes();
-  decodeToolAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeTool(v) {
@@ -20307,9 +21433,7 @@ export function encodeTemperatureAt(v, depth) {
   checkTemperature(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeTemperature(out, v, depth);
-  const bytes = out.bytes();
-  decodeTemperatureAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeTemperature(v) {
@@ -20344,9 +21468,7 @@ export function encodeOptionsAt(v, depth) {
   checkOptions(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeOptions(out, v, depth);
-  const bytes = out.bytes();
-  decodeOptionsAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeOptions(v) {
@@ -20381,9 +21503,7 @@ export function encodeRequestAt(v, depth) {
   checkRequest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRequest(out, v, depth);
-  const bytes = out.bytes();
-  decodeRequestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRequest(v) {
@@ -20418,9 +21538,7 @@ export function encodeTargetAt(v, depth) {
   checkTarget(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeTarget(out, v, depth);
-  const bytes = out.bytes();
-  decodeTargetAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeTarget(v) {
@@ -20455,9 +21573,7 @@ export function encodeRequestContentAt(v, depth) {
   checkRequestContent(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRequestContent(out, v, depth);
-  const bytes = out.bytes();
-  decodeRequestContentAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRequestContent(v) {
@@ -20492,9 +21608,7 @@ export function encodeRequestV2At(v, depth) {
   checkRequestV2(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRequestV2(out, v, depth);
-  const bytes = out.bytes();
-  decodeRequestV2At(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRequestV2(v) {
@@ -20529,9 +21643,7 @@ export function encodeUsageAt(v, depth) {
   checkUsage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeUsage(out, v, depth);
-  const bytes = out.bytes();
-  decodeUsageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeUsage(v) {
@@ -20566,9 +21678,7 @@ export function encodeCostAt(v, depth) {
   checkCost(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeCost(out, v, depth);
-  const bytes = out.bytes();
-  decodeCostAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeCost(v) {
@@ -20603,9 +21713,7 @@ export function encodeReplyAt(v, depth) {
   checkReply(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeReply(out, v, depth);
-  const bytes = out.bytes();
-  decodeReplyAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeReply(v) {
@@ -20640,9 +21748,7 @@ export function encodeDeltaAt(v, depth) {
   checkDelta(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDelta(out, v, depth);
-  const bytes = out.bytes();
-  decodeDeltaAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDelta(v) {
@@ -20677,9 +21783,7 @@ export function encodeAdmissionAt(v, depth) {
   checkAdmission(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeAdmission(out, v, depth);
-  const bytes = out.bytes();
-  decodeAdmissionAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeAdmission(v) {
@@ -20714,9 +21818,7 @@ export function encodeAdmissionV2At(v, depth) {
   checkAdmissionV2(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeAdmissionV2(out, v, depth);
-  const bytes = out.bytes();
-  decodeAdmissionV2At(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeAdmissionV2(v) {
@@ -20751,9 +21853,7 @@ export function encodeDeltaPageAt(v, depth) {
   checkDeltaPage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDeltaPage(out, v, depth);
-  const bytes = out.bytes();
-  decodeDeltaPageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDeltaPage(v) {
@@ -20788,9 +21888,7 @@ export function encodeCancellationAt(v, depth) {
   checkCancellation(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeCancellation(out, v, depth);
-  const bytes = out.bytes();
-  decodeCancellationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeCancellation(v) {
@@ -20825,9 +21923,7 @@ export function encodeChatProgressAt(v, depth) {
   checkChatProgress(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChatProgress(out, v, depth);
-  const bytes = out.bytes();
-  decodeChatProgressAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChatProgress(v) {
@@ -20862,9 +21958,7 @@ export function encodeChatUsageAt(v, depth) {
   checkChatUsage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChatUsage(out, v, depth);
-  const bytes = out.bytes();
-  decodeChatUsageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChatUsage(v) {
@@ -20899,9 +21993,7 @@ export function encodeChatToolChoiceAt(v, depth) {
   checkChatToolChoice(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChatToolChoice(out, v, depth);
-  const bytes = out.bytes();
-  decodeChatToolChoiceAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChatToolChoice(v) {
@@ -20936,9 +22028,7 @@ export function encodeChatToolAt(v, depth) {
   checkChatTool(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChatTool(out, v, depth);
-  const bytes = out.bytes();
-  decodeChatToolAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChatTool(v) {
@@ -20973,9 +22063,7 @@ export function encodeChatReasoningAt(v, depth) {
   checkChatReasoning(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChatReasoning(out, v, depth);
-  const bytes = out.bytes();
-  decodeChatReasoningAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChatReasoning(v) {
@@ -21010,9 +22098,7 @@ export function encodeChatOptionsAt(v, depth) {
   checkChatOptions(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChatOptions(out, v, depth);
-  const bytes = out.bytes();
-  decodeChatOptionsAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChatOptions(v) {
@@ -21025,6 +22111,76 @@ export function encodeChatOptions(v) {
 
 export function decodeChatOptions(data) {
   const [v, n] = decodeChatOptionsAt(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeChatReasoningV4At(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readChatReasoningV4(r);
+  return [v, r.pos];
+}
+
+export function encodeChatReasoningV4At(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkChatReasoningV4(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeChatReasoningV4(out, v, depth);
+  return out.bytes();
+}
+
+export function encodeChatReasoningV4(v) {
+  const bytes = encodeChatReasoningV4At(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeChatReasoningV4(data) {
+  const [v, n] = decodeChatReasoningV4At(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeChatOptionsV4At(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readChatOptionsV4(r);
+  return [v, r.pos];
+}
+
+export function encodeChatOptionsV4At(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkChatOptionsV4(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeChatOptionsV4(out, v, depth);
+  return out.bytes();
+}
+
+export function encodeChatOptionsV4(v) {
+  const bytes = encodeChatOptionsV4At(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeChatOptionsV4(data) {
+  const [v, n] = decodeChatOptionsV4At(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();
@@ -21047,9 +22203,7 @@ export function encodeChatPartAt(v, depth) {
   checkChatPart(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChatPart(out, v, depth);
-  const bytes = out.bytes();
-  decodeChatPartAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChatPart(v) {
@@ -21084,9 +22238,7 @@ export function encodeChatBlockEndAt(v, depth) {
   checkChatBlockEnd(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChatBlockEnd(out, v, depth);
-  const bytes = out.bytes();
-  decodeChatBlockEndAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChatBlockEnd(v) {
@@ -21121,9 +22273,7 @@ export function encodeReasoningSealAt(v, depth) {
   checkReasoningSeal(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeReasoningSeal(out, v, depth);
-  const bytes = out.bytes();
-  decodeReasoningSealAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeReasoningSeal(v) {
@@ -21158,9 +22308,7 @@ export function encodeServedByAt(v, depth) {
   checkServedBy(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeServedBy(out, v, depth);
-  const bytes = out.bytes();
-  decodeServedByAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeServedBy(v) {
@@ -21195,9 +22343,7 @@ export function encodeChatInputPartAt(v, depth) {
   checkChatInputPart(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChatInputPart(out, v, depth);
-  const bytes = out.bytes();
-  decodeChatInputPartAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChatInputPart(v) {
@@ -21232,9 +22378,7 @@ export function encodeChatReplayAt(v, depth) {
   checkChatReplay(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChatReplay(out, v, depth);
-  const bytes = out.bytes();
-  decodeChatReplayAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChatReplay(v) {
@@ -21269,9 +22413,7 @@ export function encodeChatMessageAt(v, depth) {
   checkChatMessage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChatMessage(out, v, depth);
-  const bytes = out.bytes();
-  decodeChatMessageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChatMessage(v) {
@@ -21306,9 +22448,7 @@ export function encodeChatTargetAt(v, depth) {
   checkChatTarget(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChatTarget(out, v, depth);
-  const bytes = out.bytes();
-  decodeChatTargetAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChatTarget(v) {
@@ -21343,9 +22483,7 @@ export function encodeChatContentAt(v, depth) {
   checkChatContent(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChatContent(out, v, depth);
-  const bytes = out.bytes();
-  decodeChatContentAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChatContent(v) {
@@ -21380,9 +22518,7 @@ export function encodeRequestV3At(v, depth) {
   checkRequestV3(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRequestV3(out, v, depth);
-  const bytes = out.bytes();
-  decodeRequestV3At(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRequestV3(v) {
@@ -21395,6 +22531,76 @@ export function encodeRequestV3(v) {
 
 export function decodeRequestV3(data) {
   const [v, n] = decodeRequestV3At(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeChatContentV4At(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readChatContentV4(r);
+  return [v, r.pos];
+}
+
+export function encodeChatContentV4At(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkChatContentV4(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeChatContentV4(out, v, depth);
+  return out.bytes();
+}
+
+export function encodeChatContentV4(v) {
+  const bytes = encodeChatContentV4At(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeChatContentV4(data) {
+  const [v, n] = decodeChatContentV4At(data, 0, DEPTH_LIMIT);
+  const r = new Reader(data);
+  r.pos = n;
+  r.ws();
+  if (r.pos !== r.buf.length) throw r.refuse("trailing_bytes");
+  return v;
+}
+
+export function decodeRequestV4At(data, depth, limit) {
+  const r = new Reader(data);
+  if (depth < 0 || limit < 1) throw r.refuse("depth_exceeded");
+  r.depth = depth;
+  r.limit = Math.min(limit, DEPTH_LIMIT);
+  r.ws();
+  const v = readRequestV4(r);
+  return [v, r.pos];
+}
+
+export function encodeRequestV4At(v, depth) {
+  if (depth < 0 || depth >= DEPTH_LIMIT) throw new Refusal("depth_exceeded", 0);
+  checkRequestV4(v, depth, DEPTH_LIMIT);
+  const out = new Out();
+  writeRequestV4(out, v, depth);
+  return out.bytes();
+}
+
+export function encodeRequestV4(v) {
+  const bytes = encodeRequestV4At(v, 0);
+  const out = new Uint8Array(bytes.length + 1);
+  out.set(bytes);
+  out[bytes.length] = 0x0a;
+  return out;
+}
+
+export function decodeRequestV4(data) {
+  const [v, n] = decodeRequestV4At(data, 0, DEPTH_LIMIT);
   const r = new Reader(data);
   r.pos = n;
   r.ws();
@@ -21417,9 +22623,7 @@ export function encodeChatTimingAt(v, depth) {
   checkChatTiming(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChatTiming(out, v, depth);
-  const bytes = out.bytes();
-  decodeChatTimingAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChatTiming(v) {
@@ -21454,9 +22658,7 @@ export function encodeChatReasoningAppliedAt(v, depth) {
   checkChatReasoningApplied(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChatReasoningApplied(out, v, depth);
-  const bytes = out.bytes();
-  decodeChatReasoningAppliedAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChatReasoningApplied(v) {
@@ -21491,9 +22693,7 @@ export function encodeChatResultAt(v, depth) {
   checkChatResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChatResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeChatResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChatResult(v) {
@@ -21528,9 +22728,7 @@ export function encodeChatEventAt(v, depth) {
   checkChatEvent(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChatEvent(out, v, depth);
-  const bytes = out.bytes();
-  decodeChatEventAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChatEvent(v) {
@@ -21565,9 +22763,7 @@ export function encodeChatAdmissionAt(v, depth) {
   checkChatAdmission(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChatAdmission(out, v, depth);
-  const bytes = out.bytes();
-  decodeChatAdmissionAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChatAdmission(v) {
@@ -21602,9 +22798,7 @@ export function encodeChatPageAt(v, depth) {
   checkChatPage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChatPage(out, v, depth);
-  const bytes = out.bytes();
-  decodeChatPageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChatPage(v) {
@@ -21639,9 +22833,7 @@ export function encodeChatCancellationAt(v, depth) {
   checkChatCancellation(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChatCancellation(out, v, depth);
-  const bytes = out.bytes();
-  decodeChatCancellationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChatCancellation(v) {
@@ -21676,9 +22868,7 @@ export function encodeChatHistoryReadAt(v, depth) {
   checkChatHistoryRead(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChatHistoryRead(out, v, depth);
-  const bytes = out.bytes();
-  decodeChatHistoryReadAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChatHistoryRead(v) {
@@ -21713,9 +22903,7 @@ export function encodePreloadReplyAt(v, depth) {
   checkPreloadReply(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePreloadReply(out, v, depth);
-  const bytes = out.bytes();
-  decodePreloadReplyAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePreloadReply(v) {
@@ -21750,9 +22938,7 @@ export function encodeEmbedRequestAt(v, depth) {
   checkEmbedRequest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeEmbedRequest(out, v, depth);
-  const bytes = out.bytes();
-  decodeEmbedRequestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeEmbedRequest(v) {
@@ -21787,9 +22973,7 @@ export function encodeEmbeddingsAt(v, depth) {
   checkEmbeddings(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeEmbeddings(out, v, depth);
-  const bytes = out.bytes();
-  decodeEmbeddingsAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeEmbeddings(v) {
@@ -21824,9 +23008,7 @@ export function encodeTranscriptionRequestAt(v, depth) {
   checkTranscriptionRequest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeTranscriptionRequest(out, v, depth);
-  const bytes = out.bytes();
-  decodeTranscriptionRequestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeTranscriptionRequest(v) {
@@ -21861,9 +23043,7 @@ export function encodeTranscriptSegmentAt(v, depth) {
   checkTranscriptSegment(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeTranscriptSegment(out, v, depth);
-  const bytes = out.bytes();
-  decodeTranscriptSegmentAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeTranscriptSegment(v) {
@@ -21898,9 +23078,7 @@ export function encodeTranscriptionReplyAt(v, depth) {
   checkTranscriptionReply(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeTranscriptionReply(out, v, depth);
-  const bytes = out.bytes();
-  decodeTranscriptionReplyAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeTranscriptionReply(v) {
@@ -21935,9 +23113,7 @@ export function encodeSpeechRequestAt(v, depth) {
   checkSpeechRequest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSpeechRequest(out, v, depth);
-  const bytes = out.bytes();
-  decodeSpeechRequestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSpeechRequest(v) {
@@ -21972,9 +23148,7 @@ export function encodeAudioChunkAt(v, depth) {
   checkAudioChunk(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeAudioChunk(out, v, depth);
-  const bytes = out.bytes();
-  decodeAudioChunkAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeAudioChunk(v) {
@@ -22009,9 +23183,7 @@ export function encodeDeliveryAt(v, depth) {
   checkDelivery(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDelivery(out, v, depth);
-  const bytes = out.bytes();
-  decodeDeliveryAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDelivery(v) {
@@ -22046,9 +23218,7 @@ export function encodeSpeechReplyAt(v, depth) {
   checkSpeechReply(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSpeechReply(out, v, depth);
-  const bytes = out.bytes();
-  decodeSpeechReplyAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSpeechReply(v) {
@@ -22083,9 +23253,7 @@ export function encodeLiveRequestAt(v, depth) {
   checkLiveRequest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeLiveRequest(out, v, depth);
-  const bytes = out.bytes();
-  decodeLiveRequestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeLiveRequest(v) {
@@ -22120,9 +23288,7 @@ export function encodeLiveInputResultAt(v, depth) {
   checkLiveInputResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeLiveInputResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeLiveInputResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeLiveInputResult(v) {
@@ -22157,9 +23323,7 @@ export function encodeLiveTranscriptAt(v, depth) {
   checkLiveTranscript(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeLiveTranscript(out, v, depth);
-  const bytes = out.bytes();
-  decodeLiveTranscriptAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeLiveTranscript(v) {
@@ -22194,9 +23358,7 @@ export function encodeLiveReplyAt(v, depth) {
   checkLiveReply(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeLiveReply(out, v, depth);
-  const bytes = out.bytes();
-  decodeLiveReplyAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeLiveReply(v) {
@@ -22231,9 +23393,7 @@ export function encodeImageRequestAt(v, depth) {
   checkImageRequest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeImageRequest(out, v, depth);
-  const bytes = out.bytes();
-  decodeImageRequestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeImageRequest(v) {
@@ -22268,9 +23428,7 @@ export function encodeImageRequestContentAt(v, depth) {
   checkImageRequestContent(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeImageRequestContent(out, v, depth);
-  const bytes = out.bytes();
-  decodeImageRequestContentAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeImageRequestContent(v) {
@@ -22305,9 +23463,7 @@ export function encodeImageRequestV2At(v, depth) {
   checkImageRequestV2(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeImageRequestV2(out, v, depth);
-  const bytes = out.bytes();
-  decodeImageRequestV2At(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeImageRequestV2(v) {
@@ -22342,9 +23498,7 @@ export function encodeImageProgressAt(v, depth) {
   checkImageProgress(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeImageProgress(out, v, depth);
-  const bytes = out.bytes();
-  decodeImageProgressAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeImageProgress(v) {
@@ -22379,9 +23533,7 @@ export function encodeImageResultAt(v, depth) {
   checkImageResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeImageResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeImageResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeImageResult(v) {
@@ -22416,9 +23568,7 @@ export function encodeImageReplyAt(v, depth) {
   checkImageReply(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeImageReply(out, v, depth);
-  const bytes = out.bytes();
-  decodeImageReplyAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeImageReply(v) {
@@ -22453,9 +23603,7 @@ export function encodeVideoRequestAt(v, depth) {
   checkVideoRequest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeVideoRequest(out, v, depth);
-  const bytes = out.bytes();
-  decodeVideoRequestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeVideoRequest(v) {
@@ -22490,9 +23638,7 @@ export function encodeVideoAdmissionAt(v, depth) {
   checkVideoAdmission(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeVideoAdmission(out, v, depth);
-  const bytes = out.bytes();
-  decodeVideoAdmissionAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeVideoAdmission(v) {
@@ -22527,9 +23673,7 @@ export function encodeVideoObservationAt(v, depth) {
   checkVideoObservation(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeVideoObservation(out, v, depth);
-  const bytes = out.bytes();
-  decodeVideoObservationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeVideoObservation(v) {
@@ -22564,9 +23708,7 @@ export function encodeCeilingLimitAt(v, depth) {
   checkCeilingLimit(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeCeilingLimit(out, v, depth);
-  const bytes = out.bytes();
-  decodeCeilingLimitAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeCeilingLimit(v) {
@@ -22601,9 +23743,7 @@ export function encodeHostEntryAt(v, depth) {
   checkHostEntry(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeHostEntry(out, v, depth);
-  const bytes = out.bytes();
-  decodeHostEntryAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeHostEntry(v) {
@@ -22638,9 +23778,7 @@ export function encodeSpendAt(v, depth) {
   checkSpend(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSpend(out, v, depth);
-  const bytes = out.bytes();
-  decodeSpendAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSpend(v) {
@@ -22675,9 +23813,7 @@ export function encodeHostStateAt(v, depth) {
   checkHostState(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeHostState(out, v, depth);
-  const bytes = out.bytes();
-  decodeHostStateAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeHostState(v) {
@@ -22712,9 +23848,7 @@ export function encodeHostListAt(v, depth) {
   checkHostList(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeHostList(out, v, depth);
-  const bytes = out.bytes();
-  decodeHostListAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeHostList(v) {
@@ -22749,9 +23883,7 @@ export function encodeHostChangeAt(v, depth) {
   checkHostChange(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeHostChange(out, v, depth);
-  const bytes = out.bytes();
-  decodeHostChangeAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeHostChange(v) {
@@ -22786,9 +23918,7 @@ export function encodeLocalKeyAt(v, depth) {
   checkLocalKey(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeLocalKey(out, v, depth);
-  const bytes = out.bytes();
-  decodeLocalKeyAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeLocalKey(v) {
@@ -22823,9 +23953,7 @@ export function encodeKeyListAt(v, depth) {
   checkKeyList(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeKeyList(out, v, depth);
-  const bytes = out.bytes();
-  decodeKeyListAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeKeyList(v) {
@@ -22860,9 +23988,7 @@ export function encodeKeyIssuedAt(v, depth) {
   checkKeyIssued(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeKeyIssued(out, v, depth);
-  const bytes = out.bytes();
-  decodeKeyIssuedAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeKeyIssued(v) {
@@ -22897,9 +24023,7 @@ export function encodeKeyRevokedAt(v, depth) {
   checkKeyRevoked(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeKeyRevoked(out, v, depth);
-  const bytes = out.bytes();
-  decodeKeyRevokedAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeKeyRevoked(v) {
@@ -22934,9 +24058,7 @@ export function encodeAuditEntryAt(v, depth) {
   checkAuditEntry(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeAuditEntry(out, v, depth);
-  const bytes = out.bytes();
-  decodeAuditEntryAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeAuditEntry(v) {
@@ -22971,9 +24093,7 @@ export function encodeAuditPageAt(v, depth) {
   checkAuditPage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeAuditPage(out, v, depth);
-  const bytes = out.bytes();
-  decodeAuditPageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeAuditPage(v) {
@@ -23008,9 +24128,7 @@ export function encodeRequestEntryAt(v, depth) {
   checkRequestEntry(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRequestEntry(out, v, depth);
-  const bytes = out.bytes();
-  decodeRequestEntryAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRequestEntry(v) {
@@ -23045,9 +24163,7 @@ export function encodeRequestPageAt(v, depth) {
   checkRequestPage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRequestPage(out, v, depth);
-  const bytes = out.bytes();
-  decodeRequestPageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRequestPage(v) {
@@ -23082,9 +24198,7 @@ export function encodeGatewayStateAt(v, depth) {
   checkGatewayState(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeGatewayState(out, v, depth);
-  const bytes = out.bytes();
-  decodeGatewayStateAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeGatewayState(v) {
@@ -23119,9 +24233,7 @@ export function encodeGatewayChangeAt(v, depth) {
   checkGatewayChange(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeGatewayChange(out, v, depth);
-  const bytes = out.bytes();
-  decodeGatewayChangeAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeGatewayChange(v) {
@@ -23156,9 +24268,7 @@ export function encodeOllamaStateAt(v, depth) {
   checkOllamaState(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeOllamaState(out, v, depth);
-  const bytes = out.bytes();
-  decodeOllamaStateAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeOllamaState(v) {
@@ -23193,9 +24303,7 @@ export function encodeOllamaChangeAt(v, depth) {
   checkOllamaChange(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeOllamaChange(out, v, depth);
-  const bytes = out.bytes();
-  decodeOllamaChangeAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeOllamaChange(v) {
@@ -23230,9 +24338,7 @@ export function encodeProgramBudgetAt(v, depth) {
   checkProgramBudget(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeProgramBudget(out, v, depth);
-  const bytes = out.bytes();
-  decodeProgramBudgetAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeProgramBudget(v) {
@@ -23267,9 +24373,7 @@ export function encodeProgramBudgetEntryAt(v, depth) {
   checkProgramBudgetEntry(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeProgramBudgetEntry(out, v, depth);
-  const bytes = out.bytes();
-  decodeProgramBudgetEntryAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeProgramBudgetEntry(v) {
@@ -23304,9 +24408,7 @@ export function encodeProgramBudgetPageAt(v, depth) {
   checkProgramBudgetPage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeProgramBudgetPage(out, v, depth);
-  const bytes = out.bytes();
-  decodeProgramBudgetPageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeProgramBudgetPage(v) {
@@ -23341,9 +24443,7 @@ export function encodeProgramBudgetResultAt(v, depth) {
   checkProgramBudgetResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeProgramBudgetResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeProgramBudgetResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeProgramBudgetResult(v) {
@@ -23378,9 +24478,7 @@ export function encodeProgramBudgetChangeAt(v, depth) {
   checkProgramBudgetChange(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeProgramBudgetChange(out, v, depth);
-  const bytes = out.bytes();
-  decodeProgramBudgetChangeAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeProgramBudgetChange(v) {
@@ -23415,9 +24513,7 @@ export function encodeOperatorObservationAt(v, depth) {
   checkOperatorObservation(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeOperatorObservation(out, v, depth);
-  const bytes = out.bytes();
-  decodeOperatorObservationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeOperatorObservation(v) {
@@ -23452,9 +24548,7 @@ export function encodeSelectionChangeAt(v, depth) {
   checkSelectionChange(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSelectionChange(out, v, depth);
-  const bytes = out.bytes();
-  decodeSelectionChangeAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSelectionChange(v) {
@@ -23489,9 +24583,7 @@ export function encodeSelectionCandidateV2At(v, depth) {
   checkSelectionCandidateV2(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSelectionCandidateV2(out, v, depth);
-  const bytes = out.bytes();
-  decodeSelectionCandidateV2At(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSelectionCandidateV2(v) {
@@ -23526,9 +24618,7 @@ export function encodeSelectionPolicyV2At(v, depth) {
   checkSelectionPolicyV2(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSelectionPolicyV2(out, v, depth);
-  const bytes = out.bytes();
-  decodeSelectionPolicyV2At(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSelectionPolicyV2(v) {
@@ -23563,9 +24653,7 @@ export function encodeSelectionReadV2At(v, depth) {
   checkSelectionReadV2(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSelectionReadV2(out, v, depth);
-  const bytes = out.bytes();
-  decodeSelectionReadV2At(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSelectionReadV2(v) {

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/json"
+	"log"
+	"slices"
 )
 
 // The archive rows carry the release's reviewed portable package and the
@@ -65,11 +67,24 @@ type EngineInstall struct {
 	// Setup counts it installed once its provider's registration is ready.
 	// Empty is none.
 	ReadinessCheck string
+	// Selection is a closed word for who holds the engine's package
+	// selection and picture models: "provider-selection" means the
+	// provider's own setup program (its ProviderComponents program) holds
+	// them, and Setup checks, activates and configures the package and
+	// stages each picture model through that program. Empty is Setup's own
+	// journal alone.
+	Selection string
+	// PictureOffers is a closed word for how Setup presents the engine's
+	// picture sets: "separate-toggles" means each offered set is a toggle
+	// of its own, a ready one stands without the starter, and the account's
+	// picture default follows the set the engine's registration serves.
+	// Empty is one starter set with offers staged beside it.
+	PictureOffers string
 }
 
 var setupEngines = map[string]setupEngine{
 	Lemonade: {
-		Install:          EngineInstall{Identity: "lemonade", Feature: "lemonade"},
+		Install:          EngineInstall{Identity: "lemonade", Feature: "lemonade", Selection: "provider-selection"},
 		Component:        "lemonade-engine",
 		ChoiceTitle:      "Lemonade (OA build)",
 		ComponentTitle:   "Lemonade (OA build)",
@@ -83,7 +98,7 @@ var setupEngines = map[string]setupEngine{
 		ModelRequirement: "Review the separate picture model and configure TheNoise for CPU pictures",
 	},
 	Diffusers: {
-		Install:          EngineInstall{Identity: "pt", Feature: "pytorch", Root: "OA/e/pt/{version}/i", StagedInstall: "provider-runtime"},
+		Install:          EngineInstall{Identity: "pt", Feature: "pytorch", Root: "OA/e/pt/{version}/i", StagedInstall: "provider-runtime", PictureOffers: "separate-toggles"},
 		Component:        "pytorch-engine",
 		ChoiceTitle:      "Run PyTorch pictures locally (Strix Halo)",
 		ComponentTitle:   "PyTorch 2.11.0 with ROCm 7.13.0 and CPython 3.12.10 (Windows x64, gfx1151)",
@@ -111,6 +126,17 @@ func SetupEngineInstall(identity string) (EngineInstall, bool) {
 	return EngineInstall{}, false
 }
 
+// SetupEngineComponent reports whether a Setup engine's package carries the
+// install pin component id.
+func SetupEngineComponent(id string) bool {
+	for _, engine := range setupEngines {
+		if id != "" && engine.Component == id {
+			return true
+		}
+	}
+	return false
+}
+
 // SetupReadinessChecked is the provider of the Setup engine whose install
 // declaration names the "provider-registration" readiness check.
 func SetupReadinessChecked() (provider string, ok bool) {
@@ -120,4 +146,99 @@ func SetupReadinessChecked() (provider string, ok bool) {
 		}
 	}
 	return "", false
+}
+
+// SetupSelectionHeld is the provider of the Setup engine whose install
+// declaration names the "provider-selection" selection.
+func SetupSelectionHeld() (provider string, ok bool) {
+	for provider, engine := range setupEngines {
+		if engine.Install.Selection == "provider-selection" {
+			return provider, true
+		}
+	}
+	return "", false
+}
+
+// SetupProgram is the program name of the component that ships provider,
+// from the component table.
+func SetupProgram(provider string) (string, bool) {
+	for _, c := range providerComponents {
+		if slices.Contains(c.Names, provider) {
+			return c.Program, true
+		}
+	}
+	return "", false
+}
+
+// SetupPackageProgram is the program file inside the engine package that
+// provider's component runs, from the component table.
+func SetupPackageProgram(provider string) (string, bool) {
+	for _, c := range providerComponents {
+		if slices.Contains(c.Names, provider) && c.PackageProgram != "" {
+			return c.PackageProgram, true
+		}
+	}
+	return "", false
+}
+
+// SetupFeatureEngine is the provider of the Setup engine whose install
+// declaration names feature, the engine's Setup choice ID.
+func SetupFeatureEngine(feature string) (provider string, ok bool) {
+	for provider, engine := range setupEngines {
+		if feature != "" && engine.Install.Feature == feature {
+			return provider, true
+		}
+	}
+	return "", false
+}
+
+// setupInstallWords are the closed words an EngineInstall may carry, by
+// field. A word outside them is refused (TestSetupEnginesUseKnownWords).
+var setupInstallWords = map[string][]string{
+	"FolderRule":     {"", "short-batch-folder"},
+	"StagedInstall":  {"", "provider-runtime"},
+	"ReadinessCheck": {"", "provider-registration"},
+	"Selection":      {"", "provider-selection"},
+	"PictureOffers":  {"", "separate-toggles"},
+}
+
+// words are the declaration's closed words by field.
+func (in EngineInstall) words() map[string]string {
+	return map[string]string{"FolderRule": in.FolderRule, "StagedInstall": in.StagedInstall,
+		"ReadinessCheck": in.ReadinessCheck, "Selection": in.Selection, "PictureOffers": in.PictureOffers}
+}
+
+// SetupFeatureInstall is the install declaration of the Setup engine whose
+// Setup choice ID is feature, or the one whose component id is component
+// when feature is empty. A word outside its field's closed words reads as
+// empty, which offers nothing beyond Setup's default, and writes a log line.
+func SetupFeatureInstall(feature, component string) (EngineInstall, bool) {
+	for provider, engine := range setupEngines {
+		if feature != "" && engine.Install.Feature == feature || feature == "" && component != "" && engine.Component == component {
+			in := engine.Install
+			for field, word := range in.words() {
+				if !slices.Contains(setupInstallWords[field], word) {
+					log.Printf("setup engine %s: unknown %s %q is not offered", provider, field, word)
+					clearInstallWord(&in, field)
+				}
+			}
+			return in, true
+		}
+	}
+	return EngineInstall{}, false
+}
+
+func clearInstallWord(in *EngineInstall, field string) {
+	switch field {
+	case "FolderRule":
+		in.FolderRule = ""
+	case "StagedInstall":
+		in.StagedInstall = ""
+	case "ReadinessCheck":
+		in.ReadinessCheck = ""
+	case "Selection":
+		in.Selection = ""
+	case "PictureOffers":
+		in.PictureOffers = ""
+	}
 }

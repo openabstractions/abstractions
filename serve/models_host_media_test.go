@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstraction-identity/go/trustedpath/trustedpathtest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,7 +22,6 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	router "github.com/openabstractions/abstraction-router/go"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )
 
 // The model host's declaration serves chat, preload and embed for the hosted
@@ -110,7 +110,7 @@ func recordingPytorch(t *testing.T) string {
 	if err := os.Rename(built, target); err != nil {
 		t.Fatal(err)
 	}
-	return plugtest.PlaceFile(t, target)
+	return trustedpathtest.PlaceFile(t, target)
 }
 
 // buildPytorchd builds the real PyTorch provider from this checkout.

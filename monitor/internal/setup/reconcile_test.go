@@ -43,7 +43,7 @@ func nextRelease(base Catalog, componentID, version string, earlier ...Artifact)
 func TestReconcilePriorCancelsAnOpenDownloadAndUnblocksTheNewPlan(t *testing.T) {
 	ctx := context.Background()
 	oldCatalog := fixtureCatalog()
-	oldPlan := mustPlan(t, oldCatalog, Lemonade)
+	oldPlan := mustPlan(t, oldCatalog, SelectionEngine)
 	journal := Journal{Path: filepath.Join(t.TempDir(), "plan.json"), catalogOverride: &oldCatalog}
 	state, err := journal.SavePlan(ctx, oldPlan)
 	if err != nil {
@@ -58,7 +58,7 @@ func TestReconcilePriorCancelsAnOpenDownloadAndUnblocksTheNewPlan(t *testing.T) 
 	oldPin := *oldPlan.Components[0].Artifact
 	newCatalog := nextRelease(oldCatalog, "lemonade-engine", "4.0.0", oldPin)
 	journal.catalogOverride = &newCatalog
-	newPlan := mustPlan(t, newCatalog, Lemonade)
+	newPlan := mustPlan(t, newCatalog, SelectionEngine)
 	if _, err := journal.SavePlan(ctx, newPlan); err == nil {
 		t.Fatal("an open download of the earlier plan was dropped")
 	}

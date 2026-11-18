@@ -44,6 +44,9 @@ type applicationRemoval struct {
 	Image       string    `json:"image,omitempty"`
 	Revision    string    `json:"revision"`
 	RemovedAt   time.Time `json:"removed_at"`
+	// Install names the install of an installed integration this Turn off
+	// applies to. Repairs and upgrades keep it.
+	Install string `json:"install,omitempty"`
 }
 
 type applicationRemovals struct {

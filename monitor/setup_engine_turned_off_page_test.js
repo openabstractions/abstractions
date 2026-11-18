@@ -2,6 +2,7 @@
 // Setup plan selected it; held off by the operator off list, its row says
 // "Turned off" (catalog_picture.go turned_off). A missing program offers the
 // install tick.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const assert = require('assert');
 const h = require('./testdata/setup_page_test_helper.js');
 

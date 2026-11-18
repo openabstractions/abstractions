@@ -122,7 +122,7 @@ func newPairFixture(t *testing.T) *pairFixture {
 		f.installs = append(f.installs, args[3])
 		return nil
 	}
-	pictureSetsInstalled = func(Home) ([]string, error) { return slices.Clone(f.installed), f.installedErr }
+	pictureSetsInstalled = func(context.Context, Home) ([]string, error) { return slices.Clone(f.installed), f.installedErr }
 	pictureSetsOnDisk = func(Home) []string {
 		return slices.DeleteFunc(slices.Clone(f.installed), func(set string) bool { return slices.Contains(f.packaged, set) })
 	}
@@ -392,7 +392,7 @@ func TestPyTorchReplacementLostReplySurvivesReopening(t *testing.T) {
 		!sameEngineDeclaration(state.PyTorchReplacement.Next, *f.registry.declaration) {
 		t.Fatalf("reopened Setup lost the exact recorded attempt: %+v, %v", state.PyTorchReplacement, err)
 	}
-	pictureSetsInstalled = func(Home) ([]string, error) {
+	pictureSetsInstalled = func(context.Context, Home) ([]string, error) {
 		t.Fatal("resolving a recorded replacement opened the model pack loader")
 		return nil, nil
 	}

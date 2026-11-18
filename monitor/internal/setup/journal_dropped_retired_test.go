@@ -33,7 +33,7 @@ func TestDroppedRetiredStaysOutsideReturnedPackageEffects(t *testing.T) {
 	previous.DroppedRetired = map[string][]Artifact{"unknown-fixture-component": {f.v1}}
 	saveDroppedRetiredFixture(t, f.journal, previous)
 
-	drop := mustPlanOf(t, f.journal.Catalog(), Lemonade)
+	drop := mustPlanOf(t, f.journal.Catalog(), SelectionEngine)
 	state, err := f.journal.SavePlan(f.ctx, drop)
 	if err != nil {
 		t.Fatal(err)
@@ -90,8 +90,8 @@ func TestDroppedRetiredWrongTypeAndRecordLimitKeepOldPlan(t *testing.T) {
 			ctx := t.Context()
 			catalog := fixtureCatalog()
 			journal := Journal{Path: filepath.Join(t.TempDir(), "plan.json"), catalogOverride: &catalog}
-			initial := mustPlanOf(t, catalog, Lemonade)
-			larger := mustPlanOf(t, catalog, Lemonade, fixtureApp)
+			initial := mustPlanOf(t, catalog, SelectionEngine)
+			larger := mustPlanOf(t, catalog, SelectionEngine, fixtureApp)
 			state, err := journal.SavePlan(ctx, initial)
 			if err != nil {
 				t.Fatal(err)

@@ -40,13 +40,13 @@ func TestOpenCodeFirstAsksChangeRebindsOnlyOnCurrentClosedSession(t *testing.T) 
 	ctx, stop := context.WithCancel(call)
 	defer stop()
 	host := &bytes.Buffer{}
-	watch := &openCodeHeadersWatch{key: watchKey, stop: stop}
-	stdio := newAgentStdio(eofReader{}, host, nil, nil, false, nil)
+	watch := &headersWatch{key: watchKey, stop: stop}
+	stdio := newAgentStdio(eofReader{}, host, nil, nil, nil)
 	stdio.headersWatch = watch
 	for _, nonRetryable := range []error{context.Canceled, errors.Join(net.ErrClosed, listen.ErrServerUntrusted)} {
-		b.rebindOpenCodeHeaders(ctx, receiver, stdio, watch, nonRetryable)
+		b.rebindHeadersWatch(ctx, receiver, stdio, watch, nonRetryable)
 	}
-	b.rebindOpenCodeHeaders(ctx, receiver, stdio, new(openCodeHeadersWatch), net.ErrClosed)
+	b.rebindHeadersWatch(ctx, receiver, stdio, new(headersWatch), net.ErrClosed)
 	if host.Len() != 0 || ctx.Err() != nil {
 		t.Fatal("a stale token or terminal proof failure requested a rebind")
 	}
@@ -58,22 +58,22 @@ func TestOpenCodeFirstAsksChangeRebindsOnlyOnCurrentClosedSession(t *testing.T) 
 		ResponderWaitDispatcher: &waitwire.ResponderWaitDispatcher{HandlerFor: func(context.Context) waitwire.ResponderWait { return handler }},
 		negotiated:              true,
 	}}
-	o := &openCodeAsksObserver{session: session, owner: ctx, stop: stop}
+	o := &asksObserver{session: session, owner: ctx, stop: stop}
 	defer o.Close()
 	var err error
 	o.cursor, err = o.seed(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = b.relayOpenCodeAsksChanges(o, stdio, watch)
+	err = b.relayAsksChanges(o, stdio, watch)
 	if !errors.Is(err, net.ErrClosed) || len(handler.steps) != 0 || session.parked != 1 || host.Len() != 0 {
 		t.Fatalf("the first change did not reach a closed ListWaiting read without emitting a hint: %v", err)
 	}
-	b.rebindOpenCodeHeaders(ctx, receiver, stdio, watch, err)
-	b.rebindOpenCodeHeaders(ctx, receiver, stdio, watch, err)
+	b.rebindHeadersWatch(ctx, receiver, stdio, watch, err)
+	b.rebindHeadersWatch(ctx, receiver, stdio, watch, err)
 	var frame handover.RPC
 	var params map[string]string
-	if ctx.Err() == nil || json.Unmarshal(host.Bytes(), &frame) != nil || frame.Method != openCodeHeadersMethod ||
+	if ctx.Err() == nil || json.Unmarshal(host.Bytes(), &frame) != nil || frame.Method != headersMethod ||
 		json.Unmarshal(frame.Params, &params) != nil || params["watch"] != watchKey || params["state"] != "rebind" || len(params) != 2 {
 		t.Fatal("the current closed session did not retire once with a content-free rebind hint")
 	}

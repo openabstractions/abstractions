@@ -14,7 +14,7 @@ import (
 // watch, and an unsigned preview that renewed every 25 s wrote 144 rows an
 // idle hour into Claude's resumed ledger (2026-12-05).
 func claudeCurrentHelper(ctx context.Context, program string) bool {
-	held, err := nativecli.OpenSource(ctx, program)
+	held, err := nativecli.OpenMovableSource(ctx, program)
 	if err != nil {
 		return false
 	}

@@ -171,11 +171,11 @@ func (p *servicePanel) setupApplyDesktopIntegration(w http.ResponseWriter, r *ht
 		return
 	}
 	if requested := r.URL.Query().Get("action"); requested != "" && requested != facts.Action {
-		http.Error(w, "The desktop integration changed. Check the Catalog again.", http.StatusConflict)
+		http.Error(w, "The desktop integration changed. Check Apps again.", http.StatusConflict)
 		return
 	}
 	if r.URL.Query().Get("reconnect") == "1" && facts.Action != "install" {
-		http.Error(w, "This app's integration is already installed. Check the Catalog again.", http.StatusConflict)
+		http.Error(w, "This app's integration is already installed. Check Apps again.", http.StatusConflict)
 		return
 	}
 	var transfer setup.Transfer = setup.PublicTransfer{Machine: panelMachine(), LocalOnly: true}

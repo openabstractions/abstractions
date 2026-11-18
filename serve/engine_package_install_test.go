@@ -17,7 +17,7 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
 	"github.com/openabstractions/abstraction-provider-kit/go/abstraction/provider/engine"
 	"github.com/openabstractions/abstraction-provider-kit/go/enginebuild"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 )
 
 func init() { engineFiles = programfiles.NewVerifier(programfiles.Options{ACL: openACL{}}) }

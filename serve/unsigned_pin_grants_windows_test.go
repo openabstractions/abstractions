@@ -94,7 +94,7 @@ func TestRuntimePinsAnUnsignedAppsGrantToItsImage(t *testing.T) {
 		t.Fatalf("rewritten image: %s, first-use questions %d, changed questions %d", got, len(questions), askedChanged)
 	}
 	subject := rwire.Subject{Account: r.owner, Program: identity.CanonicalProgramPath(app)}
-	if changed, err := r.policy.ResolveChangedProgram(context.Background(), subject, oldPin, buildSHA(second), true); err != nil || !changed {
+	if changed, err := r.policy.ResolveChangedProgram(context.Background(), subject, oldPin, buildSHA(second)); err != nil || !changed {
 		t.Fatalf("Allow for the new image = %v, %v", changed, err)
 	}
 	if got := require(r, peer); got != "permitted" {

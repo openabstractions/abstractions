@@ -83,6 +83,18 @@ type applicationAgentWatch struct {
 // A reported change, and only that, also calls reported when it is set.
 func watchAgentImage(program string, reported func()) (*applicationAgentWatch, error) {
 	events, stop, _, err := watch.Dirs([]string{filepath.Dir(program)}, []string{program})
+	return startWatch(events, stop, err, reported)
+}
+
+// watchFolder arms a watch on every entry of dir, as watchAgentImage does
+// for one image.
+func watchFolder(dir string, reported func()) (*applicationAgentWatch, error) {
+	events, stop, _, err := watch.Dirs([]string{dir}, nil)
+	return startWatch(events, stop, err, reported)
+}
+
+// startWatch follows events, as watchAgentImage describes.
+func startWatch(events <-chan struct{}, stop func(), err error, reported func()) (*applicationAgentWatch, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -124,6 +136,45 @@ type applicationAgentImages struct {
 	mu      sync.Mutex
 	entries map[string]applicationAgentVerified
 	closed  bool
+	// catalogs watches the package catalogs folder; its first reported
+	// change forgets every retained verification, whose trust a catalog
+	// may have decided.
+	catalogs *applicationAgentWatch
+}
+
+// catalogsWatch is the armed watch on the package catalogs folder, or nil.
+func (c *applicationAgentImages) catalogsWatch() *applicationAgentWatch {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.catalogs
+}
+
+// watchCatalogs arms the watch on the package catalogs folder unless one
+// is armed and unchanged. A folder that does not exist or cannot be watched
+// arms nothing; each verdict then ends with applicationAgentImageRecheck.
+func (c *applicationAgentImages) watchCatalogs() {
+	dir := packageCatalogFolder()
+	if dir == "" {
+		return
+	}
+	c.mu.Lock()
+	armed := c.closed || c.catalogs != nil && !c.catalogs.changed()
+	c.mu.Unlock()
+	if armed {
+		return
+	}
+	w, err := watchFolder(dir, c.forget)
+	if err != nil {
+		return
+	}
+	c.mu.Lock()
+	if c.closed || c.catalogs != nil && !c.catalogs.changed() {
+		c.mu.Unlock()
+		w.close()
+		return
+	}
+	c.catalogs = w
+	c.mu.Unlock()
 }
 
 // current is key's retained verification while the watch on its folder has
@@ -185,7 +236,10 @@ func (c *applicationAgentImages) forget() {
 func (c *applicationAgentImages) close() {
 	c.mu.Lock()
 	c.closed = true
+	catalogs := c.catalogs
+	c.catalogs = nil
 	c.mu.Unlock()
+	catalogs.close()
 	c.forget()
 }
 
@@ -209,6 +263,10 @@ func (d *applicationDirectory) verifyAgentImage(ctx context.Context, program, bi
 	}
 	if excluded {
 		return image, errApplicationAgentSharedGateway
+	}
+	image.trust = d.agentImageTrust(ctx, image)
+	if image.revocationUnknown {
+		signerRevocationChecks.watch(&d.agentImages)
 	}
 	return image, nil
 }
@@ -255,6 +313,7 @@ func (d *applicationDirectory) admittedAgentImageVerdict(ctx context.Context, pr
 	// the verdict this call retains. Without one the verdict follows the stamp
 	// alone (a nil watch reads unchanged). A reported change has the native
 	// inbox enrollment recheck read the image again.
+	d.agentImages.watchCatalogs()
 	watched, watchErr := watchAgentImage(program, d.agentAdmissionChangedElsewhere)
 	if watchErr != nil {
 		runtimeDiagnostic(logstore.LevelInfo, "agent enrollment: "+filepath.Dir(program)+" cannot be watched; its image verdict follows the stamp: "+watchErr.Error())

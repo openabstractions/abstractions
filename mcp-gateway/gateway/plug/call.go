@@ -18,7 +18,10 @@ func errorWord(ctx context.Context, method string, err error) string {
 		return "not_found"
 	case errors.Is(err, ErrUnsupported):
 		return "unsupported"
+	case errors.Is(err, ErrBusy):
+		return "busy"
 	case errors.Is(err, ErrUnavailable):
+		slog.WarnContext(ctx, "agent plug host unavailable", "method", method, "error", err.Error())
 		return "unavailable"
 	}
 	slog.ErrorContext(ctx, "agent plug host defect", "method", method, "error", err.Error())
@@ -54,6 +57,8 @@ func hostCall[T any](ctx context.Context, method string, call func(context.Conte
 			return zero, ErrNotFound
 		case "unsupported":
 			return zero, ErrUnsupported
+		case "busy":
+			return zero, ErrBusy
 		default:
 			return zero, ErrUnavailable
 		}

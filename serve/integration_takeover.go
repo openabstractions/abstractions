@@ -62,16 +62,40 @@ func (r *runtimeRights) takeOverName(ctx context.Context, name string, to rwire.
 	if holder.Account == to.Account && identity.SameSubjectProgram(holder.Program, to.Program) {
 		return "", nil
 	}
-	moved, err := r.policy.MoveSubjectRules(ctx, holder, to, rights.RuleEdit{By: r.self(), Why: installedByAdministratorWhy}, ctx.Err)
+	// Earlier start answers naming the name are carried in the same edit
+	// that moves the holder's rules. Their earlier forms are computed from
+	// the holder's facts, which the move ends: a carry that cannot be
+	// computed stops the takeover, and the next pass tries again.
+	var carries []rights.RuleCarry
+	if r.startCarries != nil {
+		if carries, err = r.startCarries(ctx, name); err != nil {
+			return "", errors.Join(errors.New("applications: earlier start answers could not be read"), err)
+		}
+	}
+	r.kept()
+	moved, err := r.policy.MoveSubjectRulesCarrying(ctx, holder, to, carries, rights.RuleEdit{By: r.self(), Why: installedByAdministratorWhy}, ctx.Err)
 	if err != nil {
 		return "", err
 	}
 	slog.Info("applications: installed integration took over its name", "app", name, "from", holder.Program, "to", to.Program,
-		"moved", moved.Moved, "dropped", moved.Dropped, "revoked", moved.Revoked)
+		"moved", moved.Moved, "carried", moved.Carried, "dropped", moved.Dropped, "answering right dropped", moved.Revoked, "setters", moved.Setters)
 	r.writeActivity("application.integration.moved", name+" moved to its installed copy", map[string]string{
 		"app": name, "from": holder.Program, "program": to.Program,
 	})
 	return holder.Program, nil
+}
+
+// nameHeldBy reports whether exactly to's account and program hold name's
+// application.receive.
+func (r *runtimeRights) nameHeldBy(ctx context.Context, name string, to rwire.Subject) (bool, error) {
+	if r == nil || r.policy == nil {
+		return false, errors.New("rights are not running")
+	}
+	holder, held, err := r.policy.ExclusiveHolder(ctx, to.Account, grants.ApplicationReceiveAction, "app:"+name)
+	if err != nil || !held {
+		return false, err
+	}
+	return holder.Account == to.Account && identity.SameSubjectProgram(holder.Program, to.Program), nil
 }
 
 // nameRefused reports whether the person answered Never allow to name's

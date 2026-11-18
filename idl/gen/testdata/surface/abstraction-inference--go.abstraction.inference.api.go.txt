@@ -243,6 +243,8 @@ func (ChatReasoningLevel) Known() bool
 type SealOmission string
 const SealOmissionEncodedSize
 const SealOmissionIncompatibleOrigin
+const SealOmissionReasoningOff
+const SealOmissionIncompleteHistory
 func SealOmissionValues() []SealOmission
 func (SealOmission) IsKnown() bool
 func (SealOmission) Known() bool
@@ -907,6 +909,17 @@ type ChatOptions struct
   ToolChoice *ChatToolChoice
   ParallelTools *bool
   Reasoning *ChatReasoning
+type ChatReasoningV4 struct
+  Level ChatReasoningLevel
+  Budget *int64
+type ChatOptionsV4 struct
+  MaxOutput int64
+  Temperature *Temperature
+  Stop []string
+  JSONSchema string
+  ToolChoice *ChatToolChoice
+  ParallelTools *bool
+  Reasoning *ChatReasoningV4
 type ChatPart struct
   Block int64
   Kind ChatPartKind
@@ -958,6 +971,23 @@ type RequestV3 struct
   Identity oaImported0
   Target ChatTarget
   Content ChatContent
+  ModelRef string
+  Conversation string
+  Use *ChatUse
+type ChatContentV4 struct
+  Messages []ChatMessage
+  Tools []ChatTool
+  Options *ChatOptionsV4
+  Extensions map[string]string
+  RequiredExtensions []string
+  Guarantees []ChatGuarantee
+  Credential string
+  MessageLists []string
+  ToolLists []string
+type RequestV4 struct
+  Identity oaImported0
+  Target ChatTarget
+  Content ChatContentV4
   ModelRef string
   Conversation string
   Use *ChatUse
@@ -1490,6 +1520,31 @@ func (ChatV3Dispatcher) DescribeServiceDefinitionHash() string
 func (ChatV3Dispatcher) WriteFrame(frame []byte) error
 func (ChatV3Dispatcher) ExchangeFrame(frame []byte) ([]byte, error)
 func (ChatV3Dispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
+type ChatV4 interface
+  GetHistoryWindow() (ChatHistoryRead, error)
+  Start(request RequestV4) (ChatAdmission, error)
+  Observe(request string, cursor, maxDeltas, maxBytes, waitMs int64) (ChatPage, error)
+  Cancel(request string) (ChatCancellation, error)
+type ChatV4Transport interface
+  FrameExchanger
+type ChatV4Client struct
+func NewChatV4Client(t ChatV4Transport) *ChatV4Client
+type ChatV4Dispatcher struct
+  Handler ChatV4
+  HandlerFor func(ctx context.Context) ChatV4
+func (ChatV4Client) WithContext(ctx context.Context) *ChatV4Client
+func (ChatV4Dispatcher) RemoteMethodProfile(contract, method string) (string, bool)
+func (ChatV4Client) GetHistoryWindow() (result ChatHistoryRead, err error)
+func (ChatV4Client) Start(request RequestV4) (result ChatAdmission, err error)
+func (ChatV4Client) Observe(request string, cursor, maxDeltas, maxBytes, waitMs int64) (result ChatPage, err error)
+func (ChatV4Client) Cancel(request string) (result ChatCancellation, err error)
+func (ChatV4Dispatcher) DescribeService() (contract string, ready bool, why string)
+func (ChatV4Dispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string)
+func (ChatV4Dispatcher) ServiceContract() string
+func (ChatV4Dispatcher) DescribeServiceDefinitionHash() string
+func (ChatV4Dispatcher) WriteFrame(frame []byte) error
+func (ChatV4Dispatcher) ExchangeFrame(frame []byte) ([]byte, error)
+func (ChatV4Dispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error)
 type Preloader interface
   Preload(request Request) (PreloadReply, error)
 type PreloaderTransport interface
@@ -1848,6 +1903,14 @@ func DecodeChatOptionsAt(in []byte, depth, limit int) (*ChatOptions, int, error)
 func EncodeChatOptionsAt(v *ChatOptions, depth int) []byte
 func EncodeChatOptions(v *ChatOptions) []byte
 func DecodeChatOptions(in []byte) (*ChatOptions, error)
+func DecodeChatReasoningV4At(in []byte, depth, limit int) (*ChatReasoningV4, int, error)
+func EncodeChatReasoningV4At(v *ChatReasoningV4, depth int) []byte
+func EncodeChatReasoningV4(v *ChatReasoningV4) []byte
+func DecodeChatReasoningV4(in []byte) (*ChatReasoningV4, error)
+func DecodeChatOptionsV4At(in []byte, depth, limit int) (*ChatOptionsV4, int, error)
+func EncodeChatOptionsV4At(v *ChatOptionsV4, depth int) []byte
+func EncodeChatOptionsV4(v *ChatOptionsV4) []byte
+func DecodeChatOptionsV4(in []byte) (*ChatOptionsV4, error)
 func DecodeChatPartAt(in []byte, depth, limit int) (*ChatPart, int, error)
 func EncodeChatPartAt(v *ChatPart, depth int) []byte
 func EncodeChatPart(v *ChatPart) []byte
@@ -1888,6 +1951,14 @@ func DecodeRequestV3At(in []byte, depth, limit int) (*RequestV3, int, error)
 func EncodeRequestV3At(v *RequestV3, depth int) []byte
 func EncodeRequestV3(v *RequestV3) []byte
 func DecodeRequestV3(in []byte) (*RequestV3, error)
+func DecodeChatContentV4At(in []byte, depth, limit int) (*ChatContentV4, int, error)
+func EncodeChatContentV4At(v *ChatContentV4, depth int) []byte
+func EncodeChatContentV4(v *ChatContentV4) []byte
+func DecodeChatContentV4(in []byte) (*ChatContentV4, error)
+func DecodeRequestV4At(in []byte, depth, limit int) (*RequestV4, int, error)
+func EncodeRequestV4At(v *RequestV4, depth int) []byte
+func EncodeRequestV4(v *RequestV4) []byte
+func DecodeRequestV4(in []byte) (*RequestV4, error)
 func DecodeChatTimingAt(in []byte, depth, limit int) (*ChatTiming, int, error)
 func EncodeChatTimingAt(v *ChatTiming, depth int) []byte
 func EncodeChatTiming(v *ChatTiming) []byte

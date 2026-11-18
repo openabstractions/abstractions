@@ -36,7 +36,12 @@ func (r *applicationV3BoundReceiver) Call(string, appmodel.GatewayCall) (applica
 type applicationOfferPlanProbe struct {
 	applications.ApplicationsOperator
 	plan applications.ModelOfferDownloadPlan
-	page applications.ModelOfferPage
+	page   applications.ModelOfferPage
+	grants applications.QuestionGrants
+}
+
+func (r *applicationOfferPlanProbe) ReadQuestionGrants(string, string, int64) (applications.QuestionGrants, error) {
+	return r.grants, nil
 }
 
 func (r *applicationOfferPlanProbe) ReadModelOffer(string, string, string) (applications.ModelOfferDownloadPlan, error) {
@@ -81,6 +86,9 @@ func measureApplicationV3Reply(v any) (int, error) {
 	case applications.ModelOfferPage:
 		t.receiver = &applications.ApplicationsOperatorDispatcher{Handler: &applicationOfferPlanProbe{page: value}}
 		_, err = applications.NewApplicationsOperatorClient(t).ListModelOffers("")
+	case applications.QuestionGrants:
+		t.receiver = &applications.ApplicationsOperatorDispatcher{Handler: &applicationOfferPlanProbe{grants: value}}
+		_, err = applications.NewApplicationsOperatorClient(t).ReadQuestionGrants("measure", "", 1)
 	default:
 		return 0, errors.New("applications: unsupported reply measurement")
 	}

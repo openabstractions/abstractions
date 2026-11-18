@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -1665,7 +1666,9 @@ func (p *servicePanel) modelHostRegisterRoot(ctx context.Context, path string, a
 	} else if !bytes.Equal(existing, config) {
 		return modelHostRootState{}, modelHostFail(http.StatusConflict, errors.New("the approved inventory config changed before registration"))
 	}
-	setup.KeepStoreRoot(ctx, root.Store, root.Path)
+	if err := saveModelHostFolder(ctx, root.Store, root.Path); err != nil {
+		return modelHostRootState{}, err
+	}
 	if !exact {
 		if err := p.addModelHostInventoryProvider(ctx, root, programs.Inventory); err != nil {
 			return modelHostRootState{}, modelHostFail(http.StatusServiceUnavailable, errors.New("the approved config is saved; provider registration is unresolved and can be retried: "+err.Error()))
@@ -1845,3 +1848,21 @@ func (p *servicePanel) findModelHostModel(ctx context.Context, root modelHostRoo
 }
 
 var _ = multipart.ErrMessageTooLarge
+
+// errModelHostFolderNotSaved is what the person reads when the chosen folder
+// could not be written to the model folders setting.
+var errModelHostFolderNotSaved = errors.New("OpenAbstractions couldn't save this folder as a place for models. Try again.")
+
+// saveModelHostFolder writes the chosen folder to the model folders setting.
+// A failure writes its cause to the log and answers the person's sentence.
+func saveModelHostFolder(ctx context.Context, store, folder string) error {
+	editor, err := setup.SetupStoreRootsEditor(ctx)
+	if err == nil {
+		err = setup.WriteStoreRoot(editor, store, folder)
+	}
+	if err != nil {
+		log.Printf("model hosting: the folder for %s was not saved as a model folder: %v", store, err)
+		return modelHostFail(http.StatusServiceUnavailable, errModelHostFolderNotSaved)
+	}
+	return nil
+}

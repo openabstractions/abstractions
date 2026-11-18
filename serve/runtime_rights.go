@@ -53,17 +53,40 @@ const (
 // the in-process decision point its resource services ask, the operator
 // programs that administer it, and the installation rules those programs hold.
 type runtimeRights struct {
+	// pinMoves tells its followers when Rights moves an image pin.
+	pinMoves pinMoves
+	// keptWakes is the kept-wake record beside the rights file.
+	keptWakes     *keptWakes
+	keptWakesOnce sync.Once
+	// startupCarried closes once the start's carry of earlier start
+	// permits has run.
+	startupCarried     chan struct{}
+	startupCarriedOnce sync.Once
 	// fullTools lists removed senders whose full-tools rules are still to go.
 	fullTools *fullToolsRemovals
 	// fullToolsSenderRegistered reports whether a sender app is registered;
 	// nil knows no registry and refuses nothing.
 	fullToolsSenderRegistered func(name string) bool
+	// fullToolsSweep sweeps the full-tools rules after a lost removals
+	// record once every registration is read; before that it does nothing.
+	fullToolsSweep func(context.Context)
 	// fullToolsProgramRegistered reports whether an app with program is
-	// registered; nil sweeps no receiving app.
-	fullToolsProgramRegistered func(program string) bool
+	// registered, on ctx; an error is an answer that could not be read. Nil
+	// sweeps no receiving app.
+	fullToolsProgramRegistered func(ctx context.Context, program string) (bool, error)
 	// fullToolsQuestions withdraws the open full-tools questions whose
 	// target match selects; nil withdraws nothing.
 	fullToolsQuestions func(match func(subject, resource string) bool)
+	// sourceRegistrations lists the declared sources for permission words;
+	// nil knows none.
+	// A read on ctx that could not finish reports false.
+	sourceRegistrations func(ctx context.Context) ([]product.SourceRegistration, bool)
+	// sourceTitleMemory keeps the last app title proven for each source.
+	sourceTitleMemory *product.SourceTitleMemory
+	// sourceAppTitles finds the apps that registered sources; nil knows
+	// none.
+	// unread hears each title that could not be read on ctx.
+	sourceAppTitles func(ctx context.Context, unread func(error)) product.AppTitles
 
 	// rolesRefreshFailed is the last logged outcome of the application
 	// roles refresh, under rolesRefreshMu.
@@ -97,8 +120,11 @@ type runtimeRights struct {
 	applications            *applicationDirectory
 	// savedKeyNamed reports whether account holds a saved key of that name;
 	// the credentials composition sets it before the runtime serves.
-	savedKeyNamed            func(account, name string) bool
-	messagePairing           *runtimePairingState
+	savedKeyNamed  func(account, name string) bool
+	messagePairing *runtimePairingState
+	// startCarries are the earlier start answers naming an app, carried in
+	// the edit that moves the app's holder.
+	startCarries             func(ctx context.Context, name string) ([]rights.RuleCarry, error)
 	applicationRolesRequired bool
 	// Current independent operator defaults are composed by the Config owner.
 	// This lookup preserves its claim during provider cleanup; Rights still
@@ -134,6 +160,9 @@ type runtimeRights struct {
 	// returned are still pending about subject.
 	// Nil names none. Assign before serving.
 	pendingQuestions        func(subject rwire.Subject, ids []string) ([]string, error)
+	// changedProgramKept reports whether the person answered Allow to the
+	// changed-program question about program at image.
+	changedProgramKept func(program, image string) bool
 	pendingQuestionsContext func(context.Context, rwire.Subject, []string) ([]string, error)
 	// pairedInput admits the paired input-profile question a consuming request
 	// raised. Nil admits none. Assign before serving.
@@ -142,7 +171,10 @@ type runtimeRights struct {
 	// typedFirstUse admits a canonical service effect after a quiet missing
 	// permit and returns the id of the question pending for it, or "".
 	// Assign before serving; the Asks owner owns occurrence and consent lifecycle.
-	typedFirstUse      func(context.Context, rwire.PermissionEffect) string
+	typedFirstUse func(context.Context, rwire.PermissionEffect) string
+	// turnedOff names the app the person turned off that alone holds a
+	// program. Nil names none. Assign before serving.
+	turnedOff          func(ctx context.Context, program string) (string, bool)
 	providerSetupGuard func(context.Context, asks.PermissionRequest) (func() error, error)
 	// peerElevated classifies a bound peer for the elevated-callers default
 	// (runtime_elevated.go); nil is identity's bound attribute. Tests set it.
@@ -313,11 +345,23 @@ func composeRightsBeforeLoad(start context.Context, options runtimeFlags) (retai
 		}
 	}
 	r.policy.Logger = slog.Default()
+	r.startupCarried = make(chan struct{})
+	r.kept()
 	r.policy.OwnPublisher = ownRuntimePublisher
+	r.policy.PinMoved = r.pinMoves.moved
+	// A signer found revoked in the background reaches every live holder
+	// now: remembered publishers go and each holder decides again.
+	policy := r.policy
+	signerRevocationChecks.onRevokedSigner(func() {
+		if err := policy.IdentityChanged(); err != nil {
+			slog.Warn("rights: a revoked signer's live holders were not all decided again", "error", err)
+		}
+	})
 	if !r.policyOutage {
 		r.policy.UseIntegrityRecord(integrityRecordPath(state))
 	}
 	r.policy.MetaHolder = r.refuseAnswerer
+	r.policy.ResourceFamily = startPermitFamily
 	if start != nil && !r.policyOutage {
 		// Answering rights persist; enrollments written with the
 		// former 30-day lapse lose it. A failed repair is retried next start.
@@ -1372,6 +1416,7 @@ func (r *runtimeRights) configure(o *host.Options, actions []string) error {
 		return nil
 	}
 	// This owner versions native defaultExcluded semantics. Bump on a semantic change.
+	// A bump changes the observation only; it never refuses a stored minimum.
 	var refused []string
 	o.RightsActions, refused = r.policy.ConfigureInstallationActions(append(o.RightsActions, actions...))
 	for _, action := range refused {
@@ -1470,7 +1515,7 @@ func (r *runtimeRights) peerImageStanding(ctx context.Context, peer *identity.Pe
 	if r == nil || r.policy == nil {
 		return rights.ImageStanding{Outcome: rights.ImageRefused}
 	}
-	ev, subject, ok := r.policy.PeerImageEvidence(peer)
+	ev, subject, ok := r.policy.PeerImageEvidence(ctx, peer)
 	if !ok {
 		return rights.ImageStanding{Outcome: rights.ImageRefused}
 	}

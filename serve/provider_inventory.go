@@ -39,15 +39,25 @@ func validProviderStores(d providerDeclaration) string {
 	return ""
 }
 
-// reservedStore reports a store name reserved for OA's own inventory.
+// reservedStore reports a store name reserved for OA's own inventory: the
+// package store and each of Setup's stores.
 func reservedStore(name string) bool {
-	if reservedPictureStore(name) {
-		return true
-	}
-	return strings.EqualFold(name, packageStoreName)
+	return setupStore(strings.ToLower(name)) || strings.EqualFold(name, packageStoreName)
 }
 
-func reservedPictureStore(name string) bool { return strings.EqualFold(name, setupPictureStore) }
+// setupInventoryProvider is the declaration name of the inventoryd Setup
+// registers for one of its stores: oa-setup-picture for the picture store
+// and oa-setup-chat-<id> for the chat store oa-chat-<id>. Every other store,
+// the catalogue's included, has none.
+func setupInventoryProvider(store string) string {
+	if store == setupPictureStore {
+		return setupPictureProviderName
+	}
+	if id, ok := strings.CutPrefix(store, "oa-chat-"); ok && setupStore(store) {
+		return "oa-setup-chat-" + id
+	}
+	return ""
+}
 
 // reservedStoreReported keeps the declarations already reported for a
 // reserved store, so a refresh repeats no line.
@@ -59,22 +69,25 @@ func refuseReservedStore(report func(error), program, store string) {
 	if _, seen := reservedStoreReported.LoadOrStore(program+"\x00"+strings.ToLower(store), true); seen || report == nil {
 		return
 	}
-	if reservedPictureStore(store) {
-		report(fmt.Errorf("runtime providers: the store %s is reserved for OA's picture inventory; the store is refused", store))
+	if setupStore(strings.ToLower(store)) {
+		report(fmt.Errorf("runtime providers: the store %s is reserved for Setup's own inventory; the store is refused", store))
 		return
 	}
 	report(fmt.Errorf("runtime providers: %s declares the store %s, which is OA's own model store; the store is refused", program, store))
 }
 
-// isPictureInventorySource identifies the one declaration eligible to provide
-// the reserved store. Transport and inventory.provide still bind every call.
-func (s *providerSupervisor) isPictureInventorySource(store string) bool {
+// isSetupInventorySource identifies the one declaration eligible to provide
+// a store of Setup's: the operator's inventoryd beside this runtime,
+// registered under the store's provider name and declaring that store alone.
+// Transport and inventory.provide still bind every call.
+func (s *providerSupervisor) isSetupInventorySource(store string) bool {
 	d := s.file.Declaration
-	if store != setupPictureStore || d.Name != setupPictureProviderName ||
+	name := setupInventoryProvider(store)
+	if name == "" || d.Name != name ||
 		s.file.registrationSource != registration.SourceOperator || s.file.Disabled ||
 		d.Transport != transportNative || d.role() != wire.DeclarationRoleProvider ||
 		!slices.Contains(d.Contracts, storageInventorySource) ||
-		!slices.Equal(d.resources("store"), []string{setupPictureStore}) ||
+		!slices.Equal(d.resources("store"), []string{store}) ||
 		s.p.installation == "" || s.unavailableReason() != "" {
 		return false
 	}
@@ -83,15 +96,15 @@ func (s *providerSupervisor) isPictureInventorySource(store string) bool {
 	return err == nil && same
 }
 
-// filterPictureInventory rechecks the reserved store before using a probe's
-// accepted list. It leaves the existing handling of other stores intact.
-func (s *providerSupervisor) filterPictureInventory(ctx context.Context, accepted []string) []string {
+// filterSetupInventory rechecks Setup's reserved stores before using a
+// probe's accepted list. It leaves the handling of other stores intact.
+func (s *providerSupervisor) filterSetupInventory(ctx context.Context, accepted []string) []string {
 	return slices.DeleteFunc(accepted, func(resource string) bool {
 		store := strings.TrimPrefix(resource, "store:")
-		if !reservedPictureStore(store) {
+		if !setupStore(strings.ToLower(store)) {
 			return false
 		}
-		if !s.isPictureInventorySource(store) {
+		if !s.isSetupInventorySource(store) {
 			refuseReservedStore(s.p.report, s.file.Declaration.Program, store)
 			return true
 		}
@@ -110,7 +123,7 @@ func (s *providerSupervisor) acceptStores(ctx context.Context, described []strin
 		if !slices.Contains(declared, store) || slices.Contains(accepted, resource) {
 			continue
 		}
-		if reservedStore(store) && !s.isPictureInventorySource(store) {
+		if reservedStore(store) && !s.isSetupInventorySource(store) {
 			refuseReservedStore(s.p.report, s.file.Declaration.Program, store)
 			continue
 		}

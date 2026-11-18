@@ -63,10 +63,10 @@ func emitRustIncluded(b backend, s *Definition) string {
 	}
 	s = importCarriers(s)
 	body := genRustBody(s)
-	body = rsMustReplace(body, "struct Reader<'a> {\n    buf: &'a [u8],\n    pos: usize,\n    depth: i32,\n}", "struct Reader<'a> {\n    buf: &'a [u8],\n    pos: usize,\n    depth: i32,\n    limit: i32,\n}")
+	body = rsMustReplace(body, "    depth: i32,\n    // The max_encoded", "    depth: i32,\n    limit: i32,\n    // The max_encoded")
 	body = rsMustReplace(body, "if self.depth > DEPTH_LIMIT {", "if self.depth > self.limit {")
 	// A selection without decoders constructs no reader; every construction present gains the default limit.
-	body = strings.ReplaceAll(body, "depth: 0 }", "depth: 0, limit: DEPTH_LIMIT }")
+	body = strings.ReplaceAll(body, "depth: 0, proven: Default::default() }", "depth: 0, limit: DEPTH_LIMIT, proven: Default::default() }")
 	if len(s.Imports) > 0 && s.Document != "" && !s.Envelope(s.Document) {
 		term := ""
 		if s.Encoding.TrailingNewline() {
@@ -160,7 +160,7 @@ fn named_encode_%[2]s(v: &%[1]s, depth: i32) -> ::std::result::Result<::std::vec
 }
 
 fn decode_%[2]s_at(data: &[u8], depth: i32, limit: i32) -> ::std::result::Result<(%[1]s, usize), Refusal> {
-    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT } };
+    let mut r = Reader { buf: data, pos: 0, depth, limit: if limit < DEPTH_LIMIT { limit } else { DEPTH_LIMIT }, proven: Default::default() };
     if depth < 0 || limit < 1 {
         return r.refuse("depth_exceeded");
     }
@@ -193,7 +193,7 @@ pub fn encode_%[2]s_document(v: &%[1]s) -> ::std::result::Result<::std::vec::Vec
 
 pub fn decode_%[2]s_document(data: &[u8]) -> ::std::result::Result<%[1]s, Refusal> {
     let (v, n) = decode_%[2]s_at(data, 0, DEPTH_LIMIT)?;
-    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT };
+    let mut r = Reader { buf: data, pos: n, depth: 0, limit: DEPTH_LIMIT, proven: Default::default() };
     r.skip_ws();
     if r.pos != data.len() {
         return r.refuse("trailing_bytes");

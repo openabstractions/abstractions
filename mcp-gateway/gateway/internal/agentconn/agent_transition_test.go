@@ -16,32 +16,6 @@ import (
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/cacheproducer"
 )
 
-func TestAgentTransitionRecoveryCaptureExactFields(t *testing.T) {
-	prior := agentPrevious{Application: "oa-claude-integration", Program: "/owned/helper", FileKey: "native-key", Revision: "revision"}
-	marker := codexSetupMarker{Scope: "scope", Self: "self", CLI: "cli", State: "state", Name: "OpenAbstractions", Active: true, Previous: &prior}
-	raw, err := json.Marshal(marker)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := decodeCodexSetupMarker(raw); err != nil {
-		t.Fatal(err)
-	}
-	for _, changed := range [][]byte{
-		bytes.Replace(raw, []byte(`"Previous"`), []byte(`"previous"`), 1),
-		bytes.Replace(raw, []byte(`"Scope"`), []byte(`"scope"`), 1),
-		bytes.Replace(raw, []byte(`"revision":"revision"`), []byte(`"Revision":"revision"`), 1),
-		bytes.Replace(raw, []byte(`"revision":"revision"`), []byte(`"revision":null`), 1),
-		bytes.Replace(raw, []byte(`"revision":"revision"`), []byte(`"revision":"revision","revision":"other"`), 1),
-	} {
-		if bytes.Equal(raw, changed) {
-			t.Fatal("fixture did not change")
-		}
-		if _, err := decodeCodexSetupMarker(changed); err == nil {
-			t.Fatalf("accepted changed capture: %s", changed)
-		}
-	}
-}
-
 func TestOwnedConnectionTransitionBoundaries(t *testing.T) {
 	for _, mode := range []string{"success", "add-failed", "remove-lost", "add-lost", "foreign-after-remove", "readback-unknown", "marker-race", "identity-race"} {
 		t.Run(mode, func(t *testing.T) {
@@ -218,7 +192,7 @@ func checkClaudeOwnedUserTransition(t *testing.T, legacy, failAdd bool) {
 		}
 		return v.run(ctx, cli, project, args)
 	}
-	err = applyAgentTransition(context.Background(), agentTransitionOptions{product: "claude", state: o.state, cli: o.cli, scope: o.userRoot, previous: previous}, newImage, run, nil)
+	err = applyAgentTransition(context.Background(), agentTransitionOptions{product: "claude", state: o.state, cli: o.cli, scope: o.userRoot, previous: previous}, newImage, run)
 	if !newSeen || failAdd != (err != nil) || failAdd && !strings.Contains(err.Error(), "exact prior connection restored") {
 		t.Fatal("transition did not have the expected disposition", newSeen, err)
 	}
@@ -240,37 +214,5 @@ func checkClaudeOwnedUserTransition(t *testing.T, legacy, failAdd bool) {
 	}
 	if raw, err := os.ReadFile(old); err != nil || string(raw) != "identity fixture; never executed" {
 		t.Fatal("old image changed", err)
-	}
-}
-
-func TestAgentTransitionCodexOwnedUserCommandAndMarker(t *testing.T) {
-	o, self, home, v := codexFixture(t)
-	o.name = "OpenAbstractions"
-	old := filepath.Join(filepath.Dir(self), "oa-codex-integration")
-	if err := os.Rename(self, old); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := applyCodexSetup(context.Background(), o, old, home, v.run); err != nil {
-		t.Fatal(err)
-	}
-	id, err := fileid.Resolve(context.Background(), fileid.Self, old, fileid.Options{Links: fileid.RefuseLinks})
-	if err != nil {
-		t.Fatal(err)
-	}
-	newImage := filepath.Join(filepath.Dir(old), "oa-codex-integration-"+strings.Repeat("b", 64))
-	if err := os.WriteFile(newImage, []byte("new kept native fixture"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	previous := agentPrevious{Application: "oa-codex-integration", Program: old, FileKey: id.Key(), Revision: "native-revision"}
-	if err := applyAgentTransition(context.Background(), agentTransitionOptions{product: "codex", state: o.state, cli: o.cli, scope: home, previous: previous}, newImage, nil, v.run); err != nil {
-		t.Fatal(err)
-	}
-	o.action = "connections"
-	page, err := applyCodexSetup(context.Background(), o, newImage, home, v.run)
-	if err != nil || page.Program != newImage || page.Registration != "saved" || !reflect.DeepEqual(page.Previous, &previous) {
-		t.Fatal(page, err)
-	}
-	if _, err := os.Stat(old); err != nil {
-		t.Fatal("old image removed", err)
 	}
 }

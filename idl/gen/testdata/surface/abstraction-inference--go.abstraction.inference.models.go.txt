@@ -217,6 +217,7 @@ func NewModelsClient(t ModelsTransport) *ModelsClient
 type ModelsDispatcher struct
   Handler Models
   HandlerFor func(ctx context.Context) Models
+  ParkedObserve func(context.Context, *int64) (Models, error)
 func (ModelsClient) WithContext(ctx context.Context) *ModelsClient
 func (ModelsDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (ModelsClient) List(cursor string, limit int64) (result ModelList, err error)

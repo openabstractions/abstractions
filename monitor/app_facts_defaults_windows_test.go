@@ -46,7 +46,7 @@ func TestAppPageDefaultsFollowTheRuntimeUnderAShortAlias(t *testing.T) {
 	if strings.EqualFold(short, long) {
 		t.Skip("filesystem has no distinct DOS alias for this file")
 	}
-	entry := fwire.ApplicationEntry{Descriptor: fwire.ApplicationDescriptor{Name: "pretend-lemonade", Program: long, Title: "Pretend Lemonade"}}
+	entry := fwire.ApplicationEntry{Descriptor: fwire.ApplicationDescriptor{Name: "pretend-engine", Program: long, Title: "Pretend Lemonade"}}
 	listed := func() []string {
 		facts := appFacts{RulesOutcome: "page", Defaults: []appDefault{}}
 		appDefaultFacts(context.Background(), entry, &facts)

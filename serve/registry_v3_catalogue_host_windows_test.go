@@ -14,42 +14,33 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 func TestCatalogueHostPrivateRegistration(t *testing.T) {
 	ctx := t.Context()
 	state, localData := t.TempDir(), t.TempDir()
 	d := registration1459Directory(t, state)
-	official, _ := product.OfficialAgentProgram("opencode")
-	program := filepath.Join(localData, filepath.FromSlash(official.LocalAppData))
-	other := filepath.Join(localData, "other.exe")
+	program := filepath.Join(localData, "Programs", "Host", "Host.exe")
 	if err := os.MkdirAll(filepath.Dir(program), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{program, other} {
-		if err := os.WriteFile(path, []byte("fixture image"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(program, []byte("fixture image"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	// The proof seam substitutes only the platform signer verdict. File
 	// custody, owner write, retained index, and read projections are real.
-	signer, selected := official.Signer, program
 	open := func(ctx context.Context, peer fileid.Peer, path string) (*heldApplicationManifest, error) {
 		if path != program {
 			t.Fatalf("catalogue owner requested a different image: %q", path)
 		}
-		held, err := openHeldApplicationImage(ctx, peer, selected)
+		held, err := openHeldApplicationImage(ctx, peer, program)
 		if err == nil {
-			held.Code = identity.Code{Subject: signer, Trusted: true}
+			held.Code = identity.Code{Subject: "Fixture Host Vendor", Trusted: true}
 			held.Proof = identity.ProofBound
 		}
 		return held, err
 	}
-	if _, _, err := holdCatalogueHost(ctx, fileid.Self, "opencode", localData, openRegistryProgramImage); err == nil {
-		t.Fatal("native image owner accepted an unsigned fixture")
-	}
-	pin, image, err := holdCatalogueHost(ctx, fileid.Self, "opencode", localData, open)
+	pin, image, err := fixtureHostImage(ctx, program, open)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +100,7 @@ func TestCatalogueHostPrivateRegistration(t *testing.T) {
 	checkCompanion(catalogueHostRecord{})
 	mark = selfMark{}
 	checkCompanion(catalogueHostRecord{})
-	proof, err := holdKeptCatalogueHost(ctx, fileid.Self, "opencode", localData, record.Reference, record, open)
+	proof, err := fixtureKeptHostImage(ctx, program, record, open)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,30 +125,18 @@ func TestCatalogueHostPrivateRegistration(t *testing.T) {
 	if err := proof.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := holdKeptCatalogueHost(ctx, fileid.Self, "opencode", localData, "", record, open); err == nil {
-		t.Fatal("removed enrollment reference admitted")
-	}
 	replaced := record
 	replaced.Image.FileKey += "-different"
-	if _, err := holdKeptCatalogueHost(ctx, fileid.Self, "opencode", localData, record.Reference, replaced, open); err == nil {
+	if _, err := fixtureKeptHostImage(ctx, program, replaced, open); err == nil {
 		t.Fatal("different held file admitted")
 	}
-	signer = "another publisher"
-	if _, _, err := holdCatalogueHost(ctx, fileid.Self, "opencode", localData, open); err == nil {
-		t.Fatal("wrong publisher accepted")
-	}
-	signer, selected = official.Signer, other
-	if _, _, err := holdCatalogueHost(ctx, fileid.Self, "opencode", localData, open); err == nil {
-		t.Fatal("wrong path accepted")
-	}
-	selected = program
 	if err := os.Rename(program, program+".old"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(program, []byte("another fixture image"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := holdKeptCatalogueHost(ctx, fileid.Self, "opencode", localData, record.Reference, record, open); err == nil {
+	if _, err := fixtureKeptHostImage(ctx, program, record, open); err == nil {
 		t.Fatal("replacement inherited the prior reference")
 	}
 	if _, found, err := d.applicationV3Declaration(ctx, "opencode"); found || err != nil {

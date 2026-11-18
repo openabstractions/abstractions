@@ -5,6 +5,13 @@
 //	func TestHost(t *testing.T) {
 //		plugtest.Check(t, myagent.Host{Home: t.TempDir()}, plugtest.Fixture{...})
 //	}
+//
+// RunContract runs the built plug against an isolated runtime. Where the
+// plug's Panel manifest declares an agent_host signer, run it in a build
+// with the tag oa_identitytest, in which the plug counts its stand-in agent
+// programs as that signer's:
+//
+//	go test -tags oa_identitytest ./...
 package plugtest
 
 import (

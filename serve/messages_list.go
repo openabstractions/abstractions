@@ -305,7 +305,7 @@ func (o *messageObserver) inboxSnapshotWithDiscovery(needs *[]msg.AgentApplicati
 		if subject.Account != row.subject.Account || session != row.session || !sameInboxProcess(process, row.process) {
 			return nil, "", errors.New("messages: list native owner changed")
 		}
-		info, allowed, err := d.captureApplicationAgent(r.ctx, peer, row.application)
+		info, allowed, err := d.captureChatHolder(r.ctx, peer, row.application)
 		if err != nil {
 			return nil, "", err
 		}
@@ -329,13 +329,23 @@ func (o *messageObserver) inboxSnapshotWithDiscovery(needs *[]msg.AgentApplicati
 		starts[messageInboxStartKey(inbox.Program, inbox.Context)] = messageNativeInboxStart(r.host.messages, row)
 		visible = append(visible, inbox)
 	}
+	// A registration write withdraws the published roles until it ends. The
+	// listing waits for them to be read again: a partial listing would lose
+	// every agent's known chats for that moment.
+	if roles := d.roles.Load(); (roles == nil || roles.messaging == nil) && d.v3 != nil {
+		if err := d.refreshRoles(r.ctx); err != nil {
+			return nil, "", err
+		}
+		if err := d.refreshMessageParties(r.ctx); err != nil {
+			return nil, "", err
+		}
+	}
 	// An approved registered recipe supplies an inactive routing context.
 	// This projection performs no start or permission request.
 	if roles := d.roles.Load(); roles != nil && roles.messaging != nil {
 		if err := roles.messaging.current(r.ctx); err != nil {
 			return nil, "", err
 		}
-		running := d.appsRunning(r.ctx)
 		// Every agent's discovery refresh starts before any is waited for.
 		// Discovery runs only for agents this sender may message: their
 		// decisions come first, and only those agents' refreshes start.
@@ -416,7 +426,7 @@ func (o *messageObserver) inboxSnapshotWithDiscovery(needs *[]msg.AgentApplicati
 				}
 				if !found {
 					starts[messageInboxStartKey("app:"+agent.name, chat.Context)] = messageInboxStart{at: time.UnixMilli(chat.LastSeenUnixMs), word: messageLastSeenWord, first: r.host.messages.retainedChatStarted(r.ctx, chat)}
-					inbox := retainedChatInbox(agent.name, chat, profile, profileErr, running)
+					inbox := retainedChatInbox(agent.name, chat, profile, profileErr)
 					if !chat.Archived {
 						inbox.WakeBlocked = r.host.messages.chatWakeBlocked(r.ctx, chat.Account, chat.Program, chat.Context)
 						if inbox.WakeBlocked != nil {
@@ -441,7 +451,7 @@ func (o *messageObserver) inboxSnapshotWithDiscovery(needs *[]msg.AgentApplicati
 					listed = listed || row.Program == "app:"+agent.name && row.Context == s.Context
 				}
 				if !listed {
-					inbox := discoveredChatInbox(agent.name, s, profile, profileErr, running)
+					inbox := discoveredChatInbox(agent.name, s, profile, profileErr)
 					starts[messageInboxStartKey(inbox.Program, inbox.Context)] = messageInboxStart{at: time.UnixMilli(inbox.LastSeenUnixMs), word: messageLastActiveWord}
 					visible = append(visible, inbox)
 				}

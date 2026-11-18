@@ -4,11 +4,28 @@ const HEX = "0123456789abcdef";
 const ENC = new TextEncoder();
 const SHORT = { 0x22: '\\"', 0x5c: "\\\\", 0x08: "\\b", 0x0c: "\\f", 0x0a: "\\n", 0x0d: "\\r", 0x09: "\\t" };
 
+// Out writes into one growing byte buffer; b is a view of the bytes written.
 class Out {
-  constructor() { this.b = []; }
-  byte(c) { this.b.push(c); }
-  ascii(s) { for (let i = 0; i < s.length; i++) this.b.push(s.charCodeAt(i)); }
-  bytes() { return Uint8Array.from(this.b); }
+  constructor() { this.buf = new Uint8Array(256); this.n = 0; }
+  get b() { return this.buf.subarray(0, this.n); }
+  room(k) {
+    if (this.n + k <= this.buf.length) return;
+    let size = this.buf.length * 2;
+    while (size < this.n + k) size *= 2;
+    const grown = new Uint8Array(size);
+    grown.set(this.buf.subarray(0, this.n));
+    this.buf = grown;
+  }
+  byte(c) { this.room(1); this.buf[this.n++] = c; }
+  ascii(s) { this.room(s.length); for (let i = 0; i < s.length; i++) this.buf[this.n++] = s.charCodeAt(i); }
+  // utf8 writes s as UTF-8 and returns the offset where it starts.
+  utf8(s) {
+    this.room(s.length * 3);
+    const at = this.n;
+    this.n += ENC.encodeInto(s, this.buf.subarray(at)).written;
+    return at;
+  }
+  bytes() { return this.buf.slice(0, this.n); }
 }
 
 function escByte(out, c) {
@@ -77,7 +94,14 @@ function rawmap(out, m, depth) {
 
 function esc(out, s) {
   out.byte(0x22);
-  for (const c of ENC.encode(s)) escByte(out, c);
+  const at = out.utf8(s), end = out.n;
+  let i = at;
+  while (i < end) { const c = out.buf[i]; if (c < 0x20 || c === 0x22 || c === 0x5c) break; i++; }
+  if (i < end) {
+    const rest = out.buf.slice(i, end);
+    out.n = i;
+    for (const c of rest) escByte(out, c);
+  }
   out.byte(0x22);
 }
 
@@ -85,30 +109,37 @@ function binaryPresent(value) {
   if (!(value instanceof Uint8Array)) throw new Refusal("wrong_type", 0);
   return value.length !== 0;
 }
+const BASE64 = new TextEncoder().encode("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
+const BASE64_DIGIT = (() => { const t = new Int8Array(256).fill(-1); BASE64.forEach((c, i) => { t[c] = i; }); return t; })();
+const ASCII = new TextDecoder("latin1");
 function encodeBinary(value) {
   binaryPresent(value);
-  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  const out = [];
-  for (let i = 0; i < value.length; i += 3) {
-    const left = value.length - i;
-    const v = (value[i] << 16) | ((left > 1 ? value[i+1] : 0) << 8) | (left > 2 ? value[i+2] : 0);
-    out.push(alphabet[(v >>> 18) & 63], alphabet[(v >>> 12) & 63], left > 1 ? alphabet[(v >>> 6) & 63] : "=", left > 2 ? alphabet[v & 63] : "=");
+  const out = new Uint8Array(Math.ceil(value.length / 3) * 4);
+  let o = 0, i = 0;
+  for (const whole = value.length - value.length % 3; i < whole; i += 3) {
+    const v = (value[i] << 16) | (value[i+1] << 8) | value[i+2];
+    out[o++] = BASE64[v >>> 18]; out[o++] = BASE64[(v >>> 12) & 63]; out[o++] = BASE64[(v >>> 6) & 63]; out[o++] = BASE64[v & 63];
   }
-  return out.join("");
+  const left = value.length - i;
+  if (left) {
+    const v = (value[i] << 16) | (left > 1 ? value[i+1] << 8 : 0);
+    out[o++] = BASE64[v >>> 18]; out[o++] = BASE64[(v >>> 12) & 63];
+    out[o++] = left > 1 ? BASE64[(v >>> 6) & 63] : 61; out[o++] = 61;
+  }
+  return ASCII.decode(out);
 }
 function readBinary(r) {
   const text = r.string();
   const bad = () => { throw r.refuse("bad_binary"); };
   if (text.length % 4 !== 0) bad();
-  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   const out = new Uint8Array(text.length / 4 * 3);
   let size = 0;
   for (let i = 0; i < text.length; i += 4) {
     let v = 0, pad = 0;
     for (let j = 0; j < 4; j++) {
-      const c = text[i+j]; let digit = 0;
-      if (c === "=") { if (j < 2 || i+4 !== text.length) bad(); pad++; }
-      else { if (pad !== 0) bad(); digit = alphabet.indexOf(c); if (digit < 0) bad(); }
+      const c = text.charCodeAt(i+j); let digit = 0;
+      if (c === 61) { if (j < 2 || i+4 !== text.length) bad(); pad++; }
+      else { if (pad !== 0) bad(); digit = c < 256 ? BASE64_DIGIT[c] : -1; if (digit < 0) bad(); }
       v = (v << 6) | digit;
     }
     out[size++] = (v >>> 16) & 255;
@@ -3687,6 +3718,8 @@ export function encode(v) {
 
 // A BOM inside a JSON string is data, not a stream signature.
 const DEC = new TextDecoder("utf-8", {ignoreBOM: true});
+// STRICT refuses every byte sequence that is not well-formed UTF-8.
+const STRICT = new TextDecoder("utf-8", {ignoreBOM: true, fatal: true});
 const DEPTH_LIMIT = 64;
 const I64_DIGITS = 19;
 const UNESCAPE = { 0x22: 0x22, 0x5c: 0x5c, 0x2f: 0x2f, 0x62: 0x08, 0x66: 0x0c, 0x6e: 0x0a, 0x72: 0x0d, 0x74: 0x09 };
@@ -3731,7 +3764,7 @@ function validUtf8(b) {
 }
 
 class Reader {
-  constructor(buf) { this.buf = buf; this.pos = 0; this.depth = 0; this.limit = DEPTH_LIMIT; }
+  constructor(buf) { this.buf = buf; this.pos = 0; this.depth = 0; this.limit = DEPTH_LIMIT; this.proven = 0; this.provenEnd = 0; }
 
   refuse(word) { return new Refusal(word, this.pos); }
 
@@ -3749,7 +3782,22 @@ class Reader {
   string() {
     if (this.at() !== 0x22) throw this.refuse("wrong_type");
     this.pos++;
-    const out = [];
+    // A run without escapes or control bytes decodes in place.
+    const start = this.pos;
+    let end = start;
+    while (end < this.buf.length) {
+      const c = this.buf[end];
+      if (c === 0x22 || c === 0x5c || c < 0x20) break;
+      end++;
+    }
+    if (end < this.buf.length && this.buf[end] === 0x22) {
+      let text;
+      try { text = STRICT.decode(this.buf.subarray(start, end)); } catch { this.pos = end + 1; throw this.refuse("bad_string"); }
+      this.pos = end + 1;
+      return text;
+    }
+    const out = Array.from(this.buf.subarray(start, end));
+    this.pos = end;
     for (;;) {
       if (this.pos >= this.buf.length) throw this.refuse("malformed");
       const c = this.buf[this.pos];
@@ -10857,7 +10905,9 @@ function _serviceCheck(kind, value, depth = 0) {
   let valid = false;
   if (kind === "string") {
     valid = typeof value === "string";
-    if (valid) for (const ch of value) {
+    if (valid && typeof value.isWellFormed === "function") {
+      if (!value.isWellFormed()) throw new Refusal("bad_string", 0);
+    } else if (valid) for (const ch of value) {
       const cp = ch.codePointAt(0);
       if (cp >= 0xd800 && cp <= 0xdfff) throw new Refusal("bad_string", 0);
     }
@@ -11035,14 +11085,16 @@ function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   },0);
 }
 
-function _serviceExchange(transport, frame, service, method, argumentsBytes) {
+// The frame is encoded once. Its arguments were checked before encoding;
+// the receiver decodes them.
+function _serviceExchange(transport, service, method, argumentsBytes) {
+  const frame = _serviceRequest(service, method, argumentsBytes);
   const timedExchange = transport.exchangeFrameTimed;
   if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
   const timed = _serviceRequest(service, method, argumentsBytes, 0n);
-  const decoded = _serviceDecode(readOAServiceFrame, timed, 0);
   // The generated depth-zero writer ends its last member with 0, LF, and }.
   const at = timed.length - 3;
-  if (decoded.timeoutMs !== 0n || timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
+  if (timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
     throw new Refusal("malformed", Math.max(0,at));
   }
   return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
@@ -11071,9 +11123,7 @@ export class AuthorizationClient {
     _args.atLeastRevision = atLeastRevision;
     _serviceCheck("OAAuthorizationDecideForAtLeastRevisionArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationDecideForAtLeastRevisionArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationDecideForAtLeastRevisionArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/authorization@1", "DecideForAtLeastRevision", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/authorization@1", "DecideForAtLeastRevision", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/authorization@1", "DecideForAtLeastRevision", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/authorization@1", "DecideForAtLeastRevision");
     const _result = _serviceDecode(readOAAuthorizationDecideForAtLeastRevisionResult, _reply, 1);
     return _result.value;
@@ -11085,9 +11135,7 @@ export class AuthorizationClient {
     _args.limit = limit;
     _serviceCheck("OAAuthorizationListActionDescriptionsArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationListActionDescriptionsArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationListActionDescriptionsArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/authorization@1", "ListActionDescriptions", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/authorization@1", "ListActionDescriptions", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/authorization@1", "ListActionDescriptions", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/authorization@1", "ListActionDescriptions");
     const _result = _serviceDecode(readOAAuthorizationListActionDescriptionsResult, _reply, 1);
     return _result.value;
@@ -11099,9 +11147,7 @@ export class AuthorizationClient {
     _args.resource = resource;
     _serviceCheck("OAAuthorizationDecideArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationDecideArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationDecideArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/authorization@1", "Decide", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/authorization@1", "Decide", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/authorization@1", "Decide", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/authorization@1", "Decide");
     const _result = _serviceDecode(readOAAuthorizationDecideResult, _reply, 1);
     return _result.value;
@@ -11114,9 +11160,7 @@ export class AuthorizationClient {
     _args.resource = resource;
     _serviceCheck("OAAuthorizationDecideForArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationDecideForArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationDecideForArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/authorization@1", "DecideFor", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/authorization@1", "DecideFor", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/authorization@1", "DecideFor", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/authorization@1", "DecideFor");
     const _result = _serviceDecode(readOAAuthorizationDecideForResult, _reply, 1);
     return _result.value;
@@ -11133,9 +11177,7 @@ export class AuthorizationOperatorClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAAuthorizationOperatorObservePolicyArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorObservePolicyArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationOperatorObservePolicyArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@1", "ObservePolicy", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "ObservePolicy", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "ObservePolicy", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "ObservePolicy");
     const _result = _serviceDecode(readOAAuthorizationOperatorObservePolicyResult, _reply, 1);
     return _result.value;
@@ -11155,9 +11197,7 @@ export class AuthorizationOperatorClient {
     _args.description = description;
     _serviceCheck("OAAuthorizationOperatorRegisterDescribedActionArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorRegisterDescribedActionArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationOperatorRegisterDescribedActionArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@1", "RegisterDescribedAction", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "RegisterDescribedAction", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "RegisterDescribedAction", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "RegisterDescribedAction");
     const _result = _serviceDecode(readOAAuthorizationOperatorRegisterDescribedActionResult, _reply, 1);
     return _result.value;
@@ -11169,9 +11209,7 @@ export class AuthorizationOperatorClient {
     _args.questionId = questionId;
     _serviceCheck("OAAuthorizationOperatorApplyFirstUseAllowArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorApplyFirstUseAllowArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationOperatorApplyFirstUseAllowArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@1", "ApplyFirstUseAllow", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "ApplyFirstUseAllow", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "ApplyFirstUseAllow", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "ApplyFirstUseAllow");
     const _result = _serviceDecode(readOAAuthorizationOperatorApplyFirstUseAllowResult, _reply, 1);
     return _result.value;
@@ -11183,9 +11221,7 @@ export class AuthorizationOperatorClient {
     _args.limit = limit;
     _serviceCheck("OAAuthorizationOperatorListPolicyArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorListPolicyArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationOperatorListPolicyArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@1", "ListPolicy", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "ListPolicy", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "ListPolicy", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "ListPolicy");
     const _result = _serviceDecode(readOAAuthorizationOperatorListPolicyResult, _reply, 1);
     return _result.value;
@@ -11197,9 +11233,7 @@ export class AuthorizationOperatorClient {
     _args.rule = rule;
     _serviceCheck("OAAuthorizationOperatorSetRuleArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorSetRuleArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationOperatorSetRuleArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@1", "SetRule", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "SetRule", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "SetRule", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "SetRule");
     const _result = _serviceDecode(readOAAuthorizationOperatorSetRuleResult, _reply, 1);
     return _result.value;
@@ -11213,9 +11247,7 @@ export class AuthorizationOperatorClient {
     _args.resource = resource;
     _serviceCheck("OAAuthorizationOperatorRevokeRuleArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorRevokeRuleArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationOperatorRevokeRuleArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@1", "RevokeRule", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "RevokeRule", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "RevokeRule", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "RevokeRule");
     const _result = _serviceDecode(readOAAuthorizationOperatorRevokeRuleResult, _reply, 1);
     return _result.value;
@@ -11228,9 +11260,7 @@ export class AuthorizationOperatorClient {
     _args.alsoRevokeGrants = alsoRevokeGrants;
     _serviceCheck("OAAuthorizationOperatorStopAnswererArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorStopAnswererArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationOperatorStopAnswererArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@1", "StopAnswerer", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "StopAnswerer", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "StopAnswerer", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "StopAnswerer");
     const _result = _serviceDecode(readOAAuthorizationOperatorStopAnswererResult, _reply, 1);
     return _result.value;
@@ -11246,9 +11276,7 @@ export class AuthorizationOperatorClient {
     _args.questionId = questionId;
     _serviceCheck("OAAuthorizationOperatorRevokeAnswerPermitsArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorRevokeAnswerPermitsArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationOperatorRevokeAnswerPermitsArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@1", "RevokeAnswerPermits", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "RevokeAnswerPermits", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "RevokeAnswerPermits", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "RevokeAnswerPermits");
     const _result = _serviceDecode(readOAAuthorizationOperatorRevokeAnswerPermitsResult, _reply, 1);
     return _result.value;
@@ -11262,9 +11290,7 @@ export class AuthorizationOperatorClient {
     _args.why = why;
     _serviceCheck("OAAuthorizationOperatorSetRuleForArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorSetRuleForArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationOperatorSetRuleForArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@1", "SetRuleFor", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "SetRuleFor", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "SetRuleFor", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "SetRuleFor");
     const _result = _serviceDecode(readOAAuthorizationOperatorSetRuleForResult, _reply, 1);
     return _result.value;
@@ -11278,9 +11304,7 @@ export class AuthorizationOperatorClient {
     _args.why = why;
     _serviceCheck("OAAuthorizationOperatorSetRulesForArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorSetRulesForArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationOperatorSetRulesForArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@1", "SetRulesFor", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "SetRulesFor", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "SetRulesFor", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "SetRulesFor");
     const _result = _serviceDecode(readOAAuthorizationOperatorSetRulesForResult, _reply, 1);
     return _result.value;
@@ -11293,9 +11317,7 @@ export class AuthorizationOperatorClient {
     _args.resource = resource;
     _serviceCheck("OAAuthorizationOperatorReadRuleArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorReadRuleArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationOperatorReadRuleArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@1", "ReadRule", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "ReadRule", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "ReadRule", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "ReadRule");
     const _result = _serviceDecode(readOAAuthorizationOperatorReadRuleResult, _reply, 1);
     return _result.value;
@@ -11307,9 +11329,7 @@ export class AuthorizationOperatorClient {
     _args.action = action;
     _serviceCheck("OAAuthorizationOperatorRegisterActionArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorRegisterActionArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationOperatorRegisterActionArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@1", "RegisterAction", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "RegisterAction", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "RegisterAction", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "RegisterAction");
     const _result = _serviceDecode(readOAAuthorizationOperatorRegisterActionResult, _reply, 1);
     return _result.value;
@@ -11321,9 +11341,7 @@ export class AuthorizationOperatorClient {
     _args.action = action;
     _serviceCheck("OAAuthorizationOperatorRetireActionArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorRetireActionArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationOperatorRetireActionArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@1", "RetireAction", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "RetireAction", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "RetireAction", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "RetireAction");
     const _result = _serviceDecode(readOAAuthorizationOperatorRetireActionResult, _reply, 1);
     return _result.value;
@@ -11336,9 +11354,7 @@ export class AuthorizationOperatorClient {
     _args.resource = resource;
     _serviceCheck("OAAuthorizationOperatorExplainForArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorExplainForArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationOperatorExplainForArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@1", "ExplainFor", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "ExplainFor", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "ExplainFor", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "ExplainFor");
     const _result = _serviceDecode(readOAAuthorizationOperatorExplainForResult, _reply, 1);
     return _result.value;
@@ -11348,9 +11364,7 @@ export class AuthorizationOperatorClient {
     const _args = newOAAuthorizationOperatorListCompiledDefaultsArguments();
     _serviceCheck("OAAuthorizationOperatorListCompiledDefaultsArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorListCompiledDefaultsArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationOperatorListCompiledDefaultsArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@1", "ListCompiledDefaults", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "ListCompiledDefaults", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "ListCompiledDefaults", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "ListCompiledDefaults");
     const _result = _serviceDecode(readOAAuthorizationOperatorListCompiledDefaultsResult, _reply, 1);
     return _result.value;
@@ -11360,9 +11374,7 @@ export class AuthorizationOperatorClient {
     const _args = newOAAuthorizationOperatorListDefaultsArguments();
     _serviceCheck("OAAuthorizationOperatorListDefaultsArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorListDefaultsArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationOperatorListDefaultsArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@1", "ListDefaults", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "ListDefaults", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "ListDefaults", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "ListDefaults");
     const _result = _serviceDecode(readOAAuthorizationOperatorListDefaultsResult, _reply, 1);
     return _result.value;
@@ -11374,9 +11386,7 @@ export class AuthorizationOperatorClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAAuthorizationOperatorRequestChangeArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorRequestChangeArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationOperatorRequestChangeArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@1", "RequestChange", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "RequestChange", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "RequestChange", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "RequestChange");
     const _result = _serviceDecode(readOAAuthorizationOperatorRequestChangeResult, _reply, 1);
     return _result.value;
@@ -11388,9 +11398,7 @@ export class AuthorizationOperatorClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAAuthorizationOperatorObserveChangeRequestArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorObserveChangeRequestArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationOperatorObserveChangeRequestArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@1", "ObserveChangeRequest", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "ObserveChangeRequest", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "ObserveChangeRequest", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "ObserveChangeRequest");
     const _result = _serviceDecode(readOAAuthorizationOperatorObserveChangeRequestResult, _reply, 1);
     return _result.value;
@@ -11400,9 +11408,7 @@ export class AuthorizationOperatorClient {
     const _args = newOAAuthorizationOperatorListChangeRequestsArguments();
     _serviceCheck("OAAuthorizationOperatorListChangeRequestsArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorListChangeRequestsArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationOperatorListChangeRequestsArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@1", "ListChangeRequests", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "ListChangeRequests", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "ListChangeRequests", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "ListChangeRequests");
     const _result = _serviceDecode(readOAAuthorizationOperatorListChangeRequestsResult, _reply, 1);
     return _result.value;
@@ -11414,9 +11420,7 @@ export class AuthorizationOperatorClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAAuthorizationOperatorRequestSetRulesArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorRequestSetRulesArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationOperatorRequestSetRulesArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@1", "RequestSetRules", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "RequestSetRules", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "RequestSetRules", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "RequestSetRules");
     const _result = _serviceDecode(readOAAuthorizationOperatorRequestSetRulesResult, _reply, 1);
     return _result.value;
@@ -11426,9 +11430,7 @@ export class AuthorizationOperatorClient {
     const _args = newOAAuthorizationOperatorListSetRulesRequestsArguments();
     _serviceCheck("OAAuthorizationOperatorListSetRulesRequestsArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorListSetRulesRequestsArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationOperatorListSetRulesRequestsArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@1", "ListSetRulesRequests", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "ListSetRulesRequests", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "ListSetRulesRequests", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "ListSetRulesRequests");
     const _result = _serviceDecode(readOAAuthorizationOperatorListSetRulesRequestsResult, _reply, 1);
     return _result.value;
@@ -11441,9 +11443,7 @@ export class AuthorizationOperatorClient {
     _args.on = on;
     _serviceCheck("OAAuthorizationOperatorSetDefaultArguments", _args);
     const _payload = _serviceEncode(writeOAAuthorizationOperatorSetDefaultArguments, _args, 1);
-    _serviceDecode(readOAAuthorizationOperatorSetDefaultArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@1", "SetDefault", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@1", "SetDefault", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@1", "SetDefault", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@1", "SetDefault");
     const _result = _serviceDecode(readOAAuthorizationOperatorSetDefaultResult, _reply, 1);
     return _result.value;
@@ -11460,9 +11460,7 @@ export class SelectorAuthorizationClient {
     _args.limit = limit;
     _serviceCheck("OASelectorAuthorizationListPermissionDefinitionsArguments", _args);
     const _payload = _serviceEncode(writeOASelectorAuthorizationListPermissionDefinitionsArguments, _args, 1);
-    _serviceDecode(readOASelectorAuthorizationListPermissionDefinitionsArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/authorization@2", "ListPermissionDefinitions", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/authorization@2", "ListPermissionDefinitions", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/authorization@2", "ListPermissionDefinitions", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/authorization@2", "ListPermissionDefinitions");
     const _result = _serviceDecode(readOASelectorAuthorizationListPermissionDefinitionsResult, _reply, 1);
     return _result.value;
@@ -11474,9 +11472,7 @@ export class SelectorAuthorizationClient {
     _args.limit = limit;
     _serviceCheck("OASelectorAuthorizationListPermissionBundlesArguments", _args);
     const _payload = _serviceEncode(writeOASelectorAuthorizationListPermissionBundlesArguments, _args, 1);
-    _serviceDecode(readOASelectorAuthorizationListPermissionBundlesArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/authorization@2", "ListPermissionBundles", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/authorization@2", "ListPermissionBundles", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/authorization@2", "ListPermissionBundles", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/authorization@2", "ListPermissionBundles");
     const _result = _serviceDecode(readOASelectorAuthorizationListPermissionBundlesResult, _reply, 1);
     return _result.value;
@@ -11487,9 +11483,7 @@ export class SelectorAuthorizationClient {
     _args.request = request;
     _serviceCheck("OASelectorAuthorizationCheckBatchArguments", _args);
     const _payload = _serviceEncode(writeOASelectorAuthorizationCheckBatchArguments, _args, 1);
-    _serviceDecode(readOASelectorAuthorizationCheckBatchArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/authorization@2", "CheckBatch", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/authorization@2", "CheckBatch", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/authorization@2", "CheckBatch", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/authorization@2", "CheckBatch");
     const _result = _serviceDecode(readOASelectorAuthorizationCheckBatchResult, _reply, 1);
     return _result.value;
@@ -11501,9 +11495,7 @@ export class SelectorAuthorizationClient {
     _args.request = request;
     _serviceCheck("OASelectorAuthorizationCheckBatchForArguments", _args);
     const _payload = _serviceEncode(writeOASelectorAuthorizationCheckBatchForArguments, _args, 1);
-    _serviceDecode(readOASelectorAuthorizationCheckBatchForArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/authorization@2", "CheckBatchFor", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/authorization@2", "CheckBatchFor", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/authorization@2", "CheckBatchFor", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/authorization@2", "CheckBatchFor");
     const _result = _serviceDecode(readOASelectorAuthorizationCheckBatchForResult, _reply, 1);
     return _result.value;
@@ -11515,9 +11507,7 @@ export class SelectorAuthorizationClient {
     _args.request = request;
     _serviceCheck("OASelectorAuthorizationCheckLegacyOperationForArguments", _args);
     const _payload = _serviceEncode(writeOASelectorAuthorizationCheckLegacyOperationForArguments, _args, 1);
-    _serviceDecode(readOASelectorAuthorizationCheckLegacyOperationForArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/authorization@2", "CheckLegacyOperationFor", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/authorization@2", "CheckLegacyOperationFor", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/authorization@2", "CheckLegacyOperationFor", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/authorization@2", "CheckLegacyOperationFor");
     const _result = _serviceDecode(readOASelectorAuthorizationCheckLegacyOperationForResult, _reply, 1);
     return _result.value;
@@ -11533,9 +11523,7 @@ export class SelectorAuthorizationOperatorClient {
     _args.edit = edit;
     _serviceCheck("OASelectorAuthorizationOperatorEditSelectorRulesArguments", _args);
     const _payload = _serviceEncode(writeOASelectorAuthorizationOperatorEditSelectorRulesArguments, _args, 1);
-    _serviceDecode(readOASelectorAuthorizationOperatorEditSelectorRulesArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@2", "EditSelectorRules", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@2", "EditSelectorRules", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@2", "EditSelectorRules", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@2", "EditSelectorRules");
     const _result = _serviceDecode(readOASelectorAuthorizationOperatorEditSelectorRulesResult, _reply, 1);
     return _result.value;
@@ -11547,9 +11535,7 @@ export class SelectorAuthorizationOperatorClient {
     _args.limit = limit;
     _serviceCheck("OASelectorAuthorizationOperatorListSelectorRulesArguments", _args);
     const _payload = _serviceEncode(writeOASelectorAuthorizationOperatorListSelectorRulesArguments, _args, 1);
-    _serviceDecode(readOASelectorAuthorizationOperatorListSelectorRulesArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@2", "ListSelectorRules", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@2", "ListSelectorRules", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@2", "ListSelectorRules", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@2", "ListSelectorRules");
     const _result = _serviceDecode(readOASelectorAuthorizationOperatorListSelectorRulesResult, _reply, 1);
     return _result.value;
@@ -11561,9 +11547,7 @@ export class SelectorAuthorizationOperatorClient {
     _args.selection = selection;
     _serviceCheck("OASelectorAuthorizationOperatorReadSelectorRuleArguments", _args);
     const _payload = _serviceEncode(writeOASelectorAuthorizationOperatorReadSelectorRuleArguments, _args, 1);
-    _serviceDecode(readOASelectorAuthorizationOperatorReadSelectorRuleArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@2", "ReadSelectorRule", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@2", "ReadSelectorRule", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@2", "ReadSelectorRule", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@2", "ReadSelectorRule");
     const _result = _serviceDecode(readOASelectorAuthorizationOperatorReadSelectorRuleResult, _reply, 1);
     return _result.value;
@@ -11577,9 +11561,7 @@ export class SelectorAuthorizationOperatorClient {
     _args.why = why;
     _serviceCheck("OASelectorAuthorizationOperatorSetSelectorRuleArguments", _args);
     const _payload = _serviceEncode(writeOASelectorAuthorizationOperatorSetSelectorRuleArguments, _args, 1);
-    _serviceDecode(readOASelectorAuthorizationOperatorSetSelectorRuleArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@2", "SetSelectorRule", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@2", "SetSelectorRule", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@2", "SetSelectorRule", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@2", "SetSelectorRule");
     const _result = _serviceDecode(readOASelectorAuthorizationOperatorSetSelectorRuleResult, _reply, 1);
     return _result.value;
@@ -11592,9 +11574,7 @@ export class SelectorAuthorizationOperatorClient {
     _args.selection = selection;
     _serviceCheck("OASelectorAuthorizationOperatorRemoveSelectorRuleArguments", _args);
     const _payload = _serviceEncode(writeOASelectorAuthorizationOperatorRemoveSelectorRuleArguments, _args, 1);
-    _serviceDecode(readOASelectorAuthorizationOperatorRemoveSelectorRuleArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@2", "RemoveSelectorRule", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@2", "RemoveSelectorRule", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@2", "RemoveSelectorRule", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@2", "RemoveSelectorRule");
     const _result = _serviceDecode(readOASelectorAuthorizationOperatorRemoveSelectorRuleResult, _reply, 1);
     return _result.value;
@@ -11610,9 +11590,7 @@ export class SelectorAuthorizationOperatorClient {
     _args.why = why;
     _serviceCheck("OASelectorAuthorizationOperatorApplyBundleArguments", _args);
     const _payload = _serviceEncode(writeOASelectorAuthorizationOperatorApplyBundleArguments, _args, 1);
-    _serviceDecode(readOASelectorAuthorizationOperatorApplyBundleArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@2", "ApplyBundle", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@2", "ApplyBundle", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@2", "ApplyBundle", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@2", "ApplyBundle");
     const _result = _serviceDecode(readOASelectorAuthorizationOperatorApplyBundleResult, _reply, 1);
     return _result.value;
@@ -11625,9 +11603,7 @@ export class SelectorAuthorizationOperatorClient {
     _args.originId = originId;
     _serviceCheck("OASelectorAuthorizationOperatorRemoveBundleArguments", _args);
     const _payload = _serviceEncode(writeOASelectorAuthorizationOperatorRemoveBundleArguments, _args, 1);
-    _serviceDecode(readOASelectorAuthorizationOperatorRemoveBundleArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@2", "RemoveBundle", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@2", "RemoveBundle", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@2", "RemoveBundle", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@2", "RemoveBundle");
     const _result = _serviceDecode(readOASelectorAuthorizationOperatorRemoveBundleResult, _reply, 1);
     return _result.value;
@@ -11639,9 +11615,7 @@ export class SelectorAuthorizationOperatorClient {
     _args.questionId = questionId;
     _serviceCheck("OASelectorAuthorizationOperatorApplyPermissionAllowArguments", _args);
     const _payload = _serviceEncode(writeOASelectorAuthorizationOperatorApplyPermissionAllowArguments, _args, 1);
-    _serviceDecode(readOASelectorAuthorizationOperatorApplyPermissionAllowArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@2", "ApplyPermissionAllow", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@2", "ApplyPermissionAllow", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@2", "ApplyPermissionAllow", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@2", "ApplyPermissionAllow");
     const _result = _serviceDecode(readOASelectorAuthorizationOperatorApplyPermissionAllowResult, _reply, 1);
     return _result.value;
@@ -11653,9 +11627,7 @@ export class SelectorAuthorizationOperatorClient {
     _args.questionId = questionId;
     _serviceCheck("OASelectorAuthorizationOperatorUndoPermissionEffectArguments", _args);
     const _payload = _serviceEncode(writeOASelectorAuthorizationOperatorUndoPermissionEffectArguments, _args, 1);
-    _serviceDecode(readOASelectorAuthorizationOperatorUndoPermissionEffectArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.rights/operator@2", "UndoPermissionEffect", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.rights/operator@2", "UndoPermissionEffect", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.rights/operator@2", "UndoPermissionEffect", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.rights/operator@2", "UndoPermissionEffect");
     const _result = _serviceDecode(readOASelectorAuthorizationOperatorUndoPermissionEffectResult, _reply, 1);
     return _result.value;
@@ -11760,7 +11732,9 @@ function _namedCheck(kind, value, depth = 0, limit = DEPTH_LIMIT) {
   let valid = false;
   if (kind === "string") {
     valid = typeof value === "string";
-    if (valid) for (const ch of value) {
+    if (valid && typeof value.isWellFormed === "function") {
+      if (!value.isWellFormed()) throw new Refusal("bad_string", 0);
+    } else if (valid) for (const ch of value) {
       const cp = ch.codePointAt(0);
       if (cp >= 0xd800 && cp <= 0xdfff) throw new Refusal("bad_string", 0);
     }
@@ -12027,9 +12001,7 @@ export function encodeRequestAt(v, depth) {
   checkRequest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRequest(out, v, depth);
-  const bytes = out.bytes();
-  decodeRequestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRequest(v) {
@@ -12064,9 +12036,7 @@ export function encodeAppMetadataAt(v, depth) {
   checkAppMetadata(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeAppMetadata(out, v, depth);
-  const bytes = out.bytes();
-  decodeAppMetadataAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeAppMetadata(v) {
@@ -12101,9 +12071,7 @@ export function encodeHoldMetadataAt(v, depth) {
   checkHoldMetadata(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeHoldMetadata(out, v, depth);
-  const bytes = out.bytes();
-  decodeHoldMetadataAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeHoldMetadata(v) {
@@ -12138,9 +12106,7 @@ export function encodeResponseMetadataAt(v, depth) {
   checkResponseMetadata(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeResponseMetadata(out, v, depth);
-  const bytes = out.bytes();
-  decodeResponseMetadataAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeResponseMetadata(v) {
@@ -12175,9 +12141,7 @@ export function encodeSubjectAt(v, depth) {
   checkSubject(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSubject(out, v, depth);
-  const bytes = out.bytes();
-  decodeSubjectAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSubject(v) {
@@ -12212,9 +12176,7 @@ export function encodeDecisionAt(v, depth) {
   checkDecision(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDecision(out, v, depth);
-  const bytes = out.bytes();
-  decodeDecisionAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDecision(v) {
@@ -12249,9 +12211,7 @@ export function encodeRevisionDecisionAt(v, depth) {
   checkRevisionDecision(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRevisionDecision(out, v, depth);
-  const bytes = out.bytes();
-  decodeRevisionDecisionAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRevisionDecision(v) {
@@ -12286,9 +12246,7 @@ export function encodeRefusalDetailAt(v, depth) {
   checkRefusalDetail(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRefusalDetail(out, v, depth);
-  const bytes = out.bytes();
-  decodeRefusalDetailAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRefusalDetail(v) {
@@ -12323,9 +12281,7 @@ export function encodePolicyRuleAt(v, depth) {
   checkPolicyRule(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePolicyRule(out, v, depth);
-  const bytes = out.bytes();
-  decodePolicyRuleAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePolicyRule(v) {
@@ -12360,9 +12316,7 @@ export function encodePolicyPageAt(v, depth) {
   checkPolicyPage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePolicyPage(out, v, depth);
-  const bytes = out.bytes();
-  decodePolicyPageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePolicyPage(v) {
@@ -12397,9 +12351,7 @@ export function encodePolicyObservationAt(v, depth) {
   checkPolicyObservation(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePolicyObservation(out, v, depth);
-  const bytes = out.bytes();
-  decodePolicyObservationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePolicyObservation(v) {
@@ -12434,9 +12386,7 @@ export function encodePolicyEditAt(v, depth) {
   checkPolicyEdit(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePolicyEdit(out, v, depth);
-  const bytes = out.bytes();
-  decodePolicyEditAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePolicyEdit(v) {
@@ -12471,9 +12421,7 @@ export function encodeRuleRecordAt(v, depth) {
   checkRuleRecord(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRuleRecord(out, v, depth);
-  const bytes = out.bytes();
-  decodeRuleRecordAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRuleRecord(v) {
@@ -12508,9 +12456,7 @@ export function encodeRuleReadAt(v, depth) {
   checkRuleRead(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRuleRead(out, v, depth);
-  const bytes = out.bytes();
-  decodeRuleReadAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRuleRead(v) {
@@ -12545,9 +12491,7 @@ export function encodeCatalogEntryAt(v, depth) {
   checkCatalogEntry(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeCatalogEntry(out, v, depth);
-  const bytes = out.bytes();
-  decodeCatalogEntryAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeCatalogEntry(v) {
@@ -12582,9 +12526,7 @@ export function encodeActionDescriptionAt(v, depth) {
   checkActionDescription(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeActionDescription(out, v, depth);
-  const bytes = out.bytes();
-  decodeActionDescriptionAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeActionDescription(v) {
@@ -12619,9 +12561,7 @@ export function encodePermissionDefinitionAt(v, depth) {
   checkPermissionDefinition(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePermissionDefinition(out, v, depth);
-  const bytes = out.bytes();
-  decodePermissionDefinitionAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePermissionDefinition(v) {
@@ -12656,9 +12596,7 @@ export function encodeDescribedActionAt(v, depth) {
   checkDescribedAction(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDescribedAction(out, v, depth);
-  const bytes = out.bytes();
-  decodeDescribedActionAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDescribedAction(v) {
@@ -12693,9 +12631,7 @@ export function encodeActionEditAt(v, depth) {
   checkActionEdit(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeActionEdit(out, v, depth);
-  const bytes = out.bytes();
-  decodeActionEditAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeActionEdit(v) {
@@ -12730,9 +12666,7 @@ export function encodeDescriptionEditAt(v, depth) {
   checkDescriptionEdit(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDescriptionEdit(out, v, depth);
-  const bytes = out.bytes();
-  decodeDescriptionEditAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDescriptionEdit(v) {
@@ -12767,9 +12701,7 @@ export function encodeDescriptionPageAt(v, depth) {
   checkDescriptionPage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDescriptionPage(out, v, depth);
-  const bytes = out.bytes();
-  decodeDescriptionPageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDescriptionPage(v) {
@@ -12804,9 +12736,7 @@ export function encodeAccountDefaultAt(v, depth) {
   checkAccountDefault(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeAccountDefault(out, v, depth);
-  const bytes = out.bytes();
-  decodeAccountDefaultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeAccountDefault(v) {
@@ -12841,9 +12771,7 @@ export function encodeDefaultPageAt(v, depth) {
   checkDefaultPage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDefaultPage(out, v, depth);
-  const bytes = out.bytes();
-  decodeDefaultPageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDefaultPage(v) {
@@ -12878,9 +12806,7 @@ export function encodeCompiledDefaultAt(v, depth) {
   checkCompiledDefault(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeCompiledDefault(out, v, depth);
-  const bytes = out.bytes();
-  decodeCompiledDefaultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeCompiledDefault(v) {
@@ -12915,9 +12841,7 @@ export function encodeCompiledDefaultPageAt(v, depth) {
   checkCompiledDefaultPage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeCompiledDefaultPage(out, v, depth);
-  const bytes = out.bytes();
-  decodeCompiledDefaultPageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeCompiledDefaultPage(v) {
@@ -12952,9 +12876,7 @@ export function encodeDefaultEditAt(v, depth) {
   checkDefaultEdit(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDefaultEdit(out, v, depth);
-  const bytes = out.bytes();
-  decodeDefaultEditAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDefaultEdit(v) {
@@ -12989,9 +12911,7 @@ export function encodeDecisionExplanationAt(v, depth) {
   checkDecisionExplanation(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDecisionExplanation(out, v, depth);
-  const bytes = out.bytes();
-  decodeDecisionExplanationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDecisionExplanation(v) {
@@ -13026,9 +12946,7 @@ export function encodePolicyChangeAt(v, depth) {
   checkPolicyChange(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePolicyChange(out, v, depth);
-  const bytes = out.bytes();
-  decodePolicyChangeAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePolicyChange(v) {
@@ -13063,9 +12981,7 @@ export function encodeChangeRequestStateAt(v, depth) {
   checkChangeRequestState(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChangeRequestState(out, v, depth);
-  const bytes = out.bytes();
-  decodeChangeRequestStateAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChangeRequestState(v) {
@@ -13100,9 +13016,7 @@ export function encodeChangeRequestPageAt(v, depth) {
   checkChangeRequestPage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeChangeRequestPage(out, v, depth);
-  const bytes = out.bytes();
-  decodeChangeRequestPageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeChangeRequestPage(v) {
@@ -13137,9 +13051,7 @@ export function encodeSetRulesChangeAt(v, depth) {
   checkSetRulesChange(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSetRulesChange(out, v, depth);
-  const bytes = out.bytes();
-  decodeSetRulesChangeAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSetRulesChange(v) {
@@ -13174,9 +13086,7 @@ export function encodeSetRulesRequestAt(v, depth) {
   checkSetRulesRequest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSetRulesRequest(out, v, depth);
-  const bytes = out.bytes();
-  decodeSetRulesRequestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSetRulesRequest(v) {
@@ -13211,9 +13121,7 @@ export function encodeSetRulesRequestPageAt(v, depth) {
   checkSetRulesRequestPage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSetRulesRequestPage(out, v, depth);
-  const bytes = out.bytes();
-  decodeSetRulesRequestPageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSetRulesRequestPage(v) {
@@ -13248,9 +13156,7 @@ export function encodePermissionKeyAt(v, depth) {
   checkPermissionKey(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePermissionKey(out, v, depth);
-  const bytes = out.bytes();
-  decodePermissionKeyAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePermissionKey(v) {
@@ -13285,9 +13191,7 @@ export function encodeResourceSelectorAt(v, depth) {
   checkResourceSelector(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeResourceSelector(out, v, depth);
-  const bytes = out.bytes();
-  decodeResourceSelectorAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeResourceSelector(v) {
@@ -13322,9 +13226,7 @@ export function encodePermissionSelectionAt(v, depth) {
   checkPermissionSelection(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePermissionSelection(out, v, depth);
-  const bytes = out.bytes();
-  decodePermissionSelectionAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePermissionSelection(v) {
@@ -13359,9 +13261,7 @@ export function encodeConcreteResourceAt(v, depth) {
   checkConcreteResource(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeConcreteResource(out, v, depth);
-  const bytes = out.bytes();
-  decodeConcreteResourceAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeConcreteResource(v) {
@@ -13396,9 +13296,7 @@ export function encodeCheckBatchRequestAt(v, depth) {
   checkCheckBatchRequest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeCheckBatchRequest(out, v, depth);
-  const bytes = out.bytes();
-  decodeCheckBatchRequestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeCheckBatchRequest(v) {
@@ -13433,9 +13331,7 @@ export function encodeBatchDecisionAt(v, depth) {
   checkBatchDecision(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeBatchDecision(out, v, depth);
-  const bytes = out.bytes();
-  decodeBatchDecisionAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeBatchDecision(v) {
@@ -13470,9 +13366,7 @@ export function encodeSelectorPermissionDefinitionAt(v, depth) {
   checkSelectorPermissionDefinition(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSelectorPermissionDefinition(out, v, depth);
-  const bytes = out.bytes();
-  decodeSelectorPermissionDefinitionAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSelectorPermissionDefinition(v) {
@@ -13507,9 +13401,7 @@ export function encodePermissionDefinitionPageAt(v, depth) {
   checkPermissionDefinitionPage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePermissionDefinitionPage(out, v, depth);
-  const bytes = out.bytes();
-  decodePermissionDefinitionPageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePermissionDefinitionPage(v) {
@@ -13544,9 +13436,7 @@ export function encodePermissionBundleDefinitionAt(v, depth) {
   checkPermissionBundleDefinition(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePermissionBundleDefinition(out, v, depth);
-  const bytes = out.bytes();
-  decodePermissionBundleDefinitionAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePermissionBundleDefinition(v) {
@@ -13581,9 +13471,7 @@ export function encodePermissionBundlePageAt(v, depth) {
   checkPermissionBundlePage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePermissionBundlePage(out, v, depth);
-  const bytes = out.bytes();
-  decodePermissionBundlePageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePermissionBundlePage(v) {
@@ -13618,9 +13506,7 @@ export function encodeBundleExpansionAt(v, depth) {
   checkBundleExpansion(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeBundleExpansion(out, v, depth);
-  const bytes = out.bytes();
-  decodeBundleExpansionAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeBundleExpansion(v) {
@@ -13655,9 +13541,7 @@ export function encodePermissionEffectAt(v, depth) {
   checkPermissionEffect(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePermissionEffect(out, v, depth);
-  const bytes = out.bytes();
-  decodePermissionEffectAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePermissionEffect(v) {
@@ -13692,9 +13576,7 @@ export function encodeSelectorRuleAt(v, depth) {
   checkSelectorRule(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSelectorRule(out, v, depth);
-  const bytes = out.bytes();
-  decodeSelectorRuleAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSelectorRule(v) {
@@ -13729,9 +13611,7 @@ export function encodeBundleOriginAt(v, depth) {
   checkBundleOrigin(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeBundleOrigin(out, v, depth);
-  const bytes = out.bytes();
-  decodeBundleOriginAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeBundleOrigin(v) {
@@ -13766,9 +13646,7 @@ export function encodeSelectorRuleRecordAt(v, depth) {
   checkSelectorRuleRecord(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSelectorRuleRecord(out, v, depth);
-  const bytes = out.bytes();
-  decodeSelectorRuleRecordAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSelectorRuleRecord(v) {
@@ -13803,9 +13681,7 @@ export function encodeSelectorRulePageAt(v, depth) {
   checkSelectorRulePage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSelectorRulePage(out, v, depth);
-  const bytes = out.bytes();
-  decodeSelectorRulePageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSelectorRulePage(v) {
@@ -13840,9 +13716,7 @@ export function encodeSelectorRuleReadAt(v, depth) {
   checkSelectorRuleRead(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSelectorRuleRead(out, v, depth);
-  const bytes = out.bytes();
-  decodeSelectorRuleReadAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSelectorRuleRead(v) {
@@ -13877,9 +13751,7 @@ export function encodeSelectorEditAt(v, depth) {
   checkSelectorEdit(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSelectorEdit(out, v, depth);
-  const bytes = out.bytes();
-  decodeSelectorEditAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSelectorEdit(v) {
@@ -13914,9 +13786,7 @@ export function encodeSelectorRuleKeyAt(v, depth) {
   checkSelectorRuleKey(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSelectorRuleKey(out, v, depth);
-  const bytes = out.bytes();
-  decodeSelectorRuleKeyAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSelectorRuleKey(v) {
@@ -13951,9 +13821,7 @@ export function encodeSelectorRulesEditAt(v, depth) {
   checkSelectorRulesEdit(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSelectorRulesEdit(out, v, depth);
-  const bytes = out.bytes();
-  decodeSelectorRulesEditAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSelectorRulesEdit(v) {
@@ -13988,9 +13856,7 @@ export function encodeSelectorRulesResultAt(v, depth) {
   checkSelectorRulesResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSelectorRulesResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeSelectorRulesResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSelectorRulesResult(v) {
@@ -14025,9 +13891,7 @@ export function encodeLegacyOperationRequestAt(v, depth) {
   checkLegacyOperationRequest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeLegacyOperationRequest(out, v, depth);
-  const bytes = out.bytes();
-  decodeLegacyOperationRequestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeLegacyOperationRequest(v) {

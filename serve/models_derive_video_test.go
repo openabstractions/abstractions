@@ -18,9 +18,6 @@ import (
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
 )
 
-// convertMemoryLimit caps the fake converter's job object in these tests.
-const convertMemoryLimit = 1 << 30
-
 // openACL stands in for the read-only engine folder ACL, so a test can
 // change a staged file the way another program could.
 type openACL struct{}
@@ -95,7 +92,7 @@ func TestConvertedEncoderIsKeptOnlyWhenItIsThePinnedFile(t *testing.T) {
 	t.Setenv("GGML_VK_VISIBLE_DEVICES", "1")
 	t.Setenv("HF_TOKEN", "never passed")
 	dest := filepath.Join(models, f.name)
-	if err := convertAndKeep(files, engine, input, models, dest, f, convertMemoryLimit); err != nil {
+	if err := convertAndKeep(files, engine, input, models, dest, f); err != nil {
 		t.Fatal(err)
 	}
 	if kept, _ := os.ReadFile(dest); !bytes.Equal(kept, bytes.ToUpper([]byte("gemma weights"))) {
@@ -121,7 +118,7 @@ func TestConvertedEncoderIsKeptOnlyWhenItIsThePinnedFile(t *testing.T) {
 	other := filepath.Join(models, "other-Q8_0.gguf")
 	g := f
 	g.name = "other-Q8_0.gguf"
-	if err := convertAndKeep(files, wrong, input, models, other, g, convertMemoryLimit); err == nil {
+	if err := convertAndKeep(files, wrong, input, models, other, g); err == nil {
 		t.Fatal("a differing conversion was kept")
 	}
 	for _, left := range []string{other, other + ".partial"} {
@@ -150,7 +147,7 @@ func TestAChangedConverterNeverRuns(t *testing.T) {
 	}
 	f := convertedFile("encoder-Q8_0.gguf", []byte("gemma weights"))
 	dest := filepath.Join(models, f.name)
-	err := convertAndKeep(files, engine, input, models, dest, f, convertMemoryLimit)
+	err := convertAndKeep(files, engine, input, models, dest, f)
 	if err == nil || !strings.Contains(err.Error(), "is not the pinned") || !errors.Is(err, programfiles.ErrMismatch) {
 		t.Fatalf("a changed sd-cli was not refused: %v", err)
 	}
@@ -207,7 +204,7 @@ func TestAnArchiveCopyThatIsNotGivenIsConverted(t *testing.T) {
 		files: files, command: "models host", output: io.Discard,
 	}
 	dest := filepath.Join(set, f.name)
-	if err := g.place(f, dest, engine, "hf", convertMemoryLimit); err != nil {
+	if err := g.place(f, dest, engine, "hf"); err != nil {
 		t.Fatal(err)
 	}
 	if kept, _ := os.ReadFile(dest); !bytes.Equal(kept, bytes.ToUpper(weights)) {

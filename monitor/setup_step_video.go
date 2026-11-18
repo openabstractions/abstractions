@@ -10,7 +10,7 @@ import (
 
 	cwire "github.com/openabstractions/abstraction-credentials/go/abstraction/credentials/api"
 	facade "github.com/openabstractions/abstraction-facade/go"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 	routerclient "github.com/openabstractions/abstraction-router/go/client"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )

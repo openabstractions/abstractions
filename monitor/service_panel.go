@@ -33,7 +33,6 @@ import (
 // different owner; starting a new process requires matching saved recovery data.
 type servicePanel struct {
 	claudeConnections *claudePanelConnections
-	codexConnections  *codexPanelConnections
 	directoryPicker   func(context.Context) (string, error)
 	windowTitle       string
 	mu                sync.Mutex
@@ -379,7 +378,7 @@ func (p *servicePanel) routes(key string) *http.ServeMux {
 	mux.HandleFunc("/models/free", guard(key, p.freeMemoryHandler))
 	mux.HandleFunc("/setup", panelHTMLPage(key, "setup", "OpenAbstractions Setup", setupPage))
 	p.claudeConnectionRoutes(mux, key)
-	p.codexConnectionRoutes(mux, key)
+	connectionPagesMoved(mux, key)
 	p.agentHelperUpdateRoutes(mux, key)
 	for alias, target := range navAliases {
 		mux.HandleFunc(alias, redirectAlias(target))
@@ -461,6 +460,9 @@ func (p *servicePanel) routes(key string) *http.ServeMux {
 	p.registryRoutes(mux, key)
 	p.machinesRoutes(mux, key)
 	mux.HandleFunc("/apps/registrations", guard(key, p.appsRegistrations))
+	mux.HandleFunc("/apps/rows", guard(key, p.appsRows))
+	// Try again on a row whose integration update did not finish.
+	mux.HandleFunc("/apps/integration-update", integrationUpdateRoute(key, integrationUpdater{pending: p.integrationUpdatePending, update: p.updateIntegrations, wait: p.waitIntegrationApps}))
 	p.appPageRoutes(mux, key)
 	p.cardRoutes(mux, key)
 	p.storageRoutes(mux, key)

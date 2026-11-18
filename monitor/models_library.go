@@ -184,6 +184,9 @@ type libraryView struct {
 	CatalogKnown   bool             `json:"catalog_known"`
 	CatalogError   string           `json:"catalog_error,omitempty"`
 	CatalogRefused bool             `json:"catalog_refused,omitempty"`
+	// SourceTitles names each app-declared engine and store by its app's
+	// registered title.
+	SourceTitles map[string]string `json:"source_titles"`
 }
 
 // libraryFile is one model manifest the inventory listed.
@@ -248,6 +251,7 @@ func (p *servicePanel) inferenceLibrary(w http.ResponseWriter, r *http.Request) 
 			//unchecked: without ModelHost's list each file keeps its own family
 			hosted, _ = libraryReadHosted(ctx, p)
 			programs = libraryReadPrograms(ctx)
+			view.SourceTitles = p.programTitler(ctx).sourceTitles()
 			//unchecked: without the hosts' residents a running row names no loader
 			residents, _ = libraryReadResidents(ctx)
 		}

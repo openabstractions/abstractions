@@ -63,7 +63,7 @@ func expireAgentQuestionFixture(t *testing.T, run *selfRegisteredRun) {
 	// question is answered, and no live account data is used. Its slots are
 	// short: a slot longer than asks' bound refuses the ask without writing,
 	// and a long temporary folder made the fixture's program path that long.
-	asked, outcome, err := run.f.a.book.AskApplicationFrom("fixture-expiry", "runtime", "expiry-cleanup", asks.SelfRegisteredKey, map[string]string{"program": "expiry-fixture.exe", "title": "Expiry fixture"}, listen.Seen{}, asks.Publisher{})
+	asked, outcome, err := run.f.a.book.AskApplicationFrom("fixture-expiry", "runtime", "expiry-cleanup", asks.SelfRegisteredNoRequestsKey, map[string]string{"program": "expiry-fixture.exe", "title": "Expiry fixture"}, listen.Seen{}, asks.Publisher{})
 	if err != nil || asked.ID == "" {
 		t.Fatal("expiry fixture ask was not written", outcome, err)
 	}
@@ -138,12 +138,14 @@ func agent1478Attach(t *testing.T, run *selfRegisteredRun) {
 			return applicationAgentImage{}, err
 		}
 		defer h.Close()
-		// The bytes hash, as the macOS and Linux reader records it.
+		// The bytes hash and size, as every platform's reader records them: a
+		// pin is matched by both.
 		sum := sha256.New()
-		if _, err := io.Copy(sum, h.File()); err != nil {
+		size, err := io.Copy(sum, h.File())
+		if err != nil {
 			return applicationAgentImage{}, err
 		}
-		return applicationAgentImage{Program: program, Key: h.FileID().Key(), Binding: binding, Publisher: asks.Publisher{}, Hash: hex.EncodeToString(sum.Sum(nil))}, nil
+		return applicationAgentImage{Program: program, Key: h.FileID().Key(), Binding: binding, Publisher: asks.Publisher{}, Hash: hex.EncodeToString(sum.Sum(nil)), imageSize: size}, nil
 	}
 }
 func agent1478Register(t *testing.T, run *selfRegisteredRun, name, program string) {

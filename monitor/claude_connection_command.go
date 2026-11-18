@@ -22,10 +22,6 @@ func runClaudePanelCommand(parent context.Context, program string, args ...strin
 	return runPanelConfigurationCommand(parent, program, args, false)
 }
 
-func runCodexPanelCommand(parent context.Context, program string, args ...string) ([]byte, error) {
-	return runPanelConfigurationCommand(parent, program, args, true)
-}
-
 type panelConfigurationError struct {
 	stage           string
 	cause           error
@@ -269,7 +265,7 @@ func runPanelConfigurationCommand(parent context.Context, program string, args [
 	stage = "command_start"
 	child, err := supervision.Start(ctx, supervision.Options{Executable: program, Args: args,
 		Dir: temporary, Env: env, Stdin: input, Stdout: outWrite, Stderr: errWrite,
-		ForceTimeout: panelCommandStopConfirm, ProcessMemoryLimit: 1 << 30})
+		ForceTimeout: panelCommandStopConfirm})
 	if err != nil {
 		return nil, err
 	}

@@ -520,3 +520,72 @@ func TestGeneratedOutputKeepsBytesItsInputRecordOwned(t *testing.T) {
 		t.Fatalf("input record left behind: %v", err)
 	}
 }
+
+// A recording the gateway stored as it arrived is request input of its
+// program, even when its bytes read as UTF-8, as a silent recording's do.
+// When no request ever names it, as when the runtime stopped before the
+// start, the input sweep removes it once its writer's identity retention
+// has passed.
+func TestAStagedRecordingNoRequestNamedIsSwept(t *testing.T) {
+	content, rights, subject := inputContent(t)
+	if err := content.enableText(textStoreDir(t.TempDir()), textKeysForTest()); err != nil {
+		t.Fatal(err)
+	}
+	grantInput(t, rights, subject, inference.InputAudio, contentWriteAction, contentReadAction)
+	_, advance := retentionClock(content)
+	content.report = func(err error) { t.Error(err) }
+	content.addInputHolder(func() (map[string]bool, error) { return map[string]bool{}, nil })
+	silent := append([]byte("RIFF\x24\x00\x00\x00WAVEfmt "), make([]byte, 4096)...)
+	stage, outcome, reason := content.stageInput(context.Background(), subject, inference.InputAudio, silent[:512])
+	if outcome != inference.ContentResolved {
+		t.Fatalf("stage: %v %s", outcome, reason)
+	}
+	if _, err := stage.Write(silent); err != nil {
+		t.Fatal(err)
+	}
+	digest, release, outcome := stage.Commit(context.Background())
+	if outcome != inference.ContentResolved || digest != digestOf(silent) {
+		t.Fatalf("commit: %v %s", outcome, digest)
+	}
+	release()
+	present := func() bool { _, ok := content.store.Find(digest); return ok }
+	if !present() {
+		t.Fatal("the recording was not published into the content store")
+	}
+	if content.sweepInputs(context.Background()); !present() {
+		t.Fatal("the recording went within its writer's identity retention")
+	}
+	advance(pastRetention)
+	if removed := content.sweepInputs(context.Background()); removed != 1 || present() {
+		t.Fatalf("a recording no request named: removed=%d present=%v", removed, present())
+	}
+}
+
+// A staged recording whose bytes read as UTF-8, as a silent one's do, is
+// read back as a recording for its transcription. Before cc1ee90207 the
+// stage published valid UTF-8 as chat text, and the transcription read
+// content:is-text.
+func TestASilentRecordingArrivesAsARecording(t *testing.T) {
+	content, rights, subject := inputContent(t)
+	if err := content.enableText(textStoreDir(t.TempDir()), textKeysForTest()); err != nil {
+		t.Fatal(err)
+	}
+	grantInput(t, rights, subject, inference.InputAudio, contentWriteAction, contentReadAction)
+	silent := append([]byte("RIFF\x24\x00\x00\x00WAVEfmt "), make([]byte, 4096)...)
+	stage, outcome, reason := content.stageInput(context.Background(), subject, inference.InputAudio, silent[:512])
+	if outcome != inference.ContentResolved {
+		t.Fatalf("stage: %v %s", outcome, reason)
+	}
+	if _, err := stage.Write(silent); err != nil {
+		t.Fatal(err)
+	}
+	digest, release, outcome := stage.Commit(context.Background())
+	if outcome != inference.ContentResolved {
+		t.Fatalf("commit: %v", outcome)
+	}
+	defer release()
+	data, outcome := content.read(audioRequest(), subject, digest, 1<<20)
+	if outcome != inference.ContentResolved || !bytes.Equal(data, silent) {
+		t.Fatalf("the silent recording read back as %v (%d bytes), want the recording", outcome, len(data))
+	}
+}

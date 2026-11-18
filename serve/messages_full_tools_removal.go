@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 
+	cas "github.com/openabstractions/abstraction-cas/go"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	identity "github.com/openabstractions/abstraction-identity"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
@@ -23,6 +27,46 @@ type fullToolsRemovals struct {
 	record *appliedEffects
 	mu     sync.Mutex
 	names  map[string]bool
+	// lost holds from a lost record until a sweep has read every
+	// registration; the marker file beside the record carries it to the
+	// next start. cleared ends a loss this process saw.
+	lost    bool
+	cleared bool
+	// sweptOnce reports that a sweep has run in this process.
+	sweptOnce bool
+	// unread names the receiving programs whose registration the last
+	// sweep could not read. Their full-tools rules are not in force.
+	unread map[string]bool
+}
+
+// newFullToolsRemovals opens the removals record at path. A record found
+// unreadable is noted for the next start before it is set aside.
+func newFullToolsRemovals(path string, report func(error)) *fullToolsRemovals {
+	f := &fullToolsRemovals{record: &appliedEffects{path: path, report: report, keepAll: true}}
+	f.record.beforeSetAside = f.noteLoss
+	return f
+}
+
+// noteLoss writes the sweep note. A note that cannot be written leaves the
+// loss held in this run only.
+func (f *fullToolsRemovals) noteLoss() {
+	f.mu.Lock()
+	f.lost = true
+	f.mu.Unlock()
+	if err := cas.ChangeLimit(f.sweepMarker(), sweepNoteLimit, func([]byte) ([]byte, error) { return []byte("lost\n"), nil }); err != nil {
+		slog.Warn("applications: the unfinished full-tools sweep could not be noted for the next start; the loss holds in this run", "error", err)
+	}
+}
+
+// sweepNoteLimit bounds the sweep note.
+const sweepNoteLimit = 64
+
+// statSweepNote reads the sweep note's presence.
+var statSweepNote = os.Stat
+
+// sweepMarker is the file that says a lost record's sweep is unfinished.
+func (f *fullToolsRemovals) sweepMarker() string {
+	return f.record.path + ".sweep"
 }
 
 func (f *fullToolsRemovals) load() {
@@ -33,8 +77,16 @@ func (f *fullToolsRemovals) load() {
 	if err := f.record.change(func(ids []string) []string { listed = slices.Clone(ids); return ids }); err != nil {
 		slog.Warn("applications: the pending full-tools removals could not be read", "error", err)
 	}
+	f.record.mu.Lock()
+	setAside := f.record.setAsideSeen
+	f.record.mu.Unlock()
+	_, statErr := statSweepNote(f.sweepMarker())
+	if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+		slog.Warn("applications: the full-tools sweep note could not be read; the loss holds", "error", statErr)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.lost = f.lost || setAside || !errors.Is(statErr, fs.ErrNotExist)
 	if f.names == nil {
 		f.names = map[string]bool{}
 	}
@@ -314,20 +366,84 @@ func (r *runtimeRights) withdrawFullToolsQuestions(match func(subject, resource 
 	}
 }
 
-// recordLost reports that the pending removals record was unreadable at start
-// and was set aside: the removals it listed are unknown.
+// recordLost reports that a pending removals record was found unreadable and
+// set aside, and no sweep has yet read every registration since.
 func (f *fullToolsRemovals) recordLost() bool {
 	if f == nil || f.record == nil {
 		return false
 	}
 	f.record.mu.Lock()
-	defer f.record.mu.Unlock()
-	return f.record.setAsideSeen
+	setAside := f.record.setAsideSeen
+	f.record.mu.Unlock()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lost || setAside && !f.cleared
+}
+
+// swept records a sweep's unread programs. A sweep that read every
+// registration ends the loss.
+func (f *fullToolsRemovals) swept(unread map[string]bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.unread = unread
+	f.sweptOnce = true
+	if len(unread) > 0 {
+		return
+	}
+	f.lost, f.cleared = false, true
+	if err := os.Remove(f.sweepMarker()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("applications: the finished full-tools sweep could not clear its note", "error", err)
+	}
+}
+
+// sweepPending reports that a loss holds and no sweep has run in this
+// process.
+func (f *fullToolsRemovals) sweepPending() bool {
+	if f == nil {
+		return false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lost && !f.sweptOnce
+}
+
+// fullToolsReady reports whether the full-tools rules can be read. While a
+// lost record's sweep is pending it asks for the sweep on ctx first.
+func (r *runtimeRights) fullToolsReady(ctx context.Context) bool {
+	if !r.fullTools.sweepPending() {
+		return true
+	}
+	if r.fullToolsSweep != nil {
+		r.fullToolsSweep(ctx)
+	}
+	return !r.fullTools.sweepPending()
+}
+
+// unreadProgram reports whether the last sweep could not read program's
+// registration. While a loss holds and no sweep has run, every program
+// counts as unread.
+func (f *fullToolsRemovals) unreadProgram(program string) bool {
+	if f == nil {
+		return false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.lost && !f.sweptOnce {
+		return true
+	}
+	for unread := range f.unread {
+		if identity.SameSubjectProgram(unread, program) {
+			return true
+		}
+	}
+	return false
 }
 
 // sweepUnregisteredFullTools removes every full-tools rule that names a
-// sender no longer registered. It stands in for a lost removals record.
-func (r *runtimeRights) sweepUnregisteredFullTools() {
+// sender no longer registered. It stands in for a lost removals record. A
+// receiving app whose registration could not be read on ctx keeps its rules,
+// which are not in force, and the loss stays until a sweep reads it.
+func (r *runtimeRights) sweepUnregisteredFullTools(ctx context.Context) {
 	if r == nil || r.policy == nil || r.fullToolsSenderRegistered == nil {
 		return
 	}
@@ -338,6 +454,7 @@ func (r *runtimeRights) sweepUnregisteredFullTools() {
 	}
 	senders := map[string]bool{}
 	receivers := map[string]bool{}
+	unread := map[string]bool{}
 	live := map[string]bool{}
 	for _, rule := range snapshot.Rules {
 		if rule.Action == grants.ApplicationReceiveAction && rule.Permit {
@@ -355,8 +472,17 @@ func (r *runtimeRights) sweepUnregisteredFullTools() {
 		if ok && !r.fullToolsSenderRegistered(sender) {
 			senders[sender] = true
 		}
-		if program := rule.Subject.Program; r.fullToolsProgramRegistered != nil && filepath.IsAbs(program) &&
-			!r.fullToolsProgramRegistered(program) && !receiving(live, program) {
+		program := rule.Subject.Program
+		if r.fullToolsProgramRegistered == nil || !filepath.IsAbs(program) || receiving(live, program) {
+			continue
+		}
+		registered, err := r.fullToolsProgramRegistered(ctx, program)
+		if err != nil {
+			slog.Warn("applications: a receiving app's full-tools rules stay out of force; its registration could not be read", "program", program, "error", err)
+			unread[program] = true
+			continue
+		}
+		if !registered {
 			receivers[program] = true
 		}
 	}
@@ -366,6 +492,7 @@ func (r *runtimeRights) sweepUnregisteredFullTools() {
 	for program := range receivers {
 		r.forgetFullToolsOf(program)
 	}
+	r.fullTools.swept(unread)
 }
 
 // receiving reports whether program holds a receive permit in live.

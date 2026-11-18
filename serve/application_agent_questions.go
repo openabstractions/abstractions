@@ -81,6 +81,8 @@ func (a *runtimeAsks) keepAgentEnrollments(ctx context.Context, d *applicationDi
 			a.report(err)
 		}
 	}
+	d.retireUnservedAgentUpdates(ctx)
+	d.withdrawUnservedAgentUndos(ctx, a)
 }
 
 func (k *agentEnrollmentQuestions) ask(name string) error {

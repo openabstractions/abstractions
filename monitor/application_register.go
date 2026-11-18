@@ -15,7 +15,6 @@ import (
 
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	appservice "github.com/openabstractions/abstraction-facade/go/service/applications"
-	"github.com/openabstractions/abstractions/mcp-gateway/product"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
@@ -30,8 +29,9 @@ import (
 // the registered entry, as untrusted text.
 
 // readApplicationManifest reads and checks the installer's manifest file
-// before anything is shown.
-func readApplicationManifest(path string) (fwire.ApplicationDescriptor, error) {
+// before anything is shown. ctx bounds the read of the app's declared host
+// program.
+func readApplicationManifest(ctx context.Context, path string) (fwire.ApplicationDescriptor, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return fwire.ApplicationDescriptor{}, fmt.Errorf("the application manifest could not be read: %w", err)
@@ -50,7 +50,7 @@ func readApplicationManifest(path string) (fwire.ApplicationDescriptor, error) {
 		return fwire.ApplicationDescriptor{}, fmt.Errorf("this account's folders could not be read: %w", err)
 	}
 	folders := manifestFolders{"app": filepath.Dir(absolute), "local_app_data": localAppData, "pictures": pictures}
-	official := manifestOfficialProgram(data, localAppData)
+	official := manifestOfficialProgram(ctx, data, localAppData)
 	return appservice.ParseApplicationDescriptorResolving(data, func(value string, program bool) (string, error) {
 		if program {
 			return folders.resolveProgram(value, official)
@@ -59,29 +59,23 @@ func readApplicationManifest(path string) (fwire.ApplicationDescriptor, error) {
 	})
 }
 
-// manifestOfficialProgram is the official program OA's compiled catalog names
-// for the app this manifest registers, placed in this account's local
-// application data folder; none for any other app.
-func manifestOfficialProgram(data []byte, localAppData string) officialProgram {
+// manifestOfficialProgram is the official program the app this manifest
+// registers declares in its kept Panel manifest, placed in this account's local
+// application data folder; none for an app that declares none.
+func manifestOfficialProgram(ctx context.Context, data []byte, localAppData string) officialProgram {
 	var named struct {
 		Name string `json:"name"`
 	}
 	if json.Unmarshal(data, &named) != nil || !validApplicationName(named.Name) || localAppData == "" {
 		return officialProgram{}
 	}
-	official, ok := catalogOfficialProgram(setup.AppID(named.Name))
+	official, ok := declaredHostOf(ctx, setup.AppID(named.Name))
 	if !ok || official.LocalAppData == "" || official.Signer == "" {
 		return officialProgram{}
 	}
 	return officialProgram{Program: filepath.Join(localAppData, filepath.FromSlash(official.LocalAppData)), Signer: official.Signer}
 }
 
-// catalogOfficialProgram is the compiled vendor pin registration and the
-// connection page check (product.OfficialAgentProgram), until the runtime
-// reads agent_host there too; tests stand in a fixture app.
-var catalogOfficialProgram = func(app setup.AppID) (setup.OfficialProgram, bool) {
-	return product.OfficialAgentProgram(string(app))
-}
 
 // manifestAccountFolders is accountFolders; a test names its own folders.
 var manifestAccountFolders = accountFolders
@@ -270,8 +264,9 @@ type applicationStart struct {
 
 // parseApplicationStart checks --register-application and
 // --remove-application before anything is applied, and names the request
-// they select. A malformed manifest is refused here and never applied.
-func parseApplicationStart(manifest, remove, page string) (applicationStart, string, error) {
+// they select. A malformed manifest is refused here and never applied. The
+// reads take ctx; a start whose ctx ended is not done and names no request.
+func parseApplicationStart(ctx context.Context, manifest, remove, page string) (applicationStart, string, error) {
 	switch {
 	case manifest == "" && remove == "":
 		if page == "register-application" || page == "remove-application" {
@@ -281,7 +276,10 @@ func parseApplicationStart(manifest, remove, page string) (applicationStart, str
 	case manifest != "" && remove != "":
 		return applicationStart{}, "", errors.New("give --register-application or --remove-application, not both")
 	case manifest != "":
-		descriptor, err := readApplicationManifest(manifest)
+		descriptor, err := readApplicationManifest(ctx, manifest)
+		if err == nil {
+			err = ctx.Err()
+		}
 		if err != nil {
 			return applicationStart{}, "", err
 		}
@@ -294,7 +292,11 @@ func parseApplicationStart(manifest, remove, page string) (applicationStart, str
 		if !validApplicationName(remove) {
 			return applicationStart{}, "", errors.New("the application name to remove is not a registered-name shape")
 		}
-		return applicationStart{remove: remove, recorded: removalRecordedProgram(remove)}, "remove-application", nil
+		recorded := removalRecordedProgram(ctx, remove)
+		if err := ctx.Err(); err != nil {
+			return applicationStart{}, "", err
+		}
+		return applicationStart{remove: remove, recorded: recorded}, "remove-application", nil
 	}
 }
 
@@ -304,12 +306,12 @@ func parseApplicationStart(manifest, remove, page string) (applicationStart, str
 // waiting and goes on to delete that record and the manifest, so the
 // identity is read first and the removal matches against it
 // (uninstallerProgram). "" is no record, or one that does not read.
-func removalRecordedProgram(name string) string {
+func removalRecordedProgram(ctx context.Context, name string) string {
 	manifest := installedRecords()[name]
 	if manifest == "" || !filepath.IsAbs(manifest) {
 		return ""
 	}
-	descriptor, err := readApplicationManifest(manifest)
+	descriptor, err := readApplicationManifest(ctx, manifest)
 	if err != nil || descriptor.Name != name {
 		return ""
 	}

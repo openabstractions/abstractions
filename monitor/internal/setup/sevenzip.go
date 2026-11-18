@@ -533,7 +533,7 @@ func runSevenZip(ctx context.Context, tool string, args []string, work string, l
 		return nil, err
 	}
 	defer input.Close()
-	p, err := supervision.Start(ctx, supervision.Options{Executable: tool, Args: args, Dir: work, Env: env, Stdin: input, Stdout: out, Stderr: failure, ForceTimeout: 3 * time.Second, ProcessMemoryLimit: 512 << 20})
+	p, err := supervision.Start(ctx, supervision.Options{Executable: tool, Args: args, Dir: work, Env: env, Stdin: input, Stdout: out, Stderr: failure, ForceTimeout: 3 * time.Second})
 	if err != nil {
 		return nil, err
 	}

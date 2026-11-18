@@ -268,7 +268,7 @@ func (j *recordJourney) start(c *recordChat) {
 func (j *recordJourney) bind(c *recordChat) {
 	t := j.t
 	t.Helper()
-	tool, args := "oa_codex_session_start", map[string]any{}
+	tool, args := "oa_chat_start", map[string]any{}
 	if c.application == routingClaude {
 		tool, args = "oa_claude_session_start", map[string]any{"chat_title": c.title, "adapter_key": c.adapterKey, "launch": map[string]any{"cwd": j.project, "origin": "desktop", "mode": "default"}}
 	}

@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	chatpresence "github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/presence"
+	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
@@ -136,9 +138,14 @@ func (b *messagesBackend) VideoModel(ctx context.Context) (string, string, error
 // One live association shares this owner between explicit status changes and
 // admission renewal. It holds no durable state or identity authority.
 type messagesInboxStatus struct {
-	routingMu          sync.Mutex
-	routingBound       bool
-	routingChanged     chan struct{}
+	// refusedReason is the reason word of the last recorded inbox answer.
+	refusedReason  string
+	routingMu      sync.Mutex
+	routingBound   bool
+	routingChanged chan struct{}
+	// titleChanged asks the presence to open the inbox again with the
+	// chat's current title.
+	titleChanged       chan struct{}
 	chatReceiver       bool
 	chatSource         bool
 	chatID             string
@@ -158,7 +165,10 @@ type messagesInboxStatus struct {
 	watchHealth        string
 	renewalPending     string
 	admission          *agentToolAdmission
-	recovery           agentRuntimeRecovery
+	// connecting is the sentence tools answer while the chat waits for the
+	// runtime to name its app, or "".
+	connecting atomic.Pointer[string]
+	recovery   agentRuntimeRecovery
 	// An authenticated migration retires this receiver and starts a fresh one.
 	admittedRuntime      uint64
 	authorizeChatReplace func(string, string) bool
@@ -364,7 +374,7 @@ func (s *messagesInboxStatus) openContext(ctx context.Context, c nativeMessages,
 					return wire.InboxChange{Outcome: wire.OutcomeUnavailable}, err
 				}
 			}
-			out = wire.InboxChange{Outcome: opened.Outcome, Revision: opened.Revision, Holder: opened.Holder, OpenedUnixMs: opened.OpenedUnixMs}
+			out = wire.InboxChange{Outcome: opened.Outcome, Revision: opened.Revision, Holder: opened.Holder, OpenedUnixMs: opened.OpenedUnixMs, Reason: opened.Reason}
 			if err == nil {
 				s.recordChatOpenOutcome(opened.Outcome)
 			}
@@ -381,6 +391,9 @@ func (s *messagesInboxStatus) openContext(ctx context.Context, c nativeMessages,
 		return out, err
 	}
 	s.recordedSeq = seq
+	if err == nil {
+		s.refusedReason = out.Reason
+	}
 	if err != nil || out.Outcome == wire.OutcomeUnknown {
 		s.unknown = true
 		s.renewalUnknown = requested == nil
@@ -421,23 +434,32 @@ type messagesBackend struct {
 	// Agents names the agent apps the messages tools offer as receivers.
 	integrations.Names
 	application, instance, contextName string
-	native                             messagesClientFactory
-	codexHeaders                       codexHeadersFactory
-	openHeaders                        func(context.Context) (*listen.FrameSession, error)
-	status                             *messagesInboxStatus
-	requestAccess                      func(context.Context, askswire.PermissionIntent) (askswire.PermissionObservation, error)
-	permission                         func(context.Context) (messagePermissionClient, error)
-	checkAccess                        func(context.Context, string) (askswire.PermissionObservation, error)
-	responder                          func(context.Context) (gateway.AsksResponder, error)
-	waitingAsks                        func(context.Context) (waitwire.WaitingPage, error)
-	asksAccess                         func(context.Context) (string, error)
-	chatMu                             sync.Mutex
-	chatContext                        string
-	chatReplacement                    string
-	chatID                             string
-	chatLaunch                         *wire.ChatLaunch
-	chatPredecessor                    string
-	chatReceiver                       *messagesBackend
+	// hostToolsOpen is set when the host program's own tools stay open in
+	// a woken turn: a refusal then says OA limits only its own tools.
+	hostToolsOpen atomic.Bool
+	// hostReservesWakes is set when the host starts the chat's woken turns
+	// and reserves their wakes itself: a model's watch reserves none.
+	hostReservesWakes atomic.Bool
+	// named is the chat's app once the runtime names it; until then the
+	// chat routes under application.
+	named           atomic.Pointer[string]
+	native          messagesClientFactory
+	headerSessions  headersSessionFactory
+	openHeaders     func(context.Context) (*listen.FrameSession, error)
+	status          *messagesInboxStatus
+	requestAccess   func(context.Context, askswire.PermissionIntent) (askswire.PermissionObservation, error)
+	permission      func(context.Context) (messagePermissionClient, error)
+	checkAccess     func(context.Context, string) (askswire.PermissionObservation, error)
+	responder       func(context.Context) (gateway.AsksResponder, error)
+	waitingAsks     func(context.Context) (waitwire.WaitingPage, error)
+	asksAccess      func(context.Context) (string, error)
+	chatMu          sync.Mutex
+	chatContext     string
+	chatReplacement string
+	chatID          string
+	chatLaunch      *wire.ChatLaunch
+	chatPredecessor string
+	chatReceiver    *messagesBackend
 	// chatBound is closed and replaced each time a chat receiver is set; a
 	// tool call that arrived before the host bound its chat waits on it.
 	chatBound    chan struct{}
@@ -452,10 +474,6 @@ type messagesBackend struct {
 	// wakeIssued reports a Codex ticket this helper's wake tickets handed
 	// to the host for this chat's thread (security review 2026-11-22).
 	wakeIssued func(context.Context, string) (bool, error)
-	// hostQueue reaches the Codex thread's host queue, so a new wake
-	// replaces queued ones (codex_wake_withdraw.go). It is nil for other
-	// hosts.
-	hostQueue *codexHostQueue
 	// unanswered holds the body pages the runtime answered to this process
 	// after the caller had cancelled its Wait. The runtime counts such a page
 	// read by this process and commits it at the process's next Wait on that
@@ -466,6 +484,12 @@ type messagesBackend struct {
 	// adapter holds the host adapter's key; a chat receiver shares its
 	// launcher's (messages_adapter.go).
 	adapter *messagesAdapter
+	// chatLifetime ends when this chat receiver is released.
+	chatLifetime context.Context
+	// parked ends this receiver's parked long watch, under parkedMu; a new
+	// long watch ends the earlier one.
+	parkedMu sync.Mutex
+	parked   *parkedSlot
 	// asksWake keeps this connection's answerable Asks wake key (ASK-R14).
 	// asksFlight is the Asks observation in progress, under asksFlightMu.
 	asksFlightMu    sync.Mutex
@@ -479,7 +503,7 @@ type messagesBackend struct {
 	asksEnrollHeld       bool
 	asksEnrollUnread     bool
 	asksMessagesFailed   bool
-	openResponderObserve func(context.Context, context.Context) (*openCodeAsksObserver, error)
+	openResponderObserve func(context.Context, context.Context) (*asksObserver, error)
 	// asksAnswering records the private launcher binding for the responder
 	// wait read. It does not expose answering tools.
 	asksAnswering bool
@@ -514,7 +538,7 @@ func newMessagesBackendWithStatus(base gateway.Backend, machine *client.Machine,
 	}
 	if err == nil {
 		owned := b.(*messagesBackend)
-		owned.codexHeaders = newCodexHeadersFactory(machine)
+		owned.headerSessions = newHeadersSessionFactory(machine)
 		owned.openHeaders = func(ctx context.Context) (*listen.FrameSession, error) {
 			transport, err := nativeMessagesTransport(ctx, machine)
 			if err != nil {
@@ -523,13 +547,13 @@ func newMessagesBackendWithStatus(base gateway.Backend, machine *client.Machine,
 			return transport.OpenSession(ctx)
 		}
 		owned.chatPresence = func(ctx context.Context, contextName string, status *messagesInboxStatus, ready func(string), readmit bool) error {
-			return runNativeAgentPresenceAttempt(ctx, machine, application, contextName, ready, status, readmit)
+			return runNativeAgentPresenceAttempt(ctx, machine, owned.app(), contextName, ready, status, readmit)
 		}
 		owned.asksAccess = asksWatchAccess(machine)
 		owned.asksAnswering = launcherHeld()
 		owned.waitingAsks = nativeWaitingAsks(machine)
-		owned.openResponderObserve = func(setup, lifetime context.Context) (*openCodeAsksObserver, error) {
-			return openNativeOpenCodeAsksObserver(setup, lifetime, machine)
+		owned.openResponderObserve = func(setup, lifetime context.Context) (*asksObserver, error) {
+			return openNativeAsksObserver(setup, lifetime, machine)
 		}
 		owned.responder = func(ctx context.Context) (gateway.AsksResponder, error) {
 			return machine.ResolveAsksResponder(ctx, client.Requirements{Scope: client.ScopeLocal})
@@ -695,7 +719,7 @@ func (b *messagesBackend) MessagesRequestAccessReport(ctx context.Context, in ga
 	if saved != "" {
 		receiver := gateway.AgentTitle(integrations.Names{}, gateway.ReceiverName(integrations.Names{}, in.Receiver))
 		return askswire.PermissionObservation{Outcome: askswire.PermissionOutcomePermitted, PolicyRevision: saved},
-			gateway.AgentTitle(integrations.Names{}, b.application) + " can send messages to " + receiver + ". " + receiver + " reads them when its chat is open.", nil
+			gateway.AgentTitle(integrations.Names{}, b.app()) + " can send messages to " + receiver + ". " + receiver + " reads them when its chat is open.", nil
 	}
 	if out.Outcome == askswire.PermissionOutcomeAnswered && out.Answer != nil && out.Answer.Option == "allow" {
 		return askswire.PermissionObservation{Outcome: askswire.PermissionOutcomeUnavailable}, "", nil
@@ -840,6 +864,31 @@ func bindMessagesBackend(base gateway.Backend, application, instance, contextNam
 // A supervised connection binds before its first admission: its instance is
 // the presence owner's current one, and its admission gate refuses every tool
 // until that owner confirms an opened inbox.
+// connectingDetail is the sentence tools answer while the chat waits for
+// its app, or "".
+func (s *messagesInboxStatus) connectingDetail() string {
+	if s == nil {
+		return ""
+	}
+	if d := s.connecting.Load(); d != nil {
+		return *d
+	}
+	return ""
+}
+
+func (s *messagesInboxStatus) setConnecting(detail string) { s.connecting.Store(&detail) }
+
+// app is the chat's app name.
+func (b *messagesBackend) app() string {
+	if n := b.named.Load(); n != nil {
+		return *n
+	}
+	return b.application
+}
+
+// nameApp records the app the runtime registered for this chat's program.
+func (b *messagesBackend) nameApp(name string) { b.named.Store(&name) }
+
 func bindMessagesBackendStatus(base gateway.Backend, application, instance, contextName string, native messagesClientFactory, supervised bool) (gateway.Backend, error) {
 	if base == nil || application == "" || instance == "" && !supervised || contextName == "" || native == nil {
 		return nil, errors.New("messages: opened native association required")
@@ -848,6 +897,7 @@ func bindMessagesBackendStatus(base gateway.Backend, application, instance, cont
 }
 func (b *messagesBackend) MessagesInboxOpen(ctx context.Context, in gateway.MessagesOpenInput) (wire.InboxChange, error) {
 	if receiver, ok := b.chatBoundBackend(ctx); !ok {
+		b.tellInboxUnavailable("this chat's receiver has not opened at the runtime")
 		return wire.InboxChange{Outcome: wire.OutcomeUnavailable}, nil
 	} else if receiver != b {
 		return receiver.MessagesInboxOpen(ctx, in)
@@ -867,9 +917,15 @@ func (b *messagesBackend) MessagesInboxOpen(ctx context.Context, in gateway.Mess
 		if b.status != nil {
 			b.status.admission.SetReady(false)
 		}
+		b.tellInboxUnavailable("no runtime connection: " + err.Error())
 		return wire.InboxChange{Outcome: wire.OutcomeUnavailable}, nil
 	}
 	out, err := b.status.openContext(ctx, c, b.inboxInstance(), b.contextName, &in.Status)
+	if err == nil && out.Outcome == wire.OutcomeUnavailable {
+		b.tellInboxUnavailable("the runtime answered unavailable")
+	} else if err == nil && out.Outcome == wire.OutcomeOpened {
+		b.tellInboxUnavailable("")
+	}
 	if b.status != nil && b.status.admission != nil {
 		if err != nil || out.Outcome == wire.OutcomeUnknown || out.Outcome == wire.OutcomeUnavailable {
 			b.status.admission.SetReady(false)
@@ -880,8 +936,13 @@ func (b *messagesBackend) MessagesInboxOpen(ctx context.Context, in gateway.Mess
 			b.status.admission.Lose(fmt.Errorf("agent explicit inbox open: %w", &chatpresence.InboxOutcomeError{Outcome: out.Outcome}))
 		}
 	}
+	if err == nil && out.Outcome == wire.OutcomeForbidden && out.Reason == appNotTurnedOnReason {
+		// The app is not turned on in this account: the chat waits for Turn
+		// on and continues by itself.
+		out = wire.InboxChange{Outcome: wire.OutcomeUnavailable}
+	}
 	if err != nil {
-		// InboxChange carries no reason; the cause goes to this server's log.
+		// The cause of a failed call goes to this server's log.
 		if !errors.Is(err, errMessagesInboxStatusUnknown) {
 			messageReplyCause("InboxOpen", err)
 		}
@@ -967,7 +1028,7 @@ func (b *messagesBackend) MessagesWait(ctx context.Context, in gateway.MessagesW
 	} else if receiver != b {
 		return receiver.MessagesWait(ctx, in)
 	}
-	if in.WaitMs < 0 || in.WaitMs > 30000 || in.WakeTicket != "" && !validCodexWakeTicket(in.WakeTicket) {
+	if in.WaitMs < 0 || in.WaitMs > 30000 || in.WakeTicket != "" && !validWakeTicket(in.WakeTicket) {
 		return wire.Page{Outcome: wire.OutcomeInvalid}, nil
 	}
 	c, err := b.native(ctx)
@@ -986,8 +1047,19 @@ func (b *messagesBackend) MessagesWait(ctx context.Context, in gateway.MessagesW
 	}
 	// The runtime has recorded this page as read by this process, and the
 	// caller that cancelled will never see it: the next Wait returns it.
-	if ctx.Err() != nil && (out.Outcome == wire.OutcomePage || out.Outcome == wire.OutcomeGap) && len(out.Messages) > 0 {
+	held := ctx.Err() != nil && (out.Outcome == wire.OutcomePage || out.Outcome == wire.OutcomeGap) && len(out.Messages) > 0
+	if held {
 		b.unansweredPages().hold(b.contextName, out)
+	}
+	// A successor that takes this connection acknowledges the page the
+	// host was shown with its first read, as this process's next read would.
+	// A page the host never saw is offered again.
+	if out.Outcome == wire.OutcomePage || out.Outcome == wire.OutcomeGap {
+		shown := ""
+		if !held && len(out.Messages) > 0 {
+			shown = out.Cursor
+		}
+		currentProcessAgentStdio().notePage(b.contextName, shown)
 	}
 	// A gap carries the live page and settles a wake as a page does
 	// (architect ruling 2026-11-28, 5).
@@ -1126,4 +1198,22 @@ func (b *messagesBackend) personTurn(c nativeMessages) {
 	if out.Outcome != wire.OutcomePage {
 		fmt.Fprintf(messagesCauseLog, "OA_MESSAGES PersonTurn %s %s\n", out.Outcome, out.Reason)
 	}
+}
+
+// inboxUnavailableTold is the cause last logged for an unavailable inbox, so
+// each cause is logged once per outage.
+var inboxUnavailableTold sync.Map
+
+// tellInboxUnavailable logs why this connection's inbox open answered
+// unavailable, once per cause; an empty cause marks the inbox open again.
+func (b *messagesBackend) tellInboxUnavailable(cause string) {
+	key := b.application + "\x00" + b.contextName
+	if cause == "" {
+		inboxUnavailableTold.Delete(key)
+		return
+	}
+	if prior, loaded := inboxUnavailableTold.Swap(key, cause); loaded && prior == cause {
+		return
+	}
+	log.Printf("messages: inbox open answered unavailable: %s", cause)
 }

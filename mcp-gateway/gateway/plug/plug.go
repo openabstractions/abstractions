@@ -16,7 +16,9 @@
 // package does the rest the same way for every agent: the MCP server, the
 // mailbox, staying reachable after OpenAbstractions restarts or updates,
 // starting turns, keeping woken turns reply-only, answering questions,
-// notifying the person when a turn cannot start, and logging. What it cannot
+// notifying the person when a turn cannot start, and logging. When a new
+// release of your program is installed while a chat is open, the running
+// plug starts the new program and moves the chat to it. What it cannot
 // know about your program you state by implementing Host, and your main
 // function calls Main:
 //
@@ -34,9 +36,16 @@ package plug
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	identity "github.com/openabstractions/abstraction-identity"
+	"io"
+	"iter"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
+
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/agentconn"
 )
 
 // Host is your agent program as your plug knows it. The plug calls these
@@ -71,12 +80,21 @@ type Host interface {
 	// Build the command in your own code. Use t.Resume.Chat.Launch for the
 	// folder the turn runs in, and nothing else in it for the program, its
 	// arguments or its permissions.
-	// ErrUnsupported: your program has no way to run that turn. The message
-	// waits in the chat's inbox, and the chat reads it with oa_messages_read.
+	// ErrUnsupported: your program can never run that turn, such as a chat
+	// with no session or folder. The message waits in the chat's inbox, and
+	// the chat reads it with oa_messages_read.
+	// A state of your program that changes by itself or by the person is
+	// ErrUnavailable, never ErrUnsupported; the program open or running a
+	// turn is ErrBusy.
 	// ErrNotFound: your program no longer has that chat. OpenAbstractions
 	// forgets that chat until it opens its inbox again.
 	// ErrUnavailable: your program or its chat cannot be read right now,
 	// including a program that went away since Program. The message waits.
+	// Before it returns, TurnCommand may prepare your program for the turn. Run that
+	// preparation within ctx and make it safe to repeat. The plug removes
+	// its own earlier queued wakes through HostQueuedTurns.
+	// Read your program's abilities within ctx; keep no time limit of your
+	// own.
 	TurnCommand(ctx context.Context, t Turn) (Command, error)
 
 	// ChatOf reads which of your program's chats a tool call came from, and
@@ -108,6 +126,97 @@ type Host interface {
 	// Disconnect or removes your plug.
 	// ErrUnavailable: a settings file is busy; the person may try again.
 	RemoveConnection(ctx context.Context) error
+}
+
+// HostChatAtStart is a Host that knows its plug's chat when the plug starts.
+type HostChatAtStart interface {
+	// ChatAtStart reads which of your program's chats this plug was started
+	// for, before any tool call names it. The same rules as ChatOf apply:
+	// read only what your program sets for the plug it starts, and the result
+	// only places the plug in a chat. It may wait for your program's own facts
+	// until ctx ends.
+	// ErrNotFound: your program names no chat yet; the plug binds from calls.
+	ChatAtStart(ctx context.Context) (messages.ChatBinding, error)
+}
+
+// HostAdapterKeyAtStart is a Host whose program hands its plug, at start,
+// the key its host pieces send as adapter_key.
+type HostAdapterKeyAtStart interface {
+	// AdapterKeyAtStart returns that key, or "" for none. Read it from what
+	// your program set for this plug, and take it out of the plug's
+	// environment before returning.
+	AdapterKeyAtStart() string
+}
+
+// HostFormerChatStart is a Host whose installed host pieces of an earlier
+// release still call oa_chat_start under the name the plug's former-names
+// table gives.
+type HostFormerChatStart interface {
+	FormerChatStart() FormerChatStart
+}
+
+// FormerChatStart translates an earlier start tool to oa_chat_start.
+type FormerChatStart struct {
+	// Schema is the earlier input schema.
+	Schema map[string]any
+	// Arguments turns the earlier arguments into oa_chat_start's.
+	Arguments func(json.RawMessage) (json.RawMessage, error)
+	// Answer turns oa_chat_start's answer into the earlier one.
+	Answer func(json.RawMessage) json.RawMessage
+}
+
+// HostQueuedTurns is a Host whose program keeps turns queued for a chat.
+type HostQueuedTurns interface {
+	// RemoveQueuedTurns goes through the turns your program holds queued
+	// for chat, your program's own ID of the chat, and removes each one
+	// whose text remove reports true. Keep every other queued turn. Pass
+	// remove only the text of a turn that holds one text item. Return how
+	// many turns were removed. Run within ctx and make it safe to repeat.
+	// ErrUnavailable: the queue cannot be read or changed now.
+	RemoveQueuedTurns(ctx context.Context, chat string, remove func(text string) bool) (int, error)
+}
+
+// HostChats is a Host that can list its program's chats.
+type HostChats interface {
+	// Chats yields your program's chats that OpenAbstractions may attach,
+	// newest first by updated time and then by chat ID, each Chat set as
+	// ChatOf sets one. Stop when yield returns false. Read within ctx; keep
+	// no limit of your own.
+	// ErrUnavailable: your program's chats cannot be read now.
+	Chats(ctx context.Context) iter.Seq2[messages.ListedChat, error]
+}
+
+// HostChatRecord is a Host whose program keeps its own record of its chats
+// that the plug can read.
+type HostChatRecord interface {
+	// Chat reads the chat with your program's ID id as your program records
+	// it now.
+	// ErrNotFound: your program has no such chat.
+	// ErrUnavailable: the record cannot be read now.
+	Chat(ctx context.Context, id string) (ChatRecord, error)
+}
+
+// ChatRecord is one chat as your program records it.
+type ChatRecord struct {
+	Title       string // the title your program shows, or empty
+	Predecessor string // your program's ID of the chat this one continues, or empty
+}
+
+// HostOnlyTools are the plug's tools that only your host piece calls: the
+// start and the end of a chat's receiving. A model that could call them
+// could end a chat's receiving, so each host piece offers them to no model
+// and refuses a model's call to any of them, under any server name.
+func HostOnlyTools() []string {
+	return []string{agentconn.ToolChatStart, agentconn.ToolChatEnd}
+}
+
+// HostStartsOpenTurns is a Host that runs turns for chats open in your
+// running program through TurnCommand with a nil Resume.
+type HostStartsOpenTurns interface {
+	// StartsOpenTurns reports whether the plug asks TurnCommand for a turn
+	// in an open chat. Without it, or when it returns false, an open chat
+	// reads its messages itself.
+	StartsOpenTurns() bool
 }
 
 // Program is your agent program as installed on this computer.
@@ -156,6 +265,30 @@ type Command struct {
 	HandsOver bool
 }
 
+// HostTurnResult is a Host that reads how a turn its program runs itself
+// ended.
+type HostTurnResult interface {
+	// TurnSucceeded reads the turn's standard output while the turn runs
+	// and answers nil when the program's own result reports success. The
+	// plug streams the output to it and keeps no copy of its own. A turn
+	// succeeded when it exits with code 0 and, on a Host with
+	// TurnSucceeded, TurnSucceeded answered nil. It applies only to a turn
+	// the program runs itself. The turn ends when its own process has
+	// exited, also while a program it started still holds its output:
+	// TurnSucceeded then reads what the program wrote and reaches the end
+	// of the output after it, so it answers from the program's complete
+	// result.
+	TurnSucceeded(ctx context.Context, output io.Reader) error
+}
+
+// turnResultOf is host's TurnSucceeded, or nil for a Host without it.
+func turnResultOf(host Host) func(context.Context, io.Reader) error {
+	if r, ok := host.(HostTurnResult); ok {
+		return r.TurnSucceeded
+	}
+	return nil
+}
+
 // Connection is the state of your plug's pieces in your program.
 type Connection struct {
 	Connected bool
@@ -166,8 +299,22 @@ var (
 	ErrNotFound    = errors.New("not found")
 	ErrUnavailable = errors.New("unavailable now")
 	ErrUnsupported = errors.New("not supported by this agent program")
+	// ErrBusy is the ErrUnavailable of TurnCommand for a program that is
+	// open or runs a turn: the message waits for it to close.
+	ErrBusy = fmt.Errorf("%w: the program is open or runs a turn", ErrUnavailable)
 )
 
 // InstanceArgument is the argument your application manifest's start
 // recipe passes when OpenAbstractions starts the plug itself.
 const InstanceArgument = "--oa-instance"
+
+// ConnectionRemoveArgument is the command line an integration's uninstaller
+// starts the helper with: the helper takes its entry out of the app's
+// settings through Host.RemoveConnection and exits, with no runtime.
+const ConnectionRemoveArgument = "--oa-connection-remove"
+
+// SameProgram reports whether a settings entry's command names the plug's
+// program file: by file identity when both exist, by name when one is gone.
+func SameProgram(command, plugFile string) bool {
+	return identity.SameSubjectProgram(command, plugFile)
+}

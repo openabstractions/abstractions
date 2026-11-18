@@ -21,6 +21,8 @@ fi
 [ "$#" -gt 0 ] || { echo "usage: $0 [--user NAME] -- command..." >&2; exit 2; }
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
+# serve requires the identity module, here and in the public tree.
+placer_pkg=github.com/openabstractions/abstraction-identity/go/trustedpath/trustedpathtest/placer
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 if [ "$(id -u)" = 0 ]; then
@@ -32,12 +34,12 @@ if [ "$(id -u)" = 0 ]; then
 	[ -d "/run/user/$uid" ] && runtime_dir=(XDG_RUNTIME_DIR="/run/user/$uid")
 	as_user=(runuser -u "$user" -- env "${runtime_dir[@]}")
 	chown "$user" "$work"
-	"${as_user[@]}" env -C "$here/mcp-gateway" go build -o "$work/placer" ./gateway/plug/plugtest/placer
+	"${as_user[@]}" env -C "$here/serve" go build -o "$work/placer" "$placer_pkg"
 else
 	uid="$(id -u)"
 	as_root=(sudo -n)
 	as_user=()
-	(cd "$here/mcp-gateway" && go build -o "$work/placer" ./gateway/plug/plugtest/placer)
+	(cd "$here/serve" && go build -o "$work/placer" "$placer_pkg")
 fi
 
 # Root runs its own copy of the placer, in a folder root made; the build
@@ -47,7 +49,9 @@ endpoint=""
 cleanup() {
 	# The placer removes its folder when it ends; a killed placer leaves it,
 	# and root removes it here. Only names this step made are removed.
+	# A name with a ".." part could leave /var/cache; it is never removed.
 	case "$endpoint" in
+		*..*) ;;
 		/var/cache/oa-fixtures-*/placer.ipc) "${as_root[@]}" rm -rf -- "$(dirname "$endpoint")" ;;
 	esac
 	"${as_root[@]}" rm -rf -- "$bin"

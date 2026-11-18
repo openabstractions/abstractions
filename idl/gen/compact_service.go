@@ -15,7 +15,7 @@ import (
 // compactParam is one handler parameter as both emitters see it.
 type compactParam struct {
 	Field
-	shape string // record, records_in, string, i32, i64, bool, in, out, mapped, mapped_list, reserve, loan
+	shape string // record, records_in, records_out, string, i32, i64, bool, in, out, mapped, mapped_list, reserve, loan
 	typ   string // a record's name
 }
 
@@ -54,10 +54,10 @@ func compactParams(s *Definition, m Method) ([]compactParam, error) {
 			p.shape = view
 		case f.Type == "list<binary>" && view == "mapped":
 			p.shape = "mapped_list"
-		case stream == "in" && strings.HasPrefix(f.Type, "list<") && s.byName[strings.TrimSuffix(strings.TrimPrefix(f.Type, "list<"), ">")] != nil:
-			p.shape, p.typ = "records_in", strings.TrimSuffix(strings.TrimPrefix(f.Type, "list<"), ">")
+		case (stream == "in" || stream == "out") && strings.HasPrefix(f.Type, "list<") && s.byName[strings.TrimSuffix(strings.TrimPrefix(f.Type, "list<"), ">")] != nil:
+			p.shape, p.typ = "records_"+stream, strings.TrimSuffix(strings.TrimPrefix(f.Type, "list<"), ">")
 		case stream != "" || view != "":
-			return nil, fmt.Errorf("line %d: %s.%s: stream takes in or out on a binary, or in on a list of this definition's records; view takes mapped or reserve on a binary, mapped on a list<binary>, or loan on storage's Loan", f.Line, m.Name, f.Name)
+			return nil, fmt.Errorf("line %d: %s.%s: stream takes in or out on a binary or on a list of this definition's records; view takes mapped or reserve on a binary, mapped on a list<binary>, or loan on storage's Loan", f.Line, m.Name, f.Name)
 		case f.Type == "binary" || f.Type == "list<binary>":
 			return nil, fmt.Errorf("line %d: %s.%s: a binary parameter says stream or view, since bytes reach a handler through a stream or mapped memory", f.Line, m.Name, f.Name)
 		case f.Type == "string" || f.Type == "i32" || f.Type == "i64" || f.Type == "bool":
@@ -153,7 +153,7 @@ func compactFitsFrame(d *Definition, m Method) error {
 		switch p.shape {
 		case "record":
 			calls = calls.plus(compactSize(d, structs[p.typ], p.typ, 0))
-		case "records_in":
+		case "records_in", "records_out":
 			if err := fits("a record of "+p.Name, compactSize(d, structs[p.typ], p.typ, 0)); err != nil {
 				return err
 			}
@@ -193,6 +193,8 @@ func goHandlerParam(p compactParam) string {
 		return "*" + goName(p.typ)
 	case "records_in":
 		return "func() (*" + goName(p.typ) + ", error)"
+	case "records_out":
+		return "func(*" + goName(p.typ) + ") error"
 	case "string", "bool":
 		return p.shape
 	case "i32":
@@ -282,6 +284,8 @@ func cppHandlerParam(p compactParam) string {
 		return "const " + p.typ + "&"
 	case "records_in":
 		return "::abstraction::engine::Records<" + p.typ + ">&"
+	case "records_out":
+		return "::abstraction::engine::RecordWriter<" + p.typ + ">&"
 	case "string":
 		return "const std::string&"
 	case "bool":
@@ -306,13 +310,12 @@ func cppHandlerParam(p compactParam) string {
 	panic("unclassified parameter " + p.shape)
 }
 
-
 // cppDispatchArg is the expression that reads parameter p from the running
 // call in for a handler (KIT-EI5's Arg values).
 func cppDispatchArg(p compactParam) string {
 	one := fmt.Sprintf("::abstraction::engine::detail::one(in, %d)", p.ID)
 	switch p.shape {
-	case "record", "records_in":
+	case "record", "records_in", "records_out":
 		return fmt.Sprintf("a%d", p.ID)
 	case "string":
 		return "std::string(" + one + ")"
@@ -380,6 +383,8 @@ func emitCompactCppServices(b *strings.Builder, s *Definition) {
 					fmt.Fprintf(b, "        %s a%d;\n        decode(::abstraction::engine::detail::one(in, %d), a%d);\n", p.typ, p.ID, p.ID, p.ID)
 				case "records_in":
 					fmt.Fprintf(b, "        ::abstraction::engine::Records<%s> a%d(in, %d);\n", p.typ, p.ID, p.ID)
+				case "records_out":
+					fmt.Fprintf(b, "        ::abstraction::engine::RecordWriter<%s> a%d(in, %d);\n", p.typ, p.ID, p.ID)
 				}
 				args = append(args, cppDispatchArg(p))
 			}
@@ -469,6 +474,7 @@ struct Invocation {
     virtual std::vector<std::string_view> values(int param) const = 0;
     virtual std::istream& in(int param) = 0;
     virtual bool next_record(int param, std::string& record) = 0;
+    virtual bool put_record(int param, const std::string& record) = 0;
     virtual std::ostream& out(int param) = 0;
     virtual ReserveStream& reserve(int param) = 0;
     virtual Model model(int param) = 0;
@@ -493,6 +499,22 @@ private:
     Invocation& in_;
     int param_;
     std::string buf_;
+};
+
+// RecordWriter is an output stream of records: write sends one record to
+// the caller as it is written, and answers false once the call is cancelled
+// or its channel is gone, when the handler stops writing. A record encodes
+// within one frame; a larger one throws, and the call ends failed. The
+// stream ends when the handler returns.
+template <class T>
+class RecordWriter {
+public:
+    RecordWriter(Invocation& in, int param) : in_(in), param_(param) {}
+    bool write(const T& record) { return in_.put_record(param_, encode(record)); }
+
+private:
+    Invocation& in_;
+    int param_;
 };
 
 // Unsupported is a method the called service does not have.

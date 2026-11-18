@@ -6,11 +6,11 @@ import (
 )
 
 // EngineFacts are the product facts of the engines the host's OA ships: their
-// titles and installers, and the picture model Setup offers. They phrase
+// titles and installers, and the video and picture models Setup offers. They phrase
 // refusals and setup offers only; the router and the runtime decide what is
 // served. A host sets them once at start with UseEngineFacts. Without them
 // refusals name a provider by its own name and the model list offers no
-// picture set up.
+// video or picture set up.
 type EngineFacts interface {
 	// EngineTitle names an engine provider as the person knows it.
 	EngineTitle(provider string) (string, bool)
@@ -26,6 +26,12 @@ type EngineFacts interface {
 	// PictureSetupNeeds is that model's download and the bytes a launch
 	// of it leases.
 	PictureSetupNeeds() (download, lease int64)
+	// VideoSetupModel is the video model Setup offers on this computer: its
+	// name and title. ok is false where no reviewed video engine runs here.
+	VideoSetupModel() (name, title string, ok bool)
+	// VideoSetupNeeds is that model's download, the memory free for models
+	// it needs and its measured preset times.
+	VideoSetupNeeds() (download, need int64, presets []PresetTime)
 }
 
 type noEngineFacts struct{}
@@ -37,6 +43,10 @@ func (noEngineFacts) PictureSetupModel() (string, string, string, bool) {
 	return "", "", "", false
 }
 func (noEngineFacts) PictureSetupNeeds() (int64, int64) { return 0, 0 }
+func (noEngineFacts) VideoSetupModel() (string, string, bool) {
+	return "", "", false
+}
+func (noEngineFacts) VideoSetupNeeds() (int64, int64, []PresetTime) { return 0, 0, nil }
 
 type engineFactsBox struct{ facts EngineFacts }
 

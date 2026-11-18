@@ -176,11 +176,6 @@ func resolveRegisteredAgentStart(ctx context.Context, p startprofile.Profile, pr
 			// Provider/credential overrides were refused above. Cold vendor probes
 			// and execution share a fresh host-session-free snapshot.
 			environment = coldClaudeResumeEnvironment(environment)
-		case "codex-v1":
-			// A retained Codex chat names its thread alone.
-			if _, err := startprofile.Thread(custody.cold); err != nil {
-				return nil, sessionRefusal("cold_selection_invalid")
-			}
 		default:
 			return nil, sessionRefusal("cold_selection_invalid")
 		}
@@ -280,13 +275,6 @@ func resolveRegisteredAgentStart(ctx context.Context, p startprofile.Profile, pr
 		}
 		*custody.list = sessions
 		return fail(errReceiverSessionsListed)
-	}
-	// codex-v1 delivers only into a retained chat's own existing thread.
-	if p.Name == "codex-v1" {
-		if custody.cold != nil {
-			return resolveCodexChatStart(ctx, p, selected, environment, custody, check, closeAll)
-		}
-		return fail(sessionRefusal("session_unknown"))
 	}
 	if p.Name != "claude-v1" {
 		return fail(errors.New("supported_budget_profile_unavailable"))

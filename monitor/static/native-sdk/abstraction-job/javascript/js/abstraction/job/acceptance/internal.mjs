@@ -4,11 +4,28 @@ const HEX = "0123456789abcdef";
 const ENC = new TextEncoder();
 const SHORT = { 0x22: '\\"', 0x5c: "\\\\", 0x08: "\\b", 0x0c: "\\f", 0x0a: "\\n", 0x0d: "\\r", 0x09: "\\t" };
 
+// Out writes into one growing byte buffer; b is a view of the bytes written.
 class Out {
-  constructor() { this.b = []; }
-  byte(c) { this.b.push(c); }
-  ascii(s) { for (let i = 0; i < s.length; i++) this.b.push(s.charCodeAt(i)); }
-  bytes() { return Uint8Array.from(this.b); }
+  constructor() { this.buf = new Uint8Array(256); this.n = 0; }
+  get b() { return this.buf.subarray(0, this.n); }
+  room(k) {
+    if (this.n + k <= this.buf.length) return;
+    let size = this.buf.length * 2;
+    while (size < this.n + k) size *= 2;
+    const grown = new Uint8Array(size);
+    grown.set(this.buf.subarray(0, this.n));
+    this.buf = grown;
+  }
+  byte(c) { this.room(1); this.buf[this.n++] = c; }
+  ascii(s) { this.room(s.length); for (let i = 0; i < s.length; i++) this.buf[this.n++] = s.charCodeAt(i); }
+  // utf8 writes s as UTF-8 and returns the offset where it starts.
+  utf8(s) {
+    this.room(s.length * 3);
+    const at = this.n;
+    this.n += ENC.encodeInto(s, this.buf.subarray(at)).written;
+    return at;
+  }
+  bytes() { return this.buf.slice(0, this.n); }
 }
 
 function escByte(out, c) {
@@ -77,7 +94,14 @@ function rawmap(out, m, depth) {
 
 function esc(out, s) {
   out.byte(0x22);
-  for (const c of ENC.encode(s)) escByte(out, c);
+  const at = out.utf8(s), end = out.n;
+  let i = at;
+  while (i < end) { const c = out.buf[i]; if (c < 0x20 || c === 0x22 || c === 0x5c) break; i++; }
+  if (i < end) {
+    const rest = out.buf.slice(i, end);
+    out.n = i;
+    for (const c of rest) escByte(out, c);
+  }
   out.byte(0x22);
 }
 
@@ -85,30 +109,37 @@ function binaryPresent(value) {
   if (!(value instanceof Uint8Array)) throw new Refusal("wrong_type", 0);
   return value.length !== 0;
 }
+const BASE64 = new TextEncoder().encode("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
+const BASE64_DIGIT = (() => { const t = new Int8Array(256).fill(-1); BASE64.forEach((c, i) => { t[c] = i; }); return t; })();
+const ASCII = new TextDecoder("latin1");
 function encodeBinary(value) {
   binaryPresent(value);
-  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  const out = [];
-  for (let i = 0; i < value.length; i += 3) {
-    const left = value.length - i;
-    const v = (value[i] << 16) | ((left > 1 ? value[i+1] : 0) << 8) | (left > 2 ? value[i+2] : 0);
-    out.push(alphabet[(v >>> 18) & 63], alphabet[(v >>> 12) & 63], left > 1 ? alphabet[(v >>> 6) & 63] : "=", left > 2 ? alphabet[v & 63] : "=");
+  const out = new Uint8Array(Math.ceil(value.length / 3) * 4);
+  let o = 0, i = 0;
+  for (const whole = value.length - value.length % 3; i < whole; i += 3) {
+    const v = (value[i] << 16) | (value[i+1] << 8) | value[i+2];
+    out[o++] = BASE64[v >>> 18]; out[o++] = BASE64[(v >>> 12) & 63]; out[o++] = BASE64[(v >>> 6) & 63]; out[o++] = BASE64[v & 63];
   }
-  return out.join("");
+  const left = value.length - i;
+  if (left) {
+    const v = (value[i] << 16) | (left > 1 ? value[i+1] << 8 : 0);
+    out[o++] = BASE64[v >>> 18]; out[o++] = BASE64[(v >>> 12) & 63];
+    out[o++] = left > 1 ? BASE64[(v >>> 6) & 63] : 61; out[o++] = 61;
+  }
+  return ASCII.decode(out);
 }
 function readBinary(r) {
   const text = r.string();
   const bad = () => { throw r.refuse("bad_binary"); };
   if (text.length % 4 !== 0) bad();
-  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   const out = new Uint8Array(text.length / 4 * 3);
   let size = 0;
   for (let i = 0; i < text.length; i += 4) {
     let v = 0, pad = 0;
     for (let j = 0; j < 4; j++) {
-      const c = text[i+j]; let digit = 0;
-      if (c === "=") { if (j < 2 || i+4 !== text.length) bad(); pad++; }
-      else { if (pad !== 0) bad(); digit = alphabet.indexOf(c); if (digit < 0) bad(); }
+      const c = text.charCodeAt(i+j); let digit = 0;
+      if (c === 61) { if (j < 2 || i+4 !== text.length) bad(); pad++; }
+      else { if (pad !== 0) bad(); digit = c < 256 ? BASE64_DIGIT[c] : -1; if (digit < 0) bad(); }
       v = (v << 6) | digit;
     }
     out[size++] = (v >>> 16) & 255;
@@ -1870,6 +1901,8 @@ export function encode(v) {
 
 // A BOM inside a JSON string is data, not a stream signature.
 const DEC = new TextDecoder("utf-8", {ignoreBOM: true});
+// STRICT refuses every byte sequence that is not well-formed UTF-8.
+const STRICT = new TextDecoder("utf-8", {ignoreBOM: true, fatal: true});
 const DEPTH_LIMIT = 64;
 const I64_DIGITS = 19;
 const UNESCAPE = { 0x22: 0x22, 0x5c: 0x5c, 0x2f: 0x2f, 0x62: 0x08, 0x66: 0x0c, 0x6e: 0x0a, 0x72: 0x0d, 0x74: 0x09 };
@@ -1914,7 +1947,7 @@ function validUtf8(b) {
 }
 
 class Reader {
-  constructor(buf) { this.buf = buf; this.pos = 0; this.depth = 0; this.limit = DEPTH_LIMIT; }
+  constructor(buf) { this.buf = buf; this.pos = 0; this.depth = 0; this.limit = DEPTH_LIMIT; this.proven = 0; this.provenEnd = 0; }
 
   refuse(word) { return new Refusal(word, this.pos); }
 
@@ -1932,7 +1965,22 @@ class Reader {
   string() {
     if (this.at() !== 0x22) throw this.refuse("wrong_type");
     this.pos++;
-    const out = [];
+    // A run without escapes or control bytes decodes in place.
+    const start = this.pos;
+    let end = start;
+    while (end < this.buf.length) {
+      const c = this.buf[end];
+      if (c === 0x22 || c === 0x5c || c < 0x20) break;
+      end++;
+    }
+    if (end < this.buf.length && this.buf[end] === 0x22) {
+      let text;
+      try { text = STRICT.decode(this.buf.subarray(start, end)); } catch { this.pos = end + 1; throw this.refuse("bad_string"); }
+      this.pos = end + 1;
+      return text;
+    }
+    const out = Array.from(this.buf.subarray(start, end));
+    this.pos = end;
     for (;;) {
       if (this.pos >= this.buf.length) throw this.refuse("malformed");
       const c = this.buf[this.pos];
@@ -5684,7 +5732,9 @@ function _serviceCheck(kind, value, depth = 0) {
   let valid = false;
   if (kind === "string") {
     valid = typeof value === "string";
-    if (valid) for (const ch of value) {
+    if (valid && typeof value.isWellFormed === "function") {
+      if (!value.isWellFormed()) throw new Refusal("bad_string", 0);
+    } else if (valid) for (const ch of value) {
       const cp = ch.codePointAt(0);
       if (cp >= 0xd800 && cp <= 0xdfff) throw new Refusal("bad_string", 0);
     }
@@ -5797,14 +5847,16 @@ function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   },0);
 }
 
-function _serviceExchange(transport, frame, service, method, argumentsBytes) {
+// The frame is encoded once. Its arguments were checked before encoding;
+// the receiver decodes them.
+function _serviceExchange(transport, service, method, argumentsBytes) {
+  const frame = _serviceRequest(service, method, argumentsBytes);
   const timedExchange = transport.exchangeFrameTimed;
   if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
   const timed = _serviceRequest(service, method, argumentsBytes, 0n);
-  const decoded = _serviceDecode(readOAServiceFrame, timed, 0);
   // The generated depth-zero writer ends its last member with 0, LF, and }.
   const at = timed.length - 3;
-  if (decoded.timeoutMs !== 0n || timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
+  if (timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
     throw new Refusal("malformed", Math.max(0,at));
   }
   return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
@@ -5829,9 +5881,7 @@ export class RecoverableAcceptanceClient {
     const _args = newOARecoverableAcceptanceGetHistoryWindowArguments();
     _serviceCheck("OARecoverableAcceptanceGetHistoryWindowArguments", _args);
     const _payload = _serviceEncode(writeOARecoverableAcceptanceGetHistoryWindowArguments, _args, 1);
-    _serviceDecode(readOARecoverableAcceptanceGetHistoryWindowArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.job/acceptance@1", "GetHistoryWindow", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/acceptance@1", "GetHistoryWindow", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.job/acceptance@1", "GetHistoryWindow", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.job/acceptance@1", "GetHistoryWindow");
     const _result = _serviceDecode(readOARecoverableAcceptanceGetHistoryWindowResult, _reply, 1);
     return _result.value;
@@ -5842,9 +5892,7 @@ export class RecoverableAcceptanceClient {
     _args.submission = submission;
     _serviceCheck("OARecoverableAcceptanceSubmitArguments", _args);
     const _payload = _serviceEncode(writeOARecoverableAcceptanceSubmitArguments, _args, 1);
-    _serviceDecode(readOARecoverableAcceptanceSubmitArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.job/acceptance@1", "Submit", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/acceptance@1", "Submit", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.job/acceptance@1", "Submit", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.job/acceptance@1", "Submit");
     const _result = _serviceDecode(readOARecoverableAcceptanceSubmitResult, _reply, 1);
     return _result.value;
@@ -5855,9 +5903,7 @@ export class RecoverableAcceptanceClient {
     _args.identity = identity;
     _serviceCheck("OARecoverableAcceptanceReconcileArguments", _args);
     const _payload = _serviceEncode(writeOARecoverableAcceptanceReconcileArguments, _args, 1);
-    _serviceDecode(readOARecoverableAcceptanceReconcileArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.job/acceptance@1", "Reconcile", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/acceptance@1", "Reconcile", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.job/acceptance@1", "Reconcile", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.job/acceptance@1", "Reconcile");
     const _result = _serviceDecode(readOARecoverableAcceptanceReconcileResult, _reply, 1);
     return _result.value;
@@ -5868,9 +5914,7 @@ export class RecoverableAcceptanceClient {
     _args.identity = identity;
     _serviceCheck("OARecoverableAcceptanceCancelWorkArguments", _args);
     const _payload = _serviceEncode(writeOARecoverableAcceptanceCancelWorkArguments, _args, 1);
-    _serviceDecode(readOARecoverableAcceptanceCancelWorkArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.job/acceptance@1", "CancelWork", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/acceptance@1", "CancelWork", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.job/acceptance@1", "CancelWork", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.job/acceptance@1", "CancelWork");
     const _result = _serviceDecode(readOARecoverableAcceptanceCancelWorkResult, _reply, 1);
     return _result.value;
@@ -5881,9 +5925,7 @@ export class RecoverableAcceptanceClient {
     _args.jobSet = jobSet;
     _serviceCheck("OARecoverableAcceptanceSubmitSetArguments", _args);
     const _payload = _serviceEncode(writeOARecoverableAcceptanceSubmitSetArguments, _args, 1);
-    _serviceDecode(readOARecoverableAcceptanceSubmitSetArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.job/acceptance@1", "SubmitSet", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/acceptance@1", "SubmitSet", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.job/acceptance@1", "SubmitSet", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.job/acceptance@1", "SubmitSet");
     const _result = _serviceDecode(readOARecoverableAcceptanceSubmitSetResult, _reply, 1);
     return _result.value;
@@ -5894,9 +5936,7 @@ export class RecoverableAcceptanceClient {
     _args.request = request;
     _serviceCheck("OARecoverableAcceptanceSubmitWithExtensionsArguments", _args);
     const _payload = _serviceEncode(writeOARecoverableAcceptanceSubmitWithExtensionsArguments, _args, 1);
-    _serviceDecode(readOARecoverableAcceptanceSubmitWithExtensionsArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.job/acceptance@1", "SubmitWithExtensions", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/acceptance@1", "SubmitWithExtensions", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.job/acceptance@1", "SubmitWithExtensions", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.job/acceptance@1", "SubmitWithExtensions");
     const _result = _serviceDecode(readOARecoverableAcceptanceSubmitWithExtensionsResult, _reply, 1);
     return _result.value;
@@ -5912,9 +5952,7 @@ export class OperationControlClient {
     _args.identity = identity;
     _serviceCheck("OAOperationControlObserveWorkArguments", _args);
     const _payload = _serviceEncode(writeOAOperationControlObserveWorkArguments, _args, 1);
-    _serviceDecode(readOAOperationControlObserveWorkArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.job/operations@1", "ObserveWork", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operations@1", "ObserveWork", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.job/operations@1", "ObserveWork", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.job/operations@1", "ObserveWork");
     const _result = _serviceDecode(readOAOperationControlObserveWorkResult, _reply, 1);
     return _result.value;
@@ -5927,9 +5965,7 @@ export class OperationControlClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAOperationControlFollowWorkArguments", _args);
     const _payload = _serviceEncode(writeOAOperationControlFollowWorkArguments, _args, 1);
-    _serviceDecode(readOAOperationControlFollowWorkArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.job/operations@1", "FollowWork", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operations@1", "FollowWork", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.job/operations@1", "FollowWork", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.job/operations@1", "FollowWork");
     const _result = _serviceDecode(readOAOperationControlFollowWorkResult, _reply, 1);
     return _result.value;
@@ -5950,9 +5986,7 @@ export class OperationControlClient {
     _args.maxBytes = maxBytes;
     _serviceCheck("OAOperationControlReadResultArguments", _args);
     const _payload = _serviceEncode(writeOAOperationControlReadResultArguments, _args, 1);
-    _serviceDecode(readOAOperationControlReadResultArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.job/operations@1", "ReadResult", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operations@1", "ReadResult", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.job/operations@1", "ReadResult", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.job/operations@1", "ReadResult");
     const _result = _serviceDecode(readOAOperationControlReadResultResult, _reply, 1);
     return _result.value;
@@ -5964,9 +5998,7 @@ export class OperationControlClient {
     _args.destination = destination;
     _serviceCheck("OAOperationControlLinkResultArguments", _args);
     const _payload = _serviceEncode(writeOAOperationControlLinkResultArguments, _args, 1);
-    _serviceDecode(readOAOperationControlLinkResultArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.job/operations@1", "LinkResult", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operations@1", "LinkResult", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.job/operations@1", "LinkResult", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.job/operations@1", "LinkResult");
     const _result = _serviceDecode(readOAOperationControlLinkResultResult, _reply, 1);
     return _result.value;
@@ -5978,9 +6010,7 @@ export class OperationControlClient {
     _args.cursor = cursor;
     _serviceCheck("OAOperationControlChildrenArguments", _args);
     const _payload = _serviceEncode(writeOAOperationControlChildrenArguments, _args, 1);
-    _serviceDecode(readOAOperationControlChildrenArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.job/operations@1", "Children", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operations@1", "Children", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.job/operations@1", "Children", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.job/operations@1", "Children");
     const _result = _serviceDecode(readOAOperationControlChildrenResult, _reply, 1);
     return _result.value;
@@ -5991,9 +6021,7 @@ export class OperationControlClient {
     _args.identity = identity;
     _serviceCheck("OAOperationControlTreeArguments", _args);
     const _payload = _serviceEncode(writeOAOperationControlTreeArguments, _args, 1);
-    _serviceDecode(readOAOperationControlTreeArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.job/operations@1", "Tree", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operations@1", "Tree", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.job/operations@1", "Tree", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.job/operations@1", "Tree");
     const _result = _serviceDecode(readOAOperationControlTreeResult, _reply, 1);
     return _result.value;
@@ -6006,9 +6034,7 @@ export class OperationControlClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAOperationControlFollowJobArguments", _args);
     const _payload = _serviceEncode(writeOAOperationControlFollowJobArguments, _args, 1);
-    _serviceDecode(readOAOperationControlFollowJobArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.job/operations@1", "FollowJob", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operations@1", "FollowJob", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.job/operations@1", "FollowJob", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.job/operations@1", "FollowJob");
     const _result = _serviceDecode(readOAOperationControlFollowJobResult, _reply, 1);
     return _result.value;
@@ -6033,9 +6059,7 @@ export class JobInventoryClient {
     _args.limit = limit;
     _serviceCheck("OAJobInventoryListWorkArguments", _args);
     const _payload = _serviceEncode(writeOAJobInventoryListWorkArguments, _args, 1);
-    _serviceDecode(readOAJobInventoryListWorkArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.job/inventory@1", "ListWork", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/inventory@1", "ListWork", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.job/inventory@1", "ListWork", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.job/inventory@1", "ListWork");
     const _result = _serviceDecode(readOAJobInventoryListWorkResult, _reply, 1);
     return _result.value;
@@ -6047,9 +6071,7 @@ export class JobInventoryClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAJobInventoryObserveInventoryArguments", _args);
     const _payload = _serviceEncode(writeOAJobInventoryObserveInventoryArguments, _args, 1);
-    _serviceDecode(readOAJobInventoryObserveInventoryArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.job/inventory@1", "ObserveInventory", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/inventory@1", "ObserveInventory", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.job/inventory@1", "ObserveInventory", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.job/inventory@1", "ObserveInventory");
     const _result = _serviceDecode(readOAJobInventoryObserveInventoryResult, _reply, 1);
     return _result.value;
@@ -6074,9 +6096,7 @@ export class JobOperatorClient {
     _args.limit = limit;
     _serviceCheck("OAJobOperatorListAccountWorkArguments", _args);
     const _payload = _serviceEncode(writeOAJobOperatorListAccountWorkArguments, _args, 1);
-    _serviceDecode(readOAJobOperatorListAccountWorkArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.job/operator@1", "ListAccountWork", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operator@1", "ListAccountWork", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.job/operator@1", "ListAccountWork", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.job/operator@1", "ListAccountWork");
     const _result = _serviceDecode(readOAJobOperatorListAccountWorkResult, _reply, 1);
     return _result.value;
@@ -6087,9 +6107,7 @@ export class JobOperatorClient {
     _args.operationId = operationId;
     _serviceCheck("OAJobOperatorCancelOperationArguments", _args);
     const _payload = _serviceEncode(writeOAJobOperatorCancelOperationArguments, _args, 1);
-    _serviceDecode(readOAJobOperatorCancelOperationArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.job/operator@1", "CancelOperation", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operator@1", "CancelOperation", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.job/operator@1", "CancelOperation", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.job/operator@1", "CancelOperation");
     const _result = _serviceDecode(readOAJobOperatorCancelOperationResult, _reply, 1);
     return _result.value;
@@ -6101,9 +6119,7 @@ export class JobOperatorClient {
     _args.limit = limit;
     _serviceCheck("OAJobOperatorListAccountUnitsArguments", _args);
     const _payload = _serviceEncode(writeOAJobOperatorListAccountUnitsArguments, _args, 1);
-    _serviceDecode(readOAJobOperatorListAccountUnitsArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.job/operator@1", "ListAccountUnits", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operator@1", "ListAccountUnits", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.job/operator@1", "ListAccountUnits", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.job/operator@1", "ListAccountUnits");
     const _result = _serviceDecode(readOAJobOperatorListAccountUnitsResult, _reply, 1);
     return _result.value;
@@ -6114,9 +6130,7 @@ export class JobOperatorClient {
     _args.operationId = operationId;
     _serviceCheck("OAJobOperatorReadAccountUnitArguments", _args);
     const _payload = _serviceEncode(writeOAJobOperatorReadAccountUnitArguments, _args, 1);
-    _serviceDecode(readOAJobOperatorReadAccountUnitArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.job/operator@1", "ReadAccountUnit", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operator@1", "ReadAccountUnit", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.job/operator@1", "ReadAccountUnit", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.job/operator@1", "ReadAccountUnit");
     const _result = _serviceDecode(readOAJobOperatorReadAccountUnitResult, _reply, 1);
     return _result.value;
@@ -6127,9 +6141,7 @@ export class JobOperatorClient {
     _args.operationId = operationId;
     _serviceCheck("OAJobOperatorPauseOperationArguments", _args);
     const _payload = _serviceEncode(writeOAJobOperatorPauseOperationArguments, _args, 1);
-    _serviceDecode(readOAJobOperatorPauseOperationArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.job/operator@1", "PauseOperation", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operator@1", "PauseOperation", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.job/operator@1", "PauseOperation", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.job/operator@1", "PauseOperation");
     const _result = _serviceDecode(readOAJobOperatorPauseOperationResult, _reply, 1);
     return _result.value;
@@ -6140,9 +6152,7 @@ export class JobOperatorClient {
     _args.operationId = operationId;
     _serviceCheck("OAJobOperatorResumeOperationArguments", _args);
     const _payload = _serviceEncode(writeOAJobOperatorResumeOperationArguments, _args, 1);
-    _serviceDecode(readOAJobOperatorResumeOperationArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.job/operator@1", "ResumeOperation", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operator@1", "ResumeOperation", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.job/operator@1", "ResumeOperation", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.job/operator@1", "ResumeOperation");
     const _result = _serviceDecode(readOAJobOperatorResumeOperationResult, _reply, 1);
     return _result.value;
@@ -6154,9 +6164,7 @@ export class JobOperatorClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAJobOperatorObserveAccountInventoryArguments", _args);
     const _payload = _serviceEncode(writeOAJobOperatorObserveAccountInventoryArguments, _args, 1);
-    _serviceDecode(readOAJobOperatorObserveAccountInventoryArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.job/operator@1", "ObserveAccountInventory", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.job/operator@1", "ObserveAccountInventory", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.job/operator@1", "ObserveAccountInventory", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.job/operator@1", "ObserveAccountInventory");
     const _result = _serviceDecode(readOAJobOperatorObserveAccountInventoryResult, _reply, 1);
     return _result.value;
@@ -6247,7 +6255,9 @@ function _namedCheck(kind, value, depth = 0, limit = DEPTH_LIMIT) {
   let valid = false;
   if (kind === "string") {
     valid = typeof value === "string";
-    if (valid) for (const ch of value) {
+    if (valid && typeof value.isWellFormed === "function") {
+      if (!value.isWellFormed()) throw new Refusal("bad_string", 0);
+    } else if (valid) for (const ch of value) {
       const cp = ch.codePointAt(0);
       if (cp >= 0xd800 && cp <= 0xdfff) throw new Refusal("bad_string", 0);
     }
@@ -6398,9 +6408,7 @@ export function encodeRequestIdentityAt(v, depth) {
   checkRequestIdentity(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRequestIdentity(out, v, depth);
-  const bytes = out.bytes();
-  decodeRequestIdentityAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRequestIdentity(v) {
@@ -6435,9 +6443,7 @@ export function encodeSubmissionAt(v, depth) {
   checkSubmission(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSubmission(out, v, depth);
-  const bytes = out.bytes();
-  decodeSubmissionAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSubmission(v) {
@@ -6472,9 +6478,7 @@ export function encodeSubmissionWithExtensionsAt(v, depth) {
   checkSubmissionWithExtensions(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSubmissionWithExtensions(out, v, depth);
-  const bytes = out.bytes();
-  decodeSubmissionWithExtensionsAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSubmissionWithExtensions(v) {
@@ -6509,9 +6513,7 @@ export function encodeReceiptAt(v, depth) {
   checkReceipt(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeReceipt(out, v, depth);
-  const bytes = out.bytes();
-  decodeReceiptAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeReceipt(v) {
@@ -6546,9 +6548,7 @@ export function encodeAcceptanceResultAt(v, depth) {
   checkAcceptanceResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeAcceptanceResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeAcceptanceResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeAcceptanceResult(v) {
@@ -6583,9 +6583,7 @@ export function encodeHistoryWindowAt(v, depth) {
   checkHistoryWindow(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeHistoryWindow(out, v, depth);
-  const bytes = out.bytes();
-  decodeHistoryWindowAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeHistoryWindow(v) {
@@ -6620,9 +6618,7 @@ export function encodeCancellationResultAt(v, depth) {
   checkCancellationResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeCancellationResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeCancellationResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeCancellationResult(v) {
@@ -6657,9 +6653,7 @@ export function encodeSetMemberAt(v, depth) {
   checkSetMember(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSetMember(out, v, depth);
-  const bytes = out.bytes();
-  decodeSetMemberAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSetMember(v) {
@@ -6694,9 +6688,7 @@ export function encodeJobSetAt(v, depth) {
   checkJobSet(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeJobSet(out, v, depth);
-  const bytes = out.bytes();
-  decodeJobSetAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeJobSet(v) {
@@ -6731,9 +6723,7 @@ export function encodeSetAcceptanceAt(v, depth) {
   checkSetAcceptance(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeSetAcceptance(out, v, depth);
-  const bytes = out.bytes();
-  decodeSetAcceptanceAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeSetAcceptance(v) {
@@ -6768,9 +6758,7 @@ export function encodeWorkProgressAt(v, depth) {
   checkWorkProgress(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeWorkProgress(out, v, depth);
-  const bytes = out.bytes();
-  decodeWorkProgressAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeWorkProgress(v) {
@@ -6805,9 +6793,7 @@ export function encodeWorkFailureAt(v, depth) {
   checkWorkFailure(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeWorkFailure(out, v, depth);
-  const bytes = out.bytes();
-  decodeWorkFailureAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeWorkFailure(v) {
@@ -6842,9 +6828,7 @@ export function encodeOperationSnapshotAt(v, depth) {
   checkOperationSnapshot(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeOperationSnapshot(out, v, depth);
-  const bytes = out.bytes();
-  decodeOperationSnapshotAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeOperationSnapshot(v) {
@@ -6879,9 +6863,7 @@ export function encodeObservationResultAt(v, depth) {
   checkObservationResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeObservationResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeObservationResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeObservationResult(v) {
@@ -6916,9 +6898,7 @@ export function encodeResultChunkAt(v, depth) {
   checkResultChunk(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeResultChunk(out, v, depth);
-  const bytes = out.bytes();
-  decodeResultChunkAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeResultChunk(v) {
@@ -6953,9 +6933,7 @@ export function encodeResultReadAt(v, depth) {
   checkResultRead(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeResultRead(out, v, depth);
-  const bytes = out.bytes();
-  decodeResultReadAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeResultRead(v) {
@@ -6990,9 +6968,7 @@ export function encodeResultLinkAt(v, depth) {
   checkResultLink(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeResultLink(out, v, depth);
-  const bytes = out.bytes();
-  decodeResultLinkAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeResultLink(v) {
@@ -7027,9 +7003,7 @@ export function encodeWorkObservationAt(v, depth) {
   checkWorkObservation(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeWorkObservation(out, v, depth);
-  const bytes = out.bytes();
-  decodeWorkObservationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeWorkObservation(v) {
@@ -7064,9 +7038,7 @@ export function encodeTreeNodeAt(v, depth) {
   checkTreeNode(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeTreeNode(out, v, depth);
-  const bytes = out.bytes();
-  decodeTreeNodeAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeTreeNode(v) {
@@ -7101,9 +7073,7 @@ export function encodeWorkTreeAt(v, depth) {
   checkWorkTree(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeWorkTree(out, v, depth);
-  const bytes = out.bytes();
-  decodeWorkTreeAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeWorkTree(v) {
@@ -7138,9 +7108,7 @@ export function encodeInventoryPageAt(v, depth) {
   checkInventoryPage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeInventoryPage(out, v, depth);
-  const bytes = out.bytes();
-  decodeInventoryPageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeInventoryPage(v) {
@@ -7175,9 +7143,7 @@ export function encodeInventoryObservationAt(v, depth) {
   checkInventoryObservation(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeInventoryObservation(out, v, depth);
-  const bytes = out.bytes();
-  decodeInventoryObservationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeInventoryObservation(v) {
@@ -7212,9 +7178,7 @@ export function encodeOperatorCancellationAt(v, depth) {
   checkOperatorCancellation(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeOperatorCancellation(out, v, depth);
-  const bytes = out.bytes();
-  decodeOperatorCancellationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeOperatorCancellation(v) {
@@ -7249,9 +7213,7 @@ export function encodeOperatorIntentAt(v, depth) {
   checkOperatorIntent(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeOperatorIntent(out, v, depth);
-  const bytes = out.bytes();
-  decodeOperatorIntentAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeOperatorIntent(v) {
@@ -7286,9 +7248,7 @@ export function encodeWorkUnitAt(v, depth) {
   checkWorkUnit(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeWorkUnit(out, v, depth);
-  const bytes = out.bytes();
-  decodeWorkUnitAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeWorkUnit(v) {
@@ -7323,9 +7283,7 @@ export function encodeWorkUnitPageAt(v, depth) {
   checkWorkUnitPage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeWorkUnitPage(out, v, depth);
-  const bytes = out.bytes();
-  decodeWorkUnitPageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeWorkUnitPage(v) {

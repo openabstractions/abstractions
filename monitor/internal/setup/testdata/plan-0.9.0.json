@@ -1,0 +1,45 @@
+{
+ "id": "b5956442e0c22fda8f66e81d4d4f200c13b9d56f13f693b08a76614f4f766c9a",
+ "catalog_sha256": "bceb857201eac60c8fe3e46865d16f20d7ae6ed143bbd746f7e711b354ed3781",
+ "selected": [
+  "comfyui",
+  "opencode",
+  "pytorch"
+ ],
+ "components": [
+  {
+   "id": "comfyui-app",
+   "title": "ComfyUI with OpenAbstractions image tools",
+   "pending": "OpenAbstractions no longer builds ComfyUI",
+   "ready": false
+  },
+  {
+   "id": "opencode-official",
+   "title": "OpenCode from its official installer",
+   "pending": "Install OpenCode through OpenAbstractions Setup",
+   "ready": false
+  },
+  {
+   "id": "pytorch-engine",
+   "title": "PyTorch 2.11.0 with ROCm 7.13.0 and CPython 3.12.10 (Windows x64, gfx1151)",
+   "pending": "Not available in this release yet",
+   "ready": false
+  }
+ ],
+ "download_bytes": 0,
+ "peak_bytes": 0,
+ "licenses": [],
+ "blockers": [
+  "comfyui-app: OpenAbstractions no longer builds ComfyUI",
+  "opencode-official: Install OpenCode through OpenAbstractions Setup",
+  "pytorch-engine: Not available in this release yet"
+ ],
+ "configuration": [
+  {
+   "id": "pytorch-model",
+   "title": "Review the separate picture model and configure PyTorch on Strix Halo"
+  }
+ ],
+ "preparable": false,
+ "ready": false
+}

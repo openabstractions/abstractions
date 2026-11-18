@@ -24,9 +24,6 @@ import (
 // top of the transcript. The list is the session's ancestry; "resume", "fork"
 // and "compact" entries carry the conversation on, and "launch", "clear" and
 // "subprocess" entries do not (read on the owner's machine, 2026-12-05).
-//
-// Codex writes the forked thread's parent as forked_from_id in the rollout's
-// session_meta line.
 
 // claudeDerivedFromBytes bounds how much of a transcript is read for the
 // derived-from line; Claude writes it within the first few lines.
@@ -66,7 +63,7 @@ func claudeTranscriptPredecessor(path, session string) string {
 					s := record.Sessions[i]
 					switch s.Via {
 					case "resume", "fork", "compact":
-						if s.Type == "claude_code_session" && s.ID != session && codexQueueThread.MatchString(s.ID) {
+						if s.Type == "claude_code_session" && s.ID != session && hostThreadID.MatchString(s.ID) {
 							return s.ID
 						}
 					}
@@ -78,37 +75,6 @@ func claudeTranscriptPredecessor(path, session string) string {
 			return ""
 		}
 	}
-}
-
-// codexRolloutPredecessor returns the thread a top-level Codex thread was
-// forked from, read from its one rollout's session_meta line, or "".
-func codexRolloutPredecessor(home, thread string) string {
-	path := codexSessionRecordPath(home, thread)
-	if path == "" {
-		return ""
-	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return ""
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	line, err := bufio.NewReaderSize(io.LimitReader(f, codexSessionMetaBytes), 64<<10).ReadBytes('\n')
-	if err != nil && err != io.EOF || !codexSessionMetaTopLevel(line, thread) {
-		return ""
-	}
-	var record struct {
-		Payload struct {
-			ForkedFrom string `json:"forked_from_id"`
-		} `json:"payload"`
-	}
-	if json.Unmarshal(line, &record) != nil || record.Payload.ForkedFrom == thread || !codexQueueThread.MatchString(record.Payload.ForkedFrom) {
-		return ""
-	}
-	return record.Payload.ForkedFrom
 }
 
 // setChatPredecessor records the chat this connection's chat continues. The
@@ -162,6 +128,12 @@ type sessionFrames struct {
 
 func (f sessionFrames) ExchangeFrame(frame []byte) ([]byte, error) {
 	return f.session.ExchangeFrameContext(f.ctx, frame)
+}
+
+// ExchangeFrameTimed carries the caller's remaining time to a server that
+// reads timeout_ms.
+func (f sessionFrames) ExchangeFrameTimed(frame []byte, timed func(int64) ([]byte, error)) ([]byte, error) {
+	return f.session.ExchangeFrameTimedContext(f.ctx, frame, timed)
 }
 
 // InboxOpenChatWithPredecessor sends the predecessor on a dedicated session

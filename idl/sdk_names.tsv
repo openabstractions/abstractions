@@ -127,3 +127,4 @@ abstraction.job/inventory@1	rust	client	jobs::Inventory<abstraction_facade_servi
 abstraction.inference/chat@1	javascript	client	../../../../index.js:Chat|new Chat(binding)
 abstraction.inference/chat@2	javascript	client	../../../../index.js:Chat|new Chat(binding, ChatV2Client)
 abstraction.inference/chat@3	javascript	client	../../../../index.js:ChatV3|new ChatV3(binding)
+abstraction.inference/chat@4	javascript	client	../../../../index.js:ChatV4|new ChatV4(binding)

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/handover"
 	"io"
 	"net"
@@ -15,17 +16,18 @@ func TestOpenCodeHeadersWatchOptInStaysWithOneRelay(t *testing.T) {
 	const watchKey = "123456789012345678901234567890ab"
 	const adapterKey = "123456789012345678901234567890cd"
 	host := &bytes.Buffer{}
-	s := newAgentStdio(eofReader{}, host, nil, nil, false, nil)
-	if !agentPrivateStart("oa_opencode_session_start", json.RawMessage(`{"headers_watch":{"watch":"`+watchKey+`","adapter_key":"`+adapterKey+`"}}`)) {
+	s := newAgentStdio(eofReader{}, host, nil, nil, nil)
+	optIn := json.RawMessage(`{"headers_watch":{"watch":"` + watchKey + `","adapter_key":"` + adapterKey + `"}}`)
+	if !agentPrivateStart(ToolChatStart, optIn) || !plugPrivateStart("oa_opencode_session_start", optIn) {
 		t.Fatal("private opt-in entered the handover replay")
 	}
-	if agentPrivateStart("oa_opencode_session_start", json.RawMessage(`{}`)) {
+	if agentPrivateStart(ToolChatStart, json.RawMessage(`{}`)) || plugPrivateStart("oa_opencode_session_start", json.RawMessage(`{}`)) {
 		t.Fatal("ordinary binding no longer enters handover replay")
 	}
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
-	s.headersWatch = &openCodeHeadersWatch{key: watchKey, stop: stop}
-	s.stopOpenCodeHeaders(adapterKey)
+	s.headersWatch = &headersWatch{key: watchKey, stop: stop}
+	s.stopHeadersWatch(adapterKey)
 	if ctx.Err() != nil || s.headersWatch == nil {
 		t.Fatal("an old occurrence stopped the current watch")
 	}
@@ -44,7 +46,7 @@ func TestOpenCodeHeadersWatchOptInStaysWithOneRelay(t *testing.T) {
 	for i, want := range []string{"changed", "transferred"} {
 		var line handover.RPC
 		var fields map[string]string
-		if json.Unmarshal(lines[i], &line) != nil || line.Method != openCodeHeadersMethod || len(line.ID) != 0 ||
+		if json.Unmarshal(lines[i], &line) != nil || line.Method != headersMethod || len(line.ID) != 0 ||
 			json.Unmarshal(line.Params, &fields) != nil || len(fields) != 2 || fields["watch"] != watchKey || fields["state"] != want {
 			t.Fatalf("wrong hint on line %d", i)
 		}
@@ -70,7 +72,7 @@ func TestOpenCodeTransferHintAllowsImmediateSuccessorRebind(t *testing.T) {
 	}
 	s := newAgentStdio(fromHost, relayOut, nil, func(context.Context) (*handover.Successor, error) {
 		return &handover.Successor{In: successor, Out: successor}, nil
-	}, false, nil)
+	}, nil)
 	// The host's first line reaches the local server, which the relay
 	// records before passing it on.
 	local := bufio.NewReader(s.Transport().Reader)
@@ -80,14 +82,36 @@ func TestOpenCodeTransferHintAllowsImmediateSuccessorRebind(t *testing.T) {
 	}
 	watch, stop := context.WithCancel(ctx)
 	defer stop()
-	s.headersWatch = &openCodeHeadersWatch{key: watchKey, stop: stop}
+	s.headersWatch = &headersWatch{key: watchKey, stop: stop}
+	// The successor answers the hand-over's ping before the switch.
+	peer := bufio.NewReader(successorPeer)
+	answered := make(chan error, 1)
+	go func() {
+		var ping handover.RPC
+		line, err := peer.ReadBytes('\n')
+		if err == nil {
+			err = json.Unmarshal(line, &ping)
+		}
+		if err == nil {
+			_, err = fmt.Fprintf(successorPeer, "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}\n", ping.ID)
+		}
+		answered <- err
+	}()
 	done := make(chan error, 1)
 	go func() { done <- s.HandOver(ctx) }()
+	select {
+	case err := <-answered:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("the hand-over did not ask the successor whether it answers")
+	}
 	out := bufio.NewReader(hostOut)
 	hint, err := out.ReadBytes('\n')
 	var frame handover.RPC
 	var fields map[string]string
-	if err != nil || json.Unmarshal(hint, &frame) != nil || frame.Method != openCodeHeadersMethod ||
+	if err != nil || json.Unmarshal(hint, &frame) != nil || frame.Method != headersMethod ||
 		json.Unmarshal(frame.Params, &fields) != nil || fields["state"] != "transferred" || fields["watch"] != watchKey || watch.Err() == nil {
 		t.Fatalf("the old watch was not retired before its transfer hint: %s (%v)", hint, err)
 	}
@@ -102,7 +126,7 @@ func TestOpenCodeTransferHintAllowsImmediateSuccessorRebind(t *testing.T) {
 	if err != nil || string(bytes.TrimSpace(reset)) != `{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}` {
 		t.Fatalf("successor tool reset did not follow the transfer hint: %s (%v)", reset, err)
 	}
-	got, err := bufio.NewReader(successorPeer).ReadBytes('\n')
+	got, err := peer.ReadBytes('\n')
 	if err != nil || string(bytes.TrimSpace(got)) != call {
 		t.Fatalf("the successor did not receive the immediate rebind: %s (%v)", got, err)
 	}

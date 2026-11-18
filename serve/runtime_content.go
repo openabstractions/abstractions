@@ -11,8 +11,10 @@ import (
 	casapi "github.com/openabstractions/abstraction-cas/go/api"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/remote"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
+	sapi "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	"io"
 
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
@@ -142,7 +144,7 @@ func (c *runtimeContent) authorizeRead(ctx context.Context, subject rwire.Subjec
 }
 
 func (c *runtimeContent) decideRead(ctx context.Context, subject rwire.Subject, digest, inputProfile string) error {
-	if c == nil || c.rights == nil || subject.Account != c.rights.owner || !identity.ValidSubjectProgram(subject.Program) {
+	if c == nil || c.rights == nil || subject.Account != c.rights.owner || !textSubjectProgram(subject.Program) {
 		return errors.New("content access denied")
 	}
 	switch c.decision(ctx, subject, contentReadAction, digest) {
@@ -199,10 +201,20 @@ type runtimeContent struct {
 	endpoint, records string
 	provenance        string
 	// inputs holds the request input records (runtime_content_inputs.go).
-	inputs    string
+	inputs string
+	// text is the sealed chat text store (runtime_text_store.go); nil stores none.
+	text *textStore
+	// textRefused holds the programs whose text refusal was logged.
+	textRefused sync.Map
+	// relayed names the subject a model host reads stored text for.
+	relayed   atomic.Pointer[func(*identity.Peer, string) (inference.Subject, bool)]
 	inputsMu  sync.Mutex
 	holders   []inputHolder
 	retention atomic.Pointer[contentRetentionEvents]
+	// storageFor serves the storage reader and writer to a named caller
+	// once the runtime host listens; the paired listener serves a paired
+	// key through it.
+	storageFor atomic.Pointer[func(context.Context, service.Caller) []sapi.ServedService]
 	// outputRetention is the result retention of the operations that publish
 	// generated output; zero reads defaultOutputRetention.
 	outputRetention time.Duration
@@ -318,7 +330,7 @@ func (c *runtimeContent) prepareWrite(ctx context.Context, subject inference.Sub
 	if profile == inference.OutputVideo && !c.storeHolds(maxBytes) {
 		return nil, inference.ContentTooLarge
 	}
-	if subject.Account != c.rights.owner || !identity.ValidSubjectProgram(subject.Program) {
+	if subject.Account != c.rights.owner || !textSubjectProgram(subject.Program) {
 		return nil, inference.ContentForbidden
 	}
 	bound := rwire.Subject{Account: subject.Account, Program: subject.Program}
@@ -445,31 +457,15 @@ func (c *runtimeContent) configure(o *host.Options) {
 	o.Storage = c.store
 	o.StorageEndpoint = c.endpoint
 	o.StoragePolicy = func(ctx context.Context, peer *identity.Peer, digest string) error {
-		subject, err := enforce.SubjectFromPeer(peer)
-		if err != nil {
-			return service.ErrPolicyUnavailable
-		}
-		// The decision names the reading process: a rule the runtime wrote
-		// for its own program admits only the serving process
-		// (runtime_serving.go).
-		ctx = withCallerPeer(ctx, peer)
-		// A Missing call opens no handle, so its decision marks nothing as
-		// being read (STO-R14).
-		if service.MissingCallFrom(ctx) {
-			return c.decideRead(ctx, subject, digest, "")
-		}
-		return c.authorizeRead(ctx, subject, digest, "")
+		return c.readPolicy(ctx, service.Caller{Peer: peer}, digest)
 	}
 	// Each writer call names its stage (STO-W11); an exact-digest rule or an
 	// input profile decides it (STO-W12).
 	o.StorageWritePolicy = func(ctx context.Context, peer *identity.Peer, digest string) error {
-		subject, err := enforce.SubjectFromPeer(peer)
-		if err != nil {
-			return service.ErrPolicyUnavailable
-		}
-		call, _ := service.WriteCallFrom(ctx)
-		return c.authorizeWrite(withCallerPeer(ctx, peer), subject, digest, call)
+		return c.writePolicy(ctx, service.Caller{Peer: peer}, digest)
 	}
+	callers := &service.CallerHooks{Read: c.readPolicy, Write: c.writePolicy}
+	o.StorageCallers = callers
 	o.StorageWriteLimit = runtimeContentLimit
 	o.StorageWriteRecordPath = c.records
 	// Retain the configured CAS or the host default and signal settled writes.
@@ -482,7 +478,97 @@ func (c *runtimeContent) configure(o *host.Options) {
 		changed: func() { c.retentionChanged(contentUploadChanged) },
 	}
 	c.configureWriterGuard(o)
+	if c.text != nil {
+		o.StorageStaging = func(ctx context.Context, peer *identity.Peer, digest string, size int64) service.Staging {
+			return c.staging(ctx, service.Caller{Peer: peer}, digest, size)
+		}
+		o.StorageRoom = func(ctx context.Context, peer *identity.Peer, need int64) {
+			c.makeRoom(ctx, service.Caller{Peer: peer}, need)
+		}
+		o.StorageSources = c.textSourceFor
+		o.StoragePresent = func(ctx context.Context, peer *identity.Peer, digest string) (bool, bool) {
+			return c.textPresent(ctx, service.Caller{Peer: peer}, digest)
+		}
+		callers.Staging, callers.Room, callers.Present = c.staging, c.makeRoom, c.textPresent
+	}
 	o.RightsActions = append(o.RightsActions, contentReadAction, contentWriteAction)
+}
+
+// callerSubject is the rights subject a storage call acts for: the subject
+// its proven Peer names, or for a caller without one a paired key of the
+// owner's account.
+func (c *runtimeContent) callerSubject(caller service.Caller) (rwire.Subject, error) {
+	if caller.Peer != nil {
+		return enforce.SubjectFromPeer(caller.Peer)
+	}
+	if caller.Subject.Account != c.rights.owner || !remote.ValidSubjectProgram(caller.Subject.Program) {
+		return rwire.Subject{}, errors.New("content: caller names no subject")
+	}
+	return rwire.Subject{Account: caller.Subject.Account, Program: caller.Subject.Program}, nil
+}
+
+// readPolicy is the storage reader's decision for a caller.
+func (c *runtimeContent) readPolicy(ctx context.Context, caller service.Caller, digest string) error {
+	peer := caller.Peer
+	subject, err := c.callerSubject(caller)
+	if err != nil {
+		return service.ErrPolicyUnavailable
+	}
+	// The decision names the reading process: a rule the runtime wrote
+	// for its own program admits only the serving process
+	// (runtime_serving.go).
+	ctx = withCallerPeer(ctx, peer)
+	if _, ok := c.relayedText(peer, digest); ok {
+		return nil
+	}
+	// A Missing call opens no handle, so its decision marks nothing as
+	// being read.
+	if service.MissingCallFrom(ctx) {
+		err := c.decideRead(ctx, subject, digest, "")
+		if err != nil && peer == nil {
+			// A paired key asks before it relays a chat's pictures: its own
+			// picture input answers present.
+			if c.decideRead(ctx, subject, digest, inference.InputImage) == nil {
+				return nil
+			}
+		}
+		return err
+	}
+	return c.authorizeRead(ctx, subject, digest, "")
+}
+
+// writePolicy is the storage writer's decision for a caller.
+func (c *runtimeContent) writePolicy(ctx context.Context, caller service.Caller, digest string) error {
+	subject, err := c.callerSubject(caller)
+	if err != nil {
+		return service.ErrPolicyUnavailable
+	}
+	call, _ := service.WriteCallFrom(ctx)
+	return c.authorizeWrite(withCallerPeer(ctx, caller.Peer), subject, digest, call)
+}
+
+// open is read as a stream with no size bound: a chat sends a picture
+// upstream a read step at a time.
+func (c *runtimeContent) open(ctx context.Context, subject inference.Subject, digest string) (io.ReadCloser, inference.ContentOutcome) {
+	if c == nil || c.rights == nil {
+		return nil, inference.ContentUnavailable
+	}
+	if subject.Account != c.rights.owner || subject.Program == "" {
+		return nil, inference.ContentForbidden
+	}
+	stream, status := service.OpenAuthorized(ctx, c.store, func(ctx context.Context, digest string) error {
+		return c.authorizeRead(ctx, rwire.Subject{Account: subject.Account, Program: subject.Program}, digest, inference.InputProfileFrom(ctx))
+	}, digest)
+	switch status {
+	case "read":
+		return stream, inference.ContentResolved
+	case "not_found", "invalid":
+		return nil, inference.ContentUnknown
+	case "forbidden":
+		return nil, inference.ContentForbidden
+	default:
+		return nil, inference.ContentUnavailable
+	}
 }
 
 func (c *runtimeContent) read(ctx context.Context, subject inference.Subject, digest string, limit int64) ([]byte, inference.ContentOutcome) {
@@ -492,12 +578,19 @@ func (c *runtimeContent) read(ctx context.Context, subject inference.Subject, di
 	if subject.Account != c.rights.owner || subject.Program == "" {
 		return nil, inference.ContentForbidden
 	}
-	if limit > runtimeGeneratedContentLimit {
+	// A model input is bounded by its caller's share, which the read charges
+	// (inference.ChargeOf); a generated output read back keeps its bound.
+	if inference.InputProfileFrom(ctx) == "" && limit > runtimeGeneratedContentLimit {
 		limit = runtimeGeneratedContentLimit
 	}
-	data, status := service.ReadAuthorized(ctx, c.store, func(ctx context.Context, digest string) error {
+	if _, inStore := c.store.Find(digest); !inStore && c.text != nil && len(c.text.missing(subject, []string{digest})) == 0 {
+		return nil, inference.ContentIsText
+	}
+	// The read charges the object's stored size to the call's caller before
+	// a byte is read (inference.ChargeOf).
+	data, status := service.ReadAuthorizedCharged(ctx, c.store, func(ctx context.Context, digest string) error {
 		return c.authorizeRead(ctx, rwire.Subject{Account: subject.Account, Program: subject.Program}, digest, inference.InputProfileFrom(ctx))
-	}, digest, limit)
+	}, digest, limit, inference.ChargeOf(ctx))
 	switch status {
 	case "read":
 		return data, inference.ContentResolved

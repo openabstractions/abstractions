@@ -12,9 +12,6 @@ func TestNativeComparisonRefusesUnreadableValues(t *testing.T) {
 	if same, err := sameNative(broken, broken); err == nil || same {
 		t.Fatalf("sameNative on unreadable values: %v %v", same, err)
 	}
-	if same, err := nativeMarketEqual(broken, broken); err == nil || same {
-		t.Fatalf("nativeMarketEqual on unreadable values: %v %v", same, err)
-	}
 	if same, err := nativeMatchesEither(broken, broken, broken); err == nil || same {
 		t.Fatalf("nativeMatchesEither on unreadable values: %v %v", same, err)
 	}

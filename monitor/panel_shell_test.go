@@ -96,17 +96,17 @@ func TestNavigationKeepsEveryChoiceVisible(t *testing.T) {
 	for _, m := range labels.FindAllStringSubmatchIndex(nav, -1) {
 		choices = append(choices, nav[m[2]:m[3]])
 	}
-	if strings.Join(choices, ",") != "Apps,Activity,Downloads,Device,Permissions,Catalog,Models,Storage,Services,Logs,Paired PCs,Credentials,Settings" {
+	if strings.Join(choices, ",") != "Apps,Activity,Downloads,Device,Permissions,Models,Storage,Services,Logs,Paired PCs,Credentials,Settings" {
 		t.Fatalf("visible choices %v", choices)
 	}
 	// One separator, after Get started and before Models (P-J1a).
-	if strings.Count(nav, `class="oa-nav-sep"`) != 1 || strings.Index(nav, `class="oa-nav-sep"`) > strings.Index(nav, `data-id="inference"`) || strings.Index(nav, `class="oa-nav-sep"`) < strings.Index(nav, `data-id="setup"`) {
+	if strings.Count(nav, `class="oa-nav-sep"`) != 1 || strings.Index(nav, `class="oa-nav-sep"`) > strings.Index(nav, `data-id="inference"`) || strings.Index(nav, `class="oa-nav-sep"`) < strings.Index(nav, `data-id="rights"`) {
 		t.Fatalf("the separator is not between Get started and Models: %s", nav)
 	}
 	if !strings.Contains(nav, `data-badge="rights"`) {
 		t.Fatal("Permissions carries no badge for waiting questions")
 	}
-	for _, path := range []string{"/setup", "/", "/rights", "/inference", "/work", "/card", "/registry", "/credentials-page", "/settings"} {
+	for _, path := range []string{"/", "/rights", "/inference", "/work", "/card", "/registry", "/credentials-page", "/settings"} {
 		if !strings.Contains(nav, `href="`+path+`?k=panel-test-key"`) {
 			t.Errorf("navigation lost %s", path)
 		}
@@ -120,7 +120,7 @@ func TestNavigationKeepsEveryChoiceVisible(t *testing.T) {
 		t.Fatal("the current provider page is not marked")
 	}
 	setup := panelPage(httptest.NewRequest("GET", "/setup?k="+key, nil), key, "setup", "OpenAbstractions Setup", setupPage)
-	if !strings.Contains(setup, `class="oa-nav-item active" href="/setup?k=`) || !strings.Contains(setup, `aria-label="Panel pages"`) {
+	if !strings.Contains(setup, `class="oa-nav-item active" href="/?k=`) || !strings.Contains(setup, `aria-label="Panel pages"`) {
 		t.Fatal("Get started does not use the shared navigation")
 	}
 }
@@ -128,7 +128,7 @@ func TestNavigationKeepsEveryChoiceVisible(t *testing.T) {
 // Each task item also answers at a task-named path, and keeps the Panel key.
 func TestTaskPathsRedirectToTheirPages(t *testing.T) {
 	handler := (&servicePanel{}).handler("panel-test-key")
-	for alias, target := range map[string]string{"/apps": "/", "/questions": "/rights", "/models": "/inference", "/activity": "/work", "/device": "/card", "/get-started": "/setup", "/logging": "/settings", "/identity": "/settings", "/permissions": "/rights", "/providers": "/registry"} {
+	for alias, target := range map[string]string{"/apps": "/", "/catalog": "/", "/questions": "/rights", "/models": "/inference", "/activity": "/work", "/device": "/card", "/get-started": "/setup", "/logging": "/settings", "/identity": "/settings", "/permissions": "/rights", "/providers": "/registry"} {
 		req := httptest.NewRequest("GET", alias+"?k=panel-test-key", nil)
 		req.Host = "127.0.0.1"
 		got := httptest.NewRecorder()
@@ -220,12 +220,12 @@ func TestNavJSONFollowsTheShellContract(t *testing.T) {
 			t.Errorf("item %s badge present = %v", id, has)
 		}
 	}
-	if strings.Join(ids, ",") != "status,work,downloads,card,rights,setup,inference,storage,registry,logs,machines,credentials,settings" {
+	if strings.Join(ids, ",") != "status,work,downloads,card,rights,inference,storage,registry,logs,machines,credentials,settings" {
 		t.Fatalf("order %v", ids)
 	}
 	var view navJSON
 	_ = json.Unmarshal(got.Body.Bytes(), &view)
-	if view.Selected != "status" || view.Items[4].Badge == nil || *view.Items[4].Badge != 3 || view.Items[6].Group != "more" || view.Items[5].Group != "main" {
+	if view.Selected != "status" || view.Items[4].Badge == nil || *view.Items[4].Badge != 3 || view.Items[5].Group != "more" || view.Items[4].Group != "main" {
 		t.Fatalf("view %+v", view)
 	}
 	if err := json.Unmarshal(get("/panel/nav.json?path=/questions", key).Body.Bytes(), &view); err != nil || view.Selected != "rights" {
@@ -567,7 +567,7 @@ func TestPanelPageServesActionPlainTable(t *testing.T) {
 	if table < 0 || plain < 0 || table > plain {
 		t.Fatalf("table at %d, shared script at %d: the table must come first", table, plain)
 	}
-	if !strings.Contains(actionPlainScript, `"abstraction.router/inventory.read":"see models and model servers"`) {
+	if !strings.Contains(actionPlainScript, `"abstraction.router/inventory.read":"list available AI models"`) {
 		t.Errorf("the table lacks the router inventory phrase: %s", actionPlainScript)
 	}
 	if !strings.Contains(plainScript, "' It needs the “'+oaActionPhrase(rule)+'” permission.'") {

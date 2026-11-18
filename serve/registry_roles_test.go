@@ -357,13 +357,14 @@ func TestHostsJSONEntriesBecomeHostDeclarationsOnce(t *testing.T) {
 	if config.Ceilings["lab-key"].TokensPerDay != 1000 {
 		t.Fatalf("the ceilings left hosts.json: %+v", config.Ceilings)
 	}
-	// The router reaches the two hosts it builds.
+	// The router reaches the two hosts it builds; the former ComfyUI row is
+	// a reason-only host.
 	var names []string
 	for _, h := range p.hostRouterHosts() {
 		names = append(names, h.Name+"/"+h.DeclaredBy)
 	}
 	slices.Sort(names)
-	if strings.Join(names, " ") != "lab/operator ollama/ollama" || len(unbuilt) != 1 {
+	if strings.Join(names, " ") != "comfyui/ lab/operator ollama/ollama" || len(unbuilt) != 0 {
 		t.Fatalf("router hosts %v, unbuilt %v", names, unbuilt)
 	}
 	// A second start rewrites nothing.

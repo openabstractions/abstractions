@@ -3,6 +3,8 @@
 package main
 
 import (
+	"context"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -206,7 +208,7 @@ func TestFullToolsRuleGoesWithItsRetiredChat(t *testing.T) {
 		}
 	}
 	name := "source"
-	if err := store.retireChatQueue(t.Context(), subject.Account, "app:native-agent", name, msg.UndeliveredReasonContextClosed, messageCanonicalChatRequest); err != nil {
+	if err := store.retireChatQueue(t.Context(), subject.Account, "app:native-agent", name, msg.UndeliveredReasonContextClosed, store.messageCanonicalChatRequest(t.Context())); err != nil {
 		t.Fatal(err)
 	}
 	if got := policy.ReadRule(subject, grants.ApplicationMessageFullToolsAction, gone); got.Outcome == rwire.RuleReadOutcomeFound {
@@ -216,5 +218,36 @@ func TestFullToolsRuleGoesWithItsRetiredChat(t *testing.T) {
 		if got := policy.ReadRule(subject, grants.ApplicationMessageFullToolsAction, resource); got.Outcome != rwire.RuleReadOutcomeFound {
 			t.Fatal("a rule of a chat that did not retire went", resource)
 		}
+	}
+}
+
+// After a lost removals record and before a sweep has run, a full-tools
+// request with Ask is unavailable and asks nothing; it asks for the sweep.
+// After the sweep the same request asks as before.
+func TestFullToolsRequestWaitsForTheSweepAfterALostRecord(t *testing.T) {
+	r := fullToolsRuntime(t)
+	r.note(t, "full-tools-note")
+	rights := r.f.run.f.a.rights
+	rights.fullTools = newFullToolsRemovals(filepath.Join(t.TempDir(), "full-tools-removals.json"), nil)
+	rights.fullTools.mu.Lock()
+	rights.fullTools.lost = true
+	rights.fullTools.mu.Unlock()
+	asked := 0
+	rights.fullToolsSweep = func(context.Context) { asked++ }
+	if out := r.request(t, "source", true); out.Outcome != msg.FullToolsOutcomeUnavailable || out.Question != "" {
+		t.Fatal("a request before the sweep", out)
+	}
+	// A wake in that time is tried again: it does not start a turn with the
+	// host's tools limited.
+	host := &applicationsHost{messageRights: rights}
+	if on, err := host.decideIntegrationWake(t.Context(), &messageRecord{}, "other-agent", "", applicationMessageStartRequest{}); on || err == nil {
+		t.Fatal("a wake before the sweep was decided", on, err)
+	}
+	if asked != 2 {
+		t.Fatalf("the request and the wake asked for %d sweeps", asked)
+	}
+	rights.fullToolsSweep = func(context.Context) { rights.fullTools.swept(nil) }
+	if out := r.request(t, "source", true); out.Outcome != msg.FullToolsOutcomePending || out.Question == "" {
+		t.Fatal("the request after the sweep", out)
 	}
 }

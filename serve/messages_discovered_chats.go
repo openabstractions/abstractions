@@ -176,12 +176,37 @@ func (d *applicationDirectory) fetchAgentSessions(name func(program, chat string
 		if err != nil {
 			return nil, err
 		}
-		raw, err := b.list(ctx, target)
-		if err != nil {
-			return nil, err
-		}
-		return discoveredSessions(raw, func(chat string) string { return name(target.Program, chat) })
+		return d.listAgentChats(ctx, target, name, func(ctx context.Context) (applicationMessageStartRequest, error) {
+			return d.launcherMessageStart(ctx, application)
+		}, b.list)
 	}
+}
+
+// listAgentChats lists the chats of the receiver target names. An
+// integration's instance lists them through its chats tool. An instance that
+// lists none, or that does not know the tool, leaves the listing to the
+// receiver's stored start recipe, whose launcher lists them; without a
+// recipe it lists none.
+func (d *applicationDirectory) listAgentChats(ctx context.Context, target applicationMessageStartRequest, name func(program, chat string) string, launcher func(context.Context) (applicationMessageStartRequest, error), list func(context.Context, applicationMessageStartRequest) ([]byte, error)) ([]applicationAttachSession, error) {
+	if target.Integration != nil {
+		listed, err := d.integrationChatSessions(ctx, target, name)
+		if err == nil && len(listed) > 0 {
+			return listed, nil
+		}
+		recipe, recipeErr := launcher(ctx)
+		if recipeErr != nil {
+			if err != nil && !errors.Is(err, errIntegrationChatsUnknown) {
+				return nil, err
+			}
+			return nil, nil
+		}
+		target = recipe
+	}
+	raw, err := list(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	return discoveredSessions(raw, func(chat string) string { return name(target.Program, chat) })
 }
 
 // messageProjectOf is the project function discovery uses; tests observe it.
@@ -215,22 +240,28 @@ func discoveredSessions(raw []byte, name func(string) string) ([]applicationAtta
 		if s.Updated <= 0 || !validChatID(s.Chat) {
 			continue
 		}
-		session := applicationAttachSession{Context: name(s.Chat), Updated: s.Updated, Chat: s.Chat, Origin: s.Origin, Mode: s.Mode}
-		session.Title, _ = appservice.NormalizeChatTitle(s.Title)
-		if filepath.IsAbs(s.Cwd) && utf8.ValidString(s.Cwd) && len(s.Cwd) <= 4096 {
-			cwd := filepath.Clean(s.Cwd)
-			session.Folder = filepath.Base(cwd)
-			if identity.LocalPath(cwd) == nil {
-				session.Cwd = cwd
-				session.Project = messageProjectOf(cwd)
-				if info, err := os.Stat(cwd); err == nil && info.IsDir() {
-					session.CwdKey, _ = identity.FileKey(cwd)
-				}
-			}
-		}
-		out = append(out, session)
+		out = append(out, discoveredSession(name(s.Chat), s.Chat, s.Title, s.Cwd, s.Updated, s.Origin, s.Mode))
 	}
 	return out, nil
+}
+
+// discoveredSession is one discovered conversation named context, with the
+// folder facts read from its working folder cwd.
+func discoveredSession(context, chat, title, cwd string, updated int64, origin, mode string) applicationAttachSession {
+	session := applicationAttachSession{Context: context, Updated: updated, Chat: chat, Origin: origin, Mode: mode}
+	session.Title, _ = appservice.NormalizeChatTitle(title)
+	if filepath.IsAbs(cwd) && utf8.ValidString(cwd) && len(cwd) <= 4096 {
+		cwd = filepath.Clean(cwd)
+		session.Folder = filepath.Base(cwd)
+		if identity.LocalPath(cwd) == nil {
+			session.Cwd = cwd
+			session.Project = messageProjectOf(cwd)
+			if info, err := os.Stat(cwd); err == nil && info.IsDir() {
+				session.CwdKey, _ = identity.FileKey(cwd)
+			}
+		}
+	}
+	return session
 }
 
 func validChatID(chat string) bool {
@@ -269,7 +300,7 @@ func discoveredChatSelection(row messageChatBindingRecord) *startprofile.Resume 
 
 // discoveredChatInbox lists a discovered conversation as a chat that is not
 // open: a question starts it when its recipe can wake it now.
-func discoveredChatInbox(application string, s applicationAttachSession, profile applicationMessageStartRequest, profileErr error, running messageAppsRunning) msg.Inbox {
+func discoveredChatInbox(application string, s applicationAttachSession, profile applicationMessageStartRequest, profileErr error) msg.Inbox {
 	title := s.Title
 	if title == "" {
 		title = s.Folder
@@ -289,7 +320,7 @@ func discoveredChatInbox(application string, s applicationAttachSession, profile
 		return inbox
 	}
 	if cold := discoveredChatSelection(row); cold != nil {
-		if _, startable := messageChatStart(p.Name, cold, running); startable {
+		if _, startable := messageChatStart(p.Name, cold); startable {
 			inbox.Reach = new(msg.InboxReachStartsOnQuestion)
 		}
 	}

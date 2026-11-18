@@ -169,38 +169,6 @@ func TestClaudePluginOverAnEarlierHelpersRecord(t *testing.T) {
 	}
 }
 
-func TestCodexConnectOverAnEarlierHelpersRecord(t *testing.T) {
-	for _, removed := range []bool{false, true} {
-		options, old, home, vendor := codexFixture(t)
-		t.Setenv("CODEX_HOME", home)
-		if _, err := applyCodexMCPSetup(t.Context(), options, old, home, vendor.run); err != nil {
-			t.Fatal(err)
-		}
-		if removed {
-			remove := options
-			remove.action = "disconnect"
-			if _, err := applyCodexMCPSetup(t.Context(), remove, old, home, vendor.run); err != nil {
-				t.Fatal(err)
-			}
-		}
-		helper := installedHelper(t, old)
-		declare := options
-		declare.action, declare.companionRequirement = "declare", "required"
-		if _, err := applyCodexMCPSetup(t.Context(), declare, helper, home, nil); err != nil {
-			t.Fatalf("removed=%t: declare: %v", removed, err)
-		}
-		page, err := applyCodexMCPSetup(t.Context(), options, helper, home, vendor.run)
-		if err != nil || page.Registration != "saved" || !page.Owned || page.Program != helper || vendor.entry.Transport.Command != helper {
-			t.Fatalf("removed=%t: %+v %v", removed, page, err)
-		}
-		// An entry another program changed stays.
-		vendor.entry.Transport.Command = "the person's own"
-		if _, err := applyCodexMCPSetup(t.Context(), options, helper, home, vendor.run); err == nil || vendor.entry.Transport.Command != "the person's own" {
-			t.Fatalf("removed=%t: a changed entry was replaced: %v", removed, err)
-		}
-	}
-}
-
 // The setup command writes the helper it is given, and refuses a helper that
 // is no longer the file the caller held.
 func TestSetupHelperIsTheHeldFile(t *testing.T) {

@@ -4,11 +4,28 @@ const HEX = "0123456789abcdef";
 const ENC = new TextEncoder();
 const SHORT = { 0x22: '\\"', 0x5c: "\\\\", 0x08: "\\b", 0x0c: "\\f", 0x0a: "\\n", 0x0d: "\\r", 0x09: "\\t" };
 
+// Out writes into one growing byte buffer; b is a view of the bytes written.
 class Out {
-  constructor() { this.b = []; }
-  byte(c) { this.b.push(c); }
-  ascii(s) { for (let i = 0; i < s.length; i++) this.b.push(s.charCodeAt(i)); }
-  bytes() { return Uint8Array.from(this.b); }
+  constructor() { this.buf = new Uint8Array(256); this.n = 0; }
+  get b() { return this.buf.subarray(0, this.n); }
+  room(k) {
+    if (this.n + k <= this.buf.length) return;
+    let size = this.buf.length * 2;
+    while (size < this.n + k) size *= 2;
+    const grown = new Uint8Array(size);
+    grown.set(this.buf.subarray(0, this.n));
+    this.buf = grown;
+  }
+  byte(c) { this.room(1); this.buf[this.n++] = c; }
+  ascii(s) { this.room(s.length); for (let i = 0; i < s.length; i++) this.buf[this.n++] = s.charCodeAt(i); }
+  // utf8 writes s as UTF-8 and returns the offset where it starts.
+  utf8(s) {
+    this.room(s.length * 3);
+    const at = this.n;
+    this.n += ENC.encodeInto(s, this.buf.subarray(at)).written;
+    return at;
+  }
+  bytes() { return this.buf.slice(0, this.n); }
 }
 
 function escByte(out, c) {
@@ -77,7 +94,14 @@ function rawmap(out, m, depth) {
 
 function esc(out, s) {
   out.byte(0x22);
-  for (const c of ENC.encode(s)) escByte(out, c);
+  const at = out.utf8(s), end = out.n;
+  let i = at;
+  while (i < end) { const c = out.buf[i]; if (c < 0x20 || c === 0x22 || c === 0x5c) break; i++; }
+  if (i < end) {
+    const rest = out.buf.slice(i, end);
+    out.n = i;
+    for (const c of rest) escByte(out, c);
+  }
   out.byte(0x22);
 }
 
@@ -2421,6 +2445,8 @@ export function encode(v) {
 
 // A BOM inside a JSON string is data, not a stream signature.
 const DEC = new TextDecoder("utf-8", {ignoreBOM: true});
+// STRICT refuses every byte sequence that is not well-formed UTF-8.
+const STRICT = new TextDecoder("utf-8", {ignoreBOM: true, fatal: true});
 const DEPTH_LIMIT = 64;
 const I64_DIGITS = 19;
 const UNESCAPE = { 0x22: 0x22, 0x5c: 0x5c, 0x2f: 0x2f, 0x62: 0x08, 0x66: 0x0c, 0x6e: 0x0a, 0x72: 0x0d, 0x74: 0x09 };
@@ -2465,7 +2491,7 @@ function validUtf8(b) {
 }
 
 class Reader {
-  constructor(buf) { this.buf = buf; this.pos = 0; this.depth = 0; this.limit = DEPTH_LIMIT; }
+  constructor(buf) { this.buf = buf; this.pos = 0; this.depth = 0; this.limit = DEPTH_LIMIT; this.proven = 0; this.provenEnd = 0; }
 
   refuse(word) { return new Refusal(word, this.pos); }
 
@@ -2483,7 +2509,22 @@ class Reader {
   string() {
     if (this.at() !== 0x22) throw this.refuse("wrong_type");
     this.pos++;
-    const out = [];
+    // A run without escapes or control bytes decodes in place.
+    const start = this.pos;
+    let end = start;
+    while (end < this.buf.length) {
+      const c = this.buf[end];
+      if (c === 0x22 || c === 0x5c || c < 0x20) break;
+      end++;
+    }
+    if (end < this.buf.length && this.buf[end] === 0x22) {
+      let text;
+      try { text = STRICT.decode(this.buf.subarray(start, end)); } catch { this.pos = end + 1; throw this.refuse("bad_string"); }
+      this.pos = end + 1;
+      return text;
+    }
+    const out = Array.from(this.buf.subarray(start, end));
+    this.pos = end;
     for (;;) {
       if (this.pos >= this.buf.length) throw this.refuse("malformed");
       const c = this.buf[this.pos];
@@ -7518,7 +7559,9 @@ function _serviceCheck(kind, value, depth = 0) {
   let valid = false;
   if (kind === "string") {
     valid = typeof value === "string";
-    if (valid) for (const ch of value) {
+    if (valid && typeof value.isWellFormed === "function") {
+      if (!value.isWellFormed()) throw new Refusal("bad_string", 0);
+    } else if (valid) for (const ch of value) {
       const cp = ch.codePointAt(0);
       if (cp >= 0xd800 && cp <= 0xdfff) throw new Refusal("bad_string", 0);
     }
@@ -7654,14 +7697,16 @@ function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   },0);
 }
 
-function _serviceExchange(transport, frame, service, method, argumentsBytes) {
+// The frame is encoded once. Its arguments were checked before encoding;
+// the receiver decodes them.
+function _serviceExchange(transport, service, method, argumentsBytes) {
+  const frame = _serviceRequest(service, method, argumentsBytes);
   const timedExchange = transport.exchangeFrameTimed;
   if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
   const timed = _serviceRequest(service, method, argumentsBytes, 0n);
-  const decoded = _serviceDecode(readOAServiceFrame, timed, 0);
   // The generated depth-zero writer ends its last member with 0, LF, and }.
   const at = timed.length - 3;
-  if (decoded.timeoutMs !== 0n || timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
+  if (timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
     throw new Refusal("malformed", Math.max(0,at));
   }
   return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
@@ -7687,9 +7732,7 @@ export class ResolverClient {
     _args.request = request;
     _serviceCheck("OAResolverResolveArguments", _args);
     const _payload = _serviceEncode(writeOAResolverResolveArguments, _args, 1);
-    _serviceDecode(readOAResolverResolveArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/resolver@1", "Resolve", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/resolver@1", "Resolve", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/resolver@1", "Resolve", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/resolver@1", "Resolve");
     const _result = _serviceDecode(readOAResolverResolveResult, _reply, 1);
     return _result.value;
@@ -7701,9 +7744,7 @@ export class ResolverClient {
     _args.bindingName = bindingName;
     _serviceCheck("OAResolverResolveOnMachineArguments", _args);
     const _payload = _serviceEncode(writeOAResolverResolveOnMachineArguments, _args, 1);
-    _serviceDecode(readOAResolverResolveOnMachineArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/resolver@1", "ResolveOnMachine", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/resolver@1", "ResolveOnMachine", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/resolver@1", "ResolveOnMachine", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/resolver@1", "ResolveOnMachine");
     const _result = _serviceDecode(readOAResolverResolveOnMachineResult, _reply, 1);
     return _result.value;
@@ -7718,9 +7759,7 @@ export class CallerClient {
     const _args = newOACallerObserveArguments();
     _serviceCheck("OACallerObserveArguments", _args);
     const _payload = _serviceEncode(writeOACallerObserveArguments, _args, 1);
-    _serviceDecode(readOACallerObserveArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/caller@1", "Observe", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/caller@1", "Observe", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/caller@1", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/caller@1", "Observe");
     const _result = _serviceDecode(readOACallerObserveResult, _reply, 1);
     return _result.value;
@@ -7735,9 +7774,7 @@ export class EndpointClient {
     const _args = newOAEndpointDescribeArguments();
     _serviceCheck("OAEndpointDescribeArguments", _args);
     const _payload = _serviceEncode(writeOAEndpointDescribeArguments, _args, 1);
-    _serviceDecode(readOAEndpointDescribeArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/endpoint@1", "Describe", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/endpoint@1", "Describe", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/endpoint@1", "Describe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/endpoint@1", "Describe");
     const _result = _serviceDecode(readOAEndpointDescribeResult, _reply, 1);
     return _result.value;
@@ -7752,9 +7789,7 @@ export class RegistryClient {
     const _args = newOARegistryDeclarationsArguments();
     _serviceCheck("OARegistryDeclarationsArguments", _args);
     const _payload = _serviceEncode(writeOARegistryDeclarationsArguments, _args, 1);
-    _serviceDecode(readOARegistryDeclarationsArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/registry@1", "Declarations", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@1", "Declarations", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@1", "Declarations", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@1", "Declarations");
     const _result = _serviceDecode(readOARegistryDeclarationsResult, _reply, 1);
     return _result.value;
@@ -7766,9 +7801,7 @@ export class RegistryClient {
     _args.declaration = declaration;
     _serviceCheck("OARegistryDeclareArguments", _args);
     const _payload = _serviceEncode(writeOARegistryDeclareArguments, _args, 1);
-    _serviceDecode(readOARegistryDeclareArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/registry@1", "Declare", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@1", "Declare", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@1", "Declare", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@1", "Declare");
     const _result = _serviceDecode(readOARegistryDeclareResult, _reply, 1);
     return _result.value;
@@ -7780,9 +7813,7 @@ export class RegistryClient {
     _args.name = name;
     _serviceCheck("OARegistryWithdrawArguments", _args);
     const _payload = _serviceEncode(writeOARegistryWithdrawArguments, _args, 1);
-    _serviceDecode(readOARegistryWithdrawArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/registry@1", "Withdraw", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@1", "Withdraw", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@1", "Withdraw", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@1", "Withdraw");
     const _result = _serviceDecode(readOARegistryWithdrawResult, _reply, 1);
     return _result.value;
@@ -7794,9 +7825,7 @@ export class RegistryClient {
     _args.revision = revision;
     _serviceCheck("OARegistryTurnOnDeclarationArguments", _args);
     const _payload = _serviceEncode(writeOARegistryTurnOnDeclarationArguments, _args, 1);
-    _serviceDecode(readOARegistryTurnOnDeclarationArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/registry@1", "TurnOnDeclaration", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@1", "TurnOnDeclaration", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@1", "TurnOnDeclaration", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@1", "TurnOnDeclaration");
     const _result = _serviceDecode(readOARegistryTurnOnDeclarationResult, _reply, 1);
     return _result.value;
@@ -7808,9 +7837,7 @@ export class RegistryClient {
     _args.waitMs = waitMs;
     _serviceCheck("OARegistryObserveArguments", _args);
     const _payload = _serviceEncode(writeOARegistryObserveArguments, _args, 1);
-    _serviceDecode(readOARegistryObserveArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/registry@1", "Observe", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@1", "Observe", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@1", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@1", "Observe");
     const _result = _serviceDecode(readOARegistryObserveResult, _reply, 1);
     return _result.value;
@@ -7825,9 +7852,7 @@ export class RegistryV2Client {
     const _args = newOARegistryV2DeclarationsArguments();
     _serviceCheck("OARegistryV2DeclarationsArguments", _args);
     const _payload = _serviceEncode(writeOARegistryV2DeclarationsArguments, _args, 1);
-    _serviceDecode(readOARegistryV2DeclarationsArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/registry@2", "Declarations", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@2", "Declarations", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@2", "Declarations", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@2", "Declarations");
     const _result = _serviceDecode(readOARegistryV2DeclarationsResult, _reply, 1);
     return _result.value;
@@ -7839,9 +7864,7 @@ export class RegistryV2Client {
     _args.declaration = declaration;
     _serviceCheck("OARegistryV2DeclareArguments", _args);
     const _payload = _serviceEncode(writeOARegistryV2DeclareArguments, _args, 1);
-    _serviceDecode(readOARegistryV2DeclareArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/registry@2", "Declare", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@2", "Declare", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@2", "Declare", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@2", "Declare");
     const _result = _serviceDecode(readOARegistryV2DeclareResult, _reply, 1);
     return _result.value;
@@ -7853,9 +7876,7 @@ export class RegistryV2Client {
     _args.name = name;
     _serviceCheck("OARegistryV2WithdrawArguments", _args);
     const _payload = _serviceEncode(writeOARegistryV2WithdrawArguments, _args, 1);
-    _serviceDecode(readOARegistryV2WithdrawArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/registry@2", "Withdraw", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@2", "Withdraw", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@2", "Withdraw", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@2", "Withdraw");
     const _result = _serviceDecode(readOARegistryV2WithdrawResult, _reply, 1);
     return _result.value;
@@ -7867,9 +7888,7 @@ export class RegistryV2Client {
     _args.waitMs = waitMs;
     _serviceCheck("OARegistryV2ObserveArguments", _args);
     const _payload = _serviceEncode(writeOARegistryV2ObserveArguments, _args, 1);
-    _serviceDecode(readOARegistryV2ObserveArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/registry@2", "Observe", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@2", "Observe", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@2", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@2", "Observe");
     const _result = _serviceDecode(readOARegistryV2ObserveResult, _reply, 1);
     return _result.value;
@@ -7879,9 +7898,7 @@ export class RegistryV2Client {
     const _args = newOARegistryV2DeclarationsPinnedArguments();
     _serviceCheck("OARegistryV2DeclarationsPinnedArguments", _args);
     const _payload = _serviceEncode(writeOARegistryV2DeclarationsPinnedArguments, _args, 1);
-    _serviceDecode(readOARegistryV2DeclarationsPinnedArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/registry@2", "DeclarationsPinned", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@2", "DeclarationsPinned", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@2", "DeclarationsPinned", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@2", "DeclarationsPinned");
     const _result = _serviceDecode(readOARegistryV2DeclarationsPinnedResult, _reply, 1);
     return _result.value;
@@ -7893,9 +7910,7 @@ export class RegistryV2Client {
     _args.declaration = declaration;
     _serviceCheck("OARegistryV2DeclarePinnedArguments", _args);
     const _payload = _serviceEncode(writeOARegistryV2DeclarePinnedArguments, _args, 1);
-    _serviceDecode(readOARegistryV2DeclarePinnedArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/registry@2", "DeclarePinned", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@2", "DeclarePinned", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@2", "DeclarePinned", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@2", "DeclarePinned");
     const _result = _serviceDecode(readOARegistryV2DeclarePinnedResult, _reply, 1);
     return _result.value;
@@ -7907,9 +7922,7 @@ export class RegistryV2Client {
     _args.declaration = declaration;
     _serviceCheck("OARegistryV2ReplacePinnedArguments", _args);
     const _payload = _serviceEncode(writeOARegistryV2ReplacePinnedArguments, _args, 1);
-    _serviceDecode(readOARegistryV2ReplacePinnedArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/registry@2", "ReplacePinned", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@2", "ReplacePinned", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@2", "ReplacePinned", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@2", "ReplacePinned");
     const _result = _serviceDecode(readOARegistryV2ReplacePinnedResult, _reply, 1);
     return _result.value;
@@ -7921,9 +7934,7 @@ export class RegistryV2Client {
     _args.waitMs = waitMs;
     _serviceCheck("OARegistryV2ObservePinnedArguments", _args);
     const _payload = _serviceEncode(writeOARegistryV2ObservePinnedArguments, _args, 1);
-    _serviceDecode(readOARegistryV2ObservePinnedArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/registry@2", "ObservePinned", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@2", "ObservePinned", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@2", "ObservePinned", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@2", "ObservePinned");
     const _result = _serviceDecode(readOARegistryV2ObservePinnedResult, _reply, 1);
     return _result.value;
@@ -7933,9 +7944,7 @@ export class RegistryV2Client {
     const _args = newOARegistryV2StandingsArguments();
     _serviceCheck("OARegistryV2StandingsArguments", _args);
     const _payload = _serviceEncode(writeOARegistryV2StandingsArguments, _args, 1);
-    _serviceDecode(readOARegistryV2StandingsArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/registry@2", "Standings", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/registry@2", "Standings", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/registry@2", "Standings", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/registry@2", "Standings");
     const _result = _serviceDecode(readOARegistryV2StandingsResult, _reply, 1);
     return _result.value;
@@ -7951,9 +7960,7 @@ export class ApplicationsClient {
     _args.descriptor = descriptor;
     _serviceCheck("OAApplicationsRegisterArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsRegisterArguments, _args, 1);
-    _serviceDecode(readOAApplicationsRegisterArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@2", "Register", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@2", "Register", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@2", "Register", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@2", "Register");
     const _result = _serviceDecode(readOAApplicationsRegisterResult, _reply, 1);
     return _result.value;
@@ -7964,9 +7971,7 @@ export class ApplicationsClient {
     _args.application = application;
     _serviceCheck("OAApplicationsAskConfirmationArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsAskConfirmationArguments, _args, 1);
-    _serviceDecode(readOAApplicationsAskConfirmationArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@2", "AskConfirmation", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@2", "AskConfirmation", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@2", "AskConfirmation", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@2", "AskConfirmation");
     const _result = _serviceDecode(readOAApplicationsAskConfirmationResult, _reply, 1);
     return _result.value;
@@ -7977,9 +7982,7 @@ export class ApplicationsClient {
     _args.application = application;
     _serviceCheck("OAApplicationsRemoveArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsRemoveArguments, _args, 1);
-    _serviceDecode(readOAApplicationsRemoveArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@2", "Remove", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@2", "Remove", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@2", "Remove", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@2", "Remove");
     const _result = _serviceDecode(readOAApplicationsRemoveResult, _reply, 1);
     return _result.value;
@@ -7990,9 +7993,7 @@ export class ApplicationsClient {
     _args.presence = presence;
     _serviceCheck("OAApplicationsAnnounceArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsAnnounceArguments, _args, 1);
-    _serviceDecode(readOAApplicationsAnnounceArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@2", "Announce", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@2", "Announce", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@2", "Announce", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@2", "Announce");
     const _result = _serviceDecode(readOAApplicationsAnnounceResult, _reply, 1);
     return _result.value;
@@ -8004,9 +8005,7 @@ export class ApplicationsClient {
     _args.instance = instance;
     _serviceCheck("OAApplicationsWithdrawArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsWithdrawArguments, _args, 1);
-    _serviceDecode(readOAApplicationsWithdrawArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@2", "Withdraw", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@2", "Withdraw", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@2", "Withdraw", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@2", "Withdraw");
     const _result = _serviceDecode(readOAApplicationsWithdrawResult, _reply, 1);
     return _result.value;
@@ -8018,9 +8017,7 @@ export class ApplicationsClient {
     _args.waitMs = waitMs;
     _serviceCheck("OAApplicationsObserveArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsObserveArguments, _args, 1);
-    _serviceDecode(readOAApplicationsObserveArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@2", "Observe", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@2", "Observe", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@2", "Observe", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@2", "Observe");
     const _result = _serviceDecode(readOAApplicationsObserveResult, _reply, 1);
     return _result.value;
@@ -8031,9 +8028,7 @@ export class ApplicationsClient {
     _args.application = application;
     _serviceCheck("OAApplicationsActivateArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsActivateArguments, _args, 1);
-    _serviceDecode(readOAApplicationsActivateArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@2", "Activate", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@2", "Activate", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@2", "Activate", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@2", "Activate");
     const _result = _serviceDecode(readOAApplicationsActivateResult, _reply, 1);
     return _result.value;
@@ -8045,9 +8040,7 @@ export class ApplicationsClient {
     _args.limit = limit;
     _serviceCheck("OAApplicationsListStartsArguments", _args);
     const _payload = _serviceEncode(writeOAApplicationsListStartsArguments, _args, 1);
-    _serviceDecode(readOAApplicationsListStartsArguments, _payload, 1);
-    const _request = _serviceRequest("abstraction.facade/applications@2", "ListStarts", _payload);
-    const _frame = await _serviceExchange(this._transport, _request, "abstraction.facade/applications@2", "ListStarts", _payload);
+    const _frame = await _serviceExchange(this._transport, "abstraction.facade/applications@2", "ListStarts", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.facade/applications@2", "ListStarts");
     const _result = _serviceDecode(readOAApplicationsListStartsResult, _reply, 1);
     return _result.value;
@@ -8130,7 +8123,9 @@ function _namedCheck(kind, value, depth = 0, limit = DEPTH_LIMIT) {
   let valid = false;
   if (kind === "string") {
     valid = typeof value === "string";
-    if (valid) for (const ch of value) {
+    if (valid && typeof value.isWellFormed === "function") {
+      if (!value.isWellFormed()) throw new Refusal("bad_string", 0);
+    } else if (valid) for (const ch of value) {
       const cp = ch.codePointAt(0);
       if (cp >= 0xd800 && cp <= 0xdfff) throw new Refusal("bad_string", 0);
     }
@@ -8344,9 +8339,7 @@ export function encodeResolveRequestAt(v, depth) {
   checkResolveRequest(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeResolveRequest(out, v, depth);
-  const bytes = out.bytes();
-  decodeResolveRequestAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeResolveRequest(v) {
@@ -8381,9 +8374,7 @@ export function encodeServiceReferenceAt(v, depth) {
   checkServiceReference(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeServiceReference(out, v, depth);
-  const bytes = out.bytes();
-  decodeServiceReferenceAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeServiceReference(v) {
@@ -8418,9 +8409,7 @@ export function encodeResolveResultAt(v, depth) {
   checkResolveResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeResolveResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeResolveResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeResolveResult(v) {
@@ -8455,9 +8444,7 @@ export function encodeBootstrapObservationAt(v, depth) {
   checkBootstrapObservation(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeBootstrapObservation(out, v, depth);
-  const bytes = out.bytes();
-  decodeBootstrapObservationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeBootstrapObservation(v) {
@@ -8492,9 +8479,7 @@ export function encodeCapabilityObservationAt(v, depth) {
   checkCapabilityObservation(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeCapabilityObservation(out, v, depth);
-  const bytes = out.bytes();
-  decodeCapabilityObservationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeCapabilityObservation(v) {
@@ -8529,9 +8514,7 @@ export function encodeRuntimeObservationAt(v, depth) {
   checkRuntimeObservation(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRuntimeObservation(out, v, depth);
-  const bytes = out.bytes();
-  decodeRuntimeObservationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRuntimeObservation(v) {
@@ -8566,9 +8549,7 @@ export function encodeCallerAttributeAt(v, depth) {
   checkCallerAttribute(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeCallerAttribute(out, v, depth);
-  const bytes = out.bytes();
-  decodeCallerAttributeAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeCallerAttribute(v) {
@@ -8603,9 +8584,7 @@ export function encodeCallerObservationAt(v, depth) {
   checkCallerObservation(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeCallerObservation(out, v, depth);
-  const bytes = out.bytes();
-  decodeCallerObservationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeCallerObservation(v) {
@@ -8640,9 +8619,7 @@ export function encodeServiceStateAt(v, depth) {
   checkServiceState(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeServiceState(out, v, depth);
-  const bytes = out.bytes();
-  decodeServiceStateAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeServiceState(v) {
@@ -8677,9 +8654,7 @@ export function encodeDescriptionAt(v, depth) {
   checkDescription(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDescription(out, v, depth);
-  const bytes = out.bytes();
-  decodeDescriptionAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDescription(v) {
@@ -8714,9 +8689,7 @@ export function encodeRemoteTrustAt(v, depth) {
   checkRemoteTrust(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeRemoteTrust(out, v, depth);
-  const bytes = out.bytes();
-  decodeRemoteTrustAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeRemoteTrust(v) {
@@ -8751,9 +8724,7 @@ export function encodeDeclarationCeilingAt(v, depth) {
   checkDeclarationCeiling(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDeclarationCeiling(out, v, depth);
-  const bytes = out.bytes();
-  decodeDeclarationCeilingAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDeclarationCeiling(v) {
@@ -8788,9 +8759,7 @@ export function encodeDeclarationHostAt(v, depth) {
   checkDeclarationHost(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDeclarationHost(out, v, depth);
-  const bytes = out.bytes();
-  decodeDeclarationHostAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDeclarationHost(v) {
@@ -8825,9 +8794,7 @@ export function encodeDeclarationExtensionAt(v, depth) {
   checkDeclarationExtension(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDeclarationExtension(out, v, depth);
-  const bytes = out.bytes();
-  decodeDeclarationExtensionAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDeclarationExtension(v) {
@@ -8862,9 +8829,7 @@ export function encodeDeclarationAt(v, depth) {
   checkDeclaration(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDeclaration(out, v, depth);
-  const bytes = out.bytes();
-  decodeDeclarationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDeclaration(v) {
@@ -8899,9 +8864,7 @@ export function encodeDeclarationWithExtensionsAt(v, depth) {
   checkDeclarationWithExtensions(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDeclarationWithExtensions(out, v, depth);
-  const bytes = out.bytes();
-  decodeDeclarationWithExtensionsAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDeclarationWithExtensions(v) {
@@ -8936,9 +8899,7 @@ export function encodeHostReadingAt(v, depth) {
   checkHostReading(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeHostReading(out, v, depth);
-  const bytes = out.bytes();
-  decodeHostReadingAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeHostReading(v) {
@@ -8973,9 +8934,7 @@ export function encodeDeclarationStateAt(v, depth) {
   checkDeclarationState(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDeclarationState(out, v, depth);
-  const bytes = out.bytes();
-  decodeDeclarationStateAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDeclarationState(v) {
@@ -9010,9 +8969,7 @@ export function encodeDeclarationListAt(v, depth) {
   checkDeclarationList(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDeclarationList(out, v, depth);
-  const bytes = out.bytes();
-  decodeDeclarationListAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDeclarationList(v) {
@@ -9047,9 +9004,7 @@ export function encodeDeclarationChangeAt(v, depth) {
   checkDeclarationChange(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDeclarationChange(out, v, depth);
-  const bytes = out.bytes();
-  decodeDeclarationChangeAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDeclarationChange(v) {
@@ -9084,9 +9039,7 @@ export function encodeDeclarationObservationAt(v, depth) {
   checkDeclarationObservation(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDeclarationObservation(out, v, depth);
-  const bytes = out.bytes();
-  decodeDeclarationObservationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDeclarationObservation(v) {
@@ -9121,9 +9074,7 @@ export function encodeDeclarationStateV2At(v, depth) {
   checkDeclarationStateV2(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDeclarationStateV2(out, v, depth);
-  const bytes = out.bytes();
-  decodeDeclarationStateV2At(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDeclarationStateV2(v) {
@@ -9158,9 +9109,7 @@ export function encodeDeclarationListV2At(v, depth) {
   checkDeclarationListV2(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDeclarationListV2(out, v, depth);
-  const bytes = out.bytes();
-  decodeDeclarationListV2At(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDeclarationListV2(v) {
@@ -9195,9 +9144,7 @@ export function encodeDeclarationObservationV2At(v, depth) {
   checkDeclarationObservationV2(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeDeclarationObservationV2(out, v, depth);
-  const bytes = out.bytes();
-  decodeDeclarationObservationV2At(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeDeclarationObservationV2(v) {
@@ -9232,9 +9179,7 @@ export function encodePinnedDeclarationAt(v, depth) {
   checkPinnedDeclaration(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePinnedDeclaration(out, v, depth);
-  const bytes = out.bytes();
-  decodePinnedDeclarationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePinnedDeclaration(v) {
@@ -9269,9 +9214,7 @@ export function encodePinnedDeclarationStateAt(v, depth) {
   checkPinnedDeclarationState(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePinnedDeclarationState(out, v, depth);
-  const bytes = out.bytes();
-  decodePinnedDeclarationStateAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePinnedDeclarationState(v) {
@@ -9306,9 +9249,7 @@ export function encodePinnedDeclarationListAt(v, depth) {
   checkPinnedDeclarationList(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePinnedDeclarationList(out, v, depth);
-  const bytes = out.bytes();
-  decodePinnedDeclarationListAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePinnedDeclarationList(v) {
@@ -9343,9 +9284,7 @@ export function encodePinnedDeclarationObservationAt(v, depth) {
   checkPinnedDeclarationObservation(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writePinnedDeclarationObservation(out, v, depth);
-  const bytes = out.bytes();
-  decodePinnedDeclarationObservationAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodePinnedDeclarationObservation(v) {
@@ -9380,9 +9319,7 @@ export function encodeProviderStandingAt(v, depth) {
   checkProviderStanding(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeProviderStanding(out, v, depth);
-  const bytes = out.bytes();
-  decodeProviderStandingAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeProviderStanding(v) {
@@ -9417,9 +9354,7 @@ export function encodeProviderStandingListAt(v, depth) {
   checkProviderStandingList(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeProviderStandingList(out, v, depth);
-  const bytes = out.bytes();
-  decodeProviderStandingListAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeProviderStandingList(v) {
@@ -9454,9 +9389,7 @@ export function encodeApplicationInterfaceAt(v, depth) {
   checkApplicationInterface(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeApplicationInterface(out, v, depth);
-  const bytes = out.bytes();
-  decodeApplicationInterfaceAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeApplicationInterface(v) {
@@ -9491,9 +9424,7 @@ export function encodeApplicationActivationRecipeAt(v, depth) {
   checkApplicationActivationRecipe(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeApplicationActivationRecipe(out, v, depth);
-  const bytes = out.bytes();
-  decodeApplicationActivationRecipeAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeApplicationActivationRecipe(v) {
@@ -9528,9 +9459,7 @@ export function encodeApplicationDescriptorAt(v, depth) {
   checkApplicationDescriptor(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeApplicationDescriptor(out, v, depth);
-  const bytes = out.bytes();
-  decodeApplicationDescriptorAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeApplicationDescriptor(v) {
@@ -9565,9 +9494,7 @@ export function encodeApplicationContextAt(v, depth) {
   checkApplicationContext(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeApplicationContext(out, v, depth);
-  const bytes = out.bytes();
-  decodeApplicationContextAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeApplicationContext(v) {
@@ -9602,9 +9529,7 @@ export function encodeApplicationPresenceAt(v, depth) {
   checkApplicationPresence(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeApplicationPresence(out, v, depth);
-  const bytes = out.bytes();
-  decodeApplicationPresenceAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeApplicationPresence(v) {
@@ -9639,9 +9564,7 @@ export function encodeApplicationInstanceAt(v, depth) {
   checkApplicationInstance(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeApplicationInstance(out, v, depth);
-  const bytes = out.bytes();
-  decodeApplicationInstanceAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeApplicationInstance(v) {
@@ -9676,9 +9599,7 @@ export function encodeApplicationEntryAt(v, depth) {
   checkApplicationEntry(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeApplicationEntry(out, v, depth);
-  const bytes = out.bytes();
-  decodeApplicationEntryAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeApplicationEntry(v) {
@@ -9713,9 +9634,7 @@ export function encodeApplicationChangeAt(v, depth) {
   checkApplicationChange(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeApplicationChange(out, v, depth);
-  const bytes = out.bytes();
-  decodeApplicationChangeAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeApplicationChange(v) {
@@ -9750,9 +9669,7 @@ export function encodeApplicationPageAt(v, depth) {
   checkApplicationPage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeApplicationPage(out, v, depth);
-  const bytes = out.bytes();
-  decodeApplicationPageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeApplicationPage(v) {
@@ -9787,9 +9704,7 @@ export function encodeApplicationActivationResultAt(v, depth) {
   checkApplicationActivationResult(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeApplicationActivationResult(out, v, depth);
-  const bytes = out.bytes();
-  decodeApplicationActivationResultAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeApplicationActivationResult(v) {
@@ -9824,9 +9739,7 @@ export function encodeApplicationStartAt(v, depth) {
   checkApplicationStart(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeApplicationStart(out, v, depth);
-  const bytes = out.bytes();
-  decodeApplicationStartAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeApplicationStart(v) {
@@ -9861,9 +9774,7 @@ export function encodeApplicationStartPageAt(v, depth) {
   checkApplicationStartPage(v, depth, DEPTH_LIMIT);
   const out = new Out();
   writeApplicationStartPage(out, v, depth);
-  const bytes = out.bytes();
-  decodeApplicationStartPageAt(bytes, depth, DEPTH_LIMIT);
-  return bytes;
+  return out.bytes();
 }
 
 export function encodeApplicationStartPage(v) {

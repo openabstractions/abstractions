@@ -113,7 +113,7 @@ class NativeExamples(unittest.TestCase):
         frames = (b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}\n'
                   b'{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n'
                   b'{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"foreign.command","arguments":{}}}\n')
-        for name in ('pretend-lemonade', 'logging-quickstart'):
+        for name in ('pretend-engine', 'logging-quickstart'):
             with self.subTest(name=name):
                 image = root/(name+'.exe')
                 # DATA-only resource extraction. This establishes bytes, no signature or authority.

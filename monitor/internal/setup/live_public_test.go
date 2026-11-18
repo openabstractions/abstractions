@@ -17,7 +17,7 @@ var liveRoot = flag.String("oa-setup-live-root", "", "disposable absolute root f
 // This qualification uses a separately started isolated OA runtime with
 // --jobs-run-downloads. It downloads one real pinned release through the public
 // job API, copies completed bytes, and installs into a disposable user cache.
-func TestLiveLemonadePublicDownloadInstall(t *testing.T) {
+func TestLiveSelectionProviderPublicDownloadInstall(t *testing.T) {
 	endpoint := *liveEndpoint
 	root := *liveRoot
 	if endpoint == "" || root == "" {
@@ -36,7 +36,7 @@ func TestLiveLemonadePublicDownloadInstall(t *testing.T) {
 	// This test qualifies the external package transfer and archive handler.
 	// The separate core MSI feature is inspected in installed-package tests.
 	runner.featureCheck = func() (FeatureStatus, error) { return FeatureStatus{Available: true, Installed: true}, nil }
-	status, err := runner.Start(ctx, []AppID{Lemonade})
+	status, err := runner.Start(ctx, []AppID{SelectionEngine})
 	if err != nil {
 		t.Fatal(err)
 	}

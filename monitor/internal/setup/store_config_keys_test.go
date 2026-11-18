@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
-	localsource "github.com/openabstractions/abstraction-storage-over-local-stores/go/source"
+	"github.com/openabstractions/abstraction-storage/go/storeconfig"
 )
 
 type fakeStoreRegistry struct {
@@ -53,14 +53,14 @@ func TestUpgradedPictureStoreKeepsItsListingAndGainsConfigKeys(t *testing.T) {
 		t.Fatalf("replace calls %v at %v", registry.replaced, registry.expected)
 	}
 	after := *must(registration.DecodeRegistrationSpec(registration.EncodeRegistrationSpec(&registry.replaced[0])))
-	if !slices.Equal(after.Providers[0].ConfigKeys, localsource.ConfigKeys()) {
+	if !slices.Equal(after.Providers[0].ConfigKeys, storeconfig.ConfigKeys()) {
 		t.Fatalf("config keys %v", after.Providers[0].ConfigKeys)
 	}
 	after.Providers[0].ConfigKeys = []string{}
 	if !reflect.DeepEqual(after, before) {
 		t.Fatalf("registration changed beyond its keys:\n%+v\n%+v", after, before)
 	}
-	if !slices.Equal(registry.regs[0].Spec.Providers[0].Resources, []string{"store:" + localsource.SetupPictureStore}) {
+	if !slices.Equal(registry.regs[0].Spec.Providers[0].Resources, []string{"store:" + storeconfig.SetupPictureStore}) {
 		t.Fatalf("picture store not listed: %v", registry.regs[0].Spec.Providers[0].Resources)
 	}
 	if err := EnsureStoreConfigKeys(t.Context(), registry, program, pictureStoreProvider); err != nil || len(registry.replaced) != 1 {

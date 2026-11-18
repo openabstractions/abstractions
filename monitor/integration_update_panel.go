@@ -8,6 +8,8 @@ import (
 	"log"
 	"net/http"
 
+	"github.com/openabstractions/abstraction-facade/go/client"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations/releases"
 	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
@@ -24,10 +26,10 @@ func (p *servicePanel) maintainIntegrations(ctx context.Context, catalog setup.C
 	for _, result := range results {
 		switch {
 		case result.Updated:
-			log.Printf("setup: %s %s updated to %s for core %s", result.Title, result.Installed, result.Target.Version, core)
+			log.Printf("setup: %s %s updated to %s for core %s", result.Title, installedReleaseWords(result.Installed), result.Target.Version, core)
 			p.appActivity.add(applicationActivity{App: result.Title, What: "Updated the OpenAbstractions integration.", Outcome: "Updated"})
 		case result.NeedsUpdate:
-			log.Printf("setup: %s %s needs an update for core %s: %v", result.Title, result.Installed, core, result.Err)
+			log.Printf("setup: %s %s needs an update for core %s: %v", result.Title, installedReleaseWords(result.Installed), core, result.Err)
 			p.appActivity.add(applicationActivity{App: result.Title, What: "The OpenAbstractions integration needs an update.", Outcome: "Refused"})
 		case result.Err != nil:
 			log.Printf("setup: integration %s: %v", result.Title, result.Err)
@@ -59,7 +61,7 @@ func (p *servicePanel) integrationUpdatePending(ctx context.Context) bool {
 		log.Printf("panel: integration update check: core version: %v", err)
 		return false
 	}
-	for _, result := range catalog.PendingIntegrationUpdates(core) {
+	for _, result := range catalog.PendingIntegrationUpdates(ctx, core) {
 		if result.Ready() {
 			return true
 		}
@@ -94,7 +96,7 @@ func (p *servicePanel) appIntegrationLine(ctx context.Context, app, title string
 		log.Printf("app page: integration check: core version: %v", err)
 		return ""
 	}
-	return outdatedIntegrationLine(catalog.PendingIntegrationUpdates(core), app, title)
+	return outdatedIntegrationLine(catalog.PendingIntegrationUpdates(ctx, core), app, title)
 }
 
 // integrationUpdater reads and runs the catalog update of installed
@@ -169,4 +171,19 @@ func (p *servicePanel) updateIntegrations(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// A helper copy an earlier core placed counts as its integration installed
+// only while the agent enrollment on this Panel's machine names it.
+func init() {
+	setup.AgentEnrollment = setup.AgentEnrollmentOn(func() *client.Machine { return panelMachine() })
+}
+
+// installedReleaseWords names an installed release in the log: a helper copy
+// an earlier core placed has no release of its own.
+func installedReleaseWords(installed string) string {
+	if installed == releases.PlacedRelease {
+		return "(an earlier copy)"
+	}
+	return installed
 }

@@ -250,7 +250,7 @@ async function libraryDefaultsRead(){const found={};await Promise.all(Object.ent
 // libraryRead reads the model rows; while the first read of the model
 // folders runs it asks again after a few seconds.
 var libraryRead=serial(async()=>{let v;try{v=await call('/inference/library')}catch(e){if(!libraryView){el('models-local-rows').replaceChildren();el('models-running-rows').replaceChildren()}oaShowError('models-local-status',e);oaShowError('models-running-status',e);return}
- await libraryDefaultsRead();await libraryContextRead();await libraryLastUseRead();await localReady;libraryView=v;libraryRenderModels();libraryRenderRunning();libraryRenderEngines();libraryMemoryRender();libraryStatus();
+ await libraryDefaultsRead();await libraryContextRead();await libraryLastUseRead();await localReady;libraryView=v;oaSourceTitles=v.source_titles||{};libraryRenderModels();libraryRenderRunning();libraryRenderEngines();libraryMemoryRender();libraryStatus();
  if(v.reading&&typeof setTimeout==='function'){clearTimeout(libraryTimer);libraryTimer=setTimeout(()=>libraryRead(),3000)}});
 // Engines lists model servers and the packages each native provider declares.
 // The Registry provides readiness and the Router provides package identities.

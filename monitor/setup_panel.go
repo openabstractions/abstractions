@@ -32,6 +32,8 @@ type setupChoiceRequest struct {
 
 type setupPanelStatus struct {
 	Catalog setup.Catalog `json:"catalog"`
+	// Engines are the engine facts the page's script reads, in every reply.
+	Engines setupPageEngines `json:"engines"`
 	setup.Status
 	Approved bool `json:"approved"`
 	// Actions are the Setup steps running now, by component: a package
@@ -274,13 +276,13 @@ func (p *servicePanel) setupRunnerForPanel() (setup.Runner, setup.Journal, error
 	return runner, journal, nil
 }
 
-func (p *servicePanel) setupModelForPanel() (setupModelController, error) {
+func (p *servicePanel) setupModelForPanel(ctx context.Context) (setupModelController, error) {
 	p.modelControllerMu.Lock()
 	defer p.modelControllerMu.Unlock()
 	if p.modelController != nil {
 		return p.modelController, nil
 	}
-	controller, err := setup.DefaultBF16Controller(nil)
+	controller, err := setup.DefaultBF16Controller(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -292,13 +294,13 @@ func fixedSetupEngine(engine setup.AppID) (setup.AppID, error) {
 	return setup.FixedPictureEngine(engine)
 }
 
-func (p *servicePanel) setupModelForEngine(engine setup.AppID) (setupModelController, setup.ModelPlan, error) {
+func (p *servicePanel) setupModelForEngine(ctx context.Context, engine setup.AppID) (setupModelController, setup.ModelPlan, error) {
 	plan, open, live, err := setup.FixedPictureController(engine)
 	if err != nil {
 		return nil, setup.ModelPlan{}, err
 	}
 	if open == nil {
-		controller, err := p.setupModelForPanel()
+		controller, err := p.setupModelForPanel(ctx)
 		return controller, plan, err
 	}
 	p.modelControllerMu.Lock()
@@ -325,7 +327,7 @@ func (p *servicePanel) setupModelForEngine(engine setup.AppID) (setupModelContro
 }
 
 // engineInPlan is whether plan selects engine or installs its engine
-// component, as ComfyUI installs the shared PyTorch engine.
+// component, as an app installs a shared engine it needs.
 func engineInPlan(plan setup.Plan, engine setup.AppID) bool {
 	return slices.Contains(plan.Selected, engine) || slices.ContainsFunc(plan.Components, func(c setup.PlannedComponent) bool { return c.ID == string(engine)+"-engine" })
 }
@@ -333,7 +335,7 @@ func engineInPlan(plan setup.Plan, engine setup.AppID) bool {
 func installedSetupEngine(status setupPanelStatus, engine setup.AppID) bool {
 	for _, component := range status.Components {
 		if component.ID == string(engine)+"-engine" {
-			if engine == setup.PyTorch {
+			if setup.StagedCountsInstalled(engine) {
 				return slices.Contains([]setup.Phase{setup.Staged, setup.Checked, setup.Installed}, component.Effect.Phase) && component.Effect.ComponentRootKey != ""
 			}
 			return component.Effect.Phase == setup.Installed && !component.Effect.Removing
@@ -388,11 +390,25 @@ func (p *servicePanel) setupRemoveEngine(w http.ResponseWriter, r *http.Request)
 	panelJSON(w, state)
 }
 
+// setupPageEngines writes Setup's engine facts for the page: the choices
+// with an installed engine feature, the picture engines in catalogue order
+// and the starter picture model's engine.
+type setupPageEngines struct{}
+
+func (setupPageEngines) MarshalJSON() ([]byte, error) {
+	features, pictures, starter := setup.PageEngines()
+	return json.Marshal(struct {
+		Features []setup.AppID `json:"features"`
+		Pictures []setup.AppID `json:"pictures"`
+		Starter  setup.AppID   `json:"starter"`
+	}{features, pictures, starter})
+}
+
 func (p *servicePanel) setupEngineFeatureState(engine setup.AppID) (setup.FeatureStatus, error) {
 	if p.setupFeatureCheck != nil {
 		return p.setupFeatureCheck()
 	}
-	if engine == setup.Lemonade {
+	if setup.SelectionHeld(engine) {
 		return p.setupFeatureState()
 	}
 	return setup.EngineFeatureStatus(engine)
@@ -402,7 +418,7 @@ func (p *servicePanel) setupFeatureState() (setup.FeatureStatus, error) {
 	if p.setupFeatureCheck != nil {
 		return p.setupFeatureCheck()
 	}
-	return setup.LemonadeFeatureStatus()
+	return setup.SelectionProviderFeatureStatus()
 }
 
 func (p *servicePanel) modelProgressSnapshot() map[string]string {
@@ -745,11 +761,12 @@ func setupActionFailed(w http.ResponseWriter, err error) {
 	panelFail(w, err, http.StatusConflict)
 }
 
-// setupSameRootRetry is an interrupted PyTorch component setup: it stays
+// setupSameRootRetry is an interrupted setup of a component whose engine
+// installs through its provider after staging: it stays
 // staged on its allocated root, and Runner.Retry owns its explicit
 // same-root retry.
 func setupSameRootRetry(componentID string, effect setup.Effect) bool {
-	return componentID == "pytorch-engine" && effect.Phase == setup.Staged && effect.ComponentRootKey != "" && !effect.Removing
+	return setup.StagedComponent(componentID) && effect.Phase == setup.Staged && effect.ComponentRootKey != "" && !effect.Removing
 }
 
 // setupReconcilePrior settles one unfinished step of an approved plan from an
@@ -974,14 +991,12 @@ func (p *servicePanel) setupModelStatus(w http.ResponseWriter, r *http.Request) 
 	}
 	selected := engineInPlan(state.Plan, engine)
 	plan := setup.ApprovedBF16Plan()
-	if engine == setup.TheNoise {
-		plan = setup.TheNoiseModelPlan()
-	} else if engine == setup.PyTorch {
-		plan = setup.PyTorchModelPlan()
+	if starter, ok := setup.StarterPictureModel(engine); ok {
+		plan = starter
 	}
-	if engine == setup.PyTorch {
-		if _, fixed, fixedErr := p.setupModelForEngine(engine); fixedErr == nil {
-			plan = fixed
+	if setup.LivePictureController(engine) {
+		if _, served, servedErr := p.setupModelForEngine(ctx, engine); servedErr == nil {
+			plan = served
 		}
 	}
 	reply := setupModelReply{Engine: engine, EngineInstalled: installedSetupEngine(state, engine), Enabled: selected && state.Approved, SetupPlanID: state.Plan.ID, Plan: plan, Progress: p.modelProgressSnapshot()}
@@ -1000,7 +1015,7 @@ func (p *servicePanel) setupModelStatus(w http.ResponseWriter, r *http.Request) 
 		writeReply()
 		return
 	}
-	controller, _, err := p.setupModelForEngine(engine)
+	controller, _, err := p.setupModelForEngine(ctx, engine)
 	if err != nil {
 		reply.Reason = err.Error()
 		writeReply()
@@ -1027,7 +1042,7 @@ func (p *servicePanel) setupModelStatus(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	reply.DefaultPending, _ = setup.StarterDefaultPending(ctx, journal, engine)
-	if engine == setup.PyTorch {
+	if setup.SeparatePictureOffers(engine) {
 		reply.DefaultPending, _ = setup.PictureDefaultPending(ctx, journal, plan)
 	}
 	if len(reply.Choices) > 0 {
@@ -1062,7 +1077,7 @@ func (p *servicePanel) setupModelAction(w http.ResponseWriter, r *http.Request, 
 		panelFail(w, err, http.StatusBadRequest)
 		return
 	}
-	starter, fixedPlan, err := p.setupModelForEngine(engine)
+	starter, fixedPlan, err := p.setupModelForEngine(r.Context(), engine)
 	if err != nil {
 		panelError(w, err)
 		return
@@ -1071,7 +1086,7 @@ func (p *servicePanel) setupModelAction(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "trusted picture model setup is not available", http.StatusServiceUnavailable)
 		return
 	}
-	if engine != setup.Lemonade && request.PlanID != fixedPlan.ID && !isEngineChoice(engine, request.PlanID) {
+	if !setup.SelectionHeld(engine) && request.PlanID != fixedPlan.ID && !isEngineChoice(engine, request.PlanID) {
 		http.Error(w, "the reviewed model plan is bound to a different engine", http.StatusConflict)
 		return
 	}
@@ -1082,7 +1097,7 @@ func (p *servicePanel) setupModelAction(w http.ResponseWriter, r *http.Request, 
 			http.Error(w, "model plan is bound to a different fixed engine", http.StatusConflict)
 			return
 		}
-		plan, controller, err = p.choiceControllerFor(request.PlanID)
+		plan, controller, err = p.choiceControllerFor(r.Context(), request.PlanID)
 		if err != nil {
 			panelFail(w, err, http.StatusBadRequest)
 			return
@@ -1122,9 +1137,9 @@ func (p *servicePanel) setupModelAction(w http.ResponseWriter, r *http.Request, 
 			http.Error(w, "add local picture support before preparing its model", http.StatusConflict)
 			return
 		}
-		// The PyTorch engine's offers are separate toggles; a Lemonade
-		// offer is staged into the provider its starter model configured.
-		if offered && engine == setup.Lemonade {
+		// An engine's separate offers are toggles of their own; an offer of an
+		// engine whose provider holds its selection is staged into the provider its starter model configured.
+		if offered && setup.SelectionHeld(engine) {
 			current, statusErr := starter.Status(ctx)
 			if statusErr != nil || !current.ProviderConfigured {
 				http.Error(w, "Prepare the starter picture model first.", http.StatusConflict)
@@ -1169,29 +1184,29 @@ func (p *servicePanel) setupModelAction(w http.ResponseWriter, r *http.Request, 
 		panelFail(w, err, http.StatusConflict)
 		return
 	}
-	// A ready PyTorch toggle stands on its own, as the starter does; the
-	// engine serves one Klein set (the full-precision one once prepared).
-	pyTorchToggle := engine == setup.PyTorch
-	if status.ProviderConfigured && status.Ready && (!offered || pyTorchToggle) {
+	// A ready toggle of an engine with separate offers stands on its own,
+	// as the starter does; the engine serves one set.
+	separateToggle := setup.SeparatePictureOffers(engine)
+	if status.ProviderConfigured && status.Ready && (!offered || separateToggle) {
 		if _, err := journal.ConfirmConfiguration(ctx, mainState.Plan.ID, string(engine)+"-model"); err != nil {
 			panelFail(w, err, http.StatusConflict)
 			return
 		}
 		// The ready model becomes the picture model of the account's apps
 		// once; a failed write stays pending for the next action, and the
-		// person's later choice stays as they set it. For the PyTorch
-		// engine it is the set its registration serves.
+		// person's later choice stays as they set it. For an engine with
+		// separate offers it is the set its registration serves.
 		pending, err := setup.StarterDefaultPending(ctx, journal, engine)
 		model := plan.Model
-		if pyTorchToggle {
+		if separateToggle {
 			pending, err = setup.PictureDefaultPending(ctx, journal, plan)
 			if err == nil && pending {
 				// Without a recorded registration the plan's own set is
 				// the one Setup registers.
-				if served, servedErr := setup.PyTorchServedModel(ctx, journal); servedErr == nil && served != "" {
+				if served, servedErr := setup.ServedPictureSet(ctx, journal); servedErr == nil && served != "" {
 					model = served
 				}
-				// The default is the account's: a second Klein toggle
+				// The default is the account's: a second toggle
 				// changes it only when its set became the served one.
 				var due bool
 				if due, err = setup.PictureDefaultDue(ctx, journal, plan, model); err == nil && !due {
@@ -1211,7 +1226,7 @@ func (p *servicePanel) setupModelAction(w http.ResponseWriter, r *http.Request, 
 				return
 			}
 			mark := setup.MarkStarterDefaultWritten(ctx, journal, engine)
-			if pyTorchToggle {
+			if separateToggle {
 				mark = setup.MarkPictureDefaultWritten(ctx, journal, plan)
 			}
 			if mark != nil {
@@ -1272,7 +1287,7 @@ func setupActionTimeout(phase setup.Phase, recovery bool) time.Duration {
 // setupActionCall outlives the page's request: a step that installs or
 // checks a package finishes and records its phase when the person closes
 // the Panel or leaves the page. On 2026-11-08 a closed page cancelled the
-// PyTorch component setup's journal transition after the component itself
+// shared engine component setup's journal transition after the component itself
 // was ready, and the plan stayed at staged.
 func setupActionCall(r *http.Request, phase setup.Phase, recovery bool) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(r.Context()), setupActionTimeout(phase, recovery))

@@ -1,0 +1,56 @@
+// Copy this file into monitor/ of a detached worktree at 5cb45882b3 and run
+//   go test ./monitor -run TestPrint090Declarations -count=1 -v
+// It prints the registrations 0.9.0's Panel built in code for Claude, Codex
+// and OpenCode, as declarations-090.json in this folder records them.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+
+	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
+)
+
+type print090Image struct{ program string }
+
+func (i print090Image) Program() string             { return i.program }
+func (i print090Image) FileKey() string             { return "print-090" }
+func (i print090Image) Check(context.Context) error { return nil }
+func (i print090Image) Close() error                { return nil }
+
+func (i print090Image) InstallerReceipt(context.Context) (string, error) { return "", nil }
+
+type print090Client struct{}
+
+func (print090Client) ReadAgentEnrollment(context.Context, string) (applications.AgentEnrollmentResult, error) {
+	return applications.AgentEnrollmentResult{Outcome: applications.OutcomeUnknown}, nil
+}
+
+func (print090Client) SetAgentEnrollment(applications.AgentEnrollmentRequest) (applications.AgentEnrollmentResult, error) {
+	return applications.AgentEnrollmentResult{}, errors.New("print only")
+}
+
+func TestPrint090Declarations(t *testing.T) {
+	out := map[string]fwire.ApplicationDescriptor{}
+	capture := func(party string) func(context.Context, fwire.ApplicationDescriptor) (fwire.ApplicationChange, error) {
+		return func(_ context.Context, d fwire.ApplicationDescriptor) (fwire.ApplicationChange, error) {
+			d.Program = ""
+			out[party] = d
+			return fwire.ApplicationChange{}, errors.New("print only")
+		}
+	}
+	ctx := context.Background()
+	_, _ = requestClaudeEnrollment(ctx, print090Image{`C:\p\oa-claude-integration.exe`}, print090Client{}, capture("claude"))
+	// enrollCodexImage needs a running Panel; its call passes these two
+	// literals (monitor/codex_connection.go:152 at 5cb45882b3).
+	_, _ = agentConnectionSetup(ctx, print090Image{`C:\p\oa-codex-integration.exe`}, print090Client{}, capture("codex"), "oa-codex-integration", "Codex integration", false, nil)
+	_, _ = registerPreparedAgentIntegration(ctx, installedConnection(), "", print090Image{`C:\p\oa-opencode-integration.exe`}, print090Client{}, capture("opencode"), nil, false)
+	b, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("\n%s", b)
+}

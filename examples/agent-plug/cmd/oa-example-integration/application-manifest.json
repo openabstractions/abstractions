@@ -20,7 +20,7 @@
     "arguments": [
       "--oa-instance"
     ],
-    "readiness_deadline_ms": 1000
+    "readiness_deadline_ms": 15000
   },
   "script_host": false,
   "requests": [],

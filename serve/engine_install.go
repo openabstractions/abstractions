@@ -31,6 +31,10 @@ func engineInstallProvider(name string) string {
 // runtime's Download service fetches the archive the Catalog pins
 // (fetchEngineArchive). A declaration of an admitted package is no package
 // served by path (admittedEnginePackage).
+// engineInstallHost is the modelhostd beside this command, which serves
+// every package the engine installer declares.
+var engineInstallHost = func() string { return siblingProgram(modelHostProgram) }
+
 func engineInstall(args []string, output, diagnostics io.Writer) error {
 	const command = "engine install"
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
@@ -74,7 +78,7 @@ func engineInstall(args []string, output, diagnostics io.Writer) error {
 		return err
 	}
 	self = identity.CanonicalProgramPath(filepath.Clean(self))
-	host := siblingProgram(modelHostProgram)
+	host := engineInstallHost()
 	if host == "" {
 		return &exitError{exitNotResolved, fmt.Errorf("%s: no %s beside this command", command, modelHostProgram)}
 	}

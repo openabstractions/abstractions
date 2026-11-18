@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	identity "github.com/openabstractions/abstraction-identity"
+	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
@@ -18,6 +19,17 @@ import (
 // action the person blocked stays blocked, and another app's new image still
 // loses its permits.
 func TestUpdatedUnsignedOperatorKeepsItsInstalledPermits(t *testing.T) {
+	updatedUnsignedOperatorKeepsItsInstalledPermits(t, false)
+}
+
+// The same update while a scanner holds the new file: the first check's code
+// check cannot be performed. That check is unavailable, never a refusal, and
+// the next check passes.
+func TestUpdatedUnsignedOperatorWhoseFirstCheckCannotReadPasses(t *testing.T) {
+	updatedUnsignedOperatorKeepsItsInstalledPermits(t, true)
+}
+
+func updatedUnsignedOperatorKeepsItsInstalledPermits(t *testing.T, unreadFirst bool) {
 	state := t.TempDir()
 	exe, err := os.Executable()
 	if err != nil {
@@ -28,8 +40,12 @@ func TestUpdatedUnsignedOperatorKeepsItsInstalledPermits(t *testing.T) {
 		t.Fatal(err)
 	}
 	identity.IdentityTestTrust(t, map[string]identity.Code{})
+	// OA's own programs lie in a folder only machine owners can change, as
+	// Program Files is on a real installation. Another app lies in a folder
+	// the person can change: its update keeps no permit and asks.
 	tools := filepath.Join(t.TempDir(), "Tools")
-	panel, chat := filepath.Join(tools, "Panel.exe"), filepath.Join(tools, "Chat.exe")
+	rights.RightsTestMachineOwnedFolder(t, tools)
+	panel, chat := filepath.Join(tools, "Panel.exe"), filepath.Join(t.TempDir(), "Chat.exe")
 	installPublisherApp(t, panel, publisherAppBuild(t, self, "panel-1"))
 	installPublisherApp(t, chat, publisherAppBuild(t, self, "chat-1"))
 
@@ -69,6 +85,17 @@ func TestUpdatedUnsignedOperatorKeepsItsInstalledPermits(t *testing.T) {
 	installPublisherApp(t, chat, publisherAppBuild(t, self, "chat-2"))
 	r = start()
 	defer r.close()
+	if unreadFirst {
+		identity.IdentityTestFailCodeCheck(t, panel, 1)
+		peer, stop := connectPublisherApp(t, panel)
+		err := r.Require(context.Background(), peer, kept, resource)
+		stop()
+		// The start settled the pin to the updated file, so the same bytes
+		// hold the pin although this check's signature reading failed.
+		if err != nil || identity.IdentityTestCodeCheckFailuresLeft(panel) != 0 {
+			t.Fatalf("a first check that could not read the program: %v", err)
+		}
+	}
 	if !allowed(r, panel, kept) {
 		t.Fatal("the first check after the update refused OA's own program")
 	}

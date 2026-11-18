@@ -55,6 +55,9 @@ class ApplicationsOperatorClient
   connect(request)
   removeForPerson(request)
   removalsForPerson(cursor)
+  observeConnections(cursor, waitMs)
+  observeConnectionsPages(cursor, waitMs)
+  readQuestionGrants(questionId, cursor, limit)
   readBox(application)
   setBox(application, boxed)
   readPanel(application)
@@ -73,6 +76,19 @@ enum ConnectOutcome
   Invalid
   Forbidden
   Unavailable
+enum ConnectedBy
+  YourInstall
+  Install
+  TurnOn
+enum ConnectionState
+  Connected
+  NeedsRestart
+  Connecting
+  CouldntCheck
+  Failed
+  TurnedOff
+  NotTurnedOn
+  AppMissing
 class DispatchError
 enum HostActivationOutcome
   Applied
@@ -126,6 +142,8 @@ function decodeAgentUpdateMember(data)
 function decodeAgentUpdateRequest(data)
 function decodeAgentUpdateResult(data)
 function decodeApplicationBox(data)
+function decodeApplicationConnection(data)
+function decodeApplicationConnectionPage(data)
 function decodeBoxGrant(data)
 function decodeBoxGrants(data)
 function decodeBoxWorkspace(data)
@@ -139,6 +157,7 @@ function decodeConnectExpectation(data)
 function decodeConnectResult(data)
 function decodeDeclareLocalHostResult(data)
 function decodeDescribeResult(data)
+function decodeFormerStartProfile(data)
 function decodeHostActivationResult(data)
 function decodeIntegration(data)
 function decodeIntegrations(data)
@@ -157,6 +176,8 @@ function decodeOwnRegistrationPage(data)
 function decodePage(data)
 function decodePanelReading(data)
 function decodeQuery(data)
+function decodeQuestionGrantLine(data)
+function decodeQuestionGrants(data)
 function decodeRegisterRequest(data)
 function decodeRemoval(data)
 function decodeRemovalPage(data)
@@ -180,6 +201,8 @@ function encodeAgentUpdateMember(v)
 function encodeAgentUpdateRequest(v)
 function encodeAgentUpdateResult(v)
 function encodeApplicationBox(v)
+function encodeApplicationConnection(v)
+function encodeApplicationConnectionPage(v)
 function encodeBoxGrant(v)
 function encodeBoxGrants(v)
 function encodeBoxWorkspace(v)
@@ -193,6 +216,7 @@ function encodeConnectExpectation(v)
 function encodeConnectResult(v)
 function encodeDeclareLocalHostResult(v)
 function encodeDescribeResult(v)
+function encodeFormerStartProfile(v)
 function encodeHostActivationResult(v)
 function encodeIntegration(v)
 function encodeIntegrations(v)
@@ -211,6 +235,8 @@ function encodeOwnRegistrationPage(v)
 function encodePage(v)
 function encodePanelReading(v)
 function encodeQuery(v)
+function encodeQuestionGrantLine(v)
+function encodeQuestionGrants(v)
 function encodeRegisterRequest(v)
 function encodeRemoval(v)
 function encodeRemovalPage(v)
@@ -282,6 +308,26 @@ function newApplicationBox()
   boxed
   source
   reason
+function newApplicationConnection()
+  application
+  title
+  state
+  revision
+  reason
+  running
+  chats
+  connectedAt
+  publisher
+  installedAt
+  connectedBy
+  integrationVersion
+  appVersion
+function newApplicationConnectionPage()
+  outcome
+  cursor
+  applications
+  reason
+  next
 function newBoxGrant()
   folder
   read
@@ -335,6 +381,10 @@ function newDescribeResult()
   outcome
   answer
   reason
+function newFormerStartProfile()
+  name
+  chatSettingsWake
+  receivesBeforeChatNamed
 function newHostActivationResult()
   outcome
   reason
@@ -349,6 +399,7 @@ function newIntegration()
   coreMin
   coreBelow
   labels
+  formerStartProfile
 function newIntegrations()
   integrations
 function newLocalHost()
@@ -423,6 +474,14 @@ function newQuery()
   cursor
   limit
   waitMs
+function newQuestionGrantLine()
+  words
+  purpose
+function newQuestionGrants()
+  outcome
+  cursor
+  lines
+  reason
 function newRegisterRequest()
   program
   expectedRevision

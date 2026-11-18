@@ -224,12 +224,12 @@ func TestRemoteRuntimeDescribeUsesLiveGrantAndExplicitServices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(description.Services) != 3 {
+	if len(description.Services) != 5 {
 		t.Fatalf("offered services: %+v", description.Services)
 	}
 	for _, service := range description.Services {
 		switch service.Contract {
-		case "abstraction.inference/chat@1", "abstraction.inference/embed@1", "abstraction.router/router@1":
+		case "abstraction.inference/chat@1", "abstraction.inference/embed@1", "abstraction.inference/chat@3", "abstraction.inference/chat@4", "abstraction.router/router@1":
 		default:
 			t.Fatalf("extra offered service: %+v", service)
 		}
@@ -1370,6 +1370,38 @@ func TestRemoteAuditDecodedClaimBeforeService(t *testing.T) {
 	if _, err := wrapper.Start(iwire.Request{}); err == nil || called {
 		t.Fatal("audit failure dispatched")
 	}
+}
+
+// A paired chat@3 or chat@4 Start is logged with the display claim its request
+// carries, before the service runs, as chat@1's is. Before, it was logged with
+// claim not-applicable.
+func TestRemoteAuditReadsTheClaimOfChatV3AndV4(t *testing.T) {
+	var records []logstore.Record
+	a := &remoteAudit{slot: make(chan struct{}, 1), sink: remoteTestSink(func(r logstore.Record) error { records = append(records, r); return nil })}
+	extensions := map[string]string{inference.ClaimExtension: "display label", "private": "secret-content"}
+	v3 := &remoteAuditedChatV3{ChatV3: remoteClaimChatV3{}, attempt: &remoteAuditAttempt{audit: a, ctx: context.Background(), attrs: map[string]string{}}}
+	if _, err := v3.Start(iwire.RequestV3{Content: iwire.ChatContent{Extensions: extensions}}); err != nil {
+		t.Fatal(err)
+	}
+	v4 := &remoteAuditedChatV4{ChatV4: remoteClaimChatV4{}, attempt: &remoteAuditAttempt{audit: a, ctx: context.Background(), attrs: map[string]string{}}}
+	if _, err := v4.Start(iwire.RequestV4{Content: iwire.ChatContentV4{Extensions: extensions}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 2 || records[0].Attrs["claim"] != "display label" || records[1].Attrs["claim"] != "display label" || strings.Contains(fmt.Sprint(records), "secret-content") {
+		t.Fatalf("records %+v", records)
+	}
+}
+
+type remoteClaimChatV3 struct{ iwire.ChatV3 }
+
+func (remoteClaimChatV3) Start(iwire.RequestV3) (iwire.ChatAdmission, error) {
+	return iwire.ChatAdmission{}, nil
+}
+
+type remoteClaimChatV4 struct{ iwire.ChatV4 }
+
+func (remoteClaimChatV4) Start(iwire.RequestV4) (iwire.ChatAdmission, error) {
+	return iwire.ChatAdmission{}, nil
 }
 
 func TestRemoteAuditDeadline(t *testing.T) {

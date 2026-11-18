@@ -12,7 +12,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	modelwire "github.com/openabstractions/abstraction-model/go/abstraction/model/api"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 

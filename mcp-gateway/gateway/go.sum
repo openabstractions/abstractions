@@ -34,8 +34,6 @@ github.com/openabstractions/abstraction-model/identity v0.9.0 h1:DgVWXP/aIYsq/+X
 github.com/openabstractions/abstraction-model/identity v0.9.0/go.mod h1:zhI4vDx4Y8T9P0xt0rK1R0J1N7oTyf+TfktOSyb9MR0=
 github.com/openabstractions/abstraction-provider-kit/go v0.9.0 h1:Kj60yF98BF5XGzaLSj1KTjI5Pq5lOT1myWPgkJeXfAw=
 github.com/openabstractions/abstraction-provider-kit/go v0.9.0/go.mod h1:SWG1ZBVhsdoeICVIsMFcmlttQrWDlvaabsulnFznk8s=
-github.com/openabstractions/abstraction-provider-modelbridge/go v0.9.0 h1:CwnFv3FgVVWRdfEvtFtGtKy4/d2GQjUzQZ1FgkA1N/I=
-github.com/openabstractions/abstraction-provider-modelbridge/go v0.9.0/go.mod h1:qbS9ShDOLeHBMzEWa2rNkuPF6KwDhWdA4kWRkITfLJ4=
 github.com/openabstractions/abstraction-provider-modelhost/go v0.9.0 h1:u8YVAh8mEJeWgAS9scNAp1SL0M0E+uaxZdueW43R1sE=
 github.com/openabstractions/abstraction-provider-modelhost/go v0.9.0/go.mod h1:VaOnGYddMaJPcPUiiJVgVA9U9DlKKC9sfumvmQ0IPQw=
 github.com/openabstractions/abstraction-provider-pytorch/go v0.9.0 h1:/4zxXZSMTcDLoeAl/kHVzpOuqJnfpcsV40vhaW9mg/U=

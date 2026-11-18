@@ -128,6 +128,14 @@ type ownedApplicationSession struct {
 	// instance, manifest generation and command.
 	undeclaredMu sync.Mutex
 	undeclared   map[string]bool
+	// frameMu orders whole frame writes to in: the turn holder's and the
+	// side calls' (application_owned_session_side.go).
+	frameMu sync.Mutex
+	// side holds the waiters of side calls by request id; sideNext numbers
+	// them.
+	sideMu   sync.Mutex
+	side     map[string]chan ownedApplicationMessage
+	sideNext uint64
 }
 
 // processExited marks the owned process as waited for, then closes the
@@ -311,6 +319,9 @@ func (s *ownedApplicationSession) read() {
 			}
 		}
 		notifications = 0
+		if err == nil && s.answerSide(line) {
+			continue
+		}
 		message := ownedApplicationMessage{frame: bytes.Clone(line), err: err}
 		if err != nil {
 			// A failure recorded first, as a retirement's reason, is kept:
@@ -491,7 +502,7 @@ func (s *ownedApplicationSession) initialize(ctx context.Context, revision strin
 			}
 		}()
 		line := "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
-		err := listen.WriteFrameTo(s.in, []byte(line), ownedApplicationFrameLimit)
+		err := s.writeFrame([]byte(line))
 		close(finished)
 		if err != nil {
 			s.Close()
@@ -720,7 +731,7 @@ func (s *ownedApplicationSession) exchangeWith(ctx context.Context, abandonable 
 	var writeErr error
 	write := make(chan struct{})
 	go func() {
-		err := listen.WriteFrameTo(s.in, frame, ownedApplicationFrameLimit)
+		err := s.writeFrame(frame)
 		writeMu.Lock()
 		writeDone, writeErr = true, err
 		writeMu.Unlock()

@@ -115,7 +115,7 @@ func applicationRequestsFor(t *testing.T, installed map[string]string) applicati
 // request, as a refused installer's run records it.
 func applicationPanel(t *testing.T, apps setupApplications, manifest string) (*servicePanel, http.Handler) {
 	t.Helper()
-	request, page, err := parseApplicationStart(writeApplicationManifest(t, manifest), "", "overview")
+	request, page, err := parseApplicationStart(t.Context(), writeApplicationManifest(t, manifest), "", "overview")
 	if err != nil || page != "register-application" {
 		t.Fatalf("start: %q %v", page, err)
 	}
@@ -156,7 +156,7 @@ func connectRow(t *testing.T, h http.Handler, row pendingApplication) *httptest.
 // recordedRequest is the Not connected request Apps lists for example.
 func recordedRequest(t *testing.T, p *servicePanel) fwire.ApplicationDescriptor {
 	t.Helper()
-	d, err := readApplicationManifest(p.appRequests.recorded()["example"])
+	d, err := readApplicationManifest(context.Background(), p.appRequests.recorded()["example"])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +341,7 @@ func TestRegistrationRefusesAReservedTitle(t *testing.T) {
 		if rows := pendingRows(t, h); len(rows) != 0 {
 			t.Fatalf("%q: a reserved title waits in Apps: %+v", title, rows)
 		}
-		d, err := readApplicationManifest(writeApplicationManifest(t, manifestText(applicationTestProgram(t), title)))
+		d, err := readApplicationManifest(context.Background(), writeApplicationManifest(t, manifestText(applicationTestProgram(t), title)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -362,17 +362,17 @@ func TestMalformedManifestIsRefusedBeforeAnyPage(t *testing.T) {
 		"empty title":     manifestText(program, ""),
 		"duplicate title": strings.TrimSuffix(manifestText(program, "Example"), "}") + `,"title":"Other"}`,
 	} {
-		if request, page, err := parseApplicationStart(writeApplicationManifest(t, text), "", "overview"); err == nil {
+		if request, page, err := parseApplicationStart(t.Context(), writeApplicationManifest(t, text), "", "overview"); err == nil {
 			t.Errorf("%s: accepted as %q %+v", name, page, request)
 		}
 	}
-	if _, _, err := parseApplicationStart(filepath.Join(t.TempDir(), "absent.json"), "", "overview"); err == nil {
+	if _, _, err := parseApplicationStart(t.Context(), filepath.Join(t.TempDir(), "absent.json"), "", "overview"); err == nil {
 		t.Error("a missing manifest file was accepted")
 	}
-	if _, _, err := parseApplicationStart("", "Not A Name", "overview"); err == nil {
+	if _, _, err := parseApplicationStart(t.Context(), "", "Not A Name", "overview"); err == nil {
 		t.Error("a malformed removal name was accepted")
 	}
-	if _, _, err := parseApplicationStart("", "", "register-application"); err == nil {
+	if _, _, err := parseApplicationStart(t.Context(), "", "", "register-application"); err == nil {
 		t.Error("the application page opened with nothing to show")
 	}
 }
@@ -414,11 +414,11 @@ func TestReplacementNeedsTheEntryThePersonSaw(t *testing.T) {
 // reaches it, or the installer could confirm its own registration.
 func TestAnInstallersPanelPrintsNoKey(t *testing.T) {
 	program := applicationTestProgram(t)
-	register, _, err := parseApplicationStart(writeApplicationManifest(t, manifestText(program, "Example")), "", "overview")
+	register, _, err := parseApplicationStart(t.Context(), writeApplicationManifest(t, manifestText(program, "Example")), "", "overview")
 	if err != nil {
 		t.Fatal(err)
 	}
-	remove, _, err := parseApplicationStart("", "example", "overview")
+	remove, _, err := parseApplicationStart(t.Context(), "", "example", "overview")
 	if err != nil {
 		t.Fatal(err)
 	}

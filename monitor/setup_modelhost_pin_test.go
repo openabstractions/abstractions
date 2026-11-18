@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
+	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/reviewed"
 )
 
 // 0.9.0 pins OA's own llama.cpp build, whose archive has no download

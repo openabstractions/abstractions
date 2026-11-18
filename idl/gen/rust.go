@@ -232,6 +232,8 @@ struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,
     depth: i32,
+    // The max_encoded a check proved for the value ending before the second.
+    proven: ::std::cell::Cell<(usize, usize)>,
 }
 
 impl<'a> Reader<'a> {
@@ -742,7 +744,7 @@ func rsDecoder(b *strings.Builder, s *Definition) {
 	}
 	if s.Document != "" {
 		fmt.Fprintf(b, "\npub fn decode(data: &[u8]) -> ::std::result::Result<%s, Refusal> {\n", s.Document)
-		b.WriteString("    let mut r = Reader { buf: data, pos: 0, depth: 0 };\n    r.skip_ws();\n")
+		b.WriteString("    let mut r = Reader { buf: data, pos: 0, depth: 0, proven: Default::default() };\n    r.skip_ws();\n")
 		bind := "let v"
 		if s.Vocab != nil {
 			bind = "let mut v"
@@ -986,7 +988,7 @@ const rsMember = `
 /// something other than null. The key is decoded, so two spellings of one name
 /// are one name; the value is neither decoded nor judged.
 fn member(raw: &[u8], name: &str) -> bool {
-    let mut r = Reader { buf: raw, pos: 0, depth: 0 };
+    let mut r = Reader { buf: raw, pos: 0, depth: 0, proven: Default::default() };
     r.skip_ws();
     if r.at() != b'{' {
         return false;

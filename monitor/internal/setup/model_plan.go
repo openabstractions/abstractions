@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
-	imageprovider "github.com/openabstractions/abstraction-provider-lemonade/go/server"
 	"github.com/openabstractions/abstraction-storage/go/digest"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
@@ -64,7 +63,7 @@ func (p ModelPlan) stagePath(root string, asset ModelAsset) string {
 
 // PyTorchModelPlan is the PyTorch engine's starter picture model: FLUX.2
 // Klein 4B from its compact files (8.26 GB), which the engine turns to BF16
-// at load and ComfyUI's own loaders read through Setup's model-paths file.
+// at load and the engine's own loaders read through Setup's model-paths file.
 func PyTorchModelPlan() ModelPlan {
 	// The name is identity (the plan ID hashes it), never shown; Title is.
 	plan := pyTorchModelPlanFor("flux2-klein-4b-compact", "FLUX.2 Klein 4B compact on PyTorch",
@@ -100,7 +99,7 @@ func PyTorchZImageModelPlan() ModelPlan {
 // pyTorchModelPlanFor projects the PyTorch package's offer of model,
 // including the tokenizer files. Runtime inputs are approved in the separate
 // package plan. Each file is staged at the path the engine reads it at, below
-// split_files/<category> for ComfyUI's loaders, and downloaded from its
+// split_files/<category> for the engine's loaders, and downloaded from its
 // offered source. The plan's repository and revision are those of the
 // source of the offer's main weights, its first file. Title is set after the
 // identity, so it names the plan without changing a recorded approval.
@@ -190,7 +189,7 @@ func (p ModelPlan) PictureEngine() AppID {
 	if p.Engine != "" {
 		return p.Engine
 	}
-	return Lemonade
+	return SelectionEngine
 }
 
 // TheNoiseModelPlan reuses the reviewed Klein files. The engine archive is
@@ -219,7 +218,7 @@ func TheNoiseModelPlan() ModelPlan {
 const pictureBackendAssetID = "backend"
 
 func ApprovedBF16Plan() ModelPlan {
-	m, ok := reviewedPictureModel(pictureOfferSpec{BF16ModelID, [3]string{"FLUX.2 Klein BF16 main weights", "FLUX.2 Klein text encoder", "FLUX.2 Klein VAE"}})
+	m, ok := reviewedPictureModel(pictureOfferSpec{id: BF16ModelID, labels: [3]string{"FLUX.2 Klein BF16 main weights", "FLUX.2 Klein text encoder", "FLUX.2 Klein VAE"}})
 	if !ok || m.files[0].revision != bf16Revision {
 		return ModelPlan{}
 	}
@@ -260,9 +259,13 @@ type pictureModelFile struct {
 // The installed provider owns the source pins and the exact licence copy.
 type pictureModel struct {
 	id, name, source string
-	license          imageprovider.ModelLicense
+	license          pictureLicense
 	files            []pictureModelFile
 }
+
+// pictureLicense is an offered model's licence: its name from the package's
+// declaration, the licence page and Setup's one sentence on its terms.
+type pictureLicense struct{ Name, URL, Text string }
 
 func (m pictureModel) asset(file pictureModelFile, path string) ModelAsset {
 	return ModelAsset{ID: file.id, Path: path, License: m.license.Name, LicenseURL: m.license.URL,
@@ -270,12 +273,15 @@ func (m pictureModel) asset(file pictureModelFile, path string) ModelAsset {
 			SHA256: file.sha256, Bytes: file.bytes, Label: file.label}}
 }
 
+// reviewedPictureModel reads offer's model from the picture engine
+// package's declaration of its offers (models.json, as the catalog carries
+// it): its title, licence name and pinned files.
 func reviewedPictureModel(offer pictureOfferSpec) (pictureModel, bool) {
-	model, ok := imageprovider.FindImageModel(offer.id)
+	declared, ok := catalogOffer(string(ModelPlan{}.PictureEngine()), offer.id)
 	if !ok {
 		return pictureModel{}, false
 	}
-	return declaredPictureModel(offer, model)
+	return declaredPictureModel(offer, declared)
 }
 
 // samePackageImageDigest compares two full SHA-256 digests in either case.
@@ -287,44 +293,62 @@ func samePackageImageDigest(a, b string) bool {
 	return normalized != "" && normalized == digest.Normalize(b)
 }
 
-func reviewedPortablePicturePackage(id string, artifact Artifact) bool {
-	pinned, ok := imageprovider.FindPackageID(id)
-	return ok && pinned.Version == artifact.Version && samePackageImageDigest(pinned.ArchiveSHA256, artifact.SHA256) &&
-		(artifact.TestedBackendSHA256 == "" || samePackageImageDigest(pinned.BackendArchiveSHA256, artifact.TestedBackendSHA256)) &&
-		(artifact.TestedModelRevision == "" || pinned.ModelRevision == artifact.TestedModelRevision)
-}
-
-func declaredPictureModel(offer pictureOfferSpec, model imageprovider.ImageModel) (pictureModel, bool) {
-	if model.ID != offer.id || len(model.Files) != len(offer.labels) ||
-		model.License.Name == "" || model.License.URL == "" {
+func declaredPictureModel(offer pictureOfferSpec, declared registration.ModelOffer) (pictureModel, bool) {
+	if declared.Model != offer.id || len(declared.Files) != len(offer.labels) || declared.License == "" {
 		return pictureModel{}, false
 	}
 	roles := [3]string{"main", "text_encoder", "vae"}
 	assetIDs := [3]string{"main", "encoder", "vae"}
-	m := pictureModel{id: model.ID, name: model.Title, source: model.Source, license: model.License}
-	for i, file := range model.Files {
-		if file.Role != roles[i] {
+	m := pictureModel{id: declared.Model, name: declared.Title, source: offer.source,
+		license: pictureLicense{Name: declared.License, URL: bf16LicenseURL, Text: offer.licenseText}}
+	for i, file := range declared.Files {
+		pinned, ok := huggingFaceFile(file)
+		if !ok || file.Role != roles[i] {
 			return pictureModel{}, false
 		}
-		m.files = append(m.files, pictureModelFile{id: assetIDs[i], label: offer.labels[i], repository: file.Repository,
-			revision: file.Revision, path: file.Path, sha256: file.SHA256, bytes: file.Bytes})
+		pinned.id, pinned.label = assetIDs[i], offer.labels[i]
+		m.files = append(m.files, pinned)
 	}
 	return m, true
 }
 
+// huggingFaceFile reads one declared file whose one source is a pinned
+// Hugging Face snapshot URL.
+func huggingFaceFile(file registration.OfferFile) (pictureModelFile, bool) {
+	const hub = "https://huggingface.co/"
+	if len(file.Sources) != 1 || file.Sources[0].Scheme != "https" || file.Sources[0].Credential != "" {
+		return pictureModelFile{}, false
+	}
+	locator, onHub := strings.CutPrefix(file.Sources[0].Locator, hub)
+	repository, snapshot, hasResolve := strings.Cut(locator, "/resolve/")
+	revision, path, hasRevision := strings.Cut(snapshot, "/")
+	sum, isSHA256 := strings.CutPrefix(file.Artifact.Digest, "sha256:")
+	if !onHub || !hasResolve || !hasRevision || len(revision) != 40 || path == "" || !isSHA256 || len(sum) != 64 || file.Artifact.Size <= 0 {
+		return pictureModelFile{}, false
+	}
+	return pictureModelFile{repository: repository, revision: revision, path: path, sha256: sum, bytes: file.Artifact.Size}, true
+}
+
+// pictureOfferSpec is Setup's review of one offered picture model: its ID,
+// the label of each file, its model card and one sentence on its licence.
 type pictureOfferSpec struct {
-	id     string
-	labels [3]string
+	id                  string
+	labels              [3]string
+	source, licenseText string
 }
 
 var zImageOffer = pictureOfferSpec{
-	id:     "user.Z-Image-Turbo",
-	labels: [3]string{"Z-Image-Turbo BF16 main weights", "Z-Image-Turbo text encoder", "Z-Image-Turbo VAE"},
+	id:          "user.Z-Image-Turbo",
+	labels:      [3]string{"Z-Image-Turbo BF16 main weights", "Z-Image-Turbo text encoder", "Z-Image-Turbo VAE"},
+	source:      "https://huggingface.co/Tongyi-MAI/Z-Image-Turbo",
+	licenseText: "Tongyi-MAI publishes Z-Image-Turbo, Black Forest Labs the FLUX.1 autoencoder and Qwen the Qwen3-4B text encoder, each under the Apache License 2.0; Comfy-Org repackages the three files. The licence permits commercial use, changes and redistribution with the licence and notices kept.",
 }
 
 var pictureOffers = []pictureOfferSpec{
 	zImageOffer,
-	{"user.Qwen-Image-2512", [3]string{"Qwen-Image-2512 Q5_0 main weights", "Qwen2.5-VL-7B-Instruct text encoder", "Qwen-Image VAE"}},
+	{id: "user.Qwen-Image-2512", labels: [3]string{"Qwen-Image-2512 Q5_0 main weights", "Qwen2.5-VL-7B-Instruct text encoder", "Qwen-Image VAE"},
+		source:      "https://huggingface.co/Qwen/Qwen-Image-2512",
+		licenseText: "Qwen publishes Qwen-Image-2512, its autoencoder and the Qwen2.5-VL-7B-Instruct text encoder under the Apache License 2.0; Unsloth quantises the model and the encoder to GGUF, and Comfy-Org repackages the autoencoder. The licence permits commercial use, changes and redistribution with the licence and notices kept."},
 }
 
 // PictureModelChoices are the reviewed plans of the picture models offered

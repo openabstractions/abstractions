@@ -45,19 +45,48 @@ func defaultAgentHelperNotices() agentHelperNotices {
 }
 
 // agentRestartRetryPause is the retry cadence while an approved update waits
-// for running apps, so a quick reopen rarely catches the previous connector.
+// for running apps or for a file one of them holds, so the update finishes
+// soon after the app closes.
 const agentRestartRetryPause = 10 * time.Second
+
+// errAgentConnectionWaits ends a pass in which some updates wait. The
+// retry runs the pass again; those updates finish then.
+var errAgentConnectionWaits = errors.New("some connection updates wait for a file in use")
+
+// agentWaitsForApps reports a pending update that waits for a running app:
+// for its restart or for a file it holds in use.
+func agentWaitsForApps(pending *agentConnectionUpdatePending) bool {
+	return pending.RestartRequired || errors.Is(pending.Err, errAgentConnectionWaits)
+}
 
 func agentHelperRetryPause(err error, pause time.Duration) time.Duration {
 	var pending *agentConnectionUpdatePending
-	if errors.As(err, &pending) && pending.RestartRequired && agentRestartRetryPause < pause {
+	if errors.As(err, &pending) && agentWaitsForApps(pending) && agentRestartRetryPause < pause {
 		return agentRestartRetryPause
 	}
 	return pause
 }
 
+// agentWaitPauseLimit bounds the pause between passes while an update waits
+// for something that does not clear by itself.
+const agentWaitPauseLimit = time.Hour
+
+// agentHelperNextPause returns the pause before the next pass and the wait
+// pause after it. A wait for running apps keeps agentRestartRetryPause. Any
+// other wait, such as a pin that cannot move now,
+// pauses twice as long after each pass that still waits, up to
+// agentWaitPauseLimit; any other answer starts the wait pause over.
+func agentHelperNextPause(err error, pause, waitPause time.Duration) (next, nextWait time.Duration) {
+	var pending *agentConnectionUpdatePending
+	if errors.As(err, &pending) && !agentWaitsForApps(pending) {
+		return waitPause, min(2*waitPause, agentWaitPauseLimit)
+	}
+	return agentHelperRetryPause(err, pause), pause
+}
+
 func raiseAgentHelperUpdatesAtLogin(ctx context.Context, n agentHelperNotices, pause time.Duration) error {
 	var err error
+	waitPause := pause
 	for attempt := 0; attempt < 4; {
 		if err = n.raise(ctx); err == nil {
 			return nil
@@ -69,7 +98,10 @@ func raiseAgentHelperUpdatesAtLogin(ctx context.Context, n agentHelperNotices, p
 		if attempt == 4 {
 			break
 		}
-		timer := time.NewTimer(agentHelperRetryPause(err, pause))
+		var next time.Duration
+		next, waitPause = agentHelperNextPause(err, pause, waitPause)
+		timer := time.NewTimer(next)
+
 		select {
 		case <-ctx.Done():
 			timer.Stop()

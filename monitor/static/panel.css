@@ -485,6 +485,8 @@ a.oa-row-nav { text-decoration: none; }
 .oa-row > a.oa-row-text { color: inherit; text-decoration: none; }
 .oa-row > a.oa-row-text:hover .oa-row-label { text-decoration: underline; }
 a.oa-row-nav:hover { text-decoration: none; background: var(--oa-nav-selected-bg); }
+div.oa-row.oa-row-nav { cursor: pointer; }
+div.oa-row.oa-row-nav:hover { background: var(--oa-nav-selected-bg); }
 .oa-row-chevron::after { content: "\203A"; color: var(--oa-text-secondary); font-size: 1.3em; line-height: 1; }
 
 details.oa-expander { padding: 10px 0; }
@@ -833,3 +835,38 @@ progress { -webkit-appearance: none; appearance: none; border: none; background:
 progress::-webkit-progress-bar { background: var(--oa-sep); }
 progress::-webkit-progress-value { background: var(--oa-accent); }
 progress::-moz-progress-bar { background: var(--oa-accent); }
+/* A row's state sign before its line: done, needs a step, failed. */
+.oa-row-caption[data-tone]::before { display: inline-block; margin-right: 5px; font-family: var(--oa-font-icons, inherit); }
+.oa-row-caption[data-tone="ok"]::before { content: "\2713"; color: #107c10; }
+.oa-row-caption[data-tone="warn"]::before { content: "\26A0"; color: #9d5d00; }
+.oa-row-caption[data-tone="bad"]::before { content: "\2297"; color: #c42b1c; }
+@media (prefers-color-scheme: dark) {
+  .oa-row-caption[data-tone="ok"]::before { color: #6ccb5f; }
+  .oa-row-caption[data-tone="warn"]::before { color: #fce100; }
+  .oa-row-caption[data-tone="bad"]::before { color: #ff99a4; }
+}
+
+/* An app's page: "‹ Apps" above the head; the head's switch ends where the
+   switches of the rows below end. */
+.app-back { display: inline-block; margin: 0 0 .75rem; font-size: .95em; }
+#app-head > .oa-pagehead { max-width: 1000px; }
+#app-head .oa-pagehead-action { display: flex; align-items: center; gap: 12px; }
+#app-head .app-summary { margin: .2rem 0 0; }
+.app-switch { display: inline-flex; align-items: center; }
+.app-switch[hidden] { display: none; }
+.app-permissions-plain { display: block; margin: 0; padding-left: 2.2rem; list-style: disc; }
+.app-permissions-plain > li { display: list-item; margin: .3rem 0; }
+.app-about-uninstall, .app-activity-all { color: var(--oa-text-secondary); text-decoration: none; }
+.app-about-uninstall[hidden] { display: none; }
+/* An app's tile: its program's icon, or its first letter on a plain tile. */
+.app-tile { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  width: 32px; height: 32px; border-radius: 8px; background: var(--oa-surface-alt, #e6e6e6);
+  color: var(--oa-text-secondary, #555); font-weight: 600; font-size: 16px; }
+.app-tile-head { width: 56px; height: 56px; border-radius: 12px; font-size: 26px; }
+.app-tile.app-tile-icon { background: none; }
+.app-tile > img { width: 100%; height: 100%; object-fit: contain; }
+.oa-row.app-row-tiled { grid-template-columns: auto minmax(0, 1fr) auto; }
+.app-row-tiled > .app-tile { grid-row: 1; grid-column: 1; }
+.app-row-tiled > .oa-row-text { grid-row: 1; grid-column: 2; }
+.app-row-tiled > .oa-row-control { grid-row: 1; grid-column: 3; }
+.app-row-tiled > .oa-status { grid-column: 1 / -1; }

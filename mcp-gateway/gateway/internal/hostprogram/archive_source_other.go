@@ -19,3 +19,9 @@ func OpenSource(ctx context.Context, name string) (*os.File, error) {
 	}
 	return os.Open(name)
 }
+
+// OpenMovableSource is OpenSource; outside Windows a descriptor prevents no
+// rename.
+func OpenMovableSource(ctx context.Context, name string) (*os.File, error) {
+	return OpenSource(ctx, name)
+}

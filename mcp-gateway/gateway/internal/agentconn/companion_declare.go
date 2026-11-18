@@ -16,7 +16,7 @@ func declareCompanionsCommand(args []string, out, diagnostics io.Writer) int {
 	flags.SetOutput(diagnostics)
 	program := flags.String("helper-program", "", "absolute helper, opened only for identity")
 	key := flags.String("helper-key", "", "held helper FileKey")
-	host := flags.String("host", "", "claude or codex")
+	host := flags.String("host", "", "claude")
 	requirement := flags.String("member", "", "explicit required or none")
 	state := flags.String("state-dir", "", "existing private connection state")
 	cli := flags.String("cli", "", "selected vendor CLI; not executed")
@@ -45,12 +45,6 @@ func declareCompanionsCommand(args []string, out, diagnostics io.Writer) int {
 	var err error
 	if *host == "claude" {
 		err = applyClaudeSetup(ctx, claudeSetupOptions{action: "declare", project: *project, state: *state, cli: *cli, name: *name, companionRequirement: *requirement}, *program, nil, io.Discard)
-	} else if *host == "codex" && *project == "" {
-		home, e := codexConfigurationHome()
-		if e != nil {
-			return refused(e)
-		}
-		_, err = applyCodexMCPSetup(ctx, codexSetupOptions{action: "declare", state: *state, cli: *cli, name: *name, companionRequirement: *requirement}, *program, home, nil)
 	} else {
 		return 2
 	}

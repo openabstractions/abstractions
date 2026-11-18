@@ -120,11 +120,10 @@ func runAgentHelperChaosFixture(dir, schedule string) int {
 	defer file.Close()
 	trace := &chaosTrace{start: time.Now(), file: file}
 	trace.write(map[string]any{"event": "start"})
-	// The chaos tests' short clock, so one Codex turn sees whole recoveries.
+	// The chaos tests' short clock, so one agent turn sees whole recoveries.
 	agentPresenceLease, agentPresenceRenewal, agentPresenceRetryDelay = 3*time.Second, time.Second, time.Second
 	agentReadmitFirstDelay, agentReadmitMaxDelay, agentPresenceRefusedRetry = 100*time.Millisecond, 2*time.Second, 3*time.Second
 	agentRuntimeAbsentMaxDelay = 3 * time.Second
-	codexReceiverResumeFirst, codexReceiverResumeMax = 100*time.Millisecond, 2*time.Second
 	agentToolAdmissionWait = 5 * time.Second
 
 	program, _ := os.Executable()
@@ -132,6 +131,7 @@ func runAgentHelperChaosFixture(dir, schedule string) int {
 	defer lifecycle.Close()
 	ctx := diagnostic.With(context.Background(), lifecycle)
 	runtime, queue := newChaosRuntime(), new(chaosQueue)
+	hosted.Store(&hostedAgent{application: chaosApplication, agent: agentValue{serve: hostChatServe(chaosHost{queue: queue, runtime: runtime}, nil), personTurn: true}})
 	faults := strings.FieldsFunc(schedule, func(r rune) bool { return r == ',' })
 	var faultMu sync.Mutex
 	applied := 0
@@ -181,7 +181,7 @@ func runAgentHelperChaosFixture(dir, schedule string) int {
 	}
 	status := &messagesInboxStatus{admission: newAgentToolAdmission()}
 	base := new(chaosBackend)
-	backend, err := bindMessagesBackendStatus(base, "oa-codex-integration", "", contextName, func(context.Context) (nativeMessages, error) { return runtime, nil }, true)
+	backend, err := bindMessagesBackendStatus(base, chaosApplication, "", contextName, func(context.Context) (nativeMessages, error) { return runtime, nil }, true)
 	if err != nil {
 		return 2
 	}
@@ -189,7 +189,7 @@ func runAgentHelperChaosFixture(dir, schedule string) int {
 	configureInertChatPresence(backend.(*messagesBackend), runtime)
 	err = serveAgentConnection(ctx, func(ctx context.Context) {
 		superviseAgentPresence(ctx, func(ctx context.Context, ready func(string), readmit bool, stop func()) error {
-			return agentPresenceAttempt(ctx, runtime, func(context.Context) nativeMessages { return runtime }, "oa-codex-integration", contextName, ready, status, readmit, stop)
+			return agentPresenceAttempt(ctx, runtime, func(context.Context) nativeMessages { return runtime }, chaosApplication, contextName, ready, status, readmit, stop)
 		}, status, time.After, time.Now)
 	}, backend, func(ctx context.Context, b gateway.Backend) error {
 		server, err := newGatewayServer(b, false)
@@ -227,9 +227,7 @@ func runAgentHelperChaosFixture(dir, schedule string) int {
 				return result, err
 			}
 		})
-		return runNativeMCPServerTransport(ctx, server, b, state, queue.driver(runtime), func(context.Context, func(context.Context, string) ([]byte, error)) (codexReceiverCLI, func() error, error) {
-			return chaosCLI{}, func() error { return nil }, nil
-		}, guardedStdioTransport())
+		return runNativeMCPServerTransport(ctx, server, b, state, guardedStdioTransport())
 	})
 	total, attempts := queue.snapshot()
 	record := map[string]any{"event": "end", "stdio_error": err != nil, "wakes": total, "queue_attempts": attempts}

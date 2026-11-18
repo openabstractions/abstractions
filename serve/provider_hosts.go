@@ -4,13 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	identity "github.com/openabstractions/abstraction-identity"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	router "github.com/openabstractions/abstraction-router/go"
+	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
 // A host declaration is a foreign HTTP engine in the runtime's one directory
@@ -196,6 +202,10 @@ func (p *runtimeProviders) hostRouterHostsObserved(ctx context.Context, evidence
 			continue
 		}
 		h, err := f.routerHost()
+		if h := p.outdatedIntegrationHost(ctx, f, err); h != nil {
+			out = append(out, h)
+			continue
+		}
 		if errors.Is(err, router.ErrUnknownLocalKind) {
 			// A kind an earlier release routed stays declared and builds no
 			// route; the rest of the read stays complete.
@@ -266,4 +276,160 @@ func newHostFile(entry iwire.HostEntry, declaredBy string) providerFile {
 	entry.Profiles = entryProfiles(entry.Hosted, entry.Kind, entry.Base, entry.Profiles)
 	return providerFile{Version: providerFileVersion, Declaration: hostDeclaration(entry), DeclaredBy: declaredBy,
 		DeclaredAt: time.Now().UnixMilli(), Source: declarationSourceOperator}
+}
+
+// hostDeclarer is who set up a host, from its published declared_by
+// (product.HostDeclarer): the runtime itself and the Panel and Presenter
+// images it admits
+// are OpenAbstractions' own programs.
+//
+// The app lookup reads on ctx; one that could not be read returns its error.
+func (p *runtimeProviders) hostDeclarer(ctx context.Context, f providerFile) (string, error) {
+	own := func(path string) bool {
+		if self, err := os.Executable(); err == nil && identity.SameSubjectProgram(self, path) {
+			return true
+		}
+		component := ""
+		if p != nil {
+			component = p.declarerComponent(providerFile{DeclaredBy: path, Source: f.Source})
+		}
+		return product.OwnHostWriter(component)
+	}
+	var app func(string) string
+	var unread error
+	if p != nil && p.applicationForProgram != nil {
+		app = func(program string) string {
+			name, err := p.applicationForProgram(ctx, program)
+			if err != nil {
+				unread = err
+			}
+			return name
+		}
+	}
+	declarer := product.HostDeclarer(f.DeclaredBy, own, app)
+	if unread != nil {
+		return "", unread
+	}
+	return declarer, nil
+}
+
+// outdatedIntegrationTitle is the name a person reads for app's integration.
+func (p *runtimeProviders) outdatedIntegrationTitle(app string) string {
+	title := ""
+	if d := p.hostDirectory(); d != nil {
+		title = d.applicationTitle(app)
+	}
+	if title == "" {
+		title = app
+	}
+	return title
+}
+
+// outdatedIntegrationReason is what a request hears when only an integration
+// too old for this runtime could have served it. Only a declaring program
+// proven to be OpenAbstractions' own carries the OpenAbstractions name.
+func outdatedIntegrationReason(ours bool, title string) string {
+	if !ours {
+		return "The connection between " + title + " and OpenAbstractions was made for an older version of OpenAbstractions. Install its current version, then try again."
+	}
+	if !strings.HasPrefix(title, "OpenAbstractions for ") {
+		title = "OpenAbstractions for " + title
+	}
+	return title + " is too old for this version of OpenAbstractions. Install its current version, then try again."
+}
+
+// outdatedDeclarerOurs reports whether the registered program of app passes
+// the trust check the protected names use: OpenAbstractions' release
+// signature, a package catalogue's vouch, or a developer machine's own
+// build. An unregistered app or an image whose signer cannot be read is not
+// ours. The answer is kept per declaration and program image, its path,
+// size and modification time; a new declaration or a replaced image is read
+// again.
+func (p *runtimeProviders) outdatedDeclarerOurs(ctx context.Context, declaration, app string) bool {
+	program := ""
+	if d := p.hostDirectory(); d != nil {
+		program = d.applicationProgram(app)
+	}
+	if program == "" {
+		return false
+	}
+	key := declaration + "\x00" + program
+	if info, err := os.Stat(program); err == nil {
+		key += fmt.Sprintf("\x00%d\x00%d", info.Size(), info.ModTime().UnixNano())
+	}
+	if v, ok := p.outdatedOurs.Load(key); ok {
+		return v.(bool)
+	}
+	trust := p.outdatedTrust
+	if trust == nil {
+		trust = programImageTrust
+	}
+	err := trust(ctx, program)
+	if ctx.Err() != nil {
+		// A caller that ended during the read leaves no answer behind.
+		return false
+	}
+	if err != nil && !errors.Is(err, errImageUntrusted) {
+		slog.Info("the signer of a too-old integration's program could not be read", "app", app, "error", err.Error())
+	}
+	p.outdatedOurs.Store(key, err == nil)
+	return err == nil
+}
+
+// outdatedIntegrationHost is the reason-only router host for a declared
+// local host of a kind this runtime no longer builds, from any source: an
+// app's own declaration, or a host record an earlier release wrote. It is
+// nil for any other declaration or error. It serves nothing and gives its
+// reason when nothing else serves.
+func (p *runtimeProviders) outdatedIntegrationHost(ctx context.Context, f providerFile, err error) *router.Host {
+	h := f.Declaration.Host
+	if !errors.Is(err, router.ErrUnknownLocalKind) || h == nil || h.Hosted {
+		return nil
+	}
+	app, unregistered := p.outdatedDeclarer(ctx, f)
+	if _, logged := p.unbuilt.LoadOrStore(f.Declaration.Name, true); !logged {
+		slog.Warn("a declared host's kind is gone from this runtime and no provider is registered for it",
+			"app", app, "kind", h.Kind, "source", f.Source, "missing", "provider registration")
+	}
+	var why string
+	if unregistered {
+		// A program that holds no registration borrows no app's title or
+		// signer proof, even when its file name equals an app's name.
+		why = outdatedIntegrationReason(false, app)
+	} else {
+		why = outdatedIntegrationReason(p.outdatedDeclarerOurs(ctx, f.Declaration.Name, app), p.outdatedIntegrationTitle(app))
+	}
+	return &router.Host{Name: f.Declaration.Name, Profiles: f.Declaration.resources("profile"), ReasonOnly: true,
+		Unavailable: func() string { return why }}
+}
+
+// outdatedDeclarer is the registered app a too-old host declaration belongs
+// to: its declared_by when that names an app or that app's program, a
+// program's own file name when it holds no registration, and the host's own
+// kind only for a row the runtime or an earlier release wrote. unregistered
+// reports a program path that maps to no app.
+func (p *runtimeProviders) outdatedDeclarer(ctx context.Context, f providerFile) (name string, unregistered bool) {
+	by := f.DeclaredBy
+	if d := p.hostDirectory(); d != nil && by != "" {
+		if filepath.IsAbs(by) {
+			name, err := d.applicationNameForProgram(ctx, by, true)
+			if err != nil {
+				slog.Warn("runtime: the app of a too-old host's program could not be read", "source", f.Declaration.Name, "error", err)
+			}
+			if name != "" {
+				return name, false
+			}
+		} else if d.applicationTitle(by) != "" {
+			return by, false
+		}
+	}
+	if filepath.IsAbs(by) {
+		// A program that holds no registration reads under its own file
+		// name, never under the app of the kind it wrote.
+		return filepath.Base(by), true
+	}
+	if by != "" && by != declaredByOperator && by != declaredByStanding {
+		return by, false
+	}
+	return f.Declaration.Host.Kind, false
 }

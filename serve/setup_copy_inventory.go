@@ -41,8 +41,6 @@ var setupCopyOwners = [...]setupCopyOwner{
 	{setupCopyHelper, "Panel Setup", "native enrollment and human Keep", false},
 	{setupCopyGatewaySource, cacheproducer.ClaudeProducer, "gateway source receipt", true},
 	{setupCopyGatewayCache, cacheproducer.ClaudeProducer, "gateway receipt and native vendor readback", true},
-	{setupCopyGatewaySource, cacheproducer.CodexProducer, "gateway source receipt", true},
-	{setupCopyGatewayCache, cacheproducer.CodexProducer, "gateway receipt and native vendor readback", true},
 	{setupCopyOfficialCache, "official application installer", "official package provenance", false},
 }
 

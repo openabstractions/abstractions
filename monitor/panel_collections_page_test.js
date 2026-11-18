@@ -8,6 +8,7 @@
 // another copy) before an Array method, and holds the shared fake DOM to the
 // browser's collection shapes so a page test fails the same way a browser does.
 'use strict';
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs = require('fs'), path = require('path'), assert = require('assert');
 const { fakeDocument, FakeHTMLCollection, FakeNodeList } = require('./panel_fake_dom_test_helper.js');
 

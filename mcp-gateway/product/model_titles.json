@@ -2,7 +2,6 @@
   {"provider":"modelhost","engines":["llama.cpp","llamacpp","modelhostd"],"resources":["modelhost"]},
   {"provider":"pytorch-image","engines":["pytorchd","diffusers"]},
   {"provider":"lemonade-image","resources":["lemonade"]},
-  {"title":"ComfyUI","engines":["comfyui","comfy-image"],"resources":["comfyui"]},
   {"title":"Hugging Face","resources":["hf","huggingface"]},
   {"title":"Civitai","resources":["civitai"]},
   {"title":"LM Studio","engines":["lmstudio","lm-studio"],"resources":["lmstudio"]},

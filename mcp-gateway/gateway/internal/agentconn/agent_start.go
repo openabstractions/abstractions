@@ -190,7 +190,8 @@ func agentStartCommand(args []string, stdout, stderr io.Writer, resolve agentSta
 
 // Called only by a verified recipe adapter. Arguments and environment are fixed
 // by that adapter; this function supplies no command-line executable override.
-// Supervision owns the complete descendant tree and enforces memory per process.
+// Supervision owns the complete descendant tree; a memory limit is the
+// person's own, and zero runs without one.
 func runOwnedAgentStart(ctx context.Context, program, folder string, args, env []string, out io.Writer, memory uint64) error {
 	both := &agentStartLockedWriter{writer: out}
 	return runOwnedAgentStartStreams(ctx, program, folder, args, env, both, both, memory, nil)
@@ -223,9 +224,7 @@ func runOwnedAgentStartInput(ctx context.Context, program, folder string, args, 
 	if execution != nil {
 		defer func() { execution.DurationMS = time.Since(started).Milliseconds() }()
 	}
-	if memory == 0 {
-		return errors.New("memory_limit")
-	}
+	memory = agentStartMemoryLimit(memory)
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return err

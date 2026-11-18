@@ -24,6 +24,10 @@ func OpenSource(ctx context.Context, name string) (*os.File, error) {
 	return hostprogram.OpenSource(ctx, name)
 }
 
+func OpenMovableSource(ctx context.Context, name string) (*os.File, error) {
+	return hostprogram.OpenMovableSource(ctx, name)
+}
+
 func selectSavedImage(ctx context.Context, stored []string, hold func(context.Context, string) (nativeProductImage, error)) (nativeProductImage, error) {
 	return hostprogram.SelectSaved(ctx, stored, hold)
 }

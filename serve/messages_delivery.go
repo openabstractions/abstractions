@@ -103,39 +103,56 @@ func (s *messageStore) deliveryPath(account, receiver, contextName string) strin
 }
 
 func (s *messageStore) queueCandidates(ctx context.Context, account, receiver, contextName string) ([]messagePointer, error) {
+	programs, err := s.inboxPrograms(ctx, account, receiver, contextName)
+	if err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var refs []messagePointer
-	err := cas.ChangeLimitContext(ctx, s.queuePath(account, receiver, contextName), 64<<10, func(raw []byte) ([]byte, error) {
-		q, err := readMessageQueue(raw)
+	for _, program := range programs {
+		err := cas.ChangeLimitContext(ctx, s.queuePath(account, program, contextName), 64<<10, func(raw []byte) ([]byte, error) {
+			q, err := readMessageQueue(raw)
+			if err != nil {
+				return nil, err
+			}
+			if err = s.recoverQueue(ctx, &q); err != nil {
+				return nil, err
+			}
+			refs = append(refs, q.Pointers...)
+			return json.Marshal(q)
+		})
 		if err != nil {
 			return nil, err
 		}
-		if err = s.recoverQueue(ctx, &q); err != nil {
-			return nil, err
-		}
-		refs = append([]messagePointer{}, q.Pointers...)
-		return json.Marshal(q)
-	})
-	return refs, err
+	}
+	return refs, nil
 }
 
 // Header observation must preserve uncertainty about canonical acceptance.
 // Queue recovery can replace a damaged body with a lost-delivery tombstone;
 // observing headers must not turn that damage into an authoritative empty page.
 func (s *messageStore) headerQueueCandidates(ctx context.Context, account, receiver, contextName string) ([]messagePointer, error) {
+	programs, err := s.inboxPrograms(ctx, account, receiver, contextName)
+	if err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	raw, err := cas.ReadLimitContext(ctx, s.queuePath(account, receiver, contextName), 64<<10)
-	if err != nil {
-		return nil, err
+	var pointers []messagePointer
+	for _, program := range programs {
+		raw, err := cas.ReadLimitContext(ctx, s.queuePath(account, program, contextName), 64<<10)
+		if err != nil {
+			return nil, err
+		}
+		q, err := readMessageQueue(raw)
+		if err != nil {
+			return nil, err
+		}
+		pointers = append(pointers, q.Pointers...)
 	}
-	q, err := readMessageQueue(raw)
-	if err != nil {
-		return nil, err
-	}
-	refs := make([]messagePointer, 0, len(q.Pointers))
-	for _, ref := range q.Pointers {
+	refs := make([]messagePointer, 0, len(pointers))
+	for _, ref := range pointers {
 		if ref.ExpiresUnixMs <= s.now().UnixMilli() {
 			continue
 		}
@@ -194,12 +211,16 @@ func (s *messageStore) bodyPage(ctx context.Context, account, receiver, contextN
 // (markAnswered). commit is set on a Wait's first read only: a reread inside
 // the same Wait never commits a page that Wait has not answered.
 func (s *messageStore) deliveryPage(ctx context.Context, account, receiver, contextName, owner, after string, commit bool, permitted map[string]string, outgoing []messageEventRef) (msg.Page, []messagePointer) {
+	programs, err := s.inboxPrograms(ctx, account, receiver, contextName)
+	if err != nil {
+		return msg.Page{Outcome: msg.OutcomeUnavailable, Messages: []msg.Message{}, Headers: []msg.Header{}}, nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	page := msg.Page{Outcome: msg.OutcomeUnknown, Messages: []msg.Message{}, Headers: []msg.Header{}}
 	var handed []messagePointer // incoming bodies on the persisted page
 	path := s.deliveryPath(account, receiver, contextName)
-	err := cas.ChangeLimitContext(ctx, path, messageDeliveryLimit, func(raw []byte) ([]byte, error) {
+	err = cas.ChangeLimitContext(ctx, path, messageDeliveryLimit, func(raw []byte) ([]byte, error) {
 		d, err := readMessageDelivery(raw)
 		if err != nil {
 			return nil, err
@@ -234,47 +255,8 @@ func (s *messageStore) deliveryPage(ctx context.Context, account, receiver, cont
 				}
 			}
 			if matched {
-				// An entry that expired since its page was read is skipped;
-				// collection may have replaced its body with a tombstone
-				// already. The page's other entries are acknowledged (ruling
-				// 2026-11-28, 4).
-				for _, ref := range shown {
-					if ref.ExpiresUnixMs <= s.now().UnixMilli() {
-						continue
-					}
-					if ref.DeliveryReport != "" {
-						if err := s.observeDeliveryReport(ctx, messageActor{Account: account, Program: receiver, Context: contextName}, messageEventRef{Key: ref.Key, Token: ref.Token, Change: ref.EventChange, Version: ref.EventVersion, ExpiresUnixMs: ref.ExpiresUnixMs, AcceptedAt: ref.AcceptedAt, DeliveryReport: ref.DeliveryReport}); err != nil {
-							return nil, err
-						}
-						continue
-					}
-					if ref.EventVersion > 0 {
-						record, e := s.readRecord(ctx, ref.Key)
-						if e != nil {
-							return nil, e
-						}
-						if record == nil || record.Token != ref.Token {
-							return nil, errors.New("messages: acknowledged event lost acceptance")
-						}
-						incoming, e := messageEventReceiverFor(record, messageActor{Account: account, Program: receiver, Context: contextName})
-						if e != nil {
-							return nil, e
-						}
-						err = s.observeScopedEvent(ctx, messageEventRef{Key: ref.Key, Token: ref.Token, Change: ref.EventChange, Version: ref.EventVersion, ExpiresUnixMs: ref.ExpiresUnixMs}, incoming)
-					} else {
-						err = s.acknowledge(ctx, ref)
-					}
-					if err != nil {
-						return nil, err
-					}
-				}
-				if err = s.at("records_acknowledged"); err != nil {
+				if err := s.acknowledgeShown(ctx, account, receiver, contextName, &d, after, shown); err != nil {
 					return nil, err
-				}
-				d.LastAck, d.Cursor, d.Pointers, d.Earlier, d.Owner = after, "", []messagePointer{}, nil, ""
-				d.Acked = append(slices.DeleteFunc(d.Acked, func(c string) bool { return c == after }), after)
-				if len(d.Acked) > messageAckedCursors {
-					d.Acked = d.Acked[len(d.Acked)-messageAckedCursors:]
 				}
 			} else if after != d.LastAck && !slices.Contains(d.Acked, after) {
 				// An unknown cursor answers gap with the live page: the
@@ -289,13 +271,17 @@ func (s *messageStore) deliveryPage(ctx context.Context, account, receiver, cont
 		for scan := 0; scan < 2; scan++ {
 			refs := d.Pointers
 			{
-				queueRaw, err := cas.ReadLimitContext(ctx, s.queuePath(account, receiver, contextName), 64<<10)
-				if err != nil {
-					return nil, err
-				}
-				q, err := readMessageQueue(queueRaw)
-				if err != nil {
-					return nil, err
+				var q messageQueue
+				for _, program := range programs {
+					queueRaw, err := cas.ReadLimitContext(ctx, s.queuePath(account, program, contextName), 64<<10)
+					if err != nil {
+						return nil, err
+					}
+					read, err := readMessageQueue(queueRaw)
+					if err != nil {
+						return nil, err
+					}
+					q.Pointers = append(q.Pointers, read.Pointers...)
 				}
 				events := []messagePointer{}
 				incomingKeys := map[string]bool{}
@@ -392,9 +378,13 @@ func (s *messageStore) deliveryPage(ctx context.Context, account, receiver, cont
 					}
 				} else if r.Acked || r.Refused || state.Refused || state.Held {
 					continue
-				} else if r.Receiver != receiver || request.Context != contextName {
+				} else if !slices.ContainsFunc(programs, func(p string) bool { return p == r.Receiver || identity.SameSubjectProgram(p, r.Receiver) }) || request.Context != contextName {
 					return nil, errors.New("messages: body routing mismatch")
-				} else if requestToLauncherChat(request) {
+				} else if launcher, err := s.recordToLauncherChat(ctx, ref.Key, r, request); err != nil {
+					// This message waits for a later page; the others go.
+					log.Printf("messages: the launcher marker of %s did not read, so it waits: %v", r.ID, err)
+					continue
+				} else if launcher {
 					if _, err := s.launcherDeliveryTarget(ctx, account, receiver, contextName); errors.Is(err, errMessageChatRetired) {
 						continue
 					} else if err != nil {
@@ -487,6 +477,35 @@ func (s *messageStore) deliveryPage(ctx context.Context, account, receiver, cont
 	return page, handed
 }
 
+// commitTurnPage commits the live page a Wait answered to process, in one
+// edit of the delivery file, with the acknowledge step a Wait of process
+// runs. It reports false when the live page belongs to no Wait of process.
+func (s *messageStore) commitTurnPage(ctx context.Context, account, receiver, contextName, process string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	committed := false
+	err := cas.ChangeLimitContext(ctx, s.deliveryPath(account, receiver, contextName), messageDeliveryLimit, func(raw []byte) ([]byte, error) {
+		committed = false
+		d, err := readMessageDelivery(raw)
+		if err != nil || raw == nil {
+			return raw, err
+		}
+		shown := messageDeliveryRead(d, process)
+		if len(shown) == 0 {
+			return raw, nil
+		}
+		if err := s.acknowledgeShown(ctx, account, receiver, contextName, &d, d.Cursor, shown); err != nil {
+			return nil, err
+		}
+		committed = true
+		return json.Marshal(d)
+	})
+	if errors.Is(err, cas.ErrNoValue) {
+		return false, nil
+	}
+	return committed, err
+}
+
 // markAnswered records that a body Wait answered owner with the live page
 // under cursor: that owner's process has read
 // it, and its next Wait commits it. A page the Wait dropped stays unanswered
@@ -573,4 +592,56 @@ func messageOwnerProcessOf(owner string) string {
 		return owner
 	}
 	return parts[2]
+}
+
+// acknowledgeShown commits shown, the pointers a page under cursor after
+// showed, inside the caller's edit of the delivery file d: each entry is
+// acknowledged, and d's live page ends with after kept as an acknowledged
+// position. The caller holds s.mu. A Wait and the runtime's commit at the
+// end of a woken turn share it.
+func (s *messageStore) acknowledgeShown(ctx context.Context, account, receiver, contextName string, d *messageDelivery, after string, shown []messagePointer) error {
+	var err error
+	// An entry that expired since its page was read is skipped;
+	// collection may have replaced its body with a tombstone
+	// already. The page's other entries are acknowledged (ruling
+	// 2026-11-28, 4).
+	for _, ref := range shown {
+		if ref.ExpiresUnixMs <= s.now().UnixMilli() {
+			continue
+		}
+		if ref.DeliveryReport != "" {
+			if err := s.observeDeliveryReport(ctx, messageActor{Account: account, Program: receiver, Context: contextName}, messageEventRef{Key: ref.Key, Token: ref.Token, Change: ref.EventChange, Version: ref.EventVersion, ExpiresUnixMs: ref.ExpiresUnixMs, AcceptedAt: ref.AcceptedAt, DeliveryReport: ref.DeliveryReport}); err != nil {
+				return err
+			}
+			continue
+		}
+		if ref.EventVersion > 0 {
+			record, e := s.readRecord(ctx, ref.Key)
+			if e != nil {
+				return e
+			}
+			if record == nil || record.Token != ref.Token {
+				return errors.New("messages: acknowledged event lost acceptance")
+			}
+			incoming, e := s.messageEventReceiverFor(ctx, record, messageActor{Account: account, Program: receiver, Context: contextName})
+			if e != nil {
+				return e
+			}
+			err = s.observeScopedEvent(ctx, messageEventRef{Key: ref.Key, Token: ref.Token, Change: ref.EventChange, Version: ref.EventVersion, ExpiresUnixMs: ref.ExpiresUnixMs}, incoming)
+		} else {
+			err = s.acknowledge(ctx, ref)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if err = s.at("records_acknowledged"); err != nil {
+		return err
+	}
+	d.LastAck, d.Cursor, d.Pointers, d.Earlier, d.Owner = after, "", []messagePointer{}, nil, ""
+	d.Acked = append(slices.DeleteFunc(d.Acked, func(c string) bool { return c == after }), after)
+	if len(d.Acked) > messageAckedCursors {
+		d.Acked = d.Acked[len(d.Acked)-messageAckedCursors:]
+	}
+	return nil
 }

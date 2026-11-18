@@ -16,6 +16,7 @@ import (
 	cas "github.com/openabstractions/abstraction-cas/go"
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/catalogue"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/connector/claude-plugin/hooks"
 )
 
@@ -28,7 +29,7 @@ func wakeTicketInPrompt(text string) string {
 }
 
 func TestWakePromptsUseGeneratedCatalogueAndExcludePeerText(t *testing.T) {
-	templates, err := hooks.WakePrompt()
+	templates, err := catalogue.WakePrompt()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,13 +64,6 @@ func TestWakePromptsUseGeneratedCatalogueAndExcludePeerText(t *testing.T) {
 	} {
 		if !validWakePointer(tc.text, "7f3a9c21", tc.repeat) {
 			t.Fatalf("persisted pointer %q refused", tc.text)
-		}
-	}
-	// A Codex withdrawal recognizes the oa_messages_read and oa_messages_wait pointer forms.
-	for _, text := range []string{queuedWakePromptRead("7f3a9c21"), messagesHookReadPointer, queuedWakePromptWait("7f3a9c21"), messagesHookWaitPointer} {
-		item, _ := json.Marshal(map[string]string{"type": "text", "text": text})
-		if _, ok := codexQueuedWake([]json.RawMessage{item}); !ok || text == "" {
-			t.Fatalf("queued pointer %q not recognized", text)
 		}
 	}
 	if validWakePointer("OA: another message (00000000).", "7f3a9c21", true) {
@@ -129,7 +123,7 @@ func TestShortWakeTicketCollisionAndExpiry(t *testing.T) {
 		t.Fatal(ticket, err)
 	}
 	_, ctx, _ := mainDiagnosticFixture(t)
-	binding := codexReceiverTestBinding(t)
+	binding := receiverTestBinding(t)
 	at := time.Unix(1000000, 0)
 	state, err := chatWakeReceiptWithRandom(ctx, "oa-claude-integration", "chat-"+strings.Repeat("5", 48), binding.thread, bytes.NewReader([]byte{0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 2}), func() time.Time { return at })
 	if err != nil {
@@ -155,7 +149,7 @@ func TestShortWakeTicketCollisionAndExpiry(t *testing.T) {
 }
 
 func TestEmbeddedWakeCatalogueMatchesProducerAsset(t *testing.T) {
-	a, err := os.ReadFile("../../connector/claude-plugin/hooks/messages-tools.json")
+	a, err := os.ReadFile("../../catalogue/messages-tools.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +161,7 @@ func TestEmbeddedWakeCatalogueMatchesProducerAsset(t *testing.T) {
 
 func TestWakeTicketsSurviveRestartAndStoreNoText(t *testing.T) {
 	_, ctx, _ := mainDiagnosticFixture(t)
-	binding := codexReceiverTestBinding(t)
+	binding := receiverTestBinding(t)
 	open := func() *wakeTicketState {
 		s, err := openTurnWakeReceipt(ctx, "oa-codex-integration", "chat-"+strings.Repeat("6", 48), binding.thread)
 		if err != nil {

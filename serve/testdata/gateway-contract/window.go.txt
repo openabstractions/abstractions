@@ -1,5 +1,5 @@
 // Package gateway is the loopback window of abstraction.inference/chat@3: an
-// OpenAI chat completions, Anthropic messages and Ollama API surface for
+// OpenAI chat completions, Anthropic messages and the served /api surface for
 // programs that only know a base URL and an API key. It binds every
 // connection's peer through the socket-owner table before reading a byte,
 // verifies the key a request presents before reading its body, and serves
@@ -37,12 +37,9 @@ import (
 // path bound to the process that opened the connection.
 var PeerNeed = identity.Need{User: identity.ProofBound, Process: identity.ProofBound, Path: identity.ProofBound}
 
-// MaxBodyBytes bounds one request body, the size of one chat@1 control frame.
+// MaxBodyBytes is the size of one chat@1 control frame: a body within it is
+// read without counting, and one past it counts against its caller's share.
 const MaxBodyBytes = 1 << 20
-
-// MaxTranscriptionBodyBytes bounds the multipart upload, including framing.
-const MaxTranscriptionBodyBytes = (16 << 20) + (1 << 20)
-const MaxImageEditBodyBytes = (40 << 20) + (1 << 20)
 
 // Key outcome words a KeyCheck returns.
 const (
@@ -146,6 +143,10 @@ type Config struct {
 	Hosts        func(ctx context.Context) []router.HostState
 	StoreContent ContentWriter
 	ReadContent  ContentReader
+	// StageInput stores a chat's inputs as its body arrives: the lists that
+	// close past one frame, long texts and pictures. Nil keeps a chat body
+	// whole and stores its pictures through StoreContent at Start.
+	StageInput InputStager
 	// Requests counts large bodies. The runtime passes its provider's table,
 	// which its native endpoints share; nil counts in a table of the
 	// window's own.
@@ -209,8 +210,12 @@ type Window struct {
 	live      map[*liveWindowSession]struct{}
 	closed    bool
 	work      sync.WaitGroup
+	// served is the model-server API the window speaks under its prefix.
+	served servedProtocol
 	// echo keeps reasoning seals for clients that cannot carry them.
 	echo sealEcho
+	// unreclaim ends echo's claim on room in cfg.Requests.
+	unreclaim func()
 	// bodyPace is how long a counted body may take for each listen.DefaultMaxFrame.
 	bodyPace time.Duration
 }
@@ -244,7 +249,9 @@ func Listen(address string, cfg Config) (*Window, error) {
 		cfg.Log(fmt.Sprintf("gateway: %s serves 127.0.0.1 alone: this machine cannot bind IPv6 loopback [::1] (%v)", listeners[0].Addr(), missing))
 	}
 	requests, cancel := context.WithCancel(context.Background())
-	w := &Window{cfg: cfg, cancel: cancel, bodyPace: bodyPace}
+	w := &Window{cfg: cfg, cancel: cancel, bodyPace: bodyPace, served: windowProtocol}
+	w.echo.table = cfg.Requests
+	w.unreclaim = cfg.Requests.AddReclaimer(w.echo.reclaim)
 	for _, l := range listeners {
 		w.listeners = append(w.listeners, &boundListener{Listener: l, window: w})
 	}
@@ -303,6 +310,8 @@ func (w *Window) Close() error {
 		}
 		w.liveMu.Unlock()
 		w.cancel()
+		w.unreclaim()
+		w.echo.forgetAll()
 		for _, session := range sessions {
 			session.interrupt()
 		}
@@ -449,15 +458,21 @@ func (l *boundListener) Accept() (net.Conn, error) {
 	return &boundConn{Conn: c, window: l.window, acceptedAt: time.Now()}, nil
 }
 
-// refuseConnection answers before reading: the peer's request stays unread in
-// the socket, and closing discards it.
+// refuseConnection answers before reading. Closing a socket that holds
+// unread bytes resets it on Windows, and the reset can reach the peer ahead
+// of the answer: the window ends its side of the stream first and reads what
+// the peer already sent, up to one frame, before it closes.
 func refuseConnection(c net.Conn, word string, cause error) {
 	//unchecked: errorBody returns a map of plain strings; json.Marshal on plain data types cannot fail
 	body, _ := json.Marshal(errorBody(http.StatusForbidden, "forbidden", "the window could not bind the program on this connection ("+word+"): "+cause.Error()))
-	//unchecked: best-effort raw refusal write before closing; this helper returns nothing and there is no caller left to report a failed deadline to
-	c.SetWriteDeadline(time.Now().Add(time.Second))
+	//unchecked: one deadline bounds the best-effort refusal write and the drain after it; this helper returns nothing and there is no caller left to report a failed deadline to
+	c.SetDeadline(time.Now().Add(time.Second))
 	//unchecked: best-effort raw refusal write before closing; this helper returns nothing and there is no caller left to report a failed write to
 	fmt.Fprintf(c, "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+	if half, ok := c.(interface{ CloseWrite() error }); ok && half.CloseWrite() == nil {
+		//unchecked: what the peer sent is discarded; a read error ends the drain
+		io.CopyN(io.Discard, c, int64(chatFrame))
+	}
 	//unchecked: best-effort close after the refusal write; this helper returns nothing and there is no caller left to report the failure to
 	c.Close()
 }
@@ -502,6 +517,9 @@ type loopbackBound struct {
 	newest  atomic.Pointer[loopbackGeneration]
 	subject inference.Subject
 	rung    string
+	// servedUnchecked: the current binding, whose code check could not be
+	// performed, has served its one exchange.
+	servedUnchecked bool
 }
 
 type loopbackGeneration struct {
@@ -543,11 +561,20 @@ func (b *loopbackBound) Close() error {
 func (b *loopbackBound) Recheck() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if _, err := b.binding.Peer(); err != nil {
+	current, err := b.binding.Peer()
+	if err != nil {
 		b.newest.Store(nil)
 		return err
 	}
-	if until := b.binding.EvidenceValidUntil(); until.IsZero() || clock().Before(until) {
+	until := b.binding.EvidenceValidUntil()
+	stale := !until.IsZero() && !clock().Before(until)
+	if current.CodeUnavailable() {
+		// A code check that could not be performed serves one exchange;
+		// the next one binds the peer again.
+		stale = stale || b.servedUnchecked
+		b.servedUnchecked = true
+	}
+	if !stale {
 		return nil
 	}
 	fresh, err := identity.BindLoopback(b.conn, &identity.Options{ConnectedAt: b.acceptedAt})
@@ -567,6 +594,7 @@ func (b *loopbackBound) Recheck() error {
 	}
 	prior := b.binding
 	b.binding, b.peer, b.rung = fresh, peer, rung
+	b.servedUnchecked = false
 	b.newest.Store(&loopbackGeneration{peer: peer, expires: fresh.EvidenceValidUntil()})
 	//unchecked: release of the binding this recheck replaced; the connection answers through the fresh one from here on
 	prior.Close()
@@ -671,11 +699,11 @@ type verifiedKeyContext struct{}
 
 // serveHTTP checks the binding, the route and the key before the body is read.
 func (w *Window) serveHTTP(rw http.ResponseWriter, r *http.Request) {
-	// An /api route answers in the /api error shape (GATEWAY-OLLAMA-SURFACE).
-	apiRoute := strings.HasPrefix(r.URL.Path, "/api/")
+	// A served protocol's route answers in its error shape.
+	apiRoute := w.owns(r)
 	answer := func(status int, word, message string) {
 		if apiRoute {
-			writeOllamaError(rw, status, message)
+			w.protocol().writeError(rw, status, message)
 			return
 		}
 		writeError(rw, status, word, message)
@@ -727,19 +755,15 @@ func (w *Window) serveHTTP(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if root {
-		// Ollama's own liveness answer, which its clients probe before any
-		// call (ruling 39, 4). It carries no data.
-		rw.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		//unchecked: terminal write of a fixed liveness answer; there is no caller to report a failed write to
-		io.WriteString(rw, "Ollama is running")
+		w.protocol().liveness(rw)
 		return
 	}
 	if w.cfg.APIOnly && !apiRoute {
 		rw.Header().Set("Connection", "close")
-		writeOllamaError(rw, http.StatusNotFound, "this address answers Ollama's API only: the /api routes, HEAD / and GET /")
+		w.protocol().onlyRefusal(rw)
 		return
 	}
-	if apiRoute && ollamaCatalogPaths[r.URL.Path] {
+	if apiRoute && w.protocol().catalogPath(r.URL.Path) {
 		answer(http.StatusBadRequest, "unsupported", "Add models in OpenAbstractions' Catalog")
 		return
 	}
@@ -763,23 +787,11 @@ func (w *Window) serveHTTP(rw http.ResponseWriter, r *http.Request) {
 		route = w.openAIImageEdit
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/realtime" && w.lives():
 		route = w.openAIRealtime
-	case r.Method == http.MethodGet && r.URL.Path == "/api/tags":
-		route = w.ollamaTags
-	case r.Method == http.MethodPost && r.URL.Path == "/api/show":
-		route = w.ollamaShow
-	case r.Method == http.MethodGet && r.URL.Path == "/api/ps":
-		route = w.ollamaPS
-	case r.Method == http.MethodPost && r.URL.Path == "/api/chat":
-		route = w.ollamaChat
-	case r.Method == http.MethodPost && r.URL.Path == "/api/generate":
-		route = w.ollamaGenerate
-	case r.Method == http.MethodPost && r.URL.Path == "/api/embed" && w.embeds():
-		route = w.ollamaEmbed
-	case r.Method == http.MethodGet && r.URL.Path == "/api/version":
-		route = w.ollamaVersion
+	case apiRoute && w.protocol().route(w, r.Method, r.URL.Path) != nil:
+		route = w.protocol().route(w, r.Method, r.URL.Path)
 	default:
 		rw.Header().Set("Connection", "close")
-		answer(http.StatusNotFound, "not_found", "the window serves POST /v1/chat/completions, POST /v1/messages, POST /v1/embeddings, POST /v1/audio/transcriptions, POST /v1/audio/speech, POST /v1/images/generations, POST /v1/images/edits, GET /v1/realtime, GET /v1/models, and Ollama's GET /api/tags, POST /api/show, GET /api/ps, POST /api/chat, POST /api/generate, POST /api/embed and GET /api/version")
+		answer(http.StatusNotFound, "not_found", "the window serves POST /v1/chat/completions, POST /v1/messages, POST /v1/embeddings, POST /v1/audio/transcriptions, POST /v1/audio/speech, POST /v1/images/generations, POST /v1/images/edits, GET /v1/realtime, GET /v1/models, and "+w.protocol().routeList())
 		return
 	}
 	held := &requestHold{}
@@ -876,19 +888,23 @@ func (w *Window) models(rw http.ResponseWriter, r *http.Request, b Bound, _ Gran
 	json.NewEncoder(rw).Encode(map[string]any{"object": "list", "data": data})
 }
 
-// readBody reads a bounded request body after the key was verified, and
-// rechecks the binding before anything is admitted.
+// readBody reads a request body within the caller's share after the key
+// was verified, and rechecks the binding before anything is admitted. A body
+// past one frame counts against the share as it arrives; the host's own
+// limits on what it carries pass through.
 func (w *Window) readBody(rw http.ResponseWriter, r *http.Request, b Bound, into any) bool {
-	return w.readBodyWithin(rw, r, b, into, MaxBodyBytes)
+	return w.readBodyWithin(rw, r, b, into, w.bodyShare())
 }
 
 // readBodyWithin is readBody with its own bound, for a chat body that carries
 // images.
 func (w *Window) readBodyWithin(rw http.ResponseWriter, r *http.Request, b Bound, into any, limit int64) bool {
-	// An /api route answers in the /api error shape.
+	// A served protocol's route answers in its error shape.
 	answer := writeError
-	if strings.HasPrefix(r.URL.Path, "/api/") {
-		answer = func(rw http.ResponseWriter, status int, _, message string) { writeOllamaError(rw, status, message) }
+	if w.owns(r) {
+		answer = func(rw http.ResponseWriter, status int, _, message string) {
+			w.protocol().writeError(rw, status, message)
+		}
 	}
 	body, err := w.readWeighed(rw, r, b, limit)
 	if err == nil {
@@ -976,6 +992,13 @@ func (w *Window) holdForQuestions(r *http.Request, ctx context.Context, b Bound,
 		asked := &inference.Asked{}
 		refused, reason := attempt(inference.WithAsked(attemptCtx, asked))
 		questions := asked.IDs()
+		if refused {
+			for _, word := range asked.Causes() {
+				if !strings.Contains(" "+reason+" ", " "+word+" ") {
+					reason = strings.TrimSpace(reason + " " + word)
+				}
+			}
+		}
 		if !refused || len(questions) == 0 {
 			return reason, true
 		}
@@ -1027,8 +1050,13 @@ type refusal struct {
 // larger than its context window (INF-Q7).
 const overflowReason = "upstream:context_length_exceeded:"
 
-// pictureTooLarge answers a chat with one picture over the provider's bound.
-var pictureTooLarge = refusal{status: http.StatusBadRequest, code: "invalid", message: "One picture in this chat is larger than 20 MiB. Send a smaller picture."}
+// pairedPicturesReason, followed by the paired computer's name, is the reason
+// of a chat with a picture that a paired computer before 0.9.1 cannot receive.
+const pairedPicturesReason = "remote:pictures_unsupported:"
+
+// pictureTooLarge answers a chat with one message or picture larger than the
+// model's host or the caller's share takes.
+var pictureTooLarge = refusal{status: http.StatusBadRequest, code: "invalid", message: "A message or picture in this chat is too large to send."}
 
 // partTooLarge answers a chat the provider refused for the size of one tool
 // call or one picture, in words that name it. A shorter conversation keeps
@@ -1036,6 +1064,10 @@ var pictureTooLarge = refusal{status: http.StatusBadRequest, code: "invalid", me
 func partTooLarge(reason string) (refusal, bool) {
 	if reason == "content:too-large" {
 		return pictureTooLarge, true
+	}
+	if computer, found := strings.CutPrefix(reason, pairedPicturesReason); found {
+		return refusal{status: http.StatusBadRequest, code: "unsupported",
+			message: fmt.Sprintf("%s can't receive pictures from this computer yet. Update OpenAbstractions there.", computer)}, true
 	}
 	most, found := strings.CutPrefix(reason, "tool_call:too_large:")
 	n, err := strconv.ParseUint(most, 10, 31)
@@ -1053,6 +1085,9 @@ func partTooLarge(reason string) (refusal, bool) {
 func refusalOf(outcome, reason string) refusal {
 	if window, input, ok := contextOverflow(reason); ok {
 		return refusal{status: http.StatusBadRequest, code: "context_length_exceeded", message: overflowMessage(window, input)}
+	}
+	if reason == inference.DamagedPartWord {
+		return refusal{status: http.StatusBadGateway, code: outcome, message: inference.DamagedModelSentence("")}
 	}
 	message := outcome
 	if reason != "" {
@@ -1094,7 +1129,7 @@ func contextOverflow(reason string) (window, input int64, ok bool) {
 }
 
 // overflowMessage names what is known of a context overflow in words that
-// OpenCode's overflow classifier also recognises.
+// agent clients' overflow classifiers also recognise.
 func overflowMessage(window, input int64) string {
 	const exceeds = "the request exceeds the context window"
 	switch {

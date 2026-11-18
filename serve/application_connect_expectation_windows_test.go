@@ -302,7 +302,7 @@ func TestExpectConnectChecksTheLivePanelImage(t *testing.T) {
 			}
 			policy := &runtimeRights{owner: account, panels: panelRoster{images: []fileid.Handle{panel}, imagePaths: []string{test.panel}}}
 			defer policy.close()
-			d, err := openApplications(t.TempDir(), account, func(context.Context, rwire.Subject, string, string) (bool, error) {
+			d, err := openTestApplications(t.TempDir(), account, func(context.Context, rwire.Subject, string, string) (bool, error) {
 				return true, nil
 			})
 			if err != nil {

@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
@@ -228,7 +230,7 @@ func (r *messagesReceiver) TurnWakeWithBlocked(instance, sourceContext, wake str
 			return result(msg.OutcomeInvalid)
 		}
 	}
-	actor, _, _, ok := r.owner(instance, sourceContext)
+	actor, _, _, process, ok := r.ownerProcess(instance, sourceContext)
 	if !ok {
 		return result(msg.OutcomeForbidden)
 	}
@@ -259,6 +261,7 @@ func (r *messagesReceiver) TurnWakeWithBlocked(instance, sourceContext, wake str
 		return result(msg.OutcomeUnavailable)
 	}
 	d.messageWakes.turn(actor.Application, actor.Context, chain, d.now())
+	r.host.declareWokenTurnOwner(wake, wokenTurnOwner{actor: actor, process: process})
 	if err := r.host.messages.recordChatWakeBlocked(r.ctx, actor.Account, actor.Program, actor.Context, false); err != nil {
 		r.reportMessageError("turn wake blocked clear", err)
 	}
@@ -293,4 +296,73 @@ func (r *messagesReceiver) PersonTurn(instance, sourceContext string) (msg.TurnW
 		}
 	}
 	return msg.TurnWakeResult{Outcome: msg.OutcomePage}, nil
+}
+
+// wokenTurnOwner is the inbox owner that declared TurnWake with a wake key:
+// its inbox and its receiving process. conflict marks a key that two
+// different processes declared; its turn commits no page.
+type wokenTurnOwner struct {
+	actor    messageActor
+	process  string
+	conflict bool
+}
+
+// declareWokenTurnOwner records owner as the declarer of wake while the
+// start of that wake runs. The first declaration names the owner; a
+// declaration by a different process turns the key into a conflict, so the
+// end of the turn commits nothing and the page is offered again.
+func (h *applicationsHost) declareWokenTurnOwner(wake string, owner wokenTurnOwner) {
+	for {
+		value, ok := h.wokenTurnOwners.Load(wake)
+		if !ok {
+			return
+		}
+		current, _ := value.(wokenTurnOwner)
+		next := owner
+		switch {
+		case current.conflict || current == owner:
+			return
+		case current.process != "":
+			next = wokenTurnOwner{conflict: true}
+			log.Printf("messages: wake %s was declared by two processes; its turn reads no page", wake)
+		}
+		if h.wokenTurnOwners.CompareAndSwap(wake, current, next) {
+			return
+		}
+	}
+}
+
+// finishWokenTurn waits, through turnEnd, for the end of the turn an
+// integration wake with key wake started, until the runtime stops or the
+// message expires. When the turn ended with success and the inbox owner that
+// declared TurnWake with wake still holds the live page, that page is
+// committed as its owner's next Wait would commit it.
+func (h *applicationsHost) finishWokenTurn(turnEnd func(context.Context) bool, wake string, expires int64) {
+	base := h.ctx
+	if base == nil {
+		return
+	}
+	wait, cancel := context.WithDeadline(base, time.UnixMilli(expires))
+	succeeded := turnEnd(wait)
+	cancel()
+	if !succeeded {
+		return
+	}
+	value, _ := h.wokenTurnOwners.Load(wake)
+	owner, _ := value.(wokenTurnOwner)
+	if owner.conflict {
+		log.Printf("messages: woken turn for %s ended well, and two processes declared it; its page is offered again", wake)
+		return
+	}
+	if owner.process == "" {
+		log.Printf("messages: woken turn for %s ended well, and no inbox declared it; its page waits for the next Wait", wake)
+		return
+	}
+	committed, err := h.messages.commitTurnPage(base, owner.actor.Account, owner.actor.Program, owner.actor.Context, owner.process)
+	switch {
+	case err != nil:
+		log.Printf("messages: woken turn page for %s not committed: %v", wake, err)
+	case committed:
+		log.Printf("messages: woken turn for %s ended well; its page is read", wake)
+	}
 }

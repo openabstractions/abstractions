@@ -1,12 +1,20 @@
 package main
 
+import _ "embed"
+
+// setupPublishersJSON are the publisher titles the page shows, by the
+// publisher ID a model or package names.
+//
+//go:embed setup_publishers.json
+var setupPublishersJSON string
+
 // Setup is one page of ticks (architect ruling 2026-11-09, owner-approved,
 // done/hp4-hp5-adopter-updates.md): Apps, Models (chat and coding,
 // pictures), Engines (a heading like Apps and Models, owner 2026-11-09, with
 // the choice OA made as its caption), the OpenAbstractions row and a sticky
 // summary row that holds the page's only button. A tick arrives showing what
 // is installed; clearing a tick removes; the button applies every change.
-var setupPage = oaPageHead("setup", "Catalog", "Install apps and models built for OpenAbstractions.") + setupPageBody +
+var setupPage = oaPageHead("setup", "Set up engines", "Install the engines that run AI models on this computer.") + setupPageBody +
 	// An app's setup sections join its card (app_sections.go).
 	`<script>` + appSectionsScript + `</script>`
 
@@ -14,7 +22,7 @@ var setupPage = oaPageHead("setup", "Catalog", "Install apps and models built fo
 // the catalogue (/setup/catalog), the overview (/setup/overview), the saved
 // state (/setup/state) and the model reads; #setup-choices and
 // #setup-modelhost are the anchors other pages link to.
-const setupPageBody = `<section id="setup-choices" class="oa-group" hidden><h2>Apps</h2><div id="setup-app-rows"></div></section>
+var setupPageBody = `<section id="setup-choices" class="oa-group" hidden><h2>Apps</h2><div id="setup-app-rows"></div></section>
 <section id="setup-models" class="oa-group"><h2>Models</h2><p id="setup-archive" class="oa-row-caption" hidden></p><h3 id="setup-chat-head">Chat and coding</h3><div id="setup-chat-rows"></div><h3 id="setup-picture-head" hidden>Pictures</h3><div id="setup-picture-rows"></div></section>
 <section id="setup-engines" class="oa-group"><h2>Engines</h2><p id="setup-engine-choice" class="oa-caption">Chosen for this computer: llama.cpp for chat.</p><div id="setup-engine-rows"></div></section>
 <div id="setup-dropped-kept-files" class="oa-group" hidden></div>
@@ -37,7 +45,11 @@ function setupEnginePackages(){
  }).map(e=>e.id)
 }
 const setupEnginePackage=id=>setupEnginePackages().includes(id);
-const setupPublishers={'openabstractions':'OpenAbstractions','lemonade-sdk':'Lemonade SDK','black-forest-labs':'Black Forest Labs','comfy-org':'Comfy Org','unsloth':'Unsloth','tongyi-mai':'Tongyi Lab','ggml-org':'ggml.ai','qwen':'Qwen'};
+const setupPublishers=` + setupPublishersJSON + `;
+// setupPageEngines are the engine facts every Setup state reply carries:
+// the engines with an installed feature, the engines for pictures in catalogue
+// order, and the starter picture model's engine.
+function setupPageEngines(state){return (state&&state.engines)||(setupLastState&&setupLastState.engines)||{features:[],pictures:[],starter:''}}
 const setupLicenceLinks={'Apache-2.0':'https://www.apache.org/licenses/LICENSE-2.0','MIT':'https://opensource.org/license/mit','GPL-3.0':'https://www.gnu.org/licenses/gpl-3.0.html'};
 const setupReleasePage='https://github.com/openabstractions/redist/releases/latest';
 // setupWindowsApps opens Windows Settings at Apps to remove a desktop app.
@@ -703,7 +715,7 @@ async function setupDriveApproved(state,strict=false){if(setupDriverRunning||!st
 async function setupWatching(work,modelURL){let watching=true;const watch=async()=>{if(!watching)return;try{const state=await call('/setup/state');if(!watching)return;setupLastState=state;if(modelURL){const model=await call(modelURL);if(!watching)return;setupModelState=model}setupDraw()}catch(e){}if(watching)setTimeout(watch,3000)};setTimeout(watch,3000);try{return await work()}finally{watching=false}}
 function setupProgress(){const rows=((setupLastState&&setupLastState.components)||[]).map(row=>[row.id,(row.effect||{}).phase,row.transfer&&row.transfer.done,row.transfer&&row.transfer.state]);const models=JSON.stringify(setupModelState&&[setupModelState.status,setupModelState.choice_status,setupModelState.progress]);const coding=JSON.stringify(setupCoding&&setupCoding.status);return JSON.stringify([rows,models,coding])}
 // setupInstallSteps are the steps a record approves, in order.
-function setupInstallSteps(record,plan){const selected=(plan&&plan.selected)||[],steps=[];if(record.coding_model_plan_id)steps.push('coding');if(selected.some(id=>id==='lemonade'||id==='thenoise'||id==='pytorch'))steps.push('feature');if(selected.length)steps.push('apps');if(record.model_plan_id||(record.picture_model_plan_ids||[]).length)steps.push('model');return steps}
+function setupInstallSteps(record,state){const plan=state&&state.plan,engines=setupPageEngines(state),selected=(plan&&plan.selected)||[],steps=[];if(record.coding_model_plan_id)steps.push('coding');if(selected.some(id=>engines.features.includes(id)))steps.push('feature');if(selected.length)steps.push('apps');if(record.model_plan_id||(record.picture_model_plan_ids||[]).length)steps.push('model');return steps}
 function setupCheckedBlocked(state){const component=setupChecked().component,row=component&&((state||{}).components||[]).find(c=>c.id===component);return !!(row&&(!row.effect||row.effect.phase!=='installed'||row.effect.removing))}
 // setupStepRow is the row a failed step names.
 function setupStepRow(step,state){if(step==='coding')return 'coding';if(step==='model'){const record=setupInstallRecord||{},ids=[record.model_plan_id,...(record.picture_model_plan_ids||[])].filter(Boolean);const open=ids.find(id=>!setupModelReady(setupModelStatus(id)));return 'model:'+(open||ids[0]||'')}if(step==='feature'){const engine=setupOverview&&setupOverview.picture_engine;return engine||''}const rows=(state&&state.components)||(setupLastState&&setupLastState.components)||[],installed=r=>!!(r&&r.effect&&r.effect.phase==='installed'),plan=((state&&state.plan)||(setupLastState&&setupLastState.plan)||{}).components||[],deps=id=>((plan.find(c=>c.id===id)||{}).dependencies)||[],
@@ -725,7 +737,7 @@ async function setupInstallStep(step,record,state,epoch){const planID=record.pla
  switch(step){
 case 'coding':{let reply=await setupInstallRequest(epoch,'/setup/modelhost/coding');const model=reply.status&&reply.status.plan;if(!model||model.id!==record.coding_model_plan_id)throw Error('The approved coding model changed.');const approval={plan_id:model.id,download_bytes:model.download_bytes,peak_bytes:model.peak_bytes,licenses:model.licenses};if(!reply.status.approved)reply=await setupInstallRequest(epoch,'/setup/modelhost/coding',{action:'start',setup_plan_id:planID,confirm:true,approval});setupCoding=reply;let asset=(reply.status.assets||[])[0]||{},t=asset.transfer||{};if(asset.phase==='verified')return 'done';if(asset.phase==='failed'||t.state==='failed'||t.state==='cancelled'){reply=await setupInstallRequest(epoch,'/setup/modelhost/coding',{action:'retry',setup_plan_id:planID,confirm:true,approval});setupCoding=reply;asset=(reply.status.assets||[])[0]||{};t=asset.transfer||{};if(asset.phase==='verified')return 'done';if(asset.phase==='failed'||t.state==='failed'||t.state==='cancelled')throw Error('coding download: '+String(t.failure||asset.reason||t.state||asset.phase))}if(t.state==='complete'){setupCoding=await setupInstallRequest(epoch,'/setup/modelhost/coding',{action:'check',confirm:true,approval});const checked=((setupCoding.status||{}).assets||[])[0]||{};if(checked.phase==='verified')return 'done'}return 'waiting'}
 case 'feature':{
- const selected=(state.plan&&state.plan.selected)||[],engines=['lemonade','pytorch'].filter(e=>selected.includes(e));
+ const selected=(state.plan&&state.plan.selected)||[],engines=setupPageEngines(state).pictures.filter(e=>selected.includes(e));
  if(setupInstallModelEngine&&setupInstallModelEngine!==setupChecked().id&&!engines.includes(setupInstallModelEngine))engines.push(setupInstallModelEngine);
  for(const engine of engines){
   const feature=await setupInstallRequest(epoch,'/setup/feature?engine='+engine);
@@ -741,7 +753,7 @@ case 'feature':{
  return 'done'
 }
 case 'apps':{let current=await setupInstallRequest(epoch,'/setup/state');setupRenderStateReply(current);await setupWatching(()=>setupDriveApproved(current,true));current=await setupInstallRequest(epoch,'/setup/state');setupRenderStateReply(current);const components=current.components||[],rows=components.filter(row=>row.id!==setupChecked().component);const stuck=rows.find(row=>row.effect&&['failed','uncertain'].includes(row.effect.phase));if(stuck)throw Error('package '+stuck.id+' stopped: '+String(stuck.effect.reason||stuck.effect.phase));if(components.length&&rows.every(row=>row.effect&&(row.effect.phase==='installed'||row.effect.phase==='removed'||row.effect.removing)))return 'done';return 'waiting'}
-case 'model':{const engine=setupInstallModelEngine||'lemonade',bound=engine==='lemonade'?{}:{engine},url=setupPictureModelURL(bound.engine),targets=setupPictureTargets(record);
+case 'model':{const starter=setupPageEngines(state).starter,engine=setupInstallModelEngine||starter,bound=engine===starter?{}:{engine},url=setupPictureModelURL(bound.engine),targets=setupPictureTargets(record);
  if(engine===setupChecked().id&&setupCheckedBlocked(setupLastState||state))return 'done';
  let reply=await setupInstallRequest(epoch,url);setupModelState=reply;let waiting=false;
  const st=id=>{
@@ -788,7 +800,7 @@ case 'model':{const engine=setupInstallModelEngine||'lemonade',bound=engine==='l
  setupModelState=reply;setupDraw();return waiting?'waiting':'done'}
 }
 return 'done'}
-async function setupInstallDrive(){if(setupInstallBusy||!setupInstallRecord)return;setupInstallBusy=true;const record=setupInstallRecord,epoch=setupInstallEpoch;let failedStep='start',state=null;try{state=await setupInstallRequest(epoch,'/setup/install');setupRenderStateReply(state);const steps=setupInstallSteps(record,state.plan);for(const step of steps){failedStep=step;const stepOutcome=await setupInstallStep(step,setupInstallRecord||record,state,epoch);if(epoch!==setupInstallEpoch)return;
+async function setupInstallDrive(){if(setupInstallBusy||!setupInstallRecord)return;setupInstallBusy=true;const record=setupInstallRecord,epoch=setupInstallEpoch;let failedStep='start',state=null;try{state=await setupInstallRequest(epoch,'/setup/install');setupRenderStateReply(state);const steps=setupInstallSteps(record,state);for(const step of steps){failedStep=step;const stepOutcome=await setupInstallStep(step,setupInstallRecord||record,state,epoch);if(epoch!==setupInstallEpoch)return;
  if(stepOutcome.notReady){setupEndWork();setupResult={sentence:stepOutcome.notReady,state:'idle'};setupDraw();return}
  if(stepOutcome.checkFailed){setupFailed('model:'+stepOutcome.model,setupCheckLine,stepOutcome.checkFailed,'picture-check');return}
  setupDraw();if(stepOutcome!=='done'){try{setupLastState=await setupInstallRequest(epoch,'/setup/state')}catch(e){if(e===setupInstallCancelled)throw e}const progress=setupProgress();if(setupInstallWaiting.step!==step||setupInstallWaiting.progress!==progress||setupActionsRunning())setupInstallWaiting={step,since:Date.now(),progress};if(Date.now()-setupInstallWaiting.since>=setupStallMs){setupFailed(setupStepRow(step,setupLastState),setupStallSentence(step),'step '+step+' showed no change: '+progress,'stalled');return}setupDraw();if(!setupInstallTimer)setupInstallTimer=setTimeout(()=>{setupInstallTimer=0;setupInstallDrive()},3000);return}}

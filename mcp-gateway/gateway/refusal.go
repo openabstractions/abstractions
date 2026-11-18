@@ -64,6 +64,8 @@ func refusalSentence(ctx context.Context, reason, model, profile string) string 
 		name = offer.title
 	}
 	switch {
+	case word == inference.DamagedPartWord:
+		return inference.DamagedModelSentence(model)
 	case word == "router:not-here" || word == "router:no-host":
 		return notSetUpSentence(ctx, model, profile)
 	case word == "approval:pending":
@@ -71,17 +73,28 @@ func refusalSentence(ctx context.Context, reason, model, profile string) string 
 	case word == "program:changed":
 		return fmt.Sprintf("%s is set up. The program that runs it was updated and waits for the person's OK in the OpenAbstractions question. It starts once they allow it.", name)
 	case word == "router:unservable":
-		return fmt.Sprintf("%s is on this computer, and no engine here can run it. Set one up from the Catalog in OpenAbstractions Panel.", name)
+		return fmt.Sprintf("%s is on this computer, and no engine here can run it. Set one up on the Set up engines page in OpenAbstractions Panel.", name)
 	case word == "router:unauthorised":
 		return fmt.Sprintf("%s runs only on a server this app may not use. The person can allow it in OpenAbstractions.", name)
 	case word == "router:unparseable":
 		return fmt.Sprintf("%q names no model. oa_models_list names the models on this computer.", model)
 	case strings.HasPrefix(word, "engine:unverified"):
-		return fmt.Sprintf("The engine for %s isn't checked on this computer yet. Check it from the Catalog in OpenAbstractions Panel.", name)
+		return fmt.Sprintf("The engine for %s isn't checked on this computer yet. Check it on the Set up engines page in OpenAbstractions Panel.", name)
+	case strings.HasPrefix(word, integrationUpdateWord):
+		return integrationUpdateSentence(strings.TrimPrefix(word, integrationUpdateWord))
 	case word == "placement:remote":
 		return fmt.Sprintf("%s must run on this computer, and only a paired computer was reachable for it.", name)
 	}
 	return revokedCredentialSentence(word)
+}
+
+// endedSentence is the sentence of a call that ended with cause after it
+// started; "" for a cause with no sentence.
+func endedSentence(cause, model string) string {
+	if strings.TrimPrefix(cause, "host:") == inference.DamagedPartWord {
+		return inference.DamagedModelSentence(model)
+	}
+	return revokedCredentialSentence(cause)
 }
 
 func revokedCredentialSentence(reason string) string {
@@ -102,7 +115,7 @@ func startFailedSentence(reason string) string {
 		return ""
 	}
 	if title, ok := engineFacts().EngineTitle(name); ok {
-		return fmt.Sprintf("%s isn't set up on this computer. Set it up from the Catalog in OpenAbstractions Panel.", title)
+		return fmt.Sprintf("%s isn't set up on this computer. Set it up on the Set up engines page in OpenAbstractions Panel.", title)
 	}
 	return fmt.Sprintf("The %s service can't start on this computer. OpenAbstractions Panel shows why under Activity.", name)
 }
@@ -117,9 +130,9 @@ func notSetUpSentence(ctx context.Context, model, profile string) string {
 	switch {
 	case known:
 		use = offer.use
-		sentence = fmt.Sprintf("%s isn't set up on this computer. Set it up from the Catalog in OpenAbstractions Panel (%s download).", offer.title, aboutGB(offer.download))
+		sentence = fmt.Sprintf("%s isn't set up on this computer. Set it up on the Set up engines page in OpenAbstractions Panel (%s download).", offer.title, aboutGB(offer.download))
 	case model == "":
-		sentence = fmt.Sprintf("Nothing on this computer makes %s yet. Set it up from the Catalog in OpenAbstractions Panel.", profileKind(profile))
+		sentence = fmt.Sprintf("Nothing on this computer makes %s yet. Set it up on the Set up engines page in OpenAbstractions Panel.", profileKind(profile))
 	default:
 		sentence = fmt.Sprintf("%s isn't set up on this computer for %s. oa_models_list names the models here and the ones Setup can set up.", model, profileKind(profile))
 	}
@@ -292,4 +305,22 @@ func callFor(profile, alias string) string {
 		return fmt.Sprintf("Call oa_image_generate with model %s.", alias)
 	}
 	return fmt.Sprintf("Call oa_inference_complete with model %s.", alias)
+}
+
+// integrationUpdateWord starts the reason of a call whose provider comes with
+// an installed integration that waits for its update.
+const integrationUpdateWord = "integration_update:"
+
+// IntegrationTitle gives the title an integration's release row gives app, or
+// "" when it has none. The gateway command sets it at start; without it the
+// sentence names no integration.
+var IntegrationTitle = func(app string) string { return "" }
+
+// integrationUpdateSentence names the integration being updated by the title
+// IntegrationTitle gives the app, or says it plainly without one.
+func integrationUpdateSentence(app string) string {
+	if title := IntegrationTitle(app); title != "" {
+		return fmt.Sprintf("OpenAbstractions for %s is being updated. Try again once the update finishes.", title)
+	}
+	return "An OpenAbstractions integration this needs is being updated. Try again once the update finishes."
 }

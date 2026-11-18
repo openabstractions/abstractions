@@ -384,7 +384,8 @@ func pictureRefusal(model string, submitted JobSubmitOutput) string {
 	switch {
 	case submitted.Message != "":
 		return submitted.Message
-	case strings.HasSuffix(submitted.Reason, "approval:pending") || strings.HasSuffix(submitted.Reason, "program:changed") || startFailedSentence(submitted.Reason) != "":
+	case strings.Contains(submitted.Reason, integrationUpdateWord),
+		strings.HasSuffix(submitted.Reason, "approval:pending") || strings.HasSuffix(submitted.Reason, "program:changed") || startFailedSentence(submitted.Reason) != "":
 		return refusalSentence(context.Background(), submitted.Reason, model, "image")
 	case unservedModel[submitted.Reason]:
 		return fmt.Sprintf("No picture model named %s is served on this computer. Setup or Models installs one; leave model out for the person's picture model.", model)

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -359,7 +361,7 @@ func TestADeferredChatRuleJoinsItsConnectReceipt(t *testing.T) {
 	defer cancel()
 	held := func() int {
 		t.Helper()
-		n, err := fx.r.policy.ConnectReceiptHeld(ctx, app, fx.entry.Revision)
+		n, err := fx.r.policy.ConnectReceiptHeld(ctx, app, standingReceipt(t, fx.r, app))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -387,7 +389,7 @@ func TestADeferredChatRuleJoinsItsConnectReceipt(t *testing.T) {
 	}
 	eventuallyInTest(t, "the written chat rule leaving the pending Connects", func() bool { return fx.pendingCount() == 0 })
 
-	removed, err := fx.r.policy.RemoveConnectRules(ctx, app, fx.entry.Revision, fx.r.self(), func() error { return nil })
+	removed, err := fx.r.policy.RemoveConnectRules(ctx, app, standingReceipt(t, fx.r, app), fx.r.self(), func() error { return nil })
 	if err != nil || len(removed) != 2 {
 		t.Fatalf("taking the Connect back removed %+v, %v; want both rules", removed, err)
 	}
@@ -395,6 +397,35 @@ func TestADeferredChatRuleJoinsItsConnectReceipt(t *testing.T) {
 		if read := fx.r.policy.ReadRule(fx.run.subject, rule[0], rule[1]); read.Outcome != rwire.RuleReadOutcomeUnknown {
 			t.Fatalf("%s after taking the Connect back: %+v", rule[0], read)
 		}
+	}
+}
+
+// The person presses Connect before the model host is declared, then
+// Connect again, and takes the second Connect back. The chat rule the
+// Connects deferred leaves with it: declaring the host later grants nothing.
+func TestRepeatedConnectThenUndoWithdrawsDeferredRules(t *testing.T) {
+	fx := newDeferredConnect(t,
+		starterRequest(grants.NotificationPostAction, `"account"`),
+		starterRequest(grants.CompleteAction, `"host:modelhost"`),
+	)
+	fx.start(t)
+	app := fx.run.application()
+	ctx, cancel := testWaitContext(t, fx.run.ctx)
+	defer cancel()
+	request := applications.ChangeRequest{Application: app, ExpectedRevision: fx.entry.Revision}
+	for _, act := range []string{"first", "repeated"} {
+		if result := fx.gateway.connectManifest(ctx, fx.run.f.panel, request, func() error { return nil }); result.Outcome != applications.ConnectOutcomeApplied {
+			t.Fatalf("%s Connect: %+v", act, result)
+		}
+	}
+	receipt := standingReceipt(t, fx.r, app)
+	if removed, err := fx.r.policy.RemoveConnectRules(ctx, app, receipt, fx.r.self(), func() error { return nil }); err != nil || len(removed) != 1 {
+		t.Fatalf("taking the Connect back removed %+v, %v; want the notification rule", removed, err)
+	}
+	fx.declare()
+	eventuallyInTest(t, "the withdrawn Connect leaving the pending Connects", func() bool { return fx.pendingCount() == 0 })
+	if got := fx.r.policy.Decide(fx.run.subject, grants.CompleteAction, "host:modelhost"); got.Outcome == rwire.DecisionOutcomePermitted {
+		t.Fatalf("chat was permitted after the Connect was taken back: %+v", fx.r.policy.ReadRule(fx.run.subject, grants.CompleteAction, "host:modelhost"))
 	}
 }
 
@@ -489,5 +520,60 @@ func TestQueuedConnectDoesNotPassThroughDamage(t *testing.T) {
 	g.applyManifestConnectFor(ctx, request, ctx.Err, nil, &copied)
 	if got := fx.r.policy.ReadRule(fx.run.subject, grants.CompleteAction, "host:modelhost"); got.Outcome != rwire.RuleReadOutcomeUnknown {
 		t.Fatalf("replacement received queued consent: %+v", got)
+	}
+}
+
+// A Connect whose chat rule waits for the model host is applied later in
+// the background. The pin moved to a new image in between, by the
+// person's answer. The background apply leaves the pin and the permits as
+// they were: only the run the person started moves them.
+func TestAPendingConnectAppliedAfterThePinMovedLeavesIt(t *testing.T) {
+	fx := newDeferredConnect(t,
+		starterRequest(grants.NotificationPostAction, `"account"`),
+		starterRequest(grants.CompleteAction, `"host:modelhost"`),
+	)
+	fx.start(t)
+	app := fx.run.application()
+	ctx, cancel := testWaitContext(t, fx.run.ctx)
+	defer cancel()
+	request := applications.ChangeRequest{Application: app, ExpectedRevision: fx.entry.Revision}
+	if result := fx.gateway.connectManifest(ctx, fx.run.f.panel, request, func() error { return nil }); result.Outcome != applications.ConnectOutcomeApplied {
+		t.Fatalf("Connect: %+v", result)
+	}
+	connected := fx.r.policy.PinOf(ctx, fx.run.subject).Digest
+	manifest := starterManifest(starterRequest(grants.NotificationPostAction, `"account"`))
+	manifest.Name, manifest.Title = app, "Chat check next"
+	next := manifestPE(registration.EncodeManifest(manifest), false)
+	sum := sha256.Sum256(next)
+	nextImage := hex.EncodeToString(sum[:])
+	if err := os.Rename(fx.run.program, fx.run.program+".previous"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fx.run.program, next, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if moved, err := fx.r.policy.ResolveChangedProgram(ctx, fx.run.subject, connected, nextImage); err != nil || !moved {
+		t.Fatalf("the person's Keep did not move the pin: %v, %v", moved, err)
+	}
+	if fx.pendingCount() != 1 {
+		t.Fatalf("pending Connects: %d, want the Connect's chat rule waiting", fx.pendingCount())
+	}
+	// The connected image X stands at the place again while the pin names Y:
+	// the background run reads X as the held image, and only its own
+	// condition keeps it from moving the pin back to X.
+	if err := os.Rename(fx.run.program, fx.run.program+".next"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(fx.run.program+".previous", fx.run.program); err != nil {
+		t.Fatal(err)
+	}
+	before := fx.r.policy.Decide(fx.run.subject, grants.NotificationPostAction, "account").Outcome
+	fx.declare()
+	fx.gateway.applyPendingConnects(ctx)
+	if got := fx.r.policy.PinOf(ctx, fx.run.subject).Digest; got != nextImage {
+		t.Fatalf("the background apply moved the pin from %s to %s", nextImage, got)
+	}
+	if got := fx.r.policy.Decide(fx.run.subject, grants.NotificationPostAction, "account").Outcome; got != before {
+		t.Fatalf("the background apply changed the decision from %v to %v", before, got)
 	}
 }

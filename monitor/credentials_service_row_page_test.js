@@ -6,6 +6,7 @@
 // Architect ruling C sets its words: the service's name, "Connected … · Used
 // by OpenCode", one collapsed Technical details, and app rows that read
 // "OpenCode can use your DeepSeek account" with a Remove.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const go=name=>fs.readFileSync(__dirname+'/'+name,'utf8');
 const script=name=>go(name).split('<script>')[1].split('</script>')[0];

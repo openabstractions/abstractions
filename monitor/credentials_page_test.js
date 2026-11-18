@@ -1,4 +1,5 @@
 // Run with node monitor/credentials_page_test.js; no browser or service is started.
+require('../openabstractions-flat/abstraction-identity/javascript/test/runtime-isolation.mjs');
 const fs = require('fs'), vm = require('vm'), assert = require('assert');
 const go = fs.readFileSync(__dirname + '/credentials_page.go', 'utf8');
 const script = go.split('<script>')[1].split('</script>')[0];

@@ -11,7 +11,6 @@ import (
 
 	facade "github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-facade/go/oatest"
-	modelhost "github.com/openabstractions/abstraction-provider-modelhost/go/host"
 )
 
 // naiveAgentRuntime starts the fixture runtime whose job admission routes
@@ -21,7 +20,7 @@ func naiveAgentRuntime(t *testing.T, name string) *OA {
 	if runtime.GOOS == "darwin" {
 		t.Skip("native Program proof retains its existing Darwin ceiling")
 	}
-	if _, ok := modelhost.PinnedVideoEngine(runtime.GOOS, runtime.GOARCH); !ok {
+	if !testVideoSetup {
 		t.Skip("LTX-2.5 has a reviewed engine only on Windows x64")
 	}
 	exe, err := os.Executable()
@@ -55,7 +54,7 @@ type backendOnly struct{ Backend }
 func TestRefusedSubmitSaysPlainlyWhatIsNotSetUp(t *testing.T) {
 	oa := naiveAgentRuntime(t, "naive-refusal")
 	submit := map[string]any{"request_key": "naive-video", "profile": "video", "model": "ltx-2.5", "prompt": "a fox in snow", "hosting": "local", "duration_ms": 1000}
-	notSetUp := "LTX-2.5 isn't set up on this computer. Set it up from the Catalog in OpenAbstractions Panel (about 41 GB download)."
+	notSetUp := "LTX-2.5 isn't set up on this computer. Set it up on the Set up engines page in OpenAbstractions Panel (about 41 GB download)."
 
 	_, withSetup := connected(t, oa, "naive-opencode", "2025-11-25")
 	_, out := call[JobSubmitOutput](t, withSetup, ToolJobSubmit, submit)
@@ -77,7 +76,7 @@ func TestRefusedSubmitSaysPlainlyWhatIsNotSetUp(t *testing.T) {
 
 	picture, err := oa.Submit(withSetupTool(context.Background(), true), JobSubmitInput{RequestKey: "naive-picture", Profile: "image_batch", Model: "z-image-turbo",
 		Prompt: "a fox", Hosting: "local", Count: 1})
-	if err != nil || picture.Outcome != "invalid" || !strings.HasPrefix(picture.Message, "Z-Image-Turbo isn't set up on this computer. Set it up from the Catalog in OpenAbstractions Panel (about") ||
+	if err != nil || picture.Outcome != "invalid" || !strings.HasPrefix(picture.Message, "Z-Image-Turbo isn't set up on this computer. Set it up on the Set up engines page in OpenAbstractions Panel (about") ||
 		!strings.Contains(picture.Message, "oa_setup_prepare with use image") {
 		t.Fatalf("picture %+v %v", picture, err)
 	}
@@ -103,7 +102,7 @@ func TestModelsListShowsWhatSetupCanSetUp(t *testing.T) {
 	}
 	ltx := listed.Models[at]
 	if !ltx.SetupNeeded || ltx.Servable || ltx.Name != "LTX-2.5" || !slices.Equal(ltx.Profiles, []string{"video"}) || ltx.SetupUse != "video" ||
-		ltx.DownloadBytes != modelhost.LTX25.Size() || len(ltx.PresetTimes) != 2 || ltx.PresetTimes[1] != (PresetTime{Size: "1280x704", Frames: 121, Seconds: 903}) {
+		ltx.DownloadBytes != testVideoDownload || len(ltx.PresetTimes) != 2 || ltx.PresetTimes[1] != (PresetTime{Size: "1280x704", Frames: 121, Seconds: 903}) {
 		t.Fatalf("LTX-2.5 entry %+v", ltx)
 	}
 	for _, m := range listed.Models {

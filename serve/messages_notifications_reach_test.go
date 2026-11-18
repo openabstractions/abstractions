@@ -14,8 +14,8 @@ import (
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
-// A present receiver with an open inbox, as the owner's Codex helper held one
-// without a bound thread (2026-11-01).
+// A present receiver with an open inbox and no named chat, as a 0.9.0 helper
+// holds one before its chat is named.
 func messagesReachNoticeFixture(t *testing.T, application string) (*applicationsHost, *time.Time, messageActor, msg.SendRequest, string) {
 	t.Helper()
 	h, now, actor, q := messagesNoticeFixture(t)
@@ -63,12 +63,20 @@ func TestMessagesNotificationsCodexInboxWithoutWatchIsNotRunning(t *testing.T) {
 	}
 }
 
+// TestMessagesNotificationsWatchedOrClaudeReceiverSuppresses: a helper whose
+// catalogue row says it receives before its chat is named (0.9.0 Claude)
+// counts without a watch, as an app without a former start profile does; a
+// helper whose row lacks the field (0.9.0 Codex) counts only while it watches
+// the addressed context.
 func TestMessagesNotificationsWatchedOrClaudeReceiverSuppresses(t *testing.T) {
-	for _, mode := range []string{"watched", "watch-ended-recently", "claude", "other-context-watched", "watch-ended-long-ago"} {
+	for _, mode := range []string{"watched", "watch-ended-recently", "claude", "other-context-watched", "watch-ended-long-ago", "uncatalogued", "uncatalogued-watched"} {
 		t.Run(mode, func(t *testing.T) {
 			application := "oa-codex-integration"
-			if mode == "claude" {
+			switch mode {
+			case "claude":
 				application = "oa-claude-integration"
+			case "uncatalogued", "uncatalogued-watched":
+				application = "oa-fixture-integration"
 			}
 			h, now, actor, q, receiver := messagesReachNoticeFixture(t, application)
 			watched := "chat"
@@ -76,7 +84,7 @@ func TestMessagesNotificationsWatchedOrClaudeReceiverSuppresses(t *testing.T) {
 				watched = "another-chat"
 			}
 			switch mode {
-			case "watched", "other-context-watched":
+			case "watched", "other-context-watched", "uncatalogued-watched":
 				h.messageWatches = map[*nativeMessageWatch]struct{}{{actor: messageActor{Program: receiver, Context: watched}, ctx: context.Background()}: {}}
 			case "watch-ended-recently":
 				h.messageWatchEnds = map[string]time.Time{receiver + "\x00chat": now.Add(-messageWatchGrace / 2)}

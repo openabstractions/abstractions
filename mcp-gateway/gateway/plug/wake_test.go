@@ -59,7 +59,8 @@ func TestWakeAnswersTypedOutcomes(t *testing.T) {
 		{name: "program", host: outcomeHost{programErr: ErrNotFound}, panel: panel, payload: request(true), outcome: applications.HostActivationOutcomeRefused, reason: "not_found:program"},
 		{name: "chat", host: outcomeHost{version: "1.2", turnErr: ErrNotFound}, panel: panel, payload: request(true), outcome: applications.HostActivationOutcomeRefused, reason: "not_found:chat"},
 		{name: "program gone during the turn", host: outcomeHost{version: "1.2", turnErr: ErrNotFound, goneInTurn: true}, panel: panel, payload: request(true), outcome: applications.HostActivationOutcomeRefused, reason: "not_found:program"},
-		{name: "unavailable host", host: outcomeHost{version: "1.2", turnErr: ErrUnavailable}, panel: panel, payload: request(true), outcome: applications.HostActivationOutcomeUnavailable, reason: "unavailable"},
+		{name: "busy host waits", host: outcomeHost{version: "1.2", turnErr: ErrBusy}, panel: panel, payload: request(true), outcome: applications.HostActivationOutcomeUnavailable, reason: "unavailable:busy"},
+		{name: "unavailable host starts no turn", host: outcomeHost{version: "1.2", turnErr: ErrUnavailable}, panel: panel, payload: request(true), outcome: applications.HostActivationOutcomeUnavailable, reason: "unavailable:not_started"},
 		{name: "turn did not start", host: outcomeHost{version: "1.2"}, panel: panel, start: errors.New("no such program"), payload: request(true), outcome: applications.HostActivationOutcomeUnavailable, reason: "unavailable"},
 		{name: "invalid", host: outcomeHost{version: "1.2"}, panel: panel, payload: map[string]any{"context": "ctx", "pointer": "p1"}, outcome: applications.HostActivationOutcomeRefused, reason: "invalid"},
 	}

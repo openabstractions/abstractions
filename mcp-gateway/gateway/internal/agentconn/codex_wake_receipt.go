@@ -47,6 +47,9 @@ type wakeTicketState struct {
 	// Issued reports a Codex ticket this book handed to the host for this
 	// thread. A read with it belongs to a turn OA's pointer started.
 	Issued func(context.Context, string) (bool, error)
+	// Pointed reports a ticket this book put in a pointer for this chat,
+	// for any host. Only such a ticket marks a queued text as a wake of ours.
+	Pointed func(context.Context, string) (bool, error)
 	// Withdraw removes the unread ticket of a wake key whose turn did not
 	// start, so the next wake with that key issues a new ticket.
 	Withdraw func(context.Context, string) error
@@ -70,9 +73,18 @@ type wakeTicket struct {
 
 const (
 	wakeTicketProfile = "oa-wake-tickets@1"
-	// wakeTicketsPerThread and wakeTicketThreads bound the book.
+	// wakeTicketsPerThread and wakeTicketThreads bound the book. A thread
+	// keeps its newest wakeTicketsPerThread tickets, every ticket a pointer
+	// carried and no turn read within its lease, and such older ones up to
+	// wakeTicketsQueued: their text may still wait in the program's queue, and
+	// only a known ticket lets the plug take it out. A turn whose ticket is
+	// known is reply-only, so no burst of messages may push a live one out.
 	wakeTicketsPerThread = 4
-	wakeTicketThreads    = 64
+	wakeTicketsQueued    = 8
+	// wakeTicketBookBytes keeps the book inside the 64 KiB every release
+	// reads it with.
+	wakeTicketBookBytes = 60 << 10
+	wakeTicketThreads   = 64
 )
 
 // wakeTicketLease is how long a wake's ticket lives; within it no second
@@ -83,7 +95,7 @@ var wakeTicketLease = 30 * time.Minute
 // already has that wake's pointer.
 var errWakeAlreadyIssued = errors.New("wake already issued")
 
-func validCodexWakeTicket(ticket string) bool {
+func validWakeTicket(ticket string) bool {
 	if len(ticket) != 8 && len(ticket) != 64 {
 		return false
 	}
@@ -122,6 +134,48 @@ func codexQueuedWakePromptBefore081(ticket string) string {
 	return "Check your OA inbox with oa_messages_wait (wake_ticket: " + ticket + ")."
 }
 
+// trimWakeTickets keeps the newest wakeTicketsPerThread tickets and, before
+// them, every one a pointer carried that no turn read and live reports inside
+// its lease, and the newest such ones past their lease up to
+// wakeTicketsQueued in all.
+func trimWakeTickets(tickets []wakeTicket, live func(wakeTicket) bool) []wakeTicket {
+	if len(tickets) <= wakeTicketsPerThread {
+		return tickets
+	}
+	older, newest := tickets[:len(tickets)-wakeTicketsPerThread], tickets[len(tickets)-wakeTicketsPerThread:]
+	room := wakeTicketsQueued - wakeTicketsPerThread
+	kept := make([]wakeTicket, 0, len(older))
+	for i := len(older) - 1; i >= 0; i-- {
+		if t := older[i]; t.Pointed && !t.Read && (live(t) || room > 0) {
+			kept = append(kept, t)
+			room--
+		}
+	}
+	slices.Reverse(kept)
+	return append(kept, newest...)
+}
+
+// errWakeBookFull refuses a new thread while every thread of the book holds a
+// pointer a turn may still read. The message waits in the inbox.
+var errWakeBookFull = errors.New("wake tickets: every thread has an unread pointer")
+
+// forgetWakeThread removes the thread of book issued to longest ago, except
+// the one named and those with an unread pointer inside its lease. It reports
+// whether it removed one.
+func forgetWakeThread(book wakeTicketBook, except string, live func(wakeTicket) bool) bool {
+	oldest, at := "", int64(0)
+	for key, rows := range book.Threads {
+		if key == except || slices.ContainsFunc(rows, func(t wakeTicket) bool { return t.Pointed && !t.Read && live(t) }) {
+			continue
+		}
+		if last := rows[len(rows)-1].Issued; oldest == "" || last < at {
+			oldest, at = key, last
+		}
+	}
+	delete(book.Threads, oldest)
+	return oldest != ""
+}
+
 func shortWakeTicket(random io.Reader, retained []string) (string, error) {
 	for {
 		var nonce [4]byte
@@ -155,7 +209,7 @@ func validMessageWake(value string) bool {
 // open chats: the host queues the short pointer and a read needs its exact
 // ticket.
 func openTurnWakeReceipt(ctx context.Context, application, nativeContext, thread string, clocks ...func() time.Time) (*wakeTicketState, error) {
-	if !codexQueueThread.MatchString(thread) {
+	if !hostThreadID.MatchString(thread) {
 		return nil, errors.New("open-turn wake binding unavailable")
 	}
 	return newChatWakeReceipt(ctx, application, nativeContext, thread, rand.Reader, true, clocks...)
@@ -242,6 +296,7 @@ func newWakeReceiptAt(root setupIdentityRef, application, nativeContext, thread 
 		}
 		return decode(raw).Threads[slot], nil
 	}
+	live := func(t wakeTicket) bool { return now().UnixMilli()-t.Issued < wakeTicketLease.Milliseconds() }
 	change := func(call context.Context, edit func([]wakeTicket) []wakeTicket) error {
 		if err := current(call); err != nil {
 			return err
@@ -249,9 +304,7 @@ func newWakeReceiptAt(root setupIdentityRef, application, nativeContext, thread 
 		err := cas.ChangeLimitContext(call, path, 64<<10, func(raw []byte) ([]byte, error) {
 			book := decode(raw)
 			tickets := edit(append([]wakeTicket(nil), book.Threads[slot]...))
-			if len(tickets) > wakeTicketsPerThread {
-				tickets = tickets[len(tickets)-wakeTicketsPerThread:]
-			}
+			tickets = trimWakeTickets(tickets, live)
 			// A read or pointer for a thread without tickets records nothing,
 			// and a withdrawal of a thread's last ticket removes the thread.
 			if len(tickets) == 0 {
@@ -262,24 +315,27 @@ func newWakeReceiptAt(root setupIdentityRef, application, nativeContext, thread 
 				return json.Marshal(book)
 			}
 			if _, ok := book.Threads[slot]; !ok && len(book.Threads) >= wakeTicketThreads {
-				// A full book forgets the thread issued to longest ago.
-				oldest, at := "", int64(0)
-				for key, rows := range book.Threads {
-					if last := rows[len(rows)-1].Issued; oldest == "" || last < at {
-						oldest, at = key, last
-					}
+				if !forgetWakeThread(book, slot, live) {
+					return raw, errWakeBookFull
 				}
-				delete(book.Threads, oldest)
 			}
 			book.Threads[slot] = tickets
-			return json.Marshal(book)
+			out, err := json.Marshal(book)
+			for err == nil && len(out) > wakeTicketBookBytes && len(book.Threads) > 1 {
+				// A book past its size forgets old threads; with none to
+				// forget, the 64 KiB limit refuses the write.
+				if !forgetWakeThread(book, slot, live) {
+					break
+				}
+				out, err = json.Marshal(book)
+			}
+			return out, err
 		})
 		if errors.Is(err, cas.ErrNoValue) {
 			return nil
 		}
 		return err
 	}
-	live := func(t wakeTicket) bool { return now().UnixMilli()-t.Issued < wakeTicketLease.Milliseconds() }
 	reserve := func(call context.Context, wake string) (string, error) {
 		if wake == "" || !validMessageWake(wake) {
 			return "", nil
@@ -296,8 +352,9 @@ func newWakeReceiptAt(root setupIdentityRef, application, nativeContext, thread 
 				// record of it is still being written. A ticket never
 				// handed to the queue was reserved by an attempt that did
 				// not start, here or before a restart: it carries the wake.
+				// A pointed ticket past its lease holds back no new one.
 				if t.Pointed {
-					repeated = true
+					repeated = repeated || live(t)
 				} else if ticket == "" {
 					// The reused ticket's lease starts now, so the turn its
 					// pointer starts can read it.
@@ -326,7 +383,7 @@ func newWakeReceiptAt(root setupIdentityRef, application, nativeContext, thread 
 		found, repeat, claimed := false, false, false
 		err := change(call, func(rows []wakeTicket) []wakeTicket {
 			for i, t := range rows {
-				if t.Ticket == ticket && t.Binding == binding && validCodexWakeTicket(ticket) {
+				if t.Ticket == ticket && t.Binding == binding && validWakeTicket(ticket) {
 					// A ticket goes to the queue once: a second process that
 					// reserved the same ticket gets no pointer.
 					claimed = t.Pointed
@@ -356,7 +413,7 @@ func newWakeReceiptAt(root setupIdentityRef, application, nativeContext, thread 
 			return "", false, nil
 		}
 		anyHeld := ticket == "" && !codex
-		if !anyHeld && !validCodexWakeTicket(ticket) {
+		if !anyHeld && !validWakeTicket(ticket) {
 			return "", false, nil
 		}
 		wake, confirmed := "", false
@@ -385,7 +442,7 @@ func newWakeReceiptAt(root setupIdentityRef, application, nativeContext, thread 
 		return t.Binding == binding && t.Pointed && !t.Read && live(t), nil
 	}
 	issued := func(call context.Context, ticket string) (bool, error) {
-		if !codex || !validCodexWakeTicket(ticket) {
+		if !codex || !validWakeTicket(ticket) {
 			return false, nil
 		}
 		rows, err := read(call)
@@ -396,6 +453,21 @@ func newWakeReceiptAt(root setupIdentityRef, application, nativeContext, thread 
 		}
 		return false, err
 	}
+	pointed := func(call context.Context, ticket string) (bool, error) {
+		if !validWakeTicket(ticket) {
+			return false, nil
+		}
+		rows, err := read(call)
+		if err != nil {
+			return false, err
+		}
+		for _, t := range rows {
+			if t.Ticket == ticket && t.Pointed {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
 	withdraw := func(call context.Context, wake string) error {
 		// A queue that did not start within the caller's limit still gives
 		// its ticket back: the book edit is local and short.
@@ -403,5 +475,5 @@ func newWakeReceiptAt(root setupIdentityRef, application, nativeContext, thread 
 			return slices.DeleteFunc(rows, func(t wakeTicket) bool { return t.Wake == wake && t.Binding == binding && !t.Read })
 		})
 	}
-	return &wakeTicketState{Reserve: reserve, Pointer: pointer, ConfirmChatWake: confirmChat, Held: held, Issued: issued, Withdraw: withdraw}, nil
+	return &wakeTicketState{Reserve: reserve, Pointer: pointer, ConfirmChatWake: confirmChat, Held: held, Issued: issued, Pointed: pointed, Withdraw: withdraw}, nil
 }

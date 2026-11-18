@@ -121,6 +121,12 @@ func prepareRuntimeRemote(ctx context.Context, options runtimeFlags, rights *run
 	if rights == nil || rights.policy == nil || rights.owner == "" || services == nil || services.provider == nil || services.router == nil {
 		return nil, errors.New("remote: receiving policy and services unavailable")
 	}
+	// The snapshot answers from the policy's held bytes until the folder
+	// notification of an outside change arrives. Listening for other
+	// computers is rare: it reads the file itself first.
+	if err := rights.checkState(ctx); err != nil {
+		return nil, errors.New("remote: receiving policy unavailable")
+	}
 	if snapshot, err := rights.policy.OperatorSnapshot(); err != nil || snapshot.Revision == "" {
 		return nil, errors.New("remote: receiving policy unavailable")
 	}
@@ -215,11 +221,16 @@ func prepareRuntimeRemote(ctx context.Context, options runtimeFlags, rights *run
 			switch d := service.(type) {
 			case *iwire.ChatDispatcher:
 				d.Handler = &remoteAuditedChat{Chat: d.Handler, attempt: attempt}
+			case *iwire.ChatV3Dispatcher:
+				d.Handler = &remoteAuditedChatV3{ChatV3: d.Handler, attempt: attempt}
+			case *iwire.ChatV4Dispatcher:
+				d.Handler = &remoteAuditedChatV4{ChatV4: d.Handler, attempt: attempt}
 			case *iwire.EmbedderDispatcher:
 				d.Handler = &remoteAuditedEmbed{Embedder: d.Handler, attempt: attempt}
 			}
 			offered[i] = service
 		}
+		offered = append(offered, services.content.pairedStorage(ctx, rights.owner, mapped.Program())...)
 		if services.registry != nil && services.registry.pairing != nil {
 			p := services.registry.pairing
 			if p.messageHost != nil {
@@ -235,7 +246,7 @@ func prepareRuntimeRemote(ctx context.Context, options runtimeFlags, rights *run
 			attempt.attrs["profile"] = profile
 			// Only a chat Start and an embed carry a request over 1 MiB; every
 			// other remote contract keeps the default request bound.
-			if len(frame) > remoteRequestBytes && !(contract == "abstraction.inference/chat@1" && method == "Start") && !(contract == "abstraction.inference/embed@1" && method == "Embed") {
+			if len(frame) > remoteRequestBytes && !(remoteChatStart(contract, method)) && !(contract == "abstraction.inference/embed@1" && method == "Embed") {
 				attempt.observation = "too-large-refused"
 				return &fwire.ServiceError{Code: fwire.ServiceErrorCode("invalid"), Message: "remote:too_large"}
 			}
@@ -251,11 +262,22 @@ func prepareRuntimeRemote(ctx context.Context, options runtimeFlags, rights *run
 			if contract == inferenceservice.RouterContract {
 				replyLimit = remoteRouterReplyBytes
 			}
-			// Start and Embed obtain their display claim from the existing typed
-			// decoder, then log before invoking the real service. Other methods
+			// A chat Start (chat@1, @3 or @4) and Embed obtain their display
+			// claim from the existing typed decoder, then log before invoking
+			// the real service. Other methods
 			// have no claim field and log at this validated admission boundary.
-			if !(contract == "abstraction.inference/chat@1" && method == "Start") && !(contract == "abstraction.inference/embed@1" && method == "Embed") {
+			if remoteUploadPiece(contract, method) {
+				// One upload is audited at its Begin and at its Commit or
+				// Abort; its pieces and the Missing before it are not.
+				attempt.tried = true
+				attempt.observation = "admitted"
+				return nil
+			}
+			if !remoteChatStart(contract, method) && !(contract == "abstraction.inference/embed@1" && method == "Embed") {
 				attempt.attrs["claim"] = "not-applicable"
+				// An upload's audit waits for the slot within the call, so
+				// a busy slot never ends a chat in the middle.
+				attempt.queue = contract == "abstraction.storage/content-writer@1"
 				if err := attempt.write(""); err != nil {
 					return err
 				}
@@ -361,8 +383,10 @@ type remoteAuditAttempt struct {
 	ctx            context.Context
 	attrs          map[string]string
 	tried, written bool
-	observation    string
-	accepted       func()
+	// queue waits for the audit slot within the call's context.
+	queue       bool
+	observation string
+	accepted    func()
 }
 
 func (a *remoteAuditAttempt) accept() {
@@ -386,7 +410,13 @@ func (a *remoteAuditAttempt) write(claim string) error {
 		// untrusted application text and uses the shared redactor above.
 		attrs[k] = v
 	}
-	err := a.audit.write(a.ctx, logstore.Record{Time: logstore.At(time.Now()), Level: logstore.LevelInfo, Msg: "remote.call.attempt", Attrs: attrs})
+	audit := a.audit
+	if a.queue && !audit.queue {
+		waiting := *audit
+		waiting.queue = true
+		audit = &waiting
+	}
+	err := audit.write(a.ctx, logstore.Record{Time: logstore.At(time.Now()), Level: logstore.LevelInfo, Msg: "remote.call.attempt", Attrs: attrs})
 	a.written = err == nil
 	return err
 }
@@ -415,6 +445,55 @@ func (s *remoteAuditedChat) Start(request iwire.Request) (iwire.Admission, error
 	return result, err
 }
 
+// remoteAuditedChatV3 logs a chat@3 Start with the display claim its
+// request carries, as chat@1's.
+type remoteAuditedChatV3 struct {
+	iwire.ChatV3
+	attempt *remoteAuditAttempt
+}
+
+func (s *remoteAuditedChatV3) Start(request iwire.RequestV3) (iwire.ChatAdmission, error) {
+	if err := s.attempt.started(request.Content.Extensions); err != nil {
+		return iwire.ChatAdmission{}, err
+	}
+	result, err := s.ChatV3.Start(request)
+	s.attempt.returned(err)
+	return result, err
+}
+
+// remoteAuditedChatV4 logs a chat@4 Start as remoteAuditedChatV3 does.
+type remoteAuditedChatV4 struct {
+	iwire.ChatV4
+	attempt *remoteAuditAttempt
+}
+
+func (s *remoteAuditedChatV4) Start(request iwire.RequestV4) (iwire.ChatAdmission, error) {
+	if err := s.attempt.started(request.Content.Extensions); err != nil {
+		return iwire.ChatAdmission{}, err
+	}
+	result, err := s.ChatV4.Start(request)
+	s.attempt.returned(err)
+	return result, err
+}
+
+// started writes the attempt's audit line with the display claim extensions
+// carry, before the handler runs.
+func (a *remoteAuditAttempt) started(extensions map[string]string) error {
+	a.attrs["claim"] = "absent"
+	if err := a.write(extensions[inference.ClaimExtension]); err != nil {
+		return err
+	}
+	a.observation = "handler-entered"
+	return nil
+}
+
+// returned notes a handler that answered an error.
+func (a *remoteAuditAttempt) returned(err error) {
+	if err != nil {
+		a.observation = "handler-return-error"
+	}
+}
+
 type remoteAuditedEmbed struct {
 	iwire.Embedder
 	attempt *remoteAuditAttempt
@@ -433,12 +512,35 @@ func (s *remoteAuditedEmbed) Embed(request iwire.EmbedRequest) (iwire.Embeddings
 	return result, err
 }
 
+// remoteUploadPiece is a call inside one audited upload: a Missing before
+// it, or one Append.
+func remoteUploadPiece(contract, method string) bool {
+	return contract == "abstraction.storage/content-reader@1" && method == "Missing" ||
+		contract == "abstraction.storage/content-writer@1" && method == "Append"
+}
+
+// remoteChatStart is a chat Start, the one call whose request may pass the
+// default request bound.
+func remoteChatStart(contract, method string) bool {
+	switch contract {
+	case "abstraction.inference/chat@1", inference.ChatV3Contract, inference.ChatV4Contract:
+		return method == "Start"
+	}
+	return false
+}
+
 func remoteOfferedMethod(contract, method string) bool {
 	switch contract {
 	case fwire.EndpointContract:
 		return method == "Describe"
 	case "abstraction.inference/chat@1":
 		return method == "Start" || method == "Observe" || method == "Cancel"
+	case inference.ChatV3Contract, inference.ChatV4Contract:
+		return method == "GetHistoryWindow" || method == "Start" || method == "Observe" || method == "Cancel"
+	case "abstraction.storage/content-reader@1":
+		return method == "Missing"
+	case "abstraction.storage/content-writer@1":
+		return method == "Begin" || method == "Append" || method == "Commit" || method == "Abort"
 	case "abstraction.inference/embed@1":
 		return method == "Embed"
 	case inferenceservice.RouterContract:

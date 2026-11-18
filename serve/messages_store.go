@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -112,25 +114,41 @@ type messagePair struct {
 // and publication use the existing CAS owner. A callback never waits for a
 // message, invokes enrollment or calls policy while holding a CAS lock.
 type messageStore struct {
+	// launcherFormer maps account and a launcher's program to the program
+	// whose roster it keeps using after its app's name moved.
+	launcherFormer sync.Map
+	// launcherKeep maps account and a launcher's program to the Keep identity
+	// its app's enrollment read last found.
+	launcherKeep sync.Map
+	// carryPassedOver holds the files a carry could not read, each logged
+	// once until it is read again.
+	carryPassedOver sync.Map
 	// chatRetired hears of each retired chat of an app, by the inbox name
 	// its full-tools rules name, before its queue is emptied.
 	chatRetired func(account, sender, chat string)
 
-	mu               sync.RWMutex
-	noteMu           sync.Mutex
-	noteOwners       map[string]bool
-	noteChange       chan struct{}
-	eventMu          sync.Mutex // Excludes recovery of a live canonical event reservation.
-	noticePostMu     sync.Mutex
-	noticePosts      map[string]*waitingNoticePost // Owned by this runtime's exclusive state-directory claim.
-	dir              string
-	ownerNonce       string
-	now              func() time.Time
-	idNonce          func() (string, error) // Inert allocator entropy seam; nil uses applicationToken.
-	boundary         func(string) error     // Inert crash-boundary receiving seam; nil normally.
-	inspect          func(string, int)      // Bounded-work receiving observations; nil normally.
-	gate             *watch.Gate
-	progress         messageProgressChanges
+	mu           sync.RWMutex
+	noteMu       sync.Mutex
+	noteOwners   map[string]bool
+	noteChange   chan struct{}
+	eventMu      sync.Mutex // Excludes recovery of a live canonical event reservation.
+	noticePostMu sync.Mutex
+	noticePosts  map[string]*waitingNoticePost // Owned by this runtime's exclusive state-directory claim.
+	dir          string
+	ownerNonce   string
+	now          func() time.Time
+	idNonce      func() (string, error) // Inert allocator entropy seam; nil uses applicationToken.
+	boundary     func(string) error     // Inert crash-boundary receiving seam; nil normally.
+	inspect      func(string, int)      // Bounded-work receiving observations; nil normally.
+	gate         *watch.Gate
+	progress     messageProgressChanges
+	// accepting holds the tokens of acceptances this runtime runs now. Their
+	// queue reservations stay pending until the acceptance publishes them.
+	accepting sync.Map
+	// retiredAccepting holds the tokens of running acceptances whose chat's
+	// queue was retired before they published; they answer that the chat
+	// is gone.
+	retiredAccepting sync.Map
 	expiry           messageExpirySchedule
 	audit            *messageAudit
 	loopLimit        func(context.Context, string) (int, error)
@@ -160,6 +178,13 @@ type messageStore struct {
 	// call (owner's PC, 0.8.1: 160 records read from disk per call).
 	retained     map[string]messageChatBindingRecord
 	retainedRead bool
+	// retainedInFlight is the listing of the folder under way, if any.
+	retainedInFlight *retainedListing
+	// retainedScans counts the listings of the sequences folder.
+	retainedScans atomic.Uint64
+	// inboxHolders indexes retained by account and inbox; nil until built
+	// from the held records.
+	inboxHolders map[string][]messageChatBindingRecord
 	// chatStarts holds each bound chat's first-bound time in Unix
 	// milliseconds by canonical context, as its start record holds it.
 	chatStarts map[string]int64
@@ -169,6 +194,9 @@ type messageStore struct {
 	// chatWrite is an inert seam run before each durable chat binding record
 	// write; nil normally. The presence load test slows it.
 	chatWrite func()
+	// registeredBox reports whether an app's own enabled registration
+	// declares a box: the directory's registered boxes. Nil reads none.
+	registeredBox func(context.Context, string) bool
 }
 
 // advance publishes a change to message waiters and to the progress worker.
@@ -456,6 +484,12 @@ func (s *messageStore) recoverPair(ctx context.Context, p *messagePair, now int6
 	}
 	out := p.Pointers[:0]
 	for _, ref := range p.Pointers {
+		if _, running := s.accepting.Load(ref.Token); ref.Pending && running {
+			// An acceptance of this runtime is between its reservation and
+			// its publication; it publishes or removes the pointer itself.
+			out = append(out, ref)
+			continue
+		}
 		if ref.Pending {
 			r, err := s.recordForPointer(ctx, ref)
 			if err != nil {
@@ -472,6 +506,7 @@ func (s *messageStore) recoverPair(ctx context.Context, p *messagePair, now int6
 				if !ref.Pending {
 					return errors.New("messages: accepted pointer lost canonical record")
 				}
+				slog.Warn("messages: pair drops a pending reservation", "pid", os.Getpid(), "store", fmt.Sprintf("%p", s), "token", shortToken(ref.Token))
 				continue
 			}
 			ref.Pending = false
@@ -645,6 +680,17 @@ func (s *messageStore) accept(ctx context.Context, actor messageActor, receiver 
 
 func (s *messageStore) acceptReply(ctx context.Context, actor messageActor, receiver string, request msg.SendRequest, held bool, contextID string, question *messageReplyTarget) msg.SendResult {
 	key := s.key(actor, request.IdempotencyKey)
+	formerKey, former, formerRecord, err := s.sendRecord(ctx, actor, request.IdempotencyKey)
+	if err != nil {
+		return msg.SendResult{Outcome: msg.OutcomeUnknown}
+	}
+	if formerKey != key {
+		// The sender's app moved since it first sent under this key: the
+		// retry answers that send's receipt.
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.acceptRecord(ctx, former, receiver, request, held, contextID, question, formerKey, formerRecord)
+	}
 	// Native admission verifies the source and current return route before
 	// calling the store. Require a proven process occurrence for typed notes.
 	typed := actor.Chat
@@ -771,7 +817,7 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 		}
 		return messageReceipt(old)
 	}
-	launcherTarget := request.Withdraw == "" && requestToLauncherChat(&request)
+	launcherTarget := request.Withdraw == "" && s.requestToLauncherChat(ctx, &request)
 	if launcherTarget {
 		_, err := s.launcherDeliveryTarget(ctx, actor.Account, receiver, request.Context)
 		if errors.Is(err, errMessageChatRetired) {
@@ -821,6 +867,11 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 	if err != nil {
 		return msg.SendResult{Outcome: msg.OutcomeUnavailable}
 	}
+	s.accepting.Store(token, struct{}{})
+	defer func() {
+		s.accepting.Delete(token)
+		s.retiredAccepting.Delete(token)
+	}()
 	contentRequest := request
 	contentRequest.IdempotencyKey = "content"
 	contentSpec := msg.EncodeSendRequest(&contentRequest)
@@ -937,6 +988,23 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 		}
 	}
 	committed, attempted, visible := false, false, false
+	// The launcher marker goes before the record: a marker without its
+	// record is inert, and a record never lacks the kind it was accepted as.
+	if launcherTarget {
+		// A send that does not commit takes its marker away again, unless
+		// its record was written and recovery may still finish it.
+		defer func() {
+			if !visible {
+				s.dropLauncherMarker(ctx, key, token)
+			}
+		}()
+		if err := s.markLauncherMessage(ctx, key, token); err != nil {
+			return unknown
+		}
+		if s.at("launcher_marked") != nil {
+			return unknown
+		}
+	}
 	defer func() {
 		if accepted.Alias || !committed && !attempted {
 			return
@@ -1077,7 +1145,7 @@ func (s *messageStore) acceptRecord(ctx context.Context, actor messageActor, rec
 }
 
 func (s *messageStore) lookupReceipt(ctx context.Context, actor messageActor, request msg.SendRequest) (msg.SendResult, bool) {
-	r, err := s.readRecord(ctx, s.key(actor, request.IdempotencyKey))
+	key, actor, r, err := s.sendRecord(ctx, actor, request.IdempotencyKey)
 	if err != nil {
 		return msg.SendResult{Outcome: msg.OutcomeUnknown}, true
 	}
@@ -1087,7 +1155,7 @@ func (s *messageStore) lookupReceipt(ctx context.Context, actor messageActor, re
 	if !messageSame(r, actor, msg.EncodeSendRequest(&request)) {
 		return msg.SendResult{Outcome: msg.OutcomeConflict}, true
 	}
-	if err := s.retainAcceptedRoute(ctx, s.key(actor, request.IdempotencyKey), r); err != nil {
+	if err := s.retainAcceptedRoute(ctx, key, r); err != nil {
 		return msg.SendResult{Outcome: msg.OutcomeUnknown}, true
 	}
 	return messageReceipt(r), true

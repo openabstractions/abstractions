@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,11 +21,11 @@ func TestCommandLineRequesterIsItsLauncherPastScriptHosts(t *testing.T) {
 		t.Skip("the chains below are Windows paths")
 	}
 	c, r := changeGateUnit(t, true)
-	c.title = func(program string) string {
+	c.title = func(_ context.Context, program string) (string, error) {
 		if filepath.Base(program) == "claude.exe" {
-			return "Claude"
+			return "Claude", nil
 		}
-		return ""
+		return "", nil
 	}
 	shell := filepath.Join(os.Getenv("SystemRoot"), "explorer.exe")
 	by := rwire.Subject{Account: r.owner, Program: r.operators[0]}

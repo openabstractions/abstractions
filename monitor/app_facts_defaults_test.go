@@ -60,8 +60,8 @@ func TestAppDefaultFactsListWhatTheRuntimeExplains(t *testing.T) {
 			{Name: "register", Action: "abstraction.facade/application.register_self", Resource: "account", On: true},
 		}},
 		explained: map[string]rwire.DecisionExplanation{
-			"abstraction.facade/application.announce app:pretend-lemonade": explainedAs(rwire.DecisionOutcomePermitted, rwire.DecisionSourceAccountDefault, "announce"),
-			"abstraction.job/acceptance.submit download-jobs":              explainedAs(rwire.DecisionOutcomePermitted, rwire.DecisionSourceAccountDefault, "download"),
+			"abstraction.facade/application.announce app:pretend-engine": explainedAs(rwire.DecisionOutcomePermitted, rwire.DecisionSourceAccountDefault, "announce"),
+			"abstraction.job/acceptance.submit download-jobs":            explainedAs(rwire.DecisionOutcomePermitted, rwire.DecisionSourceAccountDefault, "download"),
 			// A typed Block for the app decides before the default.
 			"abstraction.asks/notification.post account": explainedAs(rwire.DecisionOutcomeDenied, rwire.DecisionSourceTypedBlock, ""),
 			// The app's own rule, saved under another spelling of its program.
@@ -70,14 +70,14 @@ func TestAppDefaultFactsListWhatTheRuntimeExplains(t *testing.T) {
 	}
 	withAppDefaults(t, defaults)
 	program := filepath.Join(t.TempDir(), "Lemonade", "lemonade.exe")
-	entry := fwire.ApplicationEntry{Descriptor: fwire.ApplicationDescriptor{Name: "pretend-lemonade", Program: program, Title: "Pretend Lemonade"}}
+	entry := fwire.ApplicationEntry{Descriptor: fwire.ApplicationDescriptor{Name: "pretend-engine", Program: program, Title: "Pretend Lemonade"}}
 	facts := appFacts{RulesOutcome: "page", Defaults: []appDefault{}}
 	appDefaultFacts(context.Background(), entry, &facts)
 	if facts.DefaultsOutcome != "page" || facts.ScriptHost || facts.Subject == nil {
 		t.Fatalf("facts %+v", facts)
 	}
 	want := []appDefault{
-		{Name: "announce", Label: "Say when it is running", Action: "abstraction.facade/application.announce", Resource: "app:pretend-lemonade"},
+		{Name: "announce", Label: "Say when it is running", Action: "abstraction.facade/application.announce", Resource: "app:pretend-engine"},
 		{Name: "download", Label: "Download in the background", Action: "abstraction.job/acceptance.submit", Resource: "download-jobs"},
 	}
 	if len(facts.Defaults) != len(want) || facts.Defaults[0] != want[0] || facts.Defaults[1] != want[1] {
@@ -100,7 +100,7 @@ func TestAppDefaultFactsListWhatTheRuntimeExplains(t *testing.T) {
 
 	// A refusal explains nothing; unread rules list nothing.
 	forbidden := &fakeAppDefaults{page: defaults.page, explained: map[string]rwire.DecisionExplanation{
-		"abstraction.facade/application.announce app:pretend-lemonade": {Outcome: rwire.DecisionOutcomeForbidden},
+		"abstraction.facade/application.announce app:pretend-engine": {Outcome: rwire.DecisionOutcomeForbidden},
 	}}
 	withAppDefaults(t, forbidden)
 	refused := appFacts{RulesOutcome: "page", Defaults: []appDefault{}}

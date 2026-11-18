@@ -18,6 +18,7 @@ import (
 // that keeps file IDs (durabletemp.Enter): the runtime's pairing and message
 // peer state, and the fixtures, pin folders by stored file ID.
 func TestMain(m *testing.M) {
+	checkPackageStandIn()
 	if mode := os.Getenv(crashChildVariable); mode != "" {
 		// runtime_crash_test.go: crash with this process's output captured.
 		crashChild(mode)

@@ -2,7 +2,6 @@ package agentconn
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -20,18 +19,9 @@ func TestMain(m *testing.M) {
 	// a test observes the unavailable answer; a test that needs the product's
 	// own wait sets zero.
 	agentToolAdmissionWait = testAdmissionWait
-	// No fixture reads the person's own Codex: its loaded threads, locks or
-	// session index. Restore tests supply their own threads and folders.
-	codexParentThreads = func(string) ([]string, error) { return nil, errors.New("Codex loaded threads are not read in tests") }
-	codexReceivingHome = func() (string, error) { return "", errors.New("the person's Codex folder is not read in tests") }
-	// Host metadata binds as before unless a test reads session records.
-	codexThreadTopLevel = func(string, string) bool { return true }
 	// No fixture reads the person's own Claude processes; a fixture that
 	// needs a running Claude sets OA_CLAUDE_RUNNING_FIXTURE.
 	claudeRunning = func(context.Context) (bool, error) { return os.Getenv("OA_CLAUDE_RUNNING_FIXTURE") == "1", nil }
-	if codexReceivingCompositionFixtureMain() {
-		return
-	}
 	if agentHelperChaosFixtureMain() {
 		return
 	}
@@ -61,9 +51,6 @@ func TestMain(m *testing.M) {
 		return
 	}
 	if coldClaudeFixtureMain() {
-		return
-	}
-	if codexAttachFixtureMain() {
 		return
 	}
 	// Fixtures pin folders and programs by stored file ID; the temporary

@@ -110,7 +110,7 @@ func (p DesktopIntegration) Apply(ctx context.Context, action string, transfer T
 		return err
 	}
 	if current != action {
-		return errors.New("The desktop integration changed. Check the Catalog again.")
+		return errors.New("The desktop integration changed. Check Apps again.")
 	}
 	return p.applySource(ctx, action, transfer, p.runPackage)
 }
@@ -171,7 +171,7 @@ func (p DesktopIntegration) VerifyStaged(ctx context.Context, dir string) error 
 func (p DesktopIntegration) applyStaged(ctx context.Context, dir string, run func(context.Context, string, string) error) error {
 	action, err := p.Action()
 	if err != nil || action != "update" {
-		return errors.Join(err, errors.New("The desktop integration changed. Check the Catalog again."))
+		return errors.Join(err, errors.New("The desktop integration changed. Check Apps again."))
 	}
 	parent, err := programfiles.HoldDirectory(dir)
 	if err != nil {
@@ -204,6 +204,9 @@ func (p DesktopIntegration) ClearStaged(dir string) error {
 
 func (p DesktopIntegration) applySource(ctx context.Context, action string, transfer Transfer, run func(context.Context, string, string) error) (err error) {
 	pin := p.downloadPin()
+	if path := machinePackage(p.File, p.Bytes); path != "" {
+		return p.applyHeldPackage(ctx, path, action, run, machineOwnedPackage)
+	}
 	if path := localPackage(pin); path != "" {
 		return p.applyPackage(ctx, path, action, run)
 	}
@@ -343,6 +346,12 @@ func followWaitMS(ctx context.Context) int64 {
 }
 
 func (p DesktopIntegration) applyPackage(ctx context.Context, path, action string, run func(context.Context, string, string) error) (err error) {
+	return p.applyHeldPackage(ctx, path, action, run, nil)
+}
+
+// applyHeldPackage runs the package at path once its held bytes match the
+// pin and, when owned is set, once owned accepts the held file.
+func (p DesktopIntegration) applyHeldPackage(ctx context.Context, path, action string, run func(context.Context, string, string) error, owned func(HeldProgram) error) (err error) {
 	if !filepath.IsAbs(path) || filepath.Base(path) != p.File {
 		return errors.New("This build's desktop integration package is unavailable.")
 	}
@@ -356,5 +365,10 @@ func (p DesktopIntegration) applyPackage(ctx context.Context, path, action strin
 		return err
 	}
 	defer func() { err = errors.Join(err, held.Close()) }()
+	if owned != nil {
+		if err := owned(held); err != nil {
+			return fmt.Errorf("%s's package in OpenAbstractions' packages folder is refused: %w", p.Title, err)
+		}
+	}
 	return run(ctx, held.Path, action)
 }

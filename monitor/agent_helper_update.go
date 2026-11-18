@@ -126,75 +126,6 @@ func finishAgentHelperUpdateWithReady(ctx context.Context, update agentHelperUpd
 	return result, nil
 }
 
-func (c *codexPanelConnections) updateHelper(ctx context.Context, revision string) (agentHelperUpdateResult, error) {
-	if !c.action.TryLock() {
-		return agentHelperUpdateResult{}, setup.AgentStop(setup.ErrAgentChangeInProgress, errors.New("Codex setup is in progress"))
-	}
-	defer c.action.Unlock()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	c.mu.Lock()
-	snapshot := c.current
-	if c.closed || revision != fmt.Sprint(c.revision) || !snapshot.Owned || snapshot.Registration != "saved" {
-		c.mu.Unlock()
-		return agentHelperUpdateResult{}, setup.AgentStop(setup.ErrAgentStopChanged, errors.New("owned Codex connection changed; check again"))
-	}
-	c.cancel = cancel
-	c.mu.Unlock()
-	if c.image != nil {
-		if err := c.image.Close(); err != nil {
-			return agentHelperUpdateResult{}, err
-		}
-		c.image = nil
-	}
-	verify := func(ctx context.Context, program, key string) error {
-		view, err := c.read(ctx)
-		if err != nil {
-			return err
-		}
-		if !view.Owned || view.Registration != "saved" || view.Program != program || snapshot.Program != program {
-			return setup.AgentStop(setup.ErrAgentStopChanged, errors.New("Codex connection ownership changed; preserved"))
-		}
-		return ctx.Err()
-	}
-	update := selectedAgentUpdater(c.update, c.updateFrom, snapshot.Program)
-	if !nativecli.VersionedAgentImages() {
-		return finishAgentHelperUpdate(ctx, update, verify, c.enroll, c.admit)
-	}
-	if snapshot.Previous != nil && c.retire != nil {
-		if err := c.retire(ctx, *snapshot.Previous); err != nil {
-			return agentHelperUpdateResult{Outcome: "cleanup_pending", Backup: snapshot.Previous.Program}, nil
-		}
-	}
-	var prior setup.AgentEnrollmentCapture
-	bound := func(ctx context.Context, verify func(context.Context, string, string) error) (claudePanelImage, bool, string, error) {
-		image, changed, backup, err := update(ctx, verify)
-		if capture, ok := image.(interface {
-			PreviousEnrollment() setup.AgentEnrollmentCapture
-		}); ok {
-			prior = capture.PreviousEnrollment()
-		}
-		return image, changed, backup, err
-	}
-	cleanupPending := false
-	result, err := finishAgentHelperUpdateWithReady(ctx, bound, verify, c.enroll, c.admit, func(ctx context.Context, image claudePanelImage) error {
-		if image.Program() == snapshot.Program {
-			return nil
-		}
-		if err := c.transitionHelper(ctx, snapshot.Program, image, prior); err != nil {
-			return err
-		}
-		if c.retire == nil || c.retire(ctx, prior) != nil {
-			cleanupPending = true
-		}
-		return nil
-	})
-	if err == nil && cleanupPending {
-		result.Outcome = "cleanup_pending"
-	}
-	return result, err
-}
-
 func (c *claudePanelConnections) updateHelper(ctx context.Context, request claudeDisconnectRequest) (agentHelperUpdateResult, error) {
 	if !c.actionMu.TryLock() {
 		return agentHelperUpdateResult{}, setup.AgentStop(setup.ErrAgentChangeInProgress, errors.New("Claude setup is in progress"))
@@ -302,7 +233,7 @@ func (p *servicePanel) agentHelperUpdateRoutes(mux *http.ServeMux, key string) {
 }
 
 func (p *servicePanel) agentHelperUpdateRoutesWithBatch(mux *http.ServeMux, key string, batch func(context.Context, setup.AgentParty) (agentHelperUpdateResult, error), review func(context.Context, setup.AgentParty, applications.AgentUpdateRequest) (agentHelperUpdateResult, error)) {
-	for _, party := range []string{"codex", "claude"} {
+	for _, party := range []string{"claude"} {
 		mux.HandleFunc("/connections/"+party+"/update", guard(key, func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodPost {
 				http.Error(w, "POST required", 405)
@@ -322,8 +253,6 @@ func (p *servicePanel) agentHelperUpdateRoutesWithBatch(mux *http.ServeMux, key 
 				if err == nil && result.Outcome == "not_now" && result.Intent != "" {
 					result, err = review(r.Context(), setup.AgentParty(party), applications.AgentUpdateRequest{ReviewOf: result.Intent})
 				}
-			} else if party == "codex" {
-				result, err = p.codexConnectionsForPanel().updateHelper(r.Context(), edit.Revision)
 			} else {
 				result, err = p.claudeConnectionsForPanel().updateHelper(r.Context(), edit)
 			}

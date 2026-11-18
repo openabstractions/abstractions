@@ -1,0 +1,87 @@
+// Copy this file into serve/ of a detached worktree at 5cb45882b3 (0.9.0) and
+// at 7641e3c4e0 (0.9.1 preview 4), then run
+//   go test ./serve -run 'TestReadAfter091' -count=1
+// with OA_READ_AFTER_MARKS naming self_marks_retired.json and
+// OA_READ_AFTER_SPLIT_MARKS naming self_marks_split.json and
+// OA_READ_AFTER_UNDO_MARKS naming self_marks_undo.json. It decodes the self
+// metadata 0.9.1 writes after a start retired an update naming Codex, after
+// an update split by a replaced source, and with an uncommitted Undo that
+// names the source installed at the Undo, with that release's own strict
+// reader.
+package main
+
+import (
+	"os"
+	"testing"
+)
+
+func TestReadAfter091Marks(t *testing.T) {
+	body, err := os.ReadFile(os.Getenv("OA_READ_AFTER_MARKS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	marks := map[string]selfMark{}
+	if err := decodeApplicationSelfMarks(body, &marks); err != nil {
+		t.Fatal(err)
+	}
+	if len(marks) != 3 {
+		t.Fatalf("marks %d", len(marks))
+	}
+	for name, m := range marks {
+		if m.Agent == nil || m.Agent.Update != nil || m.Agent.UpdateReservation != "" {
+			t.Fatalf("%s: %+v", name, m.Agent)
+		}
+	}
+}
+
+func TestReadAfter091SplitMarks(t *testing.T) {
+	body, err := os.ReadFile(os.Getenv("OA_READ_AFTER_SPLIT_MARKS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	marks := map[string]selfMark{}
+	if err := decodeApplicationSelfMarks(body, &marks); err != nil {
+		t.Fatal(err)
+	}
+	finished, released := marks["batch-codex"], marks["batch-claude"]
+	if len(marks) != 2 || finished.Agent == nil || released.Agent == nil {
+		t.Fatalf("marks %+v", marks)
+	}
+	if u := finished.Agent.Update; u == nil || !u.Committed || len(u.Members) != 1 || len(u.Request.Members) != 1 {
+		t.Fatalf("finished member's record: %+v", u)
+	}
+	if released.Agent.Update != nil || released.Agent.UpdateReservation != "" {
+		t.Fatalf("released member: %+v", released.Agent)
+	}
+}
+
+func TestReadAfter091UndoMarks(t *testing.T) {
+	body, err := os.ReadFile(os.Getenv("OA_READ_AFTER_UNDO_MARKS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	marks := map[string]selfMark{}
+	if err := decodeApplicationSelfMarks(body, &marks); err != nil {
+		t.Fatal(err)
+	}
+	finished, released := marks["batch-codex"], marks["batch-claude"]
+	if len(marks) != 2 || finished.Agent == nil || released.Agent == nil {
+		t.Fatalf("marks %+v", marks)
+	}
+	child := finished.Agent.Update
+	if child == nil || child.Committed || child.Request.UndoOf == "" || !child.valid() {
+		t.Fatalf("Undo record: %+v", child)
+	}
+	var parent *applicationAgentUpdate
+	for _, u := range finished.Agent.UpdateHistory {
+		if u.ID == child.Request.UndoOf {
+			parent = u
+		}
+	}
+	if parent == nil || !parent.Committed || !parent.valid() || parent.Source.Hash == child.Source.Hash {
+		t.Fatalf("parent %+v beside Undo source %+v", parent, child.Source)
+	}
+	if released.Agent.Update != nil || released.Agent.UpdateReservation != "" {
+		t.Fatalf("released member: %+v", released.Agent)
+	}
+}

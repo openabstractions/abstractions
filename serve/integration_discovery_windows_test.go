@@ -25,13 +25,14 @@ func newIntegrationRun(t *testing.T) (*unsignedRun, string) {
 	machine, account := integrationMachineRoot, integrationAccountRoot
 	integrationMachineRoot = func() string { return root }
 	integrationAccountRoot = func() string { return "" }
-	check := integrationMachineCheck
+	check, placement := integrationMachineCheck, machinePlacementCheck
 	// The temporary root stands for the administrator-only folder.
 	integrationMachineCheck = func(string) error { return nil }
+	machinePlacementCheck = func(string) error { return nil }
 	mutex := installerExecuteMutex
 	installerExecuteMutex = fmt.Sprintf(`Local\oa-integration-test-%d`, time.Now().UnixNano())
 	t.Cleanup(func() {
-		integrationMachineRoot, integrationAccountRoot, integrationMachineCheck = machine, account, check
+		integrationMachineRoot, integrationAccountRoot, integrationMachineCheck, machinePlacementCheck = machine, account, check, placement
 		installerExecuteMutex = mutex
 	})
 	return run, root

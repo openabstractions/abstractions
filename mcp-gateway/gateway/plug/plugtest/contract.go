@@ -6,11 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,11 +20,13 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	asksapi "github.com/openabstractions/abstraction-asks/go/abstraction/asks/api"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
 	facade "github.com/openabstractions/abstraction-facade/go/client"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/go/trustedpath/trustedpathtest"
 	"github.com/openabstractions/abstraction-identity/listen"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
 
@@ -49,6 +53,67 @@ type ContractCase struct {
 	// OpenTurns, when set, names an agent program that starts a turn in an
 	// open chat for a message, and adds the stage open_chat_is_turned.
 	OpenTurns *OpenTurns
+	// NextPlug, when set, is the plug's next release, built like Plug. The
+	// stage open_chat_moves_to_next_release places it at Plug's path while
+	// both chats are open; without it that stage places a copy of Plug.
+	NextPlug string
+	// NextPlugAdmitted reports that the runtime admits NextPlug at Plug's
+	// path as it is, as it admits a release in a Setup's folder. Without
+	// it the stage first proves the refusal keeps the chat, then records
+	// the build's pin as the person's Connect does.
+	NextPlugAdmitted bool
+	// NextPlugAllowed has the person answer Allow to the question about
+	// a NextPlug the runtime does not admit. Without it the question
+	// stays open and the person presses Connect on the app's page.
+	NextPlugAllowed bool
+	// HeldTurn, when set, names an agent program whose woken turn waits
+	// until the test lets it go, and adds the stage
+	// woken_turn_holds_its_chat.
+	HeldTurn *HeldTurn
+	// FormerStart, when set, names the start tool an earlier release's host
+	// piece calls and adds the stage former_start_is_served.
+	FormerStart *FormerStart
+	// AgentPrograms is the folder of the stand-in agent programs the plug
+	// starts turns from; empty is the folder of Plug. Where the Panel
+	// manifest's agent_host names a signer, the run, built with the tag
+	// oa_identitytest, has the plug count that signer as the publisher of
+	// the programs in this folder.
+	AgentPrograms string
+	// Records, when set, is the agent program's own record of its chats,
+	// and adds the stage title_follows_the_record.
+	Records *ChatRecords
+}
+
+// ChatRecords is the agent program's side of the title_follows_the_record
+// stage.
+type ChatRecords struct {
+	// Retitle makes the program record title as the title of the chat
+	// c.Chats[chat] names.
+	Retitle func(chat int, title string)
+}
+
+// FormerStart is a call an earlier release's host piece makes when a chat
+// starts: its start tool, oa_<declaration name>_session_start, with
+// Arguments, answered with outcome Outcome. The run calls it under the
+// contract's declaration name.
+type FormerStart struct {
+	Arguments map[string]any
+	Outcome   string
+}
+
+// UnansweredMarker in a message's body asks the stand-in agent turn to read
+// the message and leave it unanswered.
+const UnansweredMarker = "leave this unanswered"
+
+// HeldTurn is the agent program's side of the woken_turn_holds_its_chat
+// stage. While a turn is held, the program reports itself running.
+type HeldTurn struct {
+	// Hold makes the next woken turn wait once it has started.
+	Hold func()
+	// Release lets the held turn go on.
+	Release func()
+	// Running reports a held turn that has started and not ended.
+	Running func() bool
 }
 
 // OpenTurns is the agent program's side of the open_chat_is_turned stage.
@@ -94,7 +159,13 @@ func RunContract(t *testing.T, c ContractCase) {
 	if runtime.GOOS == "darwin" {
 		t.Skip("not run: on macOS the plug's manifest is a sealed resource of a signed bundle, which plugtest does not build")
 	}
-	r := &contractRun{t: t, c: c, work: t.TempDir()}
+	work := t.TempDir()
+	env, err := heldStartEnv(c, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Env = append(append([]string(nil), c.Env...), env...)
+	r := &contractRun{t: t, c: c, work: work, checksPublisher: len(env) > 0}
 	application, panel, err := ContractDocuments(c.Application, c.Panel)
 	if err != nil {
 		t.Fatal(err)
@@ -115,7 +186,7 @@ func RunContract(t *testing.T, c ContractCase) {
 		if err := StampManifests(staged, application, panel); err != nil {
 			t.Fatal(err)
 		}
-		c.Plug = filepath.Join(PlaceTree(t, stage), filepath.Base(c.Plug))
+		c.Plug = filepath.Join(trustedpathtest.PlaceTree(t, stage), filepath.Base(c.Plug))
 		r.c = c
 	} else if err := StampManifests(c.Plug, application, panel); err != nil {
 		t.Fatal(err)
@@ -129,9 +200,19 @@ func RunContract(t *testing.T, c ContractCase) {
 		{"enroll", r.enroll},
 		{"chat_opens", r.openChats},
 		{"message_reaches_open_chat", r.messageReachesOpenChat},
+		{"title_follows_the_record", r.titleFollowsTheRecord},
+		{"open_chat_moves_to_next_release", r.openChatMovesToNextRelease},
 		{"open_chat_is_turned", r.openChatIsTurned},
 		{"closed_chat_is_woken", r.closedChatIsWoken},
+		{"woken_turn_holds_its_chat", r.wokenTurnHoldsItsChat},
+		{"held_start_checks_the_publisher", r.heldStartChecksThePublisher},
 		{"remove", r.remove},
+	}
+	if c.FormerStart != nil {
+		stages = append(stages[:4:4], append([]struct {
+			name string
+			run  func(*testing.T)
+		}{{"former_start_is_served", r.formerStartIsServed}}, stages[4:]...)...)
 	}
 	for _, s := range stages {
 		began := time.Now()
@@ -141,6 +222,53 @@ func RunContract(t *testing.T, c ContractCase) {
 		if !passed {
 			r.showLogs()
 			t.Fatalf("stage %s failed; later stages need it", s.name)
+		}
+	}
+	r.waitStartedTurns()
+	r.showLogs()
+}
+
+// waitStartedTurns ends, by PID, every process the runtime started that
+// still runs: a woken turn outlives its runtime on purpose, and the test
+// owns its stand-ins. Each is named, and one that does not end is a fault.
+func (r *contractRun) waitStartedTurns() {
+	names, _ := filepath.Glob(filepath.Join(r.work, "started-*.stderr.log"))
+	until := time.Now().Add(pollEvery(r.t, 0) * 20)
+	// The stand-in agent turns a woken helper started come first, then the
+	// helpers themselves.
+	type started struct {
+		pid  int
+		name string
+	}
+	var all []started
+	for _, name := range names {
+		raw, _ := readShared(name)
+		for _, line := range strings.Split(string(raw), "\n") {
+			if _, after, ok := strings.Cut(line, "agent plug turn started "); ok {
+				if _, digits, ok := strings.Cut(after, " pid="); ok {
+					var pid int
+					if _, err := fmt.Sscanf(digits, "%d", &pid); err == nil && pid > 0 {
+						all = append(all, started{pid, "turn of " + filepath.Base(name)})
+					}
+				}
+			}
+		}
+	}
+	for _, name := range names {
+		var pid int
+		if _, err := fmt.Sscanf(filepath.Base(name), "started-%d.stderr.log", &pid); err == nil && pid > 0 {
+			all = append(all, started{pid, filepath.Base(name)})
+		}
+	}
+	for _, s := range all {
+		pid, name := s.pid, s.name
+		// The run's programs lie in the test's own temporary folder.
+		owned, running, ended := endOwnedProcess(pid, filepath.Dir(r.work), time.Until(until))
+		if owned && running {
+			r.t.Logf("ended pid %d (%s), still running at the end of the run", pid, name)
+		}
+		if owned && !ended {
+			r.t.Errorf("pid %d (%s) did not end", pid, name)
 		}
 	}
 }
@@ -155,8 +283,24 @@ type contractRun struct {
 	app      string
 	revision string
 	chats    [2]*contractChat
+	// checksPublisher is set when the plug counts the stand-ins as the
+	// declared signer's programs; publisherFile then changes their publisher.
+	checksPublisher bool
 	// nameAsked is set once the plug's name question was seen open.
 	nameAsked atomic.Bool
+	// holdReview keeps the questions about a new program at the plug's
+	// place unanswered: the person uses the app page's Connect instead.
+	holdReview atomic.Bool
+	// openMu guards open, the questions the last listing showed
+	// unanswered, by ID.
+	openMu sync.Mutex
+	open   map[string]string
+	// questions counts the questions the run answered for the person.
+	questions atomic.Int64
+	// answeredMu guards answered, the key and text of each question the
+	// run answered, in order.
+	answeredMu sync.Mutex
+	answered   []string
 }
 
 type contractChat struct {
@@ -209,10 +353,30 @@ func (r *contractRun) startRuntime(t *testing.T) {
 func (r *contractRun) answerQuestions() {
 	ctx, stop := context.WithCancel(r.t.Context())
 	var wg sync.WaitGroup
-	r.t.Cleanup(func() { stop(); wg.Wait() })
+	r.openMu.Lock()
+	r.open = map[string]string{}
+	r.openMu.Unlock()
+	r.t.Cleanup(func() {
+		stop()
+		wg.Wait()
+		r.openMu.Lock()
+		defer r.openMu.Unlock()
+		for id, about := range r.open {
+			r.t.Logf("question %s left open at the end of the run: %s", id, about)
+		}
+	})
 	wg.Go(func() {
 		var read time.Duration
 		answered := map[string]bool{}
+		// failure is the last reason a listing gave no questions; each new
+		// reason is written once.
+		failure := ""
+		fail := func(reason string) {
+			if reason != failure && ctx.Err() == nil {
+				r.t.Logf("questions: the listing failed: %s", reason)
+			}
+			failure = reason
+		}
 		var account string
 		var rules grants.RuleOperator
 		for {
@@ -224,15 +388,43 @@ func (r *contractRun) answerQuestions() {
 			began := time.Now()
 			op, err := r.machine.ResolveAsksOperator(ctx, facade.Requirements{Scope: facade.ScopeLocal})
 			if err != nil {
+				fail("resolve: " + err.Error())
 				continue
 			}
-			page, err := op.ListQuestionsContext(ctx, "", 64)
+			var records []asksapi.RecordMetadata
+			cursor, listed := "", true
+			for {
+				page, err := op.ListQuestionsContext(ctx, cursor, 64)
+				if err != nil || page.Outcome != asksapi.OperatorPageOutcomePage {
+					fail(fmt.Sprint(page.Outcome, " ", err))
+					listed = false
+					break
+				}
+				records = append(records, page.Records...)
+				if page.Complete || page.Next == "" {
+					break
+				}
+				cursor = page.Next
+			}
 			read = time.Since(began)
-			if err != nil {
+			if !listed {
 				continue
 			}
-			for _, q := range page.Records {
+			failure = ""
+			waiting := map[string]string{}
+			for _, q := range records {
+				if q.Option == "" {
+					waiting[q.ID] = q.Key + " " + strconv.Quote(q.Text)
+				}
+			}
+			r.openMu.Lock()
+			r.open = waiting
+			r.openMu.Unlock()
+			for _, q := range records {
 				if q.Option != "" || answered[q.ID] {
+					continue
+				}
+				if r.holdReview.Load() && (q.Key == "registry.program.review" || q.Key == "application.agent_enrollment") {
 					continue
 				}
 				if r.c.NamePending && strings.Contains(q.Text, grants.ApplicationReceiveAction) && !r.nameAsked.Load() {
@@ -254,6 +446,10 @@ func (r *contractRun) answerQuestions() {
 				option := personsChoice(q.Options)
 				result, err := grants.AnswerQuestion(ctx, op, rules, account, q.ID, option)
 				answered[q.ID] = err == nil
+				r.answeredMu.Lock()
+				r.answered = append(r.answered, q.Key+" "+q.Text)
+				r.answeredMu.Unlock()
+				r.questions.Add(1)
 				r.t.Logf("question %s %q: answered %s (%s, %v)", q.Key, q.About, option, result.Decision.Outcome, err)
 			}
 		}
@@ -279,7 +475,7 @@ func personsChoice(options []string) string {
 func (r *contractRun) plugCommand(chat ContractChat, args ...string) *exec.Cmd {
 	cmd := exec.Command(r.c.Plug, args...)
 	cmd.Dir = r.project()
-	cmd.Env = r.plugEnv(chat.Env)
+	cmd.Env = r.plugEnv(append([]string{logsVariable + "="}, chat.Env...))
 	cmd.Stderr = r.log(fmt.Sprintf("plug-%d.stderr.log", time.Now().UnixNano()))
 	return cmd
 }
@@ -302,7 +498,8 @@ func (r *contractRun) personEnv(endpoint string) []string {
 		r.t.Fatal(err)
 	}
 	return []string{PersonVariable + "=" + person, "USERPROFILE=" + person, "HOME=" + person,
-		"APPDATA=" + roaming, "LOCALAPPDATA=" + local, "XDG_CONFIG_HOME=" + config, RuntimeVariable + "=" + string(selected)}
+		"APPDATA=" + roaming, "LOCALAPPDATA=" + local, "XDG_CONFIG_HOME=" + config, RuntimeVariable + "=" + string(selected),
+		logsVariable + "=" + r.work}
 }
 
 // runtimeEnv is the isolated runtime's environment additions: the fixture
@@ -314,15 +511,7 @@ func (r *contractRun) runtimeEnv() []string {
 // plugEnv is this process's environment naming the isolated runtime and the
 // fixture home, then c.Env, then extra.
 func (r *contractRun) plugEnv(extra []string) []string {
-	out := []string{}
-	for _, v := range os.Environ() {
-		name, _, _ := strings.Cut(strings.ToUpper(v), "=")
-		if name == "ABSTRACTION_RUNTIME_ENDPOINT" {
-			continue
-		}
-		out = append(out, v)
-	}
-	out = append(out, "ABSTRACTION_RUNTIME_ENDPOINT="+r.endpoint)
+	out := append(environWithoutEndpoint(), "ABSTRACTION_RUNTIME_ENDPOINT="+r.endpoint)
 	out = append(out, r.personEnv(r.endpoint)...)
 	out = append(out, r.c.Env...)
 	return append(out, extra...)
@@ -482,7 +671,7 @@ func (r *contractRun) connect(t *testing.T, chat ContractChat) *contractChat {
 	client := mcp.NewClient(&mcp.Implementation{Name: "plugtest", Version: "contract"}, nil)
 	session, err := client.Connect(t.Context(), &mcp.CommandTransport{Command: cmd}, nil)
 	if err != nil {
-		t.Fatalf("start %s as a chat's MCP server: %v", r.c.Plug, err)
+		t.Fatalf("start %s as a chat's MCP server: %v%s", r.c.Plug, err, firstLineOf(cmd.Stderr))
 	}
 	r.t.Cleanup(func() { _ = session.Close() })
 	c := &contractChat{session: session}
@@ -686,6 +875,7 @@ func (r *contractRun) closedChatIsWoken(t *testing.T) {
 	if err := r.chats[1].session.Close(); err != nil {
 		t.Logf("close the second chat: %v", err)
 	}
+	before := r.turnLogs()
 	waiting := r.send(t, "contract waiting "+fmt.Sprint(time.Now().UnixNano()))
 	t.Logf("send to the closed chat: %v", waiting)
 	if !closedChatAnswer(waiting) {
@@ -706,6 +896,95 @@ func (r *contractRun) closedChatIsWoken(t *testing.T) {
 		raw, _ := json.Marshal(out)
 		return strings.Contains(string(raw), "reply"), string(raw)
 	})
+	// A closed chat has at most one woken turn, which reads every waiting
+	// message. A turn queued before the chat closed may read them instead.
+	if turns := r.turnLogs() - before; turns > 1 {
+		t.Errorf("the closed chat had %d woken turns, want at most one", turns)
+	}
+}
+
+// wokenTurnHoldsItsChat: message A wakes the closed chat, and its turn is
+// held before it reads. Message B arrives meanwhile and starts no second
+// turn; the runtime logs that B waits. The held turn then reads A and B on
+// its page and answers A alone. The held turn ends well, so its page counts
+// as read at its end: B's sender gets its delivery report although the turn
+// never waited again, and B starts no turn of its own. This stage is
+// TestIntegrationWakeEndReadsThePage.
+func (r *contractRun) wokenTurnHoldsItsChat(t *testing.T) {
+	held := r.c.HeldTurn
+	if held == nil {
+		t.Skip("the agent program cannot hold a turn")
+	}
+	{
+		before := r.turnLogs()
+		held.Hold()
+		r.mustSend(t, "contract held A "+fmt.Sprint(time.Now().UnixNano()))
+		waitFor(t, "the held turn's start", func(context.Context) (bool, string) {
+			return held.Running(), fmt.Sprintf("%d turns", r.turnLogs()-before)
+		})
+		// B asks for its delivery report and stays unanswered: only the end
+		// of the held turn that read it, with success, acknowledges it.
+		out, err := r.chats[0].call(t.Context(), gateway.ToolMessagesSend, map[string]any{"receiver": "app:" + r.app, "context": r.chats[1].context, "body": "contract held B " + UnansweredMarker + " " + fmt.Sprint(time.Now().UnixNano()), "notify_delivered": true})
+		if err != nil || out["outcome"] != "sent" {
+			t.Fatalf("send B: %v %v", out, err)
+		}
+		// B is accepted and waits: a read of the sender's inbox while A's
+		// turn is held shows no delivery report for B.
+		if out, err := r.chats[0].call(t.Context(), gateway.ToolMessagesWait, map[string]any{"wait_ms": 0}); err != nil {
+			t.Fatalf("read while A's turn is held: %v", err)
+		} else if raw, _ := json.Marshal(out); strings.Contains(string(raw), "OA delivered your message") {
+			t.Fatalf("B was delivered while A's turn was held: %s", raw)
+		}
+		if turns := r.turnLogs() - before; turns != 1 {
+			t.Fatalf("%d turns while the held turn ran, want one", turns)
+		}
+		held.Release()
+		want := 1
+		replies, delivered := 0, 0
+		waitFor(t, "the reply to A and B's delivery", func(ctx context.Context) (bool, string) {
+			out, err := r.chats[0].call(ctx, gateway.ToolMessagesWait, map[string]any{"wait_ms": pollEvery(t, 0).Milliseconds()})
+			if err != nil {
+				return false, err.Error()
+			}
+			raw, _ := json.Marshal(out)
+			replies += strings.Count(string(raw), "reply from the woken turn")
+			delivered += strings.Count(string(raw), "OA delivered your message")
+			return replies >= 1 && delivered > 0 && !held.Running(), fmt.Sprintf("%d replies, %d delivery reports, %d turns", replies, delivered, r.turnLogs()-before)
+		})
+		// The end of the held turn's connection decides B at once; a turn
+		// it started would log before B's wait is logged as decided.
+		waitFor(t, "B decided after the held turn", func(context.Context) (bool, string) {
+			return r.helperLogs("agent plug turn ended") >= r.helperLogs("agent plug turn started"), "a turn runs"
+		})
+		if turns := r.turnLogs() - before; turns != want {
+			t.Fatalf("%d turns, want %d", turns, want)
+		}
+		// B reached the chat once: one delivery report. B starts no turn of
+		// its own after A, because A's turn read B on its page and its end
+		// counted that page as read; turns stays one.
+		if delivered != 1 {
+			t.Fatalf("%d delivery reports for B, want one", delivered)
+		}
+	}
+}
+
+// helperLogs counts the lines containing text in the stderr of the plugs
+// and of the processes the runtime started.
+func (r *contractRun) helperLogs(text string) int {
+	started, _ := filepath.Glob(filepath.Join(r.work, "started-*.stderr.log"))
+	plugs, _ := filepath.Glob(filepath.Join(r.work, "plug-*.stderr.log"))
+	n := 0
+	for _, name := range append(started, plugs...) {
+		if raw, err := readShared(name); err == nil {
+			n += strings.Count(string(raw), text)
+		}
+	}
+	return n
+}
+
+// turnLogs counts the turns the plugs have run or handed over so far.
+func (r *contractRun) turnLogs() int {
+	return r.helperLogs("agent plug turn started") + r.helperLogs("agent plug turn queued")
 }
 
 // allowFullTools sets the person's rule application.message_full_tools on
@@ -739,9 +1018,21 @@ func (r *contractRun) remove(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	change, err := client.Remove(applications.ChangeRequest{Application: r.app, ExpectedRevision: r.revision})
-	if err != nil || change.Outcome != applications.OutcomeApplied {
-		t.Fatalf("remove %s: %+v %v", r.app, change, err)
+	// The Panel removes the registration it shows: a plug's next release
+	// registers its own file. A plug that registers again between the read
+	// and the Remove answers conflict, and the maker's Remove reads again.
+	for {
+		if page, err := client.Observe(applications.Query{Application: r.app, Limit: 1}); err == nil && len(page.Registrations) == 1 {
+			r.revision = page.Registrations[0].Revision
+		}
+		change, err := client.Remove(applications.ChangeRequest{Application: r.app, ExpectedRevision: r.revision})
+		if err == nil && change.Outcome == applications.OutcomeConflict && ctx.Err() == nil {
+			continue
+		}
+		if err != nil || change.Outcome != applications.OutcomeApplied {
+			t.Fatalf("remove %s: %+v %v", r.app, change, err)
+		}
+		break
 	}
 	waitFor(t, "removal", func(ctx context.Context) (bool, string) {
 		client, err := r.applications(ctx)
@@ -773,7 +1064,7 @@ func (r *contractRun) showLogs() {
 		return nil
 	})
 	for _, name := range logs {
-		raw, err := os.ReadFile(name)
+		raw, err := readShared(name)
 		if err != nil || len(raw) == 0 {
 			continue
 		}
@@ -817,6 +1108,13 @@ func (r *contractRun) keepLogs(dir string) {
 		}
 		return nil
 	})
+	// The output of every process the runtime started is kept beside them.
+	started, _ := filepath.Glob(filepath.Join(r.work, "started-*.log"))
+	for _, name := range started {
+		if raw, err := readShared(name); err == nil && os.WriteFile(filepath.Join(dir, filepath.Base(name)), raw, 0o600) == nil {
+			kept++
+		}
+	}
 	r.t.Logf("runtime log folder kept at %s: %d files", dir, kept)
 }
 
@@ -851,4 +1149,129 @@ func (r *contractRun) keptLogFolder() (string, error) {
 		return "", err
 	}
 	return os.MkdirTemp(logs, name)
+}
+
+// firstLineOf is the first line a stopped program wrote to its stderr file,
+// as "; it said: <line>", or empty when it wrote nothing.
+func firstLineOf(stderr io.Writer) string {
+	f, ok := stderr.(*os.File)
+	if !ok {
+		return ""
+	}
+	data, err := os.ReadFile(f.Name())
+	if err != nil {
+		return ""
+	}
+	line, _, _ := strings.Cut(strings.TrimSpace(string(data)), "\n")
+	if line == "" {
+		return ""
+	}
+	return "; it said: " + strings.TrimSpace(line)
+}
+
+// formerStartIsServed calls the earlier release's start tool on each open
+// chat's plug connection, as that release's host piece does.
+func (r *contractRun) formerStartIsServed(t *testing.T) {
+	f := r.c.FormerStart
+	for _, tool := range gateway.MessagesBoxFormerToolNames(ContractName) {
+		for i, chat := range r.chats {
+			out, err := chat.call(t.Context(), tool, f.Arguments)
+			if err != nil {
+				t.Fatalf("chat %d %s: %v", i, tool, err)
+			}
+			if out["outcome"] != f.Outcome {
+				t.Fatalf("chat %d %s answered %v, want outcome %s", i, tool, out, f.Outcome)
+			}
+		}
+	}
+}
+
+// heldStartEnv names, for a plug built with oa_identitytest, the publisher
+// its stand-in agent programs count as: the signer the Panel manifest's
+// agent_host declares. A manifest without a signer needs nothing.
+func heldStartEnv(c ContractCase, work string) ([]string, error) {
+	var panel struct {
+		AgentHost struct {
+			Signer string `json:"signer"`
+		} `json:"agent_host"`
+	}
+	if err := json.Unmarshal(c.Panel, &panel); err != nil {
+		return nil, fmt.Errorf("panel manifest: %w", err)
+	}
+	if panel.AgentHost.Signer == "" || runtime.GOOS != "windows" {
+		return nil, nil
+	}
+	if !identityTestBuild {
+		return nil, fmt.Errorf("the Panel manifest declares a signer for its agent programs: run with --tags oa_identitytest so the stand-ins count as its programs")
+	}
+	programs := c.AgentPrograms
+	if programs == "" {
+		programs = filepath.Dir(c.Plug)
+	}
+	programs, err := filepath.Abs(programs)
+	if err != nil {
+		return nil, err
+	}
+	return []string{"OA_IDENTITYTEST_AGENT_PROGRAMS=" + programs, "OA_IDENTITYTEST_AGENT_PUBLISHER=" + panel.AgentHost.Signer,
+		"OA_IDENTITYTEST_AGENT_PUBLISHER_FILE=" + publisherFile(work)}, nil
+}
+
+// publisherFile is the file that, while it exists, names another publisher
+// for the run's stand-in agent programs.
+func publisherFile(work string) string { return filepath.Join(work, "agent-publisher.txt") }
+
+// titleFollowsTheRecord: the program renames the open second chat, and after
+// the person's next turn in it, the first chat lists it under the new title. A case
+// without Records skips the stage.
+func (r *contractRun) titleFollowsTheRecord(t *testing.T) {
+	if r.c.Records == nil {
+		t.Skip("the agent program keeps no record of its chats")
+	}
+	title := "Contract title " + fmt.Sprint(time.Now().UnixNano())
+	r.c.Records.Retitle(1, title)
+	if _, err := r.chats[1].call(t.Context(), gateway.ToolMessagesWatch, map[string]any{"wait_ms": 0, "turn": "person"}); err != nil {
+		t.Fatalf("the person's turn: %v", err)
+	}
+	// The chat carries its new title to the runtime after the turn; the
+	// first chat's listing shows it.
+	waitFor(t, "the new title in the first chat's listing", func(ctx context.Context) (bool, string) {
+		list, err := r.chats[0].call(ctx, gateway.ToolMessagesInboxesList, map[string]any{})
+		if err != nil {
+			return false, err.Error()
+		}
+		raw, _ := json.Marshal(list)
+		return strings.Contains(string(raw), title), string(raw)
+	})
+	r.mustSend(t, "contract after the title "+fmt.Sprint(time.Now().UnixNano()))
+}
+
+// heldStartRefused begins the plug's log line for a program whose publisher
+// is not the declared signer.
+const heldStartRefused = "agent plug refused the program: its publisher is not the declared one"
+
+// heldStartChecksThePublisher: the stand-in agent program's publisher
+// changes. A message to the closed chat starts no turn, and the plug logs
+// why. A case whose Panel manifest declares no signer skips the stage.
+func (r *contractRun) heldStartChecksThePublisher(t *testing.T) {
+	if !r.checksPublisher {
+		t.Skip("the Panel manifest declares no signer for the agent program")
+	}
+	file := publisherFile(r.work)
+	if err := os.WriteFile(file, []byte("authenticode-dn-sha256:"+strings.Repeat("0", 64)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(file) })
+	before, refused := r.turnLogs(), r.helperLogs(heldStartRefused)
+	sent := r.send(t, "contract other publisher "+fmt.Sprint(time.Now().UnixNano()))
+	t.Logf("send under another publisher: %v", sent)
+	if blocked, _ := sent["wake_blocked"].(string); blocked != "" {
+		t.Skipf("the runtime woke nothing for this send (%s): the run's earlier stages used the chat's wakes", blocked)
+	}
+	waitFor(t, "the plug's refusal of the other publisher", func(context.Context) (bool, string) {
+		return r.helperLogs(heldStartRefused) > refused, "no refusal logged"
+	})
+	if turns := r.turnLogs() - before; turns != 0 {
+		t.Fatalf("%d turns started from a program of another publisher", turns)
+	}
+
 }

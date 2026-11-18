@@ -27,7 +27,7 @@ func TestWakeTicketBookReadsWithoutTicketsKeepNoThread(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ticket, err := state.Reserve(ctx, "0001"); err != nil || !validCodexWakeTicket(ticket) {
+	if ticket, err := state.Reserve(ctx, "0001"); err != nil || !validWakeTicket(ticket) {
 		t.Fatal("the book refused a ticket after ticketless reads", ticket, err)
 	}
 }

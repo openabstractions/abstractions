@@ -411,8 +411,10 @@ func readProviderStandings(ctx context.Context, machine *facade.Machine) []fwire
 }
 
 // readProviderDeclarations reads the registered provider declarations; a
-// failed read names no provider.
-func readProviderDeclarations(ctx context.Context) []providerState {
+// failed read names no provider. Tests replace it.
+var readProviderDeclarations = readRuntimeProviderDeclarations
+
+func readRuntimeProviderDeclarations(ctx context.Context) []providerState {
 	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	machine := panelMachine()
@@ -457,6 +459,7 @@ func (p *servicePanel) programTitler(ctx context.Context) *programTitler {
 	apps, err := p.setupApplicationsForPanel(ctx)
 	titler := loadProgramTitler(ctx, apps, err)
 	titler.providers = readProviderDeclarations(ctx)
+	titler.warmSourcePublishers()
 	return titler
 }
 
@@ -471,6 +474,7 @@ func machineProgramTitler(ctx context.Context) *programTitler {
 	}
 	titler := loadProgramTitler(ctx, contextApplications{apps}, nil)
 	titler.providers = readProviderDeclarations(ctx)
+	titler.warmSourcePublishers()
 	return titler
 }
 
@@ -736,4 +740,133 @@ func programReasonName(t *programTitler, program string) string {
 // programTitle is one program's name for a request that names only one.
 func (p *servicePanel) programTitle(ctx context.Context, program string) string {
 	return p.programTitler(ctx).name(program)
+}
+
+// sourceTitle is the name a person reads for a model source in permission
+// words (product.SourceTitle): a source an app declared reads by that app's
+// registered title. t may be nil.
+func (t *programTitler) sourceTitle(name string) string {
+	registered := product.SourceRegistrations{Unreadable: true}
+	if t != nil && t.providers != nil {
+		sources, apps := t.sourceRegistrations()
+		registered = product.RegisteredSources(sources, apps)
+	}
+	return product.SourceTitle(name, registered)
+}
+
+// sourceRegistrations is every declaration that is not turned off, and the
+// titles that prove which app holds each. The titles proven now are kept in
+// the Panel's source title memory for a source whose app is later removed.
+func (t *programTitler) sourceRegistrations() ([]product.SourceRegistration, product.AppTitles) {
+	sources := make([]product.SourceRegistration, 0, len(t.providers))
+	for _, state := range t.providers {
+		if state.Readiness == fwire.DeclarationReadinessDisabled {
+			continue
+		}
+		source := product.SourceRegistration{Name: state.Declaration.Name, Program: state.Declaration.Program, DeclaredBy: state.DeclaredBy, Shipped: shippedProvider(state)}
+		if h := state.Declaration.Host; h != nil && h.Hosted {
+			source.Hosted, source.Declarer = true, t.hostDeclarer(state.DeclaredBy)
+			source.Exact = product.HostedService(state.Declaration.Name, true, h.Base, h.Kind, h.Credential)
+		}
+		sources = append(sources, source)
+	}
+	memory := panelSourceTitleMemory()
+	apps := product.AppTitles{ByProgram: t.manifestTitle, ByName: t.registeredTitle, Listed: listedAppTitle, Remembered: memory.Title}
+	memory.Remember(product.ProvenSourceTitles(sources, apps))
+	return sources, apps
+}
+
+// sourceTitles is the title of every app-declared source by name, for the
+// pages' engine and store names.
+func (t *programTitler) sourceTitles() map[string]string {
+	out := map[string]string{}
+	if t == nil || t.providers == nil {
+		return out
+	}
+	sources, apps := t.sourceRegistrations()
+	regs := product.RegisteredSources(sources, apps)
+	for name, source := range regs.ByName {
+		if title := product.CleanTitle(source.App); title != "" && !source.Quoted && !source.Unknown {
+			out[name] = title
+		}
+	}
+	// A store an inventory names after a registered local app, such as
+	// store:<app id>, reads as that app's registered title.
+	for _, entry := range t.registered {
+		name := entry.Descriptor.Name
+		if _, taken := out[name]; taken || entry.Scope != fwire.ScopeLocal {
+			continue
+		}
+		if title := product.CleanTitle(entry.Descriptor.Title); title != "" {
+			out[name] = title
+		}
+	}
+	return out
+}
+
+// listedAppTitle is the title the list of things to add gives app id name,
+// or "".
+func listedAppTitle(name string) string {
+	path, err := appCatalogPath()
+	if err != nil {
+		return ""
+	}
+	return product.ListedAppTitle(path, name)
+}
+
+// panelSourceTitleMemory is the Panel's source title memory, beside Setup's
+// own state.
+var panelSourceTitleMemory = sync.OnceValue(func() *product.SourceTitleMemory {
+	home, err := setup.CurrentHome()
+	if err != nil || home.Config == "" {
+		return &product.SourceTitleMemory{}
+	}
+	return &product.SourceTitleMemory{Path: filepath.Join(filepath.Dir(home.Config), product.SourceTitleMemoryFile)}
+})
+
+// registeredTitle is the registered title of the local app named name, or
+// "".
+func (t *programTitler) registeredTitle(name string) string {
+	for _, entry := range t.registered {
+		if entry.Scope == fwire.ScopeLocal && entry.Descriptor.Name == name {
+			return entry.Descriptor.Title
+		}
+	}
+	return ""
+}
+
+// hostDeclarer is who set up a host (product.HostDeclarer): OpenAbstractions'
+// own programs are its runtime and Panel as installed.
+func (t *programTitler) hostDeclarer(declaredBy string) string {
+	own := func(path string) bool {
+		// The runtime is no declarer component: it counts by its own
+		// program names, as installed.
+		for _, name := range oaRuntimeProgramNames {
+			if product.SameProgram(path, filepath.Join(filepath.Dir(path), name+oaProgramSuffix)) && t.oaOwnProgram(path) {
+				return true
+			}
+		}
+		exeDir := ""
+		if exe, err := os.Executable(); err == nil {
+			exeDir = filepath.Dir(exe)
+		}
+		protected, signed := oaStandingFolders(exeDir)
+		return product.OwnHostWriter(product.DeclarerComponent(path, protected, signed, oaSameSigner, product.VerifiedOriginalName))
+	}
+	app := func(program string) string {
+		name, _ := t.registeredName(program)
+		return name
+	}
+	return product.HostDeclarer(declaredBy, own, app)
+}
+
+// manifestTitle is the registered title of the local app whose program is
+// program, or "" when none is registered.
+func (t *programTitler) manifestTitle(program string) string {
+	for _, entry := range t.registered {
+		if entry.Scope == fwire.ScopeLocal && identity.SameSubjectProgram(entry.Descriptor.Program, program) {
+			return entry.Descriptor.Title
+		}
+	}
+	return ""
 }

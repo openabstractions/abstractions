@@ -22,9 +22,9 @@ func TestPlanIdentitiesSurviveWordingChanges(t *testing.T) {
 	// A package pin is content a plan binds: offering Lemonade's package is
 	// the one change since 4d40a3a4f, so withdrawn it leaves every identity
 	// as it was (TestAnEarlierPlanKeepsItsPackagesWhenLemonadeIsOffered).
-	c := withTheNoisePin(withoutLemonadePin(catalogForTarget("windows", "amd64")))
+	c := withTheNoisePin(withoutSelectionProviderPin(catalogForTarget("windows", "amd64")))
 	got := map[string]string{}
-	for _, selected := range [][]AppID{{ComfyUI}, {PyTorch}, {TheNoise}, {ComfyUI, PyTorch, TheNoise}, {ComfyUI, TheNoise}} {
+	for _, selected := range [][]AppID{{PyTorch}, {TheNoise}, {PyTorch, TheNoise}} {
 		plan, err := c.Plan(selected)
 		if err != nil {
 			t.Fatal(err)
@@ -54,7 +54,7 @@ func TestPlanIdentitiesSurviveWordingChanges(t *testing.T) {
 
 // withoutLemonadePin is c with the Lemonade engine package back at its
 // Pending literal, as the catalogue was before it offered the package.
-func withoutLemonadePin(c Catalog) Catalog {
+func withoutSelectionProviderPin(c Catalog) Catalog {
 	c.Components = slices.Clone(c.Components)
 	for i := range c.Components {
 		if c.Components[i].ID == "lemonade-engine" {
@@ -82,10 +82,10 @@ func withTheNoisePin(c Catalog) Catalog {
 // as any new package pin does. A plan approved and installed before it stays
 // the journal's plan: its packages read installed and the same choices plan
 // nothing new to download.
-func TestAnEarlierPlanKeepsItsPackagesWhenLemonadeIsOffered(t *testing.T) {
+func TestAnEarlierPlanKeepsItsPackagesWhenSelectionProviderIsOffered(t *testing.T) {
 	ctx := context.Background()
 	current := withTheNoisePin(catalogForTarget("windows", "amd64"))
-	earlier := withoutLemonadePin(current)
+	earlier := withoutSelectionProviderPin(current)
 	plan := mustPlan(t, earlier, TheNoise)
 	journal := Journal{Path: filepath.Join(t.TempDir(), "plan.json"), catalogOverride: &earlier}
 	state, err := journal.SavePlan(ctx, plan)

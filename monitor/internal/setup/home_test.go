@@ -12,9 +12,9 @@ import (
 
 // lemonadeArtifact is the isolated package fixture. Home placement and provider
 // reply binding do not require a production package to be offered by Setup.
-func lemonadeArtifact(t *testing.T) Artifact {
+func selectionProviderArtifact(t *testing.T) Artifact {
 	t.Helper()
-	plan, err := fixtureCatalog().Plan([]AppID{Lemonade})
+	plan, err := fixtureCatalog().Plan([]AppID{SelectionEngine})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,16 +49,16 @@ func TestRuntimeStateHomeHoldsEverySetupLocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	inside("plan journal", journal.Path)
-	lemonade := lemonadeArtifact(t)
-	app, err := installPath(lemonade)
+	selection := selectionProviderArtifact(t)
+	app, err := installPath(selection)
 	if err != nil {
 		t.Fatal(err)
 	}
 	inside("installed app", app)
-	if _, err := runLemonadeCLI(t.Context(), "setup-info", "--json"); !errors.Is(err, errIsolatedProvider) {
+	if _, err := runSelectionProviderCLI(t.Context(), "setup-info", "--json"); !errors.Is(err, errIsolatedProvider) {
 		t.Fatalf("a provider verb must be refused for a runtime's own state: %v", err)
 	}
-	if _, err := DefaultBF16Controller(func(context.Context) (bool, error) { return false, nil }); err == nil {
+	if _, err := DefaultBF16Controller(context.Background(), func(context.Context) (bool, error) { return false, nil }); err == nil {
 		t.Fatal("the picture-model controller must be refused for a runtime's own state")
 	}
 }
@@ -71,7 +71,7 @@ func TestNoStateHomeRefusesSetup(t *testing.T) {
 	if _, err := DefaultJournal(); !errors.Is(err, reason) {
 		t.Fatalf("journal: %v", err)
 	}
-	if _, err := installPath(lemonadeArtifact(t)); !errors.Is(err, reason) {
+	if _, err := installPath(selectionProviderArtifact(t)); !errors.Is(err, reason) {
 		t.Fatalf("install path: %v", err)
 	}
 }

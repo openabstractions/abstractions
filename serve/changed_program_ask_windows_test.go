@@ -18,7 +18,7 @@ import (
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
-func TestNewImageInUserFolderQuestionWordsAllowAndDenyThroughRuntime(t *testing.T) {
+func TestNewImageInUserFolderQuestionWordsAllowAndNotNowThroughRuntime(t *testing.T) {
 	r := testRights(t, t.TempDir())
 	defer r.close()
 	book, err := asks.LoadApplicationBook(filepath.Join(t.TempDir(), "application.json"))
@@ -27,7 +27,7 @@ func TestNewImageInUserFolderQuestionWordsAllowAndDenyThroughRuntime(t *testing.
 	}
 	a := &runtimeAsks{book: book, rights: r, report: func(err error) { t.Log(err) }, scope: "asks-owner-program@1:runtime", display: "runtime"}
 	r.firstUse, r.awaitQuestions, r.pendingQuestions = a.admitFirstUse, a.awaitQuestions, a.pendingQuestions
-	r.policy.AskChangedProgram = a.askChangedProgram
+	a.bindChangedProgram(r)
 
 	exe, err := os.Executable()
 	if err != nil {
@@ -114,9 +114,24 @@ func TestNewImageInUserFolderQuestionWordsAllowAndDenyThroughRuntime(t *testing.
 	if _, outcome, err := book.AnswerApplication(deny.ID, "not_now"); err != nil || outcome != "answered" {
 		t.Fatal(outcome, err)
 	}
-	waitPinDigest(t, r, subject, buildSHA(third))
-	if got := r.policy.Decide(subject, action, resource).Outcome; got == rwire.DecisionOutcomePermitted {
-		t.Fatalf("Don't allow left the permit: %v", got)
+	deadline := testWaitDeadline(t)
+	for {
+		a.changedMu.Lock()
+		n := len(a.changedReviews)
+		a.changedMu.Unlock()
+		if n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the runtime did not finish with Not now")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if pin := r.policy.PinOf(context.Background(), subject); pin.Digest != buildSHA(second) {
+		t.Fatalf("Not now moved the pin to %s", pin.Digest)
+	}
+	if got := storedOutcome(r, subject, action, resource); got != rwire.DecisionOutcomePermitted {
+		t.Fatalf("Not now removed the stored permit: %v", got)
 	}
 }
 
@@ -185,5 +200,75 @@ func TestChangedReviewOnlyActiveOccurrenceCounts(t *testing.T) {
 	}
 	if _, err := book.WithdrawProgramReview(active.ID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A process of the earlier image that still runs after the person allowed
+// the changed image, as an old plug does during its hand-over, neither moves
+// the pin back nor raises a question about the program again.
+func TestAnOldImageProcessAfterAllowNeitherRepinsNorAsks(t *testing.T) {
+	r := testRights(t, t.TempDir())
+	defer r.close()
+	book, err := asks.LoadApplicationBook(filepath.Join(t.TempDir(), "application.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &runtimeAsks{book: book, rights: r, report: func(err error) { t.Log(err) }, scope: "asks-owner-program@1:runtime", display: "runtime"}
+	r.firstUse, r.awaitQuestions, r.pendingQuestions = a.admitFirstUse, a.awaitQuestions, a.pendingQuestions
+	a.bindChangedProgram(r)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity.IdentityTestTrust(t, map[string]identity.Code{})
+	app := filepath.Join(t.TempDir(), "Apps", "Chat", "Chat.exe")
+	first := publisherAppBuild(t, self, "old-1")
+	second := publisherAppBuild(t, self, "old-2")
+	installPublisherApp(t, app, first)
+	const action, resource = "abstraction.router/route", "old-image-test"
+	subject := rwire.Subject{Account: r.owner, Program: identity.CanonicalProgramPath(filepath.Clean(app))}
+	if err := r.policy.Set(subject, action, resource, true); err != nil {
+		t.Fatal(err)
+	}
+	old, stopOld := connectPublisherApp(t, app)
+	defer stopOld()
+	if err := r.Require(context.Background(), old, action, resource); err != nil {
+		t.Fatalf("first image: %v", err)
+	}
+	// The update moves the running image aside and places the next one.
+	if err := os.Rename(app, app+".old"); err != nil {
+		t.Fatal(err)
+	}
+	installPublisherApp(t, app, second)
+	next, stopNext := connectPublisherApp(t, app)
+	defer stopNext()
+	_ = r.Require(context.Background(), next, action, resource)
+	pending := book.List(true)
+	if len(pending) != 1 || pending[0].Key != asks.ProgramReviewKey {
+		t.Fatalf("changed program question = %+v", pending)
+	}
+	if _, outcome, err := book.AnswerApplication(pending[0].ID, "keep"); err != nil || outcome != "answered" {
+		t.Fatal(outcome, err)
+	}
+	waitPinDigest(t, r, subject, buildSHA(second))
+	asked := len(book.List(false))
+	for range 3 {
+		_ = r.Require(context.Background(), old, action, resource)
+	}
+	if pin := r.policy.PinOf(context.Background(), subject); pin.Digest != buildSHA(second) {
+		t.Fatalf("the old image's calls moved the pin to %s", pin.Digest)
+	}
+	if open := book.List(true); len(open) != 0 {
+		t.Fatalf("the old image's calls asked again: %+v", open)
+	}
+	if n := len(book.List(false)); n != asked {
+		t.Fatalf("the old image's calls added %d questions", n-asked)
+	}
+	if err := r.Require(context.Background(), next, action, resource); err != nil {
+		t.Fatalf("the allowed image after the old image's calls: %v", err)
 	}
 }

@@ -58,7 +58,7 @@ func processElevated() (bool, error) {
 // step's one question in the Book and the presenter draws it; this Panel
 // process waits for the presenter's outcome and reads the answer from the
 // Book.
-func runSetupStepNative(requester *setup.StepRequester, finish bool, update ...bool) (open bool, err error) {
+func runSetupStepNative(ctx context.Context, requester *setup.StepRequester, finish bool, update ...bool) (open bool, err error) {
 	session := &setupQuestionSession{report: exchangeSetupStep}
 	if requester != nil {
 		session.after = requester.Request
@@ -75,7 +75,7 @@ func runSetupStepNative(requester *setup.StepRequester, finish bool, update ...b
 	session.present = func(ctx context.Context, id string, facts map[string]string) (bool, error) {
 		return handSetupQuestion(ctx, defaultPresenterOperator, account, id, facts, showSetupThroughPresenter)
 	}
-	open, err = runSetupStep(session, requester, finish, update...)
+	open, err = runSetupStep(ctx, session, requester, finish, update...)
 	if err == nil {
 		err = session.completed(context.Background())
 	}

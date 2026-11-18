@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"sync"
 
@@ -29,6 +30,8 @@ type heldApplicationManifest struct {
 	bundle, image fileid.Handle
 	sealed        *identity.SealedResourceEvidence
 	program, key  string
+	// file holds an image read only for its trust, with no sealed manifest.
+	file *os.File
 }
 
 func (h *heldApplicationManifest) Close() error {
@@ -37,6 +40,11 @@ func (h *heldApplicationManifest) Close() error {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.file != nil {
+		f := h.file
+		h.file = nil
+		return f.Close()
+	}
 	if h.sealed == nil {
 		return nil
 	}

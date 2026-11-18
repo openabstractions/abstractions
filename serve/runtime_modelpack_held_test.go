@@ -31,7 +31,7 @@ func TestRuntimePackingHoldsTheCataloguesPlainFile(t *testing.T) {
 	if !p.resultHeld(model) {
 		t.Fatal("a result was free before the catalogue opened")
 	}
-	catalogue, err := modelpack.OpenCatalogue(modelpack.CatalogueOptions{Dir: filepath.Join(t.TempDir(), "catalogue")})
+	catalogue, err := modelpack.OpenCatalogue(modelpack.CatalogueOptions{Context: t.Context(), Dir: filepath.Join(t.TempDir(), "catalogue")})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -49,7 +49,7 @@ func TestPersonFacingSetupWordsAreRetiredFree(t *testing.T) {
 			t.Errorf("blocker %q", blocker)
 		}
 	}
-	for _, engine := range []AppID{Lemonade, TheNoise, PyTorch} {
+	for _, engine := range []AppID{SelectionEngine, TheNoise, PyTorch} {
 		if retiredWords.MatchString(engineFeatureTitle(engine)) {
 			t.Errorf("feature title %q", engineFeatureTitle(engine))
 		}

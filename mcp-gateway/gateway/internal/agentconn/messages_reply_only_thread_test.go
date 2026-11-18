@@ -107,7 +107,7 @@ const replyOnlyFixtureLifetime = time.Hour
 
 func TestReplyOnlyCodexTurnRepliesToANoteAndSendsInItsThread(t *testing.T) {
 	_, ctx, _ := mainDiagnosticFixture(t)
-	binding := codexReceiverTestBinding(t)
+	binding := receiverTestBinding(t)
 	chat := "chat-" + strings.Repeat("8", 48)
 	state, err := openTurnWakeReceipt(ctx, "oa-codex-integration", chat, binding.thread)
 	if err != nil {
@@ -119,6 +119,7 @@ func TestReplyOnlyCodexTurnRepliesToANoteAndSendsInItsThread(t *testing.T) {
 		decideFullTools: func(context.Context, string) (rightswire.Decision, error) {
 			return rightswire.Decision{Outcome: rightswire.DecisionOutcomeNotGranted}, nil
 		}}
+	declareHostLikeCodex(b)
 	b.useWakeState(state)
 	client := replyOnlyServer(t, ctx, b)
 	call := func(name string, args map[string]any) *mcp.CallToolResult {
@@ -154,7 +155,7 @@ func TestReplyOnlyAdapterTurnRepliesToANoteAndSendsInItsThread(t *testing.T) {
 	for _, application := range []string{"oa-claude-integration", "oa-opencode-integration"} {
 		t.Run(application, func(t *testing.T) {
 			_, ctx, _ := mainDiagnosticFixture(t)
-			binding := codexReceiverTestBinding(t)
+			binding := receiverTestBinding(t)
 			chat := "chat-" + strings.Repeat("9", 48)
 			state, err := hostWakeReceipt(ctx, application, chat, binding.thread)
 			if err != nil {
@@ -209,7 +210,7 @@ func TestReplyOnlyAdapterTurnRepliesToANoteAndSendsInItsThread(t *testing.T) {
 // even when the wake prompt's title rule names no one.
 func TestReplyOnlyWokenTurnMessagesItsSenderByName(t *testing.T) {
 	_, ctx, _ := mainDiagnosticFixture(t)
-	binding := codexReceiverTestBinding(t)
+	binding := receiverTestBinding(t)
 	chat := "chat-" + strings.Repeat("c", 48)
 	state, err := hostWakeReceipt(ctx, "oa-claude-integration", chat, binding.thread)
 	if err != nil {

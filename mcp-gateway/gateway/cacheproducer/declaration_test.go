@@ -52,7 +52,7 @@ func TestCompanionExplicitNoneAndMissingDeclaration(t *testing.T) {
 	reading, err := observeCompanionDeclaration(ctx, aggregate, func(context.Context, string, string, []string) ([]byte, error) {
 		t.Fatal("none invoked vendor")
 		return nil, nil
-	}, nil)
+	})
 	if err != nil || reading.State != CopyCurrent {
 		t.Fatal(reading, err)
 	}
@@ -120,7 +120,7 @@ func TestCompanionRecordedClaudeVersionSurvivesNewTemplateAndRejectsDrift(t *tes
 			if err != nil {
 				t.Fatal(err)
 			}
-			reading, err := observeCompanionDeclaration(t.Context(), aggregate, vendor.run, nil)
+			reading, err := observeCompanionDeclaration(t.Context(), aggregate, vendor.run)
 			if edge == "old-version" {
 				if err != nil || reading.State != CopyCurrent {
 					t.Fatal(reading, err)
@@ -132,46 +132,39 @@ func TestCompanionRecordedClaudeVersionSurvivesNewTemplateAndRejectsDrift(t *tes
 	}
 }
 
-func TestCompanionCodexReceiptBindsHelperAndActualCacheDigests(t *testing.T) {
-	config, home := t.TempDir(), t.TempDir()
-	t.Setenv("CODEX_HOME", home)
-	state := filepath.Join(config, "codex-connections")
-	if err := privatedir.Make(state); err != nil {
+// A declaration with a member of Codex's owner, as 0.9.0 and 0.9.1 preview 4
+// recorded, is refused by the parser; the same member under Claude's owner
+// is read.
+func TestCompanionDeclarationRefusesTheCodexOwner(t *testing.T) {
+	o, self, _ := cachedClaudePlugin(t)
+	o.State = filepath.Join(t.TempDir(), "claude-connections")
+	if err := privatedir.Make(o.State); err != nil {
 		t.Fatal(err)
 	}
-	self, cli := filepath.Join(t.TempDir(), "helper.exe"), filepath.Join(t.TempDir(), "cli.exe")
-	for _, p := range []string{self, cli} {
-		if err := os.WriteFile(p, []byte("inert identity fixture"), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	image, _, err := setupIdentityClosed(t.Context(), self, false)
+	ctx := t.Context()
+	image, _, err := setupIdentityClosed(ctx, self, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	carrier := filepath.Join(state, "codex-setup-declared.json")
-	raw, err := DesiredCompanion(t.Context(), CompanionSelection{Host: "codex", Requirement: "required", State: state, CLI: cli, Name: "OpenAbstractions"}, carrier, self, image.Key())
+	raw, err := DesiredCompanion(ctx, CompanionSelection{Host: "claude", Requirement: "none", State: o.State, CLI: o.CLI, Scope: "user", Name: "OpenAbstractions"}, filepath.Join(o.State, "claude-setup-declared.json"), self, image.Key())
 	if err != nil {
 		t.Fatal(err)
 	}
-	declaredCarrier(t, carrier, self, raw)
-	if reading, err := observeCompanionDeclaration(t.Context(), raw, nil, nil); err == nil || reading.State == CopyCurrent {
-		t.Fatal("missing required receipt became ready")
-	}
-	vendor := &copyHookVendor{home: home}
-	status := ""
-	if err := ApplyCodexStatus(t.Context(), CodexOptions{Action: "connect", State: state, CLI: cli, Name: "OpenAbstractions", Program: self, FileKey: image.Key()}, home, vendor.run, &status); err != nil {
+	if err := ValidateCompanionDeclaration(raw); err != nil {
 		t.Fatal(err)
 	}
-	reading, err := observeCompanionDeclaration(t.Context(), raw, nil, vendor.run)
-	if err != nil || reading.State != CopyCurrent {
-		t.Fatal(reading, err)
-	}
-	path := filepath.Join(home, "plugins", "cache", vendor.name, codexHookPlugin, codexHookVersion, "hooks", "hooks.json")
-	if err := os.WriteFile(path, []byte("changed cache"), 0600); err != nil {
+	d, err := parseCompanion(raw)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if reading, err := observeCompanionDeclaration(t.Context(), raw, nil, vendor.run); err == nil || reading.State == CopyCurrent {
-		t.Fatal("changed cached bytes became ready")
+	m := &d.Members[0]
+	m.Owner = "mcp-gateway/codex"
+	m.Binding = PluginHash([]byte(m.Owner + "\x00" + m.State + "\x00" + m.Project + "\x00" + m.Scope + "\x00" + m.Name))
+	codex, err := canonicalCompanion(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateCompanionDeclaration(codex); err == nil {
+		t.Fatal("a Codex member is read")
 	}
 }

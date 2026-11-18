@@ -105,6 +105,8 @@ type providerSupervisor struct {
 	activationGeneration uint64 // changes when this launch can no longer become ready
 
 	wanted     chan struct{}
+	followWake chan struct{} // a request or a new ready reading takes up a follow its engine paused
+	followOpen atomic.Int32  // the model follow's kept sessions with the provider now open
 	wantedOnce sync.Once
 	stop       chan struct{}
 	stopOnce   sync.Once
@@ -188,7 +190,7 @@ func (s *providerSupervisor) liveServerChild() *providerChildServer {
 }
 
 func newProviderSupervisor(p *runtimeProviders, f providerFile) *providerSupervisor {
-	s := &providerSupervisor{p: p, file: f, wanted: make(chan struct{}), firstRead: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{}), retry: make(chan struct{}, 1)}
+	s := &providerSupervisor{p: p, file: f, wanted: make(chan struct{}), followWake: make(chan struct{}, 1), firstRead: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{}), retry: make(chan struct{}, 1)}
 	if !f.Declaration.remote() {
 		s.endpoint, s.endpointErr = p.supervisedEndpoint(f.Declaration)
 	}
@@ -703,6 +705,9 @@ func (s *providerSupervisor) launch(launches int) (more, everReady bool) {
 		return false, false
 	}
 	d := s.file.Declaration
+	followCtx, stopFollow := context.WithCancel(context.Background())
+	defer stopFollow()
+	following := false
 	// A program or folder moved into an engine package's folder since the
 	// declaration was read is that package's too (architect ruling 48a.2).
 	// The launch reads refused and counts as a failed start; each later
@@ -927,8 +932,16 @@ func (s *providerSupervisor) launch(launches int) (more, everReady bool) {
 			return true, everReady
 		case <-tick:
 		}
+		wasReady := ready
 		ready = s.probeLaunched()
+		if ready && !wasReady {
+			s.wakeFollow()
+		}
 		everReady = everReady || ready
+		if ready && !s.readingOnly && !following && s.p != nil && s.p.liveReadings != nil && d.liveModels() {
+			following = true
+			go s.followModels(followCtx)
+		}
 		if s.readingOnly && s.wantedNow() {
 			// A request arrived during the reading-only start: the started
 			// provider is handed over to it and keeps running.

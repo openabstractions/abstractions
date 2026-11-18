@@ -56,7 +56,7 @@ func TestReviewFullToolsRuleOnTheSenderInboxGoesWhenItsChatRetires(t *testing.T)
 	if got := policy.ReadRule(subject, grants.ApplicationMessageFullToolsAction, resource); got.Outcome != rwire.RuleReadOutcomeFound {
 		t.Fatal("the Allow wrote no rule on the sender inbox", resource)
 	}
-	if err := store.retireChatQueue(t.Context(), account, "app:native-agent", inbox, msg.UndeliveredReasonContextClosed, messageCanonicalChatRequest); err != nil {
+	if err := store.retireChatQueue(t.Context(), account, "app:native-agent", inbox, msg.UndeliveredReasonContextClosed, store.messageCanonicalChatRequest(t.Context())); err != nil {
 		t.Fatal(err)
 	}
 	if got := policy.ReadRule(subject, grants.ApplicationMessageFullToolsAction, resource); got.Outcome == rwire.RuleReadOutcomeFound {
@@ -82,7 +82,7 @@ func TestReviewRetiredChatRuleGoesAfterAFailedRevoke(t *testing.T) {
 	saved := revokeFullToolsRule
 	revokeFullToolsRule = func(*runtimeRights, rwire.Subject, string, string) error { return errors.New("revoke failed") }
 	t.Cleanup(func() { revokeFullToolsRule = saved })
-	if err := store.retireChatQueue(t.Context(), account, "app:native-agent", inbox, msg.UndeliveredReasonContextClosed, messageCanonicalChatRequest); err != nil {
+	if err := store.retireChatQueue(t.Context(), account, "app:native-agent", inbox, msg.UndeliveredReasonContextClosed, store.messageCanonicalChatRequest(t.Context())); err != nil {
 		t.Fatal(err)
 	}
 	revokeFullToolsRule = saved

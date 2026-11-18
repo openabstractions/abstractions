@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -38,7 +39,16 @@ func TestFormerComfyUIHostDeclarationLeavesTheRouterComplete(t *testing.T) {
 	if evidence.incomplete {
 		t.Fatalf("a former ComfyUI declaration left the router read incomplete; reports %v", reports)
 	}
-	if len(hosts) != 1 || hosts[0].Name != "ollama" {
+	// The former ComfyUI row stays as a reason-only host beside ollama.
+	var served, reasons []string
+	for _, h := range hosts {
+		if h.ReasonOnly {
+			reasons = append(reasons, h.Name)
+		} else {
+			served = append(served, h.Name)
+		}
+	}
+	if strings.Join(served, " ") != "ollama" || strings.Join(reasons, " ") != "comfyui" {
 		t.Fatalf("routes %+v", hosts)
 	}
 }

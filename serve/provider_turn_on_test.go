@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/openabstractions/abstraction-identity/go/trustedpath/trustedpathtest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,7 +14,6 @@ import (
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
-	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )
 
 func TestRegistryTurnOnDeclarationChecksRevisionAndRetainedAdmission(t *testing.T) {
@@ -373,7 +373,7 @@ func TestRegistryTurnOnLegacyDeclareAppliesWithoutClearingTheMask(t *testing.T) 
 	if err := os.WriteFile(program, []byte("inert declaration fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	program = plugtest.PlaceFile(t, program)
+	program = trustedpathtest.PlaceFile(t, program)
 	f := registry3LegacyFile(name, program)
 	registry3WriteLegacy(t, p.installation, f)
 	if err := p.disable(name); err != nil {
@@ -397,7 +397,7 @@ func TestRegistryTurnOnLegacyDeclareAppliesWithoutClearingTheMask(t *testing.T) 
 	if err := os.WriteFile(independentProgram, []byte("independent declaration fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	independentProgram = plugtest.PlaceFile(t, independentProgram)
+	independentProgram = trustedpathtest.PlaceFile(t, independentProgram)
 	independent := registry3LegacyFile(name, independentProgram)
 	if out := r.Declare(t.Context(), caller, withdrawFollowRevision(t, p), independent.Declaration.wire()); out.Outcome != wire.DeclarationEditOutcomeApplied ||
 		out.Reason != "" {
@@ -488,7 +488,7 @@ func TestRegistryTurnOnLegacyDeclareRechecksLowerImageAfterCapture(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	placed := plugtest.PlaceTree(t, dir)
+	placed := trustedpathtest.PlaceTree(t, dir)
 	lowerPath, program = filepath.Join(placed, filepath.Base(lowerPath)), filepath.Join(placed, filepath.Base(program))
 	const name = "held-engine"
 	product := registry3LegacyFile(name, lowerPath)

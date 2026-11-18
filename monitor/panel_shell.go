@@ -156,6 +156,8 @@ type panelNavItem struct {
 	Icon  string
 	Segoe string
 	SF    string
+	// Words are other names a person may search for this page by.
+	Words string
 }
 
 // panelNavItems is the sidebar in order (SPEC §4; P-J1a, T13's page table:
@@ -172,12 +174,11 @@ type panelNavItem struct {
 // EA18, History E81C, Download E896, Devices E772, Cloud E753, ReportDocument
 // E9F9, Permissions (a key) E8D7, Setting E713.
 var panelNavItems = []panelNavItem{
-	{ID: "status", Label: "Apps", Path: "/", Group: "main", Icon: iconStatus, Segoe: "E71D", SF: "square.grid.2x2"},
+	{ID: "status", Label: "Apps", Path: "/", Group: "main", Icon: iconStatus, Segoe: "E71D", SF: "square.grid.2x2", Words: "Catalog add app install connect"},
 	{ID: "work", Label: "Activity", Path: "/work", Group: "main", Icon: iconWork, Segoe: "E81C", SF: "clock.arrow.circlepath"},
 	{ID: "downloads", Label: "Downloads", Path: "/downloads", Group: "main", Icon: iconDownloads, Segoe: "E896", SF: "arrow.down.circle"},
 	{ID: "card", Label: "Device", Path: "/card", Group: "main", Icon: iconCard, Segoe: "E772", SF: "memorychip"},
 	{ID: "rights", Label: "Permissions", Path: "/rights", Group: "main", Icon: iconRights, Segoe: "EA18", SF: "hand.raised"},
-	{ID: "setup", Label: "Catalog", Path: "/setup", Group: "main", Icon: iconSetup, Segoe: "E7C1", SF: "sparkles"},
 	{ID: "inference", Label: "Models", Path: "/inference", Group: "more", Icon: iconInference, Segoe: "E99A", SF: "brain"},
 	{ID: "storage", Label: "Storage", Path: "/storage", Group: "more", Icon: iconStorage, Segoe: "EDA2", SF: "internaldrive"},
 	{ID: "registry", Label: "Services", Path: "/registry", Group: "more", Icon: iconRegistry, Segoe: "E753", SF: "server.rack"},
@@ -195,6 +196,7 @@ const navBadgeID = "rights"
 var navAliases = map[string]string{
 	"/get-started": "/setup",
 	"/apps":        "/",
+	"/catalog":     "/",
 	"/models":      "/inference",
 	"/permissions": "/rights",
 	"/activity":    "/work",
@@ -227,6 +229,8 @@ func navItemByPath(path string) (panelNavItem, bool) {
 	switch path {
 	case "/questions":
 		path = "/rights"
+	case "/setup":
+		path = "/"
 	case "/logging", "/identity", "/explore":
 		path = "/settings"
 	}
@@ -380,6 +384,9 @@ func navSections() map[string][]navSection {
 // sections' titles and words; navSearchScript compares them in any case.
 func navSearchText(item panelNavItem) string {
 	parts := []string{item.Label}
+	if item.Words != "" {
+		parts = append(parts, item.Words)
+	}
 	for _, section := range navSections()[item.ID] {
 		parts = append(parts, section.Search())
 	}
@@ -393,6 +400,10 @@ func (s navSection) Search() string {
 
 func panelNav(key, active string) string {
 	// Every WriteString below targets a strings.Builder, which never errors.
+	// The engine setup page has no entry of its own; it sits under Apps.
+	if active == "setup" {
+		active = "status"
+	}
 	var b strings.Builder
 	keyed := func(path string) string { return path + "?k=" + url.QueryEscape(key) }
 	item := func(entry panelNavItem) {
@@ -839,7 +850,7 @@ const navSearchScript = `<script>
   }
   function appTitle(e) { var d = e && e.application && e.application.Descriptor; return e && (e.title || d && d.Title || e.name) }
   var rowSources = [
-    ['/setup/integrations', function (v) { return (v.integrations || []).map(function (g) { var here = g && g.installed && g.connected; return [g && g.title, here ? '/' : '/setup', here ? 'Apps' : 'Catalog'] }) }],
+    ['/setup/integrations', function (v) { return (v.integrations || []).map(function (g) { return [g && g.title, '/', 'Apps'] }) }],
     ['/apps/registrations?source=applications&cursor=&wait_ms=0', function (v) { return rowNames(v.entries, appTitle, '/', 'Apps') }],
     ['/apps/registrations?source=providers&cursor=&wait_ms=0', function (v) { return rowNames(v.entries, appTitle, '/', 'Apps') }],
     ['/inference/library', function (v) { return rowNames(v.models, function (m) { return m && (m.title || m.name) }, '/inference', 'Models') }],
@@ -1117,6 +1128,9 @@ function oaActionFallback(action){
 }
 var oaTitles=typeof oaProductTitles==='object'&&oaProductTitles||{};
 var oaResourceTitles=oaTitles.resources||{};
+// oaSourceTitles names app-declared engines and stores by their app's
+// registered title, as the Models page reads them.
+var oaSourceTitles={};
 // oaResourceLabel names a graphics-card resource ("card:<n>", the resource
 // table's own index for that card) "Graphics card" for the first one and
 // "Graphics card <n+1>" for each after it, instead of the raw id (task
@@ -1138,7 +1152,7 @@ function oaResourceLabel(resource){
  // A bare name ("hf", a model registry) reads as its app's name, else its
  // words.
  // A trailing "-<hex>" instance or digest part names no product.
- var title=function(name){name=name.replace(/-[0-9a-f]{4,}$/,'');var words=name.replace(/[-_.]+/g,' ');return Object.prototype.hasOwnProperty.call(oaResourceTitles,name)&&oaResourceTitles[name]?oaResourceTitles[name]:words.charAt(0).toUpperCase()+words.slice(1)};
+ var title=function(name){name=name.replace(/-[0-9a-f]{4,}$/,'');if(Object.prototype.hasOwnProperty.call(oaSourceTitles,name)&&oaSourceTitles[name])return oaSourceTitles[name];var words=name.replace(/[-_.]+/g,' ');return Object.prototype.hasOwnProperty.call(oaResourceTitles,name)&&oaResourceTitles[name]?oaResourceTitles[name]:words.charAt(0).toUpperCase()+words.slice(1)};
  var store=/^store:([a-z0-9][a-z0-9_.-]*)$/.exec(resource);
  if(store)return title(store[1])+' models';
  if(resource==='awake')return 'Keeping this device awake';
@@ -1289,6 +1303,7 @@ var oaEngineTitles=oaTitles.engines||{};
 function oaEngineName(name){
  var s=String(name==null?'':name).trim(),key=s.toLowerCase().replace(/-[0-9a-f]{4,}$/,'');
  if(!s)return 'Unnamed engine';
+ if(Object.prototype.hasOwnProperty.call(oaSourceTitles,key)&&oaSourceTitles[key])return oaSourceTitles[key];
  if(Object.prototype.hasOwnProperty.call(oaEngineTitles,key))return oaEngineTitles[key];
  return oaNameWords(s.replace(/-[0-9a-f]{4,}$/,''));
 }

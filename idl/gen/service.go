@@ -72,7 +72,7 @@ func (p *parser) serviceDef() error {
 			return e
 		}
 		for k := range ann {
-			if k != "doc" && k != "idempotent" && k != "readonly" && k != "idempotency_key" && k != "remote" && k != "observe" && k != "observe_next" && k != "result_present" && k != "result_when" && k != "result_is" && k != "crash_hook" && k != "client" && k != "idempotency_key_from" && k != "events" {
+			if k != "doc" && k != "idempotent" && k != "readonly" && k != "idempotency_key" && k != "remote" && k != "observe" && k != "observe_next" && k != "result_present" && k != "result_when" && k != "result_is" && k != "crash_hook" && k != "client" && k != "idempotency_key_from" && k != "events" && k != "waits" {
 				return fmt.Errorf("unknown method annotation %s", k)
 			}
 		}
@@ -113,6 +113,10 @@ func (p *parser) serviceDef() error {
 			return e
 		}
 		m.NonIdempotent = ann["idempotent"] == "false"
+		if w, ok := ann["waits"]; ok && w != "true" && w != "false" {
+			return fmt.Errorf("method %s: waits takes \"true\" or \"false\"", mn)
+		}
+		m.Waits = ann["waits"]
 		if v, ok := ann["idempotency_key_from"]; ok {
 			if v != keyFormCaller {
 				return fmt.Errorf("method %s: idempotency_key_from takes only \"caller\"", mn)
@@ -1030,6 +1034,9 @@ func serviceReply(v *OAServiceFrame,payload Raw,err error)(frame []byte,outErr e
 			if limit := goParkedInventoryWait(svc, m); limit != "" {
 				fmt.Fprintf(b, "if v.Park!=nil{if args.WaitMs!=%[1]s%[2]s{return serviceReply(v,\"\",DispatchError(\"bad_value\"))};h,e:=d.Parked%[3]s(ctx,v.TimeoutMs);if e!=nil{return serviceReply(v,\"\",e)};payload,err:=d.invoke%[3]s(h,args);return serviceReply(v,payload,err)};", limit, goParkedObservations[svc.WireName].invalid, goName(m.Name))
 			}
+			if limit, ok := goDeclaredWait(m); ok {
+				fmt.Fprintf(b, "if w,ok:=ctx.Value(\"openabstractions.declared-wait\").(interface{DeclaredWait(time.Duration,func(bool)error)error});ok{var payload Raw;err=w.DeclaredWait(%s,func(expired bool)error{%sh,done:=d.handler(ctx,v);defer done();var e error;payload,e=d.invoke%s(h,args);return e});return serviceReply(v,payload,err)};", limit.duration, limit.expire, goName(m.Name))
+			}
 			fmt.Fprintf(b, "h,done:=d.handler(ctx,v);defer done();payload,err:=d.invoke%s(h,args);return serviceReply(v,payload,err)\n", goName(m.Name))
 		}
 		b.WriteString("default:return serviceReply(v,\"\",DispatchError(\"unknown_method\"))}\n}\n")
@@ -1613,4 +1620,27 @@ func cppParam(f Field) string {
 		return n + "_"
 	}
 	return n
+}
+
+// declaredWait is how generated dispatch runs a method declared as a wait:
+// the longest it waits for room, and what it sets when that time ends.
+type declaredWait struct{ duration, expire string }
+
+// goDeclaredWait reports whether m is a declared wait: an i64 wait_ms
+// argument or waits="true", and not waits="false". A wait_ms method waits for
+// room at most wait_ms and then runs with wait_ms 0; another waits for room
+// for the caller's time.
+func goDeclaredWait(m Method) (declaredWait, bool) {
+	if m.Waits == "false" {
+		return declaredWait{}, false
+	}
+	for _, f := range m.Args {
+		if f.Name == "wait_ms" && f.Type == "i64" {
+			return declaredWait{duration: "time.Duration(args.WaitMs)*time.Millisecond", expire: "if expired{args.WaitMs=0};"}, true
+		}
+	}
+	if m.Waits == "true" {
+		return declaredWait{duration: "0"}, true
+	}
+	return declaredWait{}, false
 }

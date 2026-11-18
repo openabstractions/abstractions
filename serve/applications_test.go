@@ -27,7 +27,7 @@ func TestApplicationPresenceNativeCaseSensitiveContexts(t *testing.T) {
 	ctx := context.Background()
 	state := privatetest.Dir(t)
 	app := rights.Subject{Account: "account", Program: filepath.Join(state, "opencode.exe")}
-	d, err := openApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+	d, err := openTestApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestApplicationPresenceNativeCaseSensitiveContexts(t *testing.T) {
 	if got := d.announceInSession(ctx, app, "other-session", p); got.Outcome != wire.ApplicationOutcomeForbidden {
 		t.Fatalf("foreign session: %+v", got)
 	}
-	restarted, err := openApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+	restarted, err := openTestApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestApplicationNativeNodePresenceUsesBoundProgram(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	d, err := openApplications(privatetest.Dir(t), account.Uid, func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+	d, err := openTestApplications(privatetest.Dir(t), account.Uid, func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestApplicationsLoginFollowsRegistrations(t *testing.T) {
 	dir := privatetest.Dir(t)
 	operator := rights.Subject{Account: "account", Program: filepath.Join(dir, "panel.exe")}
 	app := rights.Subject{Account: "account", Program: filepath.Join(dir, "editor.exe")}
-	d, err := openApplications(dir, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+	d, err := openTestApplications(dir, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestApplicationsLoginFollowsRegistrations(t *testing.T) {
 		t.Fatal(r)
 	}
 	check(true)
-	other, err := openApplications(privatetest.Dir(t), "other-account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+	other, err := openTestApplications(privatetest.Dir(t), "other-account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestApplicationsLoginFollowsRegistrations(t *testing.T) {
 func TestApplicationsLoginFailedPersistenceAndCanceledSnapshot(t *testing.T) {
 	ctx := context.Background()
 	dir := privatetest.Dir(t)
-	d, err := openApplications(dir, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+	d, err := openTestApplications(dir, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestApplicationPresenceOwnsEpochAndPreservesInstalledDescriptor(t *testing.
 		}
 		return s.Program == app.Program, nil
 	}
-	d, err := openApplications(state, "account", policy)
+	d, err := openTestApplications(state, "account", policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +351,7 @@ func TestApplicationPresenceOwnsEpochAndPreservesInstalledDescriptor(t *testing.
 	}
 	p.Instance = ""
 	fresh := d.announce(ctx, app, p)
-	restarted, err := openApplications(state, "account", policy)
+	restarted, err := openTestApplications(state, "account", policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,7 +381,7 @@ func TestApplicationRegistrationRejectsShortAliasOfCallingProgram(t *testing.T) 
 	state := privatetest.Dir(t)
 	// Only application.manage is held: a descriptor naming the caller through
 	// its short alias is the caller's own, decided under register_self.
-	d, err := openApplications(state, "account", func(_ context.Context, _ rights.Subject, action, _ string) (bool, error) {
+	d, err := openTestApplications(state, "account", func(_ context.Context, _ rights.Subject, action, _ string) (bool, error) {
 		return action == ActionApplicationManage, nil
 	})
 	if err != nil {
@@ -407,7 +407,7 @@ func TestApplicationSelfRegistrationUnderTheRegistrationDefault(t *testing.T) {
 	var mu sync.Mutex
 	on := true
 	var decided []string
-	d, err := openApplications(state, "account", func(_ context.Context, s rights.Subject, action, resource string) (bool, error) {
+	d, err := openTestApplications(state, "account", func(_ context.Context, s rights.Subject, action, resource string) (bool, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		decided = append(decided, action+" "+resource)
@@ -462,7 +462,7 @@ func TestApplicationRegistrationPersistsNormalizedShortProgramAlias(t *testing.T
 		t.Skip("the filesystem did not provide a distinct DOS short alias")
 	}
 	state := privatetest.Dir(t)
-	d, err := openApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+	d, err := openTestApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -495,7 +495,7 @@ func TestApplicationDirectoryFiltersHiddenChangesAndRevokedAccess(t *testing.T) 
 		}
 		return !revoked && s.Program == reader.Program && resource == "app:visible", nil
 	}
-	d, err := openApplications(state, "account", policy)
+	d, err := openTestApplications(state, "account", policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -536,7 +536,7 @@ func TestApplicationPresenceBoundsAndOwnerValidation(t *testing.T) {
 	state := privatetest.Dir(t)
 	operator := rights.Subject{Account: "a", Program: filepath.Join(state, "operator")}
 	app := rights.Subject{Account: "a", Program: filepath.Join(state, "app")}
-	d, err := openApplications(state, "a", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+	d, err := openTestApplications(state, "a", func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -581,7 +581,7 @@ func TestApplicationNativeDirectoryUsesBoundProgram(t *testing.T) {
 	program = identity.CanonicalProgramPath(filepath.Clean(program))
 	operator := rights.Subject{Account: account.Uid, Program: filepath.Join(privatetest.Dir(t), "operator.exe")}
 	app := rights.Subject{Account: account.Uid, Program: program}
-	d, err := openApplications(privatetest.Dir(t), account.Uid, func(_ context.Context, s rights.Subject, action, resource string) (bool, error) {
+	d, err := openTestApplications(privatetest.Dir(t), account.Uid, func(_ context.Context, s rights.Subject, action, resource string) (bool, error) {
 		if action == ActionApplicationManage {
 			return s.Program == operator.Program, nil
 		}
@@ -668,12 +668,12 @@ func TestApplicationSnapshotEpochCancellationAndEncodedBounds(t *testing.T) {
 	ctx := context.Background()
 	state := privatetest.Dir(t)
 	s := rights.Subject{Account: "account", Program: filepath.Join(state, "operator")}
-	d, err := openApplications(state, s.Account, func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+	d, err := openTestApplications(state, s.Account, func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
 	old := d.observe(ctx, s, "", 0)
-	restarted, err := openApplications(state, s.Account, d.decide)
+	restarted, err := openTestApplications(state, s.Account, d.decide)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -732,11 +732,11 @@ func TestApplicationPersistenceRefusesConcurrentWriterWithoutLosingState(t *test
 	ctx := context.Background()
 	s := rights.Subject{Account: "account", Program: filepath.Join(state, "operator")}
 	policy := func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil }
-	first, err := openApplications(state, s.Account, policy)
+	first, err := openTestApplications(state, s.Account, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := openApplications(state, s.Account, policy)
+	second, err := openTestApplications(state, s.Account, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -751,14 +751,14 @@ func TestApplicationPersistenceRefusesConcurrentWriterWithoutLosingState(t *test
 	if len(second.descriptors) != 0 {
 		t.Fatal("failed persistence changed live state")
 	}
-	reopened, err := openApplications(state, s.Account, policy)
+	reopened, err := openTestApplications(state, s.Account, policy)
 	if err != nil || len(reopened.descriptors) != 1 {
 		t.Fatal(reopened, err)
 	}
 	if r := reopened.remove(ctx, s, "editor"); r.Outcome != wire.ApplicationOutcomeApplied {
 		t.Fatal(r)
 	}
-	reopened, err = openApplications(state, s.Account, policy)
+	reopened, err = openTestApplications(state, s.Account, policy)
 	if err != nil || len(reopened.descriptors) != 0 {
 		t.Fatal("removed descriptor returned after restart", reopened, err)
 	}
@@ -779,7 +779,7 @@ func TestApplicationCancellationDuringPolicyReturnsNoPartialSnapshot(t *testing.
 		}
 		return true, nil
 	}
-	d, err := openApplications(state, s.Account, policy)
+	d, err := openTestApplications(state, s.Account, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -802,7 +802,7 @@ func TestApplicationLocalDirectoryRejectsRemoteRequirement(t *testing.T) {
 	if validApplicationDescriptor(v) {
 		t.Fatal("unnormalized program accepted")
 	}
-	d, err := openApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) {
+	d, err := openTestApplications(state, "account", func(context.Context, rights.Subject, string, string) (bool, error) {
 		t.Fatal("invalid input reached policy")
 		return false, nil
 	})
@@ -817,7 +817,7 @@ func TestApplicationLocalDirectoryRejectsRemoteRequirement(t *testing.T) {
 func TestApplicationHeldPersistenceLockHonorsCancellation(t *testing.T) {
 	state := privatetest.Dir(t)
 	s := rights.Subject{Account: "account", Program: filepath.Join(state, "operator")}
-	d, err := openApplications(state, s.Account, func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+	d, err := openTestApplications(state, s.Account, func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -847,7 +847,7 @@ func TestApplicationHeldPersistenceLockHonorsCancellation(t *testing.T) {
 	if result.Outcome != wire.ApplicationOutcomeUnavailable || len(d.descriptors) != 0 {
 		t.Fatal("blocked write changed state", result)
 	}
-	reopened, err := openApplications(state, s.Account, d.decide)
+	reopened, err := openTestApplications(state, s.Account, d.decide)
 	if err != nil || len(reopened.descriptors) != 0 {
 		t.Fatal("cancelled registration committed", reopened, err)
 	}

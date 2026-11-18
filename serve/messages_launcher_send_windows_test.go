@@ -23,7 +23,7 @@ func TestBoxedLauncherExactClosedLocatorAcceptsThroughNativeSend(t *testing.T) {
 	request := msg.SendRequest{To: "app:" + messageRosterHelper, Context: name, Kind: msg.KindNote,
 		Body: "exact closed locator", IdempotencyKey: "one", ExpiresUnixMs: f.now.Add(time.Hour).UnixMilli()}
 	out, err := sender.Send(instance, "source", request)
-	if err != nil || out.Outcome != msg.OutcomeSent || !out.ReceiverWatching || out.Reason != "opencode_closed" || out.ChatTitle != chats[0].Title {
+	if err != nil || out.Outcome != msg.OutcomeSent || !out.ReceiverWatching || out.Reason != "receiver_closed" || out.ChatTitle != chats[0].Title {
 		t.Fatal(out, err)
 	}
 	accepted := out
@@ -33,7 +33,7 @@ func TestBoxedLauncherExactClosedLocatorAcceptsThroughNativeSend(t *testing.T) {
 	}
 	out, err = sender.Send(instance, "source", request)
 	if err != nil || out.Outcome != msg.OutcomeSent || out.MessageID != accepted.MessageID || out.ContextID != accepted.ContextID ||
-		out.ChatTitle != chats[0].Title || out.Reason != "opencode_closed" {
+		out.ChatTitle != chats[0].Title || out.Reason != "receiver_closed" {
 		t.Fatalf("permitted replay: %+v %v", out, err)
 	}
 

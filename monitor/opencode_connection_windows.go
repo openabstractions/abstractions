@@ -28,7 +28,7 @@ func (h *installedConnectionHost) Check(ctx context.Context) error {
 	if err := h.claudePanelImage.Check(ctx); err != nil {
 		return err
 	}
-	descriptor, err := readApplicationManifest(h.path)
+	descriptor, err := readApplicationManifest(ctx, h.path)
 	if err != nil {
 		return err
 	}
@@ -60,8 +60,8 @@ func holdInstalledConnectionHost(ctx context.Context, connection installedAgentC
 	if err != nil {
 		return zero, nil, err
 	}
-	descriptor, err := readApplicationManifest(path)
-	official, found := catalogOfficialProgram(setup.AppID(connection.party))
+	descriptor, err := readApplicationManifest(ctx, path)
+	official, found := declaredHostOf(ctx, setup.AppID(connection.party))
 	if err != nil || !found || descriptor.Name != string(connection.party) || descriptor.Activation != nil ||
 		descriptor.Program != filepath.Join(local, filepath.FromSlash(official.LocalAppData)) {
 		return zero, nil, errors.Join(err, manifest.Close(), fmt.Errorf("installed %s manifest differs from the canonical host", connection.title))

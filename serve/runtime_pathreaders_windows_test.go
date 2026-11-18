@@ -38,7 +38,7 @@ func TestLinkReadingStartsAfreshEachRemovalPass(t *testing.T) {
 		t.Fatal("a junction made before the pass went unseen")
 	}
 
-	catalogue, err := modelpack.OpenCatalogue(modelpack.CatalogueOptions{Dir: filepath.Join(t.TempDir(), "catalogue"), Logf: t.Logf})
+	catalogue, err := modelpack.OpenCatalogue(modelpack.CatalogueOptions{Context: t.Context(), Dir: filepath.Join(t.TempDir(), "catalogue"), Logf: t.Logf})
 	if err != nil {
 		t.Fatal(err)
 	}

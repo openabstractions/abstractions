@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"log"
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
@@ -11,6 +13,7 @@ import (
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/probe"
 	identity "github.com/openabstractions/abstraction-identity"
+	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
 	iclient "github.com/openabstractions/abstraction-inference/go/client"
 	resclient "github.com/openabstractions/abstraction-resource/go/client"
 	"github.com/openabstractions/abstraction-resource/go/instrument"
@@ -58,6 +61,9 @@ type appFacts struct {
 	// SharesCard: the app is a kept OA integration, which holds the graphics
 	// card through OpenAbstractions (its hold on card:0 written by the Keep).
 	SharesCard bool `json:"sharesCard"`
+	// NotAllowed is what the app's manifest asks for that nothing allows
+	// yet; each is asked for at its first use.
+	NotAllowed []appNotAllowed `json:"notAllowed"`
 	// Running is whether the app has a live instance now, so the page's
 	// Open/Running button follows an app that stops or that an agent opens.
 	Running bool `json:"running"`
@@ -65,6 +71,15 @@ type appFacts struct {
 	// runs (app_started.go): the page shows its line, with Stop when the
 	// app's kept manifest declares a starter-only stop.
 	Started *appStarted `json:"started,omitempty"`
+	// Messages is the app's newest message to or from another app, for
+	// Recent activity; empty when the history has none or is unreadable.
+	Messages []appMessage `json:"messages"`
+}
+
+// appMessage is one message the app sent or received, as a sentence.
+type appMessage struct {
+	Label  string `json:"label"`
+	UnixMs int64  `json:"unixMs"`
 }
 
 // integrationHoldWhy is the provenance the runtime writes on a kept OA
@@ -169,7 +184,9 @@ func (p *servicePanel) appFacts(w http.ResponseWriter, r *http.Request, name str
 	p.appRuleFacts(ctx, mine, names, &facts)
 	facts.Rules = presentRuleRows(names, facts.Rules)
 	appDefaultFacts(ctx, *entry, &facts)
+	p.appNotAllowedFacts(ctx, name, &facts)
 	p.appCallFacts(ctx, mine, registry, &facts)
+	appMessageFacts(ctx, mine, names, &facts)
 	panelJSON(w, facts)
 }
 
@@ -379,4 +396,53 @@ func shippedServer(host iclient.HostEntry, providers []providerState) bool {
 		}
 	}
 	return false
+}
+
+// appMessageFacts finds the app's newest message in the first page of the
+// message history the Activity page reads. An unreadable history leaves
+// Messages empty and writes one log line.
+func appMessageFacts(ctx context.Context, mine *sameProgram, names *programTitler, facts *appFacts) {
+	facts.Messages = []appMessage{}
+	reader, target, err := messageActivityHistory(ctx)
+	if err != nil {
+		log.Printf("app page: the message history is unavailable: %v", err)
+		return
+	}
+	page, err := reader.Read(target, "", 64, 65536)
+	if err != nil || page.Outcome != logwire.HistoryPageOutcomePage {
+		log.Printf("app page: the message history read failed: %v", err)
+		return
+	}
+	var newest appMessage
+	for _, record := range page.Records {
+		a := record.Attrs
+		if record.Msg != "Application message" || a["oa_message"] != "1" {
+			continue
+		}
+		at, err := strconv.ParseInt(a["accepted_at"], 10, 64)
+		if err != nil || at <= newest.UnixMs {
+			continue
+		}
+		other, sent := "", false
+		switch {
+		case a["from_program"] != "" && mine.is(a["from_program"]):
+			other, sent = a["to_program"], true
+		case a["to_program"] != "" && mine.is(a["to_program"]):
+			other = a["from_program"]
+		default:
+			continue
+		}
+		title, known := names.title(other)
+		if !known {
+			title = "another app"
+		}
+		label := "Received a message from " + messageActivityLabel(title)
+		if sent {
+			label = "Sent a message to " + messageActivityLabel(title)
+		}
+		newest = appMessage{Label: label, UnixMs: at}
+	}
+	if newest.UnixMs > 0 {
+		facts.Messages = append(facts.Messages, newest)
+	}
 }

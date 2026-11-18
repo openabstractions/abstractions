@@ -6,12 +6,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -53,9 +57,12 @@ type agentUpdateCapture struct {
 	Release                               *agentNativeRelease
 	Maintenance                           *agentMaintenanceCapture
 	Backup                                string
-	CompanionsBefore, CompanionsAfter     json.RawMessage
-	CommittedRevision                     string
-	CompanionBackup                       json.RawMessage
+	// CompanionsBefore, CompanionsAfter and CompanionBackup are kept byte
+	// for byte as earlier releases wrote them, so their marks stay
+	// readable; only the members still served are acted on.
+	CompanionsBefore, CompanionsAfter json.RawMessage
+	CommittedRevision                 string
+	CompanionBackup                   json.RawMessage
 }
 
 func (u *applicationAgentUpdate) valid() bool {
@@ -93,7 +100,7 @@ func (u *applicationAgentUpdate) valid() bool {
 		if len(m.CompanionBackup) > 0 && (len(m.CompanionBackup) > 256<<10 || !json.Valid(m.CompanionBackup)) {
 			return false
 		}
-		if m.Maintenance != nil && (!m.Maintenance.Kept.valid() || m.Maintenance.Kept.Current.proven() && !m.Maintenance.Kept.Current.provenFor(m.Old) || m.Maintenance.Question == "" || m.Maintenance.AnsweredMs <= 0) {
+		if m.Maintenance != nil && (!m.Maintenance.Kept.validFor(m.Maintenance.basis()) || m.Maintenance.Kept.Current.proven() && !m.Maintenance.Kept.Current.provenFor(m.Old) || (m.Maintenance.Question == "") != (m.Maintenance.basis() != agentBasisQuestion) || m.Maintenance.AnsweredMs <= 0) {
 			return false
 		}
 		if u.Maintenance {
@@ -167,8 +174,14 @@ func retireAgentUpdateMarks(marks map[string]selfMark, retired map[string]bool) 
 			continue
 		}
 		a := *m.Agent
-		a.UpdateReservation = ""
-		a.Update = nil
+		if retired[a.UpdateReservation] {
+			a.UpdateReservation = ""
+		}
+		// A member's own update that is not retired, such as a committed
+		// one with its Undo, stays.
+		if a.Update != nil && retired[a.Update.ID] {
+			a.Update = nil
+		}
 		m.Agent = &a
 		marks[name] = m
 	}
@@ -351,6 +364,19 @@ func (d *applicationDirectory) findAgentUpdate(ctx context.Context, s rights.Sub
 func agentUpdateQuestionExpired(u *applicationAgentUpdate, view applications.AgentUpdateResult) bool {
 	return !u.Committed && !u.Maintenance && view.Outcome == applications.OutcomeConflict && view.Reason == "question_gone"
 }
+
+// errAgentUpdateNotAnImage refuses a file that cannot be an update image: a
+// second name on it, a link or folder at its name, or a size of 0 or over
+// 256 MiB.
+var errAgentUpdateNotAnImage = errors.New("agent update: bounded regular image required")
+
+// agentUpdateNotThisImage reports a read that found no image at the name: the
+// file is gone or errAgentUpdateNotAnImage refused it. Such a state does not
+// pass by itself; any other read error may.
+func agentUpdateNotThisImage(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, errAgentUpdateNotAnImage)
+}
+
 func updateImage(ctx context.Context, program string) (pin agentUpdateImage, err error) {
 	return heldUpdateImage(ctx, program, nil)
 }
@@ -359,6 +385,9 @@ func updateImage(ctx context.Context, program string) (pin agentUpdateImage, err
 // accept the open file whose key and bytes it returns.
 func heldUpdateImage(ctx context.Context, program string, held func(*os.File) bool) (pin agentUpdateImage, err error) {
 	h, err := fileid.Open(ctx, fileid.Self, program, fileid.Options{Links: fileid.RefuseLinks, Read: true})
+	if errors.Is(err, fileid.ErrLink) {
+		return pin, fmt.Errorf("%w: %w", errAgentUpdateNotAnImage, err)
+	}
 	if err != nil {
 		return pin, err
 	}
@@ -368,7 +397,7 @@ func heldUpdateImage(ctx context.Context, program string, held func(*os.File) bo
 		return pin, err
 	}
 	if h.FileID().IsDir() || h.FileID().Links() != 1 || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > 256<<20 {
-		return pin, errors.New("agent update: bounded regular image required")
+		return pin, errAgentUpdateNotAnImage
 	}
 	hash := sha256.New()
 	n, err := io.Copy(hash, io.LimitReader(h.File(), info.Size()+1))
@@ -383,6 +412,9 @@ func heldUpdateImage(ctx context.Context, program string, held func(*os.File) bo
 	}
 	pin = agentUpdateImage{Program: h.FileID().Path(), Key: h.FileID().Key(), Hash: hex.EncodeToString(hash.Sum(nil)), Bytes: n}
 	named, err := fileid.Resolve(ctx, fileid.Self, program, fileid.Options{Links: fileid.RefuseLinks})
+	if errors.Is(err, fileid.ErrLink) {
+		return pin, fmt.Errorf("%w: %w", errAgentUpdateNotAnImage, err)
+	}
 	if err != nil {
 		return pin, err
 	}
@@ -394,6 +426,21 @@ func heldUpdateImage(ctx context.Context, program string, held func(*os.File) bo
 func sameUpdateImage(a, b agentUpdateImage) bool {
 	return a.Key == b.Key && a.Hash == b.Hash && a.Bytes == b.Bytes
 }
+
+// agentUpdateMembersRunStaged reports whether every member of u already runs
+// exactly its staged image, read from its registered program now. The staged
+// images were bound to the source at prepare, so such an update has nothing
+// left to place and commits without the installed source.
+func (d *applicationDirectory) agentUpdateMembersRunStaged(ctx context.Context, u *applicationAgentUpdate) bool {
+	for _, m := range u.Members {
+		v, _, err := d.agentSnapshot(ctx, m.Application)
+		if err != nil || !updateImageMatches(ctx, m.Staged, v.Program) {
+			return false
+		}
+	}
+	return len(u.Members) > 0
+}
+
 func updateImageMatches(ctx context.Context, expected agentUpdateImage, program string) bool {
 	now, err := updateImage(ctx, program)
 	return err == nil && sameUpdateImage(expected, now)
@@ -855,20 +902,190 @@ func (d *applicationDirectory) agentUpdateView(ctx context.Context, u *applicati
 	return result
 }
 
-func (d *applicationDirectory) moveAgentUpdatePins(ctx context.Context, u *applicationAgentUpdate) bool {
-	if d.connectRules == nil || d.connectRules.policy == nil {
-		return true
-	}
-	for _, c := range u.Members {
-		ok, err := d.connectRules.policy.MoveProgramImage(ctx, rights.Subject{Account: d.owner, Program: c.Old.Program}, c.Old.Hash, c.Staged.Hash)
-		if err != nil || !ok {
-			return false
+func (d *applicationDirectory) moveAgentUpdatePins(ctx context.Context, u *applicationAgentUpdate) (refused map[string]bool, ok bool) {
+	move, pinOf := d.moveProgramImage, d.programImagePin
+	if move == nil || pinOf == nil {
+		if d.connectRules == nil || d.connectRules.policy == nil {
+			return nil, true
+		}
+		policy := d.connectRules.policy
+		if move == nil {
+			move = policy.MoveProgramImage
+		}
+		if pinOf == nil {
+			pinOf = func(ctx context.Context, s rights.Subject) string { return policy.PinOf(ctx, s).Digest }
 		}
 	}
-	return true
+	for _, c := range u.Members {
+		subject := rights.Subject{Account: d.owner, Program: c.Old.Program}
+		moved, err := move(ctx, subject, c.Old.Hash, c.Staged.Hash)
+		if err != nil {
+			return nil, false
+		}
+		if moved {
+			continue
+		}
+		// A refusal also comes from a file another program holds for a
+		// moment, an unreadable file or a pending enrollment end. The member
+		// leaves only when its program holds its staged bytes and its pin
+		// names a third image; anything else is tried again.
+		pin := pinOf(ctx, subject)
+		if pin == "" || pin == c.Old.Hash || pin == c.Staged.Hash || !updateImageMatches(ctx, c.Staged, c.Old.Program) {
+			logAgentUpdateWait("applications: connection update %s: %s waits: its image pin could not be moved now", u.ID, c.Application)
+			return nil, false
+		}
+		log.Printf("applications: connection update %s: %s leaves the update; its image pin names %s, neither its old image %s nor its staged image %s", u.ID, c.Application, pin, c.Old.Hash, c.Staged.Hash)
+		if refused == nil {
+			refused = map[string]bool{}
+		}
+		refused[c.Application] = true
+	}
+	return refused, true
 }
 
+// agentUpdateSourceInstalled reports whether the source program u was
+// prepared from is still the installed source; false also when that cannot
+// be read now.
+func (d *applicationDirectory) agentUpdateSourceInstalled(ctx context.Context, u *applicationAgentUpdate) bool {
+	installed, err := d.agentUpdateSourceState(ctx, u)
+	return err == nil && installed
+}
+
+// agentUpdateSourceState reports whether the source program u was prepared
+// from is still the installed source. A source file gone, refused as an
+// image or holding other bytes is a definite no; a read that fails otherwise
+// is an error.
+func (d *applicationDirectory) agentUpdateSourceState(ctx context.Context, u *applicationAgentUpdate) (bool, error) {
+	now, err := updateImage(ctx, u.Source.Program)
+	if agentUpdateNotThisImage(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !sameUpdateImage(u.Source, now) {
+		return false, nil
+	}
+	return d.agentExcluded(ctx, u.Source.Program, u.Source.Key)
+}
+
+// releaseAfterSourceChange names each member of an uncommitted update whose
+// source is no longer installed and whose program does not hold exactly its
+// staged image. Such a member leaves the update with its enrollment and pin
+// as they are; nothing more is placed from the update. A member at a third
+// image is logged with the expected and found digests, and a member whose
+// program is refused as an image leaves too. A missing program leaves only
+// when its staged copy is gone too; while the staged copy holds the staged
+// image, or an interrupted replacement is being finished, the update waits.
+// A program that cannot be read now releases nobody: pending reports that
+// the update waits.
+func (d *applicationDirectory) releaseAfterSourceChange(ctx context.Context, u *applicationAgentUpdate) (released map[string]bool, pending bool) {
+	if u.Committed || u.Request.UndoOf != "" || d.agentUpdateMembersRunStaged(ctx, u) {
+		return nil, false
+	}
+	if installed, err := d.agentUpdateSourceState(ctx, u); err != nil || installed {
+		if err != nil {
+			logAgentUpdateWait("applications: connection update %s waits: its source could not be read now (%v)", u.ID, err)
+		}
+		return nil, err != nil
+	}
+	released = map[string]bool{}
+	for _, m := range u.Members {
+		v, _, err := d.agentSnapshot(ctx, m.Application)
+		if err != nil {
+			released[m.Application] = true
+			log.Printf("applications: connection update %s: %s leaves the update: its registration could not be read (%v)", u.ID, m.Application, err)
+			continue
+		}
+		now, err := updateImage(ctx, v.Program)
+		if errors.Is(err, fs.ErrNotExist) {
+			switch settleAgentReplacementGap(ctx, u.ID, m, v.Program, d.agentUpdatePersonAnswered(u)) {
+			case agentGapWait:
+				return nil, true
+			case agentGapSettled:
+				now, err = updateImage(ctx, v.Program)
+			}
+		}
+		if agentUpdateNotThisImage(err) {
+			released[m.Application] = true
+			log.Printf("applications: connection update %s: %s leaves the update: its program %s holds no image (%v)", u.ID, m.Application, v.Program, err)
+			continue
+		}
+		if err != nil {
+			logAgentUpdateWait("applications: connection update %s: %s waits: its program %s could not be read now (%v)", u.ID, m.Application, v.Program, err)
+			return nil, true
+		}
+		if sameUpdateImage(m.Staged, now) {
+			continue
+		}
+		released[m.Application] = true
+		if !sameUpdateImage(m.Old, now) {
+			log.Printf("applications: connection update %s: %s leaves the update at another image: expected %s, found %s", u.ID, m.Application, m.Staged.Hash, now.Hash)
+		}
+	}
+	return released, false
+}
+
+// commitAgentUpdate commits update id. An uncommitted Undo that can no longer
+// be proven, because its native action ended or a member's image changed, is
+// retired and answers source_changed.
 func (d *applicationDirectory) commitAgentUpdate(ctx context.Context, s rights.Subject, id string) applications.AgentUpdateResult {
+	result := d.commitAgentUpdateRecord(ctx, s, id)
+	if result.Outcome == applications.OutcomeConflict && (result.Reason == "person_answer" || strings.HasPrefix(result.Reason, "image_changed:")) && d.retireUnprovenUndo(ctx, id, result.Reason) {
+		return agentUpdateResult(applications.OutcomeConflict, "source_changed")
+	}
+	return result
+}
+
+// retireUnprovenUndo retires id when it is an uncommitted Undo and reports
+// whether it did. A member stopped between its two renames first gets its
+// old image back on its program name; while that fails the Undo stays.
+func (d *applicationDirectory) retireUnprovenUndo(ctx context.Context, id, why string) bool {
+	if !d.lock(ctx) {
+		return false
+	}
+	defer d.unlock()
+	retired := false
+	err := d.withRegistrationStorageLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
+		marks, base, err := d.readSelfMarksAtDescriptorLocked(ctx)
+		if err != nil {
+			return err
+		}
+		u := agentUpdateIndex(marks)[id]
+		if u == nil || u.Committed || u.Request.UndoOf == "" {
+			return nil
+		}
+		for _, m := range u.Members {
+			v, _, found := d.agentEntryLocked(legacy, m.Application)
+			if !found {
+				continue
+			}
+			if !restoreAgentGapBeforeRetire(ctx, id, m, v.Program) {
+				return fmt.Errorf("%s: its previous image is not back in place", m.Application)
+			}
+		}
+		next := maps.Clone(marks)
+		live := map[string]bool{id: true}
+		retireAgentUpdateMarks(next, live)
+		d.selfBase = base
+		if err := d.persistAgentUpdate(ctx, next, legacy, live); err != nil {
+			return err
+		}
+		retired = true
+		return nil
+	})
+	if err != nil {
+		log.Printf("applications: Undo %s stays: it could not be retired (%v)", id, err)
+		return false
+	}
+	if retired {
+		log.Printf("applications: Undo %s is retired: it can no longer be proven (%s)", id, why)
+	}
+	return retired
+}
+
+func (d *applicationDirectory) commitAgentUpdateRecord(ctx context.Context, s rights.Subject, id string) applications.AgentUpdateResult {
+
 	defer d.settleAgentAdmissionChange(ctx)()
 	if out := d.agentOperator(ctx, s); out != wire.ApplicationOutcomeApplied {
 		parsed, _ := applications.ParseOutcome(out.String())
@@ -902,16 +1119,50 @@ func (d *applicationDirectory) commitAgentUpdate(ctx context.Context, s rights.S
 	if u == nil {
 		return agentUpdateResult(applications.OutcomeUnknown, "intent")
 	}
+	anchorName := u.Members[0].Application
+	finishedAtOld := d.unservedMembersAtOld(ctx, u)
+	var leaving []agentUpdateCapture
+	if len(finishedAtOld) > 0 {
+		for _, m := range u.Members {
+			if finishedAtOld[m.Application] {
+				leaving = append(leaving, m)
+			}
+		}
+		u.Members = slices.DeleteFunc(slices.Clone(u.Members), func(m agentUpdateCapture) bool { return finishedAtOld[m.Application] })
+		u.Request.Members = slices.DeleteFunc(slices.Clone(u.Request.Members), func(m applications.AgentUpdateMember) bool { return finishedAtOld[m.Application] })
+	}
+	released, waits := d.releaseAfterSourceChange(ctx, u)
+	if waits {
+		return agentUpdateResult(applications.OutcomeUnavailable, "update_pending")
+	}
+	if len(released) > 0 {
+		if len(released) == len(u.Members) {
+			return agentUpdateResult(applications.OutcomeConflict, "source_changed")
+		}
+		if finishedAtOld == nil {
+			finishedAtOld = map[string]bool{}
+		}
+		maps.Copy(finishedAtOld, released)
+		u.Members = slices.DeleteFunc(slices.Clone(u.Members), func(m agentUpdateCapture) bool { return released[m.Application] })
+		u.Request.Members = slices.DeleteFunc(slices.Clone(u.Request.Members), func(m applications.AgentUpdateMember) bool { return released[m.Application] })
+	}
 	result := d.agentUpdateView(ctx, u)
+	if !u.Committed {
+		result.StagedImages = slices.DeleteFunc(result.StagedImages, func(image applications.AgentUpdateImage) bool { return agentUpdateUnserved(image.Application) })
+	}
 	if result.Reason != "update_ready" && result.Reason != "updated" {
 		return result
 	}
-	if !updateImageMatches(ctx, u.Source, u.Source.Program) {
-		return agentUpdateResult(applications.OutcomeConflict, "source_changed")
-	}
-	installed, err := d.agentExcluded(ctx, u.Source.Program, u.Source.Key)
-	if err != nil || !installed {
-		return agentUpdateResult(applications.OutcomeConflict, "source_changed")
+	// An Undo places retained backups and needs no installed source.
+	if u.Request.UndoOf == "" && !d.agentUpdateMembersRunStaged(ctx, u) {
+		installed, err := d.agentUpdateSourceState(ctx, u)
+		if err != nil {
+			logAgentUpdateWait("applications: connection update %s waits: its source %s could not be read now (%v)", u.ID, u.Source.Program, err)
+			return agentUpdateResult(applications.OutcomeUnavailable, "update_pending")
+		}
+		if !installed {
+			return agentUpdateResult(applications.OutcomeConflict, "source_changed")
+		}
 	}
 	if u.Maintenance && !d.agentMaintenanceProof(ctx, u) {
 		return agentUpdateResult(applications.OutcomeConflict, "person_answer")
@@ -922,7 +1173,24 @@ func (d *applicationDirectory) commitAgentUpdate(ctx context.Context, s rights.S
 		if err != nil {
 			return agentUpdateResult(applications.OutcomeConflict, "registration")
 		}
-		if updateImageMatches(ctx, m.Staged, v.Program) {
+		now, err := updateImage(ctx, v.Program)
+		if errors.Is(err, fs.ErrNotExist) {
+			switch settleAgentReplacementGap(ctx, u.ID, m, v.Program, d.agentUpdatePersonAnswered(u)) {
+			case agentGapWait:
+				return agentUpdateResult(applications.OutcomeUnavailable, "update_pending")
+			case agentGapSettled:
+				now, err = updateImage(ctx, v.Program)
+			}
+		}
+		if agentUpdateNotThisImage(err) {
+			log.Printf("applications: connection update %s: %s changed: its program %s holds no image (%v)", u.ID, m.Application, v.Program, err)
+			return agentUpdateResult(applications.OutcomeConflict, "image_changed:"+m.Application)
+		}
+		if err != nil {
+			logAgentUpdateWait("applications: connection update %s: %s waits: its program %s could not be read now (%v)", u.ID, m.Application, v.Program, err)
+			return agentUpdateResult(applications.OutcomeUnavailable, "update_pending")
+		}
+		if sameUpdateImage(m.Staged, now) {
 			if u.Maintenance && !updateImageMatches(ctx, m.Old, m.Backup) {
 				return agentUpdateResult(applications.OutcomeConflict, "image_changed:"+m.Application)
 			}
@@ -963,36 +1231,34 @@ func (d *applicationDirectory) commitAgentUpdate(ctx context.Context, s rights.S
 		if err := d.restoreAgentUndo(ctx, s, u); err != nil {
 			return agentUpdateResult(applications.OutcomeUnavailable, "state")
 		}
-		if !d.moveAgentUpdatePins(ctx, u) {
+		if _, ok := d.moveAgentUpdatePins(ctx, u); !ok {
 			return agentUpdateResult(applications.OutcomeUnavailable, "update_pending")
 		}
 		return d.readyAgentUpdate(ctx, s, u, result)
 	}
 	var r asks.Record
 	if !u.Maintenance {
-		var found bool
-		r, found, err = d.agentQuestions.a.book.ApplicationRecord(u.Question)
-		if err != nil || !found || r.Pending() || r.Key != asks.AgentUpdateKey || r.About != id || r.Option != "update" || !r.Yes || r.AnsweredBy != asks.AnsweredByOperator {
+		var answered bool
+		if r, answered = d.agentUpdatePersonAnswer(u); !answered {
 			return agentUpdateResult(applications.OutcomeConflict, "person_answer")
 		}
 	}
 	if !d.lock(ctx) {
 		return agentUpdateResult(applications.OutcomeUnavailable, "state")
 	}
-	pinPending := false
+	pinPending, allRefused := false, false
 	err = d.withRegistrationStorageLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
 		marks, base, err := d.readSelfMarksAtDescriptorLocked(ctx)
 		if err != nil {
 			return err
 		}
-		anchor := marks[u.Members[0].Application]
+		anchor := marks[anchorName]
 		if anchor.Agent == nil || anchor.Agent.Update == nil || anchor.Agent.Update.ID != id || anchor.Agent.Update.Question != u.Question || !d.updateRegistrationsCurrent(legacy, marks, u, true) {
 			return errors.New("agent update: registration changed")
 		}
-		next := maps.Clone(marks)
-
+		// Every check that can refuse the edit runs before any pin moves.
 		for _, c := range u.Members {
-			v, binding, _ := d.agentEntryLocked(legacy, c.Application)
+			v, _, _ := d.agentEntryLocked(legacy, c.Application)
 			for name, other := range marks {
 				if name == c.Application || other.Agent == nil || other.Agent.Account != d.owner || (other.Agent.State != "pending" && other.Agent.State != "enrolled") {
 					continue
@@ -1001,6 +1267,31 @@ func (d *applicationDirectory) commitAgentUpdate(ctx context.Context, s rights.S
 					return errors.New("agent update: subject already enrolled")
 				}
 			}
+		}
+		refused, moved := d.moveAgentUpdatePins(ctx, u)
+		if !moved {
+			pinPending = true
+			return errors.New("agent update: image pin pending")
+		}
+		next := maps.Clone(marks)
+		for name := range finishedAtOld {
+			leaveAgentUpdateMark(next, name, id)
+		}
+		if len(refused) > 0 {
+			for name := range refused {
+				leaveAgentUpdateMark(next, name, id)
+			}
+			u.Members = slices.DeleteFunc(slices.Clone(u.Members), func(m agentUpdateCapture) bool { return refused[m.Application] })
+			u.Request.Members = slices.DeleteFunc(slices.Clone(u.Request.Members), func(m applications.AgentUpdateMember) bool { return refused[m.Application] })
+			if len(u.Members) == 0 {
+				allRefused = true
+				d.selfBase = base
+				return d.persistAgentUpdate(ctx, next, legacy, map[string]bool{u.ID: true})
+			}
+		}
+
+		for _, c := range u.Members {
+			v, binding, _ := d.agentEntryLocked(legacy, c.Application)
 			revision, err := applicationToken()
 			if err != nil {
 				return err
@@ -1032,6 +1323,12 @@ func (d *applicationDirectory) commitAgentUpdate(ctx context.Context, s rights.S
 				m.Agent.AnsweredBy = c.Maintenance.AnsweredBy
 				m.Agent.AnsweredMs = c.Maintenance.AnsweredMs
 				m.Agent.UpdateProof = c.Maintenance.UpdateProof
+				// An update or repair keeps the basis the enrollment rests
+				// on; a Turn on follows to the revision written here.
+				m.Agent.Basis, m.Agent.Install = c.Maintenance.Basis, c.Maintenance.Install
+				if c.Maintenance.Basis == agentBasisTurnOn {
+					m.Agent.TurnedOnBy, m.Agent.TurnedOnRevision = c.Maintenance.TurnedOnBy, revision
+				}
 			}
 			if catalogueMaintenanceSource(u, c) {
 				prior := marks[c.Application]
@@ -1073,10 +1370,6 @@ func (d *applicationDirectory) commitAgentUpdate(ctx context.Context, s rights.S
 		a.Agent = &copy
 		next[name] = a
 		d.selfBase = base
-		if !d.moveAgentUpdatePins(ctx, u) {
-			pinPending = true
-			return errors.New("agent update: image pin pending")
-		}
 		return d.persistAgentUpdate(ctx, next, legacy, map[string]bool{u.ID: true})
 	})
 	d.unlock()
@@ -1085,6 +1378,12 @@ func (d *applicationDirectory) commitAgentUpdate(ctx context.Context, s rights.S
 	}
 	if err != nil {
 		return agentUpdateResult(applications.OutcomeConflict, "registration")
+	}
+	if allRefused {
+		return agentUpdateResult(applications.OutcomeConflict, "image_changed:"+anchorName)
+	}
+	for _, m := range leaving {
+		removeUnservedStagedCopy(ctx, m)
 	}
 	result.Reason = "updated"
 	phase := applications.AgentUpdatePhaseCommitted
@@ -1102,4 +1401,21 @@ func agentPersonAnswer(m selfMark, r asks.Record) bool {
 		return r.Key == asks.AgentUpdateKey && r.Option == "update" && r.About == m.Agent.UpdateProof
 	}
 	return r.Key == asks.AgentEnrollmentKey && r.Option == "keep"
+}
+
+// agentUpdatePersonAnswer returns the person's answer to u's question and
+// whether it is Update.
+func (d *applicationDirectory) agentUpdatePersonAnswer(u *applicationAgentUpdate) (asks.Record, bool) {
+	if u.Maintenance || u.Question == "" || d.agentQuestions == nil {
+		return asks.Record{}, false
+	}
+	r, found, err := d.agentQuestions.a.book.ApplicationRecord(u.Question)
+	return r, err == nil && found && !r.Pending() && r.Key == asks.AgentUpdateKey && r.About == u.ID && r.Option == "update" && r.Yes && r.AnsweredBy == asks.AnsweredByOperator
+}
+
+// agentUpdatePersonAnswered reports whether the person answered Update to
+// u's question.
+func (d *applicationDirectory) agentUpdatePersonAnswered(u *applicationAgentUpdate) bool {
+	_, answered := d.agentUpdatePersonAnswer(u)
+	return answered
 }

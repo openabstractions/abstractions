@@ -87,7 +87,7 @@ func chooserManifestDecoder(raw []byte, program string, _ *heldApplicationManife
 
 func chooserStateDirectory(t *testing.T, state string) *applicationDirectory {
 	t.Helper()
-	d, err := openApplications(state, setupTestAccount, func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
+	d, err := openTestApplications(state, setupTestAccount, func(context.Context, rights.Subject, string, string) (bool, error) { return true, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

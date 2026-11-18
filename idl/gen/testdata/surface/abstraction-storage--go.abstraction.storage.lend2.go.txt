@@ -334,9 +334,11 @@ func NewLendingClient(t LendingTransport) *LendingClient
 type LendingDispatcher struct
   Handler Lending
   HandlerFor func(ctx context.Context) Lending
+func (LendingClient) WithDescription(description EndpointDescription) *LendingClient
 func (LendingClient) WithContext(ctx context.Context) *LendingClient
 func (LendingDispatcher) RemoteMethodProfile(contract, method string) (string, bool)
 func (LendingClient) Lend(store, object, program string, accepts []Delivery, devices []DeviceHandle, resourceLease string) (result LendResult, err error)
+func (LendingClient) LendWithGiveUpAfter(store, object, program string, accepts []Delivery, devices []DeviceHandle, resourceLease string, giveUpAfter *bool) (result LendResult, err error)
 func (LendingClient) Return(loan string) (result ReturnResult, err error)
 func (LendingClient) Loans(continuation string, limit int64) (result LoanPage, err error)
 func (LendingDispatcher) DescribeService() (contract string, ready bool, why string)

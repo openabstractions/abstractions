@@ -13,6 +13,13 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// applicationImagePublisher is the verdict on a held application image: its
+// path's Authenticode verification, as the held file names it. Tests that
+// inject a signer for the held image replace it.
+var applicationImagePublisher = func(_ *os.File, program string) (identity.Code, identity.Proof, string, error) {
+	return identity.VerifyFilePublisher(program, nil)
+}
+
 // heldApplicationManifest owns the file until the runtime has completed its
 // later exact-process activation check. Parsing Bytes grants no authority.
 // The caller must Close on every failure and after the activation owner has
@@ -84,7 +91,7 @@ func (h *heldApplicationManifest) Recheck(ctx context.Context) error {
 	}
 	defer named.Close()
 	if named.FileID().Key() != h.key {
-		return errors.New("application manifest: program no longer names held file")
+		return errHeldProgramReplaced
 	}
 	return nil
 }
@@ -97,6 +104,10 @@ func (h *heldApplicationManifest) Recheck(ctx context.Context) error {
 // The ordinary local namespace is revalidated after the final hold. On Windows
 // this non-delete-shared file also blocks renaming its ordinary ancestors; the
 // native counterexample tests retain that property. Reparse paths are refused.
+// Where the program and every folder above it can be changed or added to by
+// machine owners alone, the hold shares deletion instead (shareHeldImageDeletion):
+// there no other account can put a file at the name, so the path still names
+// the held object for every caller this check protects against.
 // Consequently the verifier's path and this reader's handle name the same object
 // throughout verification. The verifier uses its ordinary cached/offline policy;
 // this call requests no revocation network access and never executes the PE.
@@ -120,7 +131,7 @@ func openSignedApplicationManifest(ctx context.Context, peer fileid.Peer, progra
 	// native write exclusion and the stable file/namespace evidence.
 	before, readErr := readApplicationManifestResource(h.file, size)
 	panelBefore, panelErr := readApplicationPanelResource(h.file, size)
-	h.Code, h.Proof, h.publisherKey, err = identity.VerifyFilePublisher(program, nil)
+	h.Code, h.Proof, h.publisherKey, err = applicationImagePublisher(h.file, program)
 	if err != nil {
 		return nil, err
 	}
@@ -199,6 +210,13 @@ func openHeldApplicationImage(ctx context.Context, peer fileid.Peer, program str
 	}
 	if h.key != admitted.FileID().Key() {
 		return nil, errors.New("application manifest: program replaced during open")
+	}
+	if shared := shareHeldImageDeletion(h.file, program, h.key); shared != nil {
+		strict := h.file
+		h.file = shared
+		if err = strict.Close(); err != nil {
+			return nil, err
+		}
 	}
 	if err = h.Recheck(ctx); err != nil {
 		return nil, err

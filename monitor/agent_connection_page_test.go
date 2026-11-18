@@ -15,7 +15,7 @@ import (
 )
 
 func TestAgentConnectionUpdateAndDisplayOrder(t *testing.T) {
-	want := []agentHelperParty{{"codex", "Codex"}, {"claude", "Claude"}, {"opencode", "OpenCode"}}
+	want := []agentHelperParty{{"claude", "Claude"}, {"opencode", "OpenCode"}}
 	if len(agentHelperParties) != len(want) {
 		t.Fatalf("update roster = %+v", agentHelperParties)
 	}
@@ -28,7 +28,6 @@ func TestAgentConnectionUpdateAndDisplayOrder(t *testing.T) {
 		markup, heading, scope string
 	}{
 		{claudeConnectionsPage, "Connect Claude to OpenAbstractions.", "All your Claude Code projects, including local Code sessions in Claude Desktop."},
-		{codexConnectionsPage, "Connect Codex to OpenAbstractions.", "This account across desktop, CLI and IDE."},
 	} {
 		if !strings.Contains(page.markup, page.heading) || !strings.Contains(page.markup, page.scope) {
 			t.Errorf("connection page lost %q or %q", page.heading, page.scope)
@@ -42,7 +41,7 @@ func TestAgentConnectionRenderFixtures(t *testing.T) {
 	if out == "" {
 		t.Skip("inert screenshot output is opt-in")
 	}
-	for host, page := range map[string]string{"claude": claudeConnectionsPage, "codex": codexConnectionsPage, "opencode": installedConnection().page()} {
+	for host, page := range map[string]string{"claude": claudeConnectionsPage, "opencode": installedConnection().page()} {
 		markup := strings.Split(page, "<script>")[0]
 		markup = strings.ReplaceAll(markup, `data-state="loading"`, `data-state="idle"`)
 		markup = strings.ReplaceAll(markup, "Loading…", "")
@@ -65,7 +64,7 @@ func TestAgentConnectionRenderFixtures(t *testing.T) {
 
 func TestAgentConnectionPagesShareLayoutAndCopy(t *testing.T) {
 	var first []string
-	for _, page := range []string{claudeConnectionsPage, codexConnectionsPage, installedConnection().page()} {
+	for _, page := range []string{claudeConnectionsPage, installedConnection().page()} {
 		markup := strings.Split(page, "<script>")[0]
 		var ids []string
 		for _, match := range regexp.MustCompile(`\bid="([^"]+)"`).FindAllStringSubmatch(markup, -1) {
@@ -89,7 +88,7 @@ func TestAgentConnectionPagesShareLayoutAndCopy(t *testing.T) {
 				t.Fatal("long caption", caption[1])
 			}
 		}
-		for _, named := range [][2]string{{claudeConnectionsPage, "Claude"}, {codexConnectionsPage, "Codex"}} {
+		for _, named := range [][2]string{{claudeConnectionsPage, "Claude"}} {
 			if page == named[0] && !strings.Contains(markup, `id="agent-disconnect" hidden>Disconnect `+named[1]+` from OpenAbstractions<`) {
 				t.Fatal("Disconnect does not name its agent", named[1])
 			}
@@ -150,7 +149,7 @@ func TestAgentUpdateButtonWritesOneSentencePerOutcome(t *testing.T) {
 	if err != nil {
 		t.Skip("node is required for the Panel receiver")
 	}
-	for host, page := range map[string]string{"claude": claudeConnectionsPage, "codex": codexConnectionsPage} {
+	for host, page := range map[string]string{"claude": claudeConnectionsPage} {
 		input, _ := json.Marshal(map[string]string{"script": agentConnectionScriptForTest(t, page, "Claude"), "markup": strings.Split(page, "<script>")[0], "host": host})
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		command := exec.CommandContext(ctx, node, "-e", agentUpdateSentenceFixture)

@@ -141,9 +141,9 @@ func TestSetupTransportPerInstanceStillNeedsConfirmation(t *testing.T) {
 		body, key string
 		code      int
 	}{
-		{`{"selected":["comfyui"],"plan_id":"wrong","confirm":false}`, "fixture-key", http.StatusBadRequest},
-		{`{"selected":["comfyui"],"plan_id":"wrong","confirm":true}`, "fixture-key", http.StatusConflict},
-		{`{"selected":["comfyui"],"plan_id":"wrong","confirm":true}`, "foreign-key", http.StatusForbidden},
+		{`{"selected":["lemonade"],"plan_id":"wrong","confirm":false}`, "fixture-key", http.StatusBadRequest},
+		{`{"selected":["lemonade"],"plan_id":"wrong","confirm":true}`, "fixture-key", http.StatusConflict},
+		{`{"selected":["lemonade"],"plan_id":"wrong","confirm":true}`, "foreign-key", http.StatusForbidden},
 	} {
 		request := httptest.NewRequest(http.MethodPost, "/setup/install", strings.NewReader(tc.body))
 		request.Host = "127.0.0.1"

@@ -44,7 +44,7 @@ func newRemovalRun(t *testing.T) *removalRun {
 	if err := d.attachApplicationV3(ctx, registration1459Decoder); err != nil {
 		t.Fatal(err)
 	}
-	questions, err := composeAsks(options, policy, func(error) {})
+	questions, err := composeOpenAsks(t, options, policy, func(error) {})
 	if err != nil {
 		t.Fatal(err)
 	}
