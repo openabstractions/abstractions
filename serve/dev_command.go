@@ -22,7 +22,7 @@ import (
 )
 
 // devUsage is the help of openabstractions dev.
-const devUsage = `Usage: openabstractions dev trust --publisher <name> [--identity <name>] [--entry-file <path>]
+const devUsage = `Usage: openabstractions dev trust --publisher <name> [--identity <name or certificate file>] [--entry-file <path>]
        openabstractions dev trust --list [--json]
        openabstractions dev trust --rotate <key-id>
        openabstractions dev untrust <key-id>
@@ -86,10 +86,6 @@ func devCommand(args []string, stdout, stderr io.Writer) int {
 		}
 		return devResult(printDevKeys(stdout, keys, devStore(), len(args) == 3), stderr)
 	}
-	if runtime.GOOS == "linux" && len(args) > 0 && (args[0] == "trust" || args[0] == "untrust") {
-		fmt.Fprintln(stdout, "Linux development builds keep their permissions by path until Linux signatures arrive; nothing to do.")
-		return devExitDone
-	}
 	store := devStore()
 	if store == nil {
 		return refuse(fmt.Errorf("development keys are not available on %s", runtime.GOOS))
@@ -99,12 +95,12 @@ func devCommand(args []string, stdout, stderr io.Writer) int {
 		identityName, entryFile := "", ""
 		for rest := args[3:]; len(rest) > 0; rest = rest[2:] {
 			switch {
-			case len(rest) >= 2 && rest[0] == "--identity" && runtime.GOOS == "darwin" && identityName == "":
+			case len(rest) >= 2 && rest[0] == "--identity" && runtime.GOOS != "windows" && identityName == "":
 				identityName = rest[1]
 			case len(rest) >= 2 && rest[0] == "--entry-file" && filepath.IsAbs(rest[1]) && entryFile == "":
 				entryFile = rest[1]
 			default:
-				return usage("trust --publisher takes a name, --entry-file <absolute path>, and on macOS --identity <name>")
+				return usage("trust --publisher takes a name, --entry-file <absolute path>, and on macOS and Linux --identity <name>")
 			}
 		}
 		if entryFile != "" {
@@ -381,7 +377,7 @@ func storeDevTrustEntry(folder string, raw []byte) (identity.DevKey, error) {
 		return identity.DevKey{}, errors.New("the entry names no key id")
 	}
 	name := probe.KeyID + ".json"
-	key, err := identity.DecodeDevTrustEntry(name, raw, runtime.GOOS)
+	key, err := identity.DecodeDevTrustEntry(name, raw)
 	if err != nil {
 		return identity.DevKey{}, err
 	}

@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	fwire "github.com/openabstractions/abstraction-facade/go-core/go/abstraction/facade"
@@ -11,26 +12,36 @@ import (
 
 // A question's details name the app that registered its source and that
 // app's publisher; a source the person set up names nobody.
+
+// programPath is an absolute program path of this platform's spelling:
+// a Windows path is relative elsewhere and names no program there.
+func programPath(folder, name string) string {
+	if runtime.GOOS == "windows" {
+		return `C:\` + folder + `\` + name
+	}
+	return "/" + folder + "/" + name
+}
+
 func TestQuestionDetailsNameTheRegisteringApp(t *testing.T) {
 	saved := sourcePublisher
 	t.Cleanup(func() { sourcePublisher = saved })
 	sourcePublisher = func(program string) string {
-		if program == `C:\apps\comfy.exe` {
+		if program == programPath("apps", "comfy.exe") {
 			return "Comfy Org"
 		}
 		return "Unknown publisher"
 	}
 	names := &programTitler{
 		registered: []fwire.ApplicationEntry{
-			{Scope: fwire.ScopeLocal, Descriptor: fwire.ApplicationDescriptor{Name: "comfy", Title: "ComfyUI", Program: `C:\apps\comfy.exe`}},
-			{Scope: fwire.ScopeLocal, Descriptor: fwire.ApplicationDescriptor{Name: "old", Title: "OpenAbstractions", Program: `C:\apps\old.exe`}},
+			{Scope: fwire.ScopeLocal, Descriptor: fwire.ApplicationDescriptor{Name: "comfy", Title: "ComfyUI", Program: programPath("apps", "comfy.exe")}},
+			{Scope: fwire.ScopeLocal, Descriptor: fwire.ApplicationDescriptor{Name: "old", Title: "OpenAbstractions", Program: programPath("apps", "old.exe")}},
 		},
 		providers: []providerState{
-			{DeclarationState: fwire.DeclarationState{Declaration: fwire.Declaration{Name: "comfy", Program: `C:\apps\comfy.exe`}}},
-			{DeclarationState: fwire.DeclarationState{Declaration: fwire.Declaration{Name: "stray", Program: `C:\gone\stray.exe`}}},
-			{DeclarationState: fwire.DeclarationState{Declaration: fwire.Declaration{Name: "old", Program: `C:\apps\old.exe`}}},
-			{DeclarationState: fwire.DeclarationState{Declaration: fwire.Declaration{Name: "twice", Program: `C:\apps\comfy.exe`}}},
-			{DeclarationState: fwire.DeclarationState{Declaration: fwire.Declaration{Name: "twice", Program: `C:\apps\old.exe`}}},
+			{DeclarationState: fwire.DeclarationState{Declaration: fwire.Declaration{Name: "comfy", Program: programPath("apps", "comfy.exe")}}},
+			{DeclarationState: fwire.DeclarationState{Declaration: fwire.Declaration{Name: "stray", Program: programPath("gone", "stray.exe")}}},
+			{DeclarationState: fwire.DeclarationState{Declaration: fwire.Declaration{Name: "old", Program: programPath("apps", "old.exe")}}},
+			{DeclarationState: fwire.DeclarationState{Declaration: fwire.Declaration{Name: "twice", Program: programPath("apps", "comfy.exe")}}},
+			{DeclarationState: fwire.DeclarationState{Declaration: fwire.Declaration{Name: "twice", Program: programPath("apps", "old.exe")}}},
 			{DeclarationState: fwire.DeclarationState{DeclaredBy: "operator", Declaration: fwire.Declaration{Name: "deepseek",
 				Host: &fwire.DeclarationHost{Hosted: true, Base: "https://api.deepseek.com"}}}},
 		},
@@ -80,8 +91,8 @@ func TestSourcePublisherNeverWaits(t *testing.T) {
 	t.Cleanup(func() { sourcePublisher = saved })
 	sourcePublisher = func(string) string { return "" }
 	names := &programTitler{
-		registered: []fwire.ApplicationEntry{{Scope: fwire.ScopeLocal, Descriptor: fwire.ApplicationDescriptor{Name: "comfy", Title: "ComfyUI", Program: `C:\apps\comfy.exe`}}},
-		providers:  []providerState{{DeclarationState: fwire.DeclarationState{Declaration: fwire.Declaration{Name: "comfy", Program: `C:\apps\comfy.exe`}}}},
+		registered: []fwire.ApplicationEntry{{Scope: fwire.ScopeLocal, Descriptor: fwire.ApplicationDescriptor{Name: "comfy", Title: "ComfyUI", Program: programPath("apps", "comfy.exe")}}},
+		providers:  []providerState{{DeclarationState: fwire.DeclarationState{Declaration: fwire.Declaration{Name: "comfy", Program: programPath("apps", "comfy.exe")}}}},
 	}
 	if got := names.sourceRegistrantLine("comfy"); got != "Registered by ComfyUI" {
 		t.Errorf("pending line reads %q", got)

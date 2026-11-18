@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-facade/go/runtime/packaged"
@@ -48,6 +49,31 @@ type Result struct {
 // and Linux for now), or agent_host names no signer, it answers ErrNotFound
 // and writes one log line.
 func DeclaredProgram(ctx context.Context) (Program, error) {
+	if memo, ok := ctx.Value(declaredReadKey{}).(*declaredRead); ok {
+		memo.once.Do(func() { memo.program, memo.err = declaredProgram(ctx) })
+		return memo.program, memo.err
+	}
+	return declaredProgram(ctx)
+}
+
+// declaredReadKey carries one connection read's declaredRead.
+type declaredReadKey struct{}
+
+// declaredRead is the declared program as one connection read found it:
+// its Program, Running and Connection facts read the program's publisher
+// once.
+type declaredRead struct {
+	once    sync.Once
+	program Program
+	err     error
+}
+
+// withDeclaredRead makes every DeclaredProgram under ctx share one lookup.
+func withDeclaredRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, declaredReadKey{}, &declaredRead{})
+}
+
+func declaredProgram(ctx context.Context) (Program, error) {
 	d := declared.Load()
 	if d == nil || d.agent == nil || d.agent.Program == "" {
 		return Program{}, ErrNotFound

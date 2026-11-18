@@ -24,6 +24,22 @@ import (
 
 const sectionsApp = "example"
 
+// appPageArrived is the example app's page as it stands once its script has
+// put the app's sections in their place.
+func appPageArrived(t *testing.T, p *servicePanel) string {
+	t.Helper()
+	rec := appPageGet(t, p, "/app/"+sectionsApp+"?k="+appPageKey+"&platform=windows")
+	doc, place := rec.Body.String(), appSectionsPlaceholder(sectionsApp)
+	if rec.Code != 200 || strings.Count(doc, place) != 1 {
+		t.Fatalf("the page answered %d with %d places for the sections", rec.Code, strings.Count(doc, place))
+	}
+	var arrived map[string]string
+	if err := json.Unmarshal(appPageRead(t, p, "/app/"+sectionsApp+"/sections").Body.Bytes(), &arrived); err != nil {
+		t.Fatal(err)
+	}
+	return strings.Replace(doc, place, arrived["html"], 1)
+}
+
 // sectionsManifest declares one section of each kind the Panel renders, a
 // pane, and a kind this Panel does not know. The setup-marked settings
 // section also shows in Setup's card.
@@ -55,11 +71,19 @@ type sectionsOperator struct {
 	old      bool // an older runtime: ReadPanel and ReadBoxGrants answer unknown_method
 	grants   []applications.BoxGrant
 	granted  []string
+	hold     chan struct{} // the app's sections answer once it is closed
+	unread   bool          // the declaration cannot be read now
 }
 
 func (f *sectionsOperator) ReadPanel(app string) (applications.PanelReading, error) {
+	if f.hold != nil {
+		<-f.hold
+	}
 	if f.old {
 		return applications.PanelReading{}, applications.DispatchError("unknown_method")
+	}
+	if f.unread {
+		return applications.PanelReading{Outcome: applications.OutcomeUnavailable, Application: app}, nil
 	}
 	if app != sectionsApp {
 		return applications.PanelReading{Outcome: applications.OutcomeUnknown, Application: app, Reason: "unknown"}, nil
@@ -325,7 +349,7 @@ func sectionsReply(t *testing.T, body []byte) appSectionReply {
 func TestAppPageRendersDeclaredSections(t *testing.T) {
 	rig := useSections(t)
 	rig.operator.grants = []applications.BoxGrant{{Folder: `C:\Users\person\Documents\Notes`, Read: true}}
-	doc := appPageGet(t, rig.p, "/app/example?k="+appPageKey+"&platform=windows").Body.String()
+	doc := appPageArrived(t, rig.p)
 	for _, want := range []string{
 		`<section id="app-section-state" class="oa-group" data-oa-section="state" data-oa-app="example" data-oa-place="page"><h2>Queue &lt;b&gt;</h2>`,
 		`<span class="oa-row-label">Waiting &lt;jobs&gt;</span></div><div class="oa-row-control"><span>3 waiting</span>`,
@@ -422,7 +446,7 @@ func TestAppSectionSettingWritesAndReadsBack(t *testing.T) {
 	if strings.Join(rig.config.replaced, ",") != sectionsRevision(0)+"|example.mode" {
 		t.Fatalf("ReplaceUser calls %v", rig.config.replaced)
 	}
-	doc := appPageGet(t, rig.p, "/app/example?k="+appPageKey+"&platform=windows").Body.String()
+	doc := appPageArrived(t, rig.p)
 	if !strings.Contains(doc, `<option value="fast">fast</option><option value="careful" selected>careful</option>`) {
 		t.Fatal("the page does not read the new value back")
 	}
@@ -458,7 +482,7 @@ func TestAppSectionFolderPickGrantsThePickedFolder(t *testing.T) {
 	if !strings.Contains(reply.HTML, `title="D:\Projects\Drawings">Drawings</span><span class="oa-row-caption">Read and change · Picked by you</span>`) {
 		t.Fatalf("the section lacks the new grant: %s", reply.HTML)
 	}
-	doc := appPageGet(t, rig.p, "/app/example?k="+appPageKey+"&platform=windows").Body.String()
+	doc := appPageArrived(t, rig.p)
 	if !strings.Contains(doc, `title="D:\Projects\Drawings">Drawings</span>`) {
 		t.Fatal("the page does not show the new grant")
 	}
@@ -469,13 +493,49 @@ func TestAppSectionFolderPickGrantsThePickedFolder(t *testing.T) {
 func TestAppPageWithoutSectionsOnAnOlderRuntime(t *testing.T) {
 	rig := useSections(t)
 	rig.operator.old = true
-	rec := appPageGet(t, rig.p, "/app/example?k="+appPageKey+"&platform=windows")
-	doc := rec.Body.String()
-	if rec.Code != 200 || strings.Contains(doc, `data-oa-section=`) || !strings.Contains(doc, `<section id="app-permissions"`) {
-		t.Fatalf("the page on an older runtime: %d", rec.Code)
+	doc := appPageArrived(t, rig.p)
+	if strings.Contains(doc, `data-oa-section=`) || !strings.Contains(doc, `<section id="app-permissions"`) {
+		t.Fatal("the page on an older runtime shows a declared section or lacks its permissions")
 	}
 	if n := strings.Count(rig.log.String(), "ReadPanel answered unknown_method"); n != 1 {
 		t.Fatalf("%d log lines for the older runtime: %s", n, rig.log.String())
+	}
+}
+
+// A declaration that cannot be read answers an error, so the page keeps the
+// place and asks again. An app that declares no sections answers none.
+func TestAppSectionsThatCannotBeReadAnswerAnError(t *testing.T) {
+	rig := useSections(t)
+	rig.operator.unread = true
+	if rec := appPageRead(t, rig.p, "/app/"+sectionsApp+"/sections"); rec.Code == 200 {
+		t.Fatalf("an unreadable declaration answered %d %s", rec.Code, rec.Body)
+	}
+	rig.operator.unread = false
+	if rec := appPageRead(t, rig.p, "/app/other/sections"); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"html":""`) {
+		t.Fatalf("an app without sections answered %d %s", rec.Code, rec.Body)
+	}
+}
+
+// The app page arrives while the app's helper has not answered: it names the
+// app and holds the place its sections go to.
+func TestAppPageArrivesBeforeTheAppsSectionsAnswer(t *testing.T) {
+	rig := useSections(t)
+	rig.operator.hold = make(chan struct{})
+	release := sync.OnceFunc(func() { close(rig.operator.hold) })
+	t.Cleanup(release)
+	arrived := make(chan string, 1)
+	go func() {
+		arrived <- appPageGet(t, rig.p, "/app/example?k="+appPageKey+"&platform=windows").Body.String()
+	}()
+	select {
+	case doc := <-arrived:
+		if !strings.Contains(doc, `data-oa-sections-place data-oa-app="example"`) || !strings.Contains(doc, `<section id="app-permissions"`) {
+			t.Fatal("the page lacks its place for the sections or its permissions")
+		}
+	case <-time.After(appSectionReadBudget / 2):
+		release()
+		<-arrived
+		t.Fatal("the app page waited for the app's sections")
 	}
 }
 
@@ -635,7 +695,7 @@ func useInputSections(t *testing.T) (sectionsRig, *sectionsEnrollment) {
 // a required string has no button, with one log line.
 func TestAppSectionEntityInputSendsTheEntity(t *testing.T) {
 	rig, _ := useInputSections(t)
-	doc := appPageGet(t, rig.p, "/app/example?k="+appPageKey+"&platform=windows").Body.String()
+	doc := appPageArrived(t, rig.p)
 	for _, want := range []string{
 		`<span class="oa-row-label">Use</span>`,
 		`data-oa-command="host.use" data-oa-instance="inst-a" data-oa-entity="desk" data-status="app-section-hosts-`,
@@ -701,15 +761,15 @@ func TestAppSectionsShowConnectOnTheHostRow(t *testing.T) {
 	connect.Name, connect.Title, connect.Class = "host.connect", "Connect", appmodel.CommandClassCommit
 	rig.gateway.more = append(rig.gateway.more, connect)
 
-	app := appPageGet(t, rig.p, "/app/example?k="+appPageKey+"&platform=windows")
+	app := appPageArrived(t, rig.p)
 	setupCard := appPageRead(t, rig.p, "/app/example/sections?place=setup")
 	var card struct {
 		HTML string `json:"html"`
 	}
-	if app.Code != 200 || setupCard.Code != 200 || json.Unmarshal(setupCard.Body.Bytes(), &card) != nil {
-		t.Fatalf("app %d, Setup %d %s", app.Code, setupCard.Code, setupCard.Body.String())
+	if setupCard.Code != 200 || json.Unmarshal(setupCard.Body.Bytes(), &card) != nil {
+		t.Fatalf("Setup %d %s", setupCard.Code, setupCard.Body.String())
 	}
-	for place, html := range map[string]string{"Apps": app.Body.String(), "Setup": card.HTML} {
+	for place, html := range map[string]string{"Apps": app, "Setup": card.HTML} {
 		if !strings.Contains(html, `data-oa-command="host.connect"`) ||
 			!strings.Contains(html, `data-oa-command="host.use"`) ||
 			!strings.Contains(html, `data-oa-command="host.add"`) {
@@ -742,7 +802,7 @@ func TestAppSectionCommandListShowsOnlyItsCommandsInOrder(t *testing.T) {
 		t.Fatalf("the list does not survive the schema: %+v %v", decoded, err)
 	}
 	rig.operator.manifest = decoded
-	doc := appPageGet(t, rig.p, "/app/example?k="+appPageKey+"&platform=windows").Body.String()
+	doc := appPageArrived(t, rig.p)
 	add := strings.Index(doc, `data-oa-command="host.add" data-oa-instance="inst-a"`)
 	refresh := strings.Index(doc, `data-oa-command="job.refresh" data-oa-instance="inst-a"`)
 	if add < 0 || refresh < 0 || add > refresh {
@@ -807,7 +867,7 @@ func TestAppInputPickerTitleCapsTheCommand(t *testing.T) {
 func TestAppSectionAgentShowsNoAssistantIdentityOnThePage(t *testing.T) {
 	rig, enrollment := useInputSections(t)
 	enrollment.state = applications.AgentEnrollmentStatePending
-	doc := appPageGet(t, rig.p, "/app/example?k="+appPageKey+"&platform=windows").Body.String()
+	doc := appPageArrived(t, rig.p)
 	if strings.Contains(doc, "Assistant identity") || strings.Contains(doc, `id="app-agent-identity"`) {
 		t.Error("the app page shows Assistant identity")
 	}
@@ -820,7 +880,7 @@ func TestAppSectionAgentShowsNoAssistantIdentityOnThePage(t *testing.T) {
 // question. A command the person runs carries no such option.
 func TestAppPageReadsRequireReadPermit(t *testing.T) {
 	rig := useSections(t)
-	appPageGet(t, rig.p, "/app/example?k="+appPageKey+"&platform=windows")
+	appPageArrived(t, rig.p)
 	appPageRead(t, rig.p, "/app/example/section-follow?section=state&instance=inst-a&epoch=e1&revision=r1")
 	rig.gateway.mu.Lock()
 	defer rig.gateway.mu.Unlock()
@@ -834,7 +894,7 @@ func TestAppPageReadsRequireReadPermit(t *testing.T) {
 func TestAppPageShowsTurnedOffLineOnNotPermitted(t *testing.T) {
 	rig := useSections(t)
 	rig.gateway.off = true
-	doc := appPageGet(t, rig.p, "/app/example?k="+appPageKey+"&platform=windows").Body.String()
+	doc := appPageArrived(t, rig.p)
 	for _, id := range []string{"state", "actions"} {
 		_, section, found := strings.Cut(doc, `<section id="app-section-`+id+`"`)
 		section, _, _ = strings.Cut(section, `</section>`)
@@ -860,7 +920,7 @@ func TestAppPageTestedLineHiddenWhenVersionUnreadable(t *testing.T) {
 	}
 	rig.operator.manifest = decoded
 	rig.gateway.off = true
-	if doc := appPageGet(t, rig.p, "/app/example?k="+appPageKey+"&platform=windows").Body.String(); strings.Contains(doc, "Tested with") {
+	if doc := appPageArrived(t, rig.p); strings.Contains(doc, "Tested with") {
 		t.Error("a version nobody could read shows a tested line")
 	}
 }

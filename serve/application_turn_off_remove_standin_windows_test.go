@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // connectionRemoveStandIn is an installed integration image run with
@@ -28,7 +29,10 @@ func connectionRemoveStandIn() {
 	case "hang":
 		_ = os.WriteFile(filepath.Join(dir, "pid"), []byte(strconv.Itoa(os.Getpid())), 0o600)
 		// It runs until the removal that started it stops it at its limit.
-		select {}
+		const untilStopped = time.Hour
+		for {
+			time.Sleep(untilStopped)
+		}
 	}
 	os.Exit(3)
 }

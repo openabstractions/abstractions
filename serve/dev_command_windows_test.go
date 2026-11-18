@@ -52,7 +52,7 @@ func TestDevTrustKeyRoundTrip(t *testing.T) {
 	if err != nil || !bytes.Equal(written, raw) {
 		t.Fatalf("entry %v", err)
 	}
-	key, err := identity.DecodeDevTrustEntry(name, written, "windows")
+	key, err := identity.DecodeDevTrustEntry(name, written)
 	if err != nil {
 		t.Fatal(err)
 	}

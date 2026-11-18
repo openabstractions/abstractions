@@ -680,9 +680,74 @@ func (g *applicationV3Gateway) call(ctx context.Context, c applicationV3Caller, 
 // sent notifications/tools/list_changed (FAC-M17). A failure says its cause
 // (applicationV3DescriptionFailure) and writes one log line.
 func (g *applicationV3Gateway) description(ctx context.Context, c applicationV3Caller, k *applicationV3Kept, s *ownedApplicationSession, authorize func(context.Context) error) (*appmodel.Description, uint64, error) {
+	if err := authorize(ctx); err != nil {
+		return nil, 0, &applicationV3DescriptionError{outcome: "unavailable", reason: "rights"}
+	}
+	if err := s.guard(ctx, s.bindingValue()); err != nil {
+		return nil, 0, &applicationV3DescriptionError{outcome: "unavailable", reason: "owned_host"}
+	}
 	s.descriptionMu.Lock()
-	defer s.descriptionMu.Unlock()
-	return g.heldDescription(ctx, k, s, authorize)
+	at := s.catalogue.Load()
+	if s.description != nil && s.descriptionAt == at {
+		d := s.description
+		s.descriptionMu.Unlock()
+		return d, at, nil
+	}
+	r := s.descriptionRead
+	if r == nil || r.at != at {
+		// The read lasts while any caller waits for it.
+		readCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		r = &applicationV3DescriptionRead{at: at, done: make(chan struct{}), cancel: cancel}
+		s.descriptionRead = r
+		go func() {
+			defer close(r.done)
+			defer cancel()
+			d, err := g.readDescription(readCtx, k, s, at, authorize)
+			s.descriptionMu.Lock()
+			if s.descriptionRead == r {
+				s.descriptionRead = nil
+			}
+			if err == nil {
+				s.description, s.descriptionAt = d, at
+				s.abandonedRoom.Store(int32(d.Bounds.CallsInFlight))
+			}
+			s.descriptionMu.Unlock()
+			if err != nil && g.report != nil {
+				outcome, reason := applicationV3DescriptionFailure(err)
+				text := fmt.Sprintf("%.256s", err.Error())
+				g.report(fmt.Errorf("applications@3: %q has no description (%s, %s): %s", k.manifest.Name, outcome, reason, text))
+			}
+			r.description, r.err = d, err
+		}()
+	}
+	r.waiters++
+	s.descriptionMu.Unlock()
+	select {
+	case <-r.done:
+		return r.description, at, r.err
+	case <-ctx.Done():
+		s.descriptionMu.Lock()
+		r.waiters--
+		if r.waiters == 0 {
+			if s.descriptionRead == r {
+				s.descriptionRead = nil
+			}
+			r.cancel()
+		}
+		s.descriptionMu.Unlock()
+		return nil, 0, &applicationV3DescriptionError{outcome: "unavailable", reason: "wait_ended"}
+	}
+}
+
+// applicationV3DescriptionRead is one description read of an instance,
+// shared by the callers waiting for it.
+type applicationV3DescriptionRead struct {
+	at          uint64
+	done        chan struct{}
+	cancel      context.CancelFunc
+	waiters     int
+	description *appmodel.Description
+	err         error
 }
 
 // heldDescription is description for a caller that holds s.descriptionMu.

@@ -49,7 +49,7 @@ struct HoldMetadata {
  3: required string right
  4: required string why
  5: required string since
-}(unknown_fields="refuse",doc="Own held-right fields; since uses existing RFC3339 time representation. Native Hold also carries Seen. The live [Lease](https://openabstractions.github.io/reference.html#concept-rights.lease) is connection-owned and cannot be recreated from these fields.")
+}(unknown_fields="refuse",doc="Own held-right fields; since uses existing RFC3339 time representation. Native Hold also carries Seen. The live lease is connection-owned and cannot be recreated from these fields.")
 struct ResponseMetadata {
  1: optional string code(omit="absent")
  2: optional string error(omit="absent")

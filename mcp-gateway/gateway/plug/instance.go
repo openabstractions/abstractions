@@ -31,6 +31,7 @@ const (
 	chatsTool           = "chats"
 	connectionContext   = "connection"
 	hostEntity          = "host"
+	connectionKind      = "connection"
 	hostVersionProperty = "host_version"
 	connectionUpdate    = "connection.update"
 	connectionRemove    = "connection.remove"
@@ -114,6 +115,12 @@ type plugInstance struct {
 	// wokenTurns holds, per woken chat, the turn this instance's wake
 	// started last, for wake_end. Guarded by turnMu.
 	wokenTurns map[wokenChat]*wokenTurn
+	// readMu guards read, the connection read in progress that every
+	// app_read arriving meanwhile shares.
+	readMu sync.Mutex
+	read   *hostRead
+	// commandMu orders the connection commands.
+	commandMu sync.Mutex
 }
 
 // serve reads OA length frames of JSON-RPC requests from in and writes the
@@ -246,22 +253,40 @@ func (i *plugInstance) serve(ctx context.Context, in io.Reader, out io.Writer) e
 			}
 			continue
 		case "tools/call":
-			if request.Params.Name == chatsTool {
-				if text, err := i.chats(ctx, request.Params.Arguments); err != nil {
-					reply["error"] = map[string]any{"code": -32603, "message": "chats: " + err.Error()}
-				} else {
-					reply["result"] = map[string]any{"resultType": "complete", "structuredContent": json.RawMessage(text),
-						"content": []map[string]string{{"type": "text", "text": string(text)}}}
+			// Each call runs on its own context beside the others: a slow
+			// host read holds no other call, and a notifications/cancelled
+			// naming it ends its host work so it answers at once.
+			id := request.ID
+			callCtx, stop := context.WithCancel(ctx)
+			waitsMu.Lock()
+			if previous := waits[string(id)]; previous != nil {
+				previous()
+			}
+			waits[string(id)] = stop
+			waitsMu.Unlock()
+			waiting.Add(1)
+			go func(name string, arguments json.RawMessage) {
+				defer waiting.Done()
+				// A command runs to its end whoever stops waiting: its
+				// effect may already be made. A read ends with its cancel
+				// and then answers nothing.
+				command := name == connectionUpdate || name == connectionRemove || name == wakeVerb
+				runCtx := callCtx
+				if command {
+					runCtx = ctx
 				}
-				break
-			}
-			text, ok := i.call(ctx, request.Params.Name, request.Params.Arguments)
-			if !ok {
-				reply["error"] = map[string]any{"code": -32602, "message": "unknown tool " + request.Params.Name}
-				break
-			}
-			reply["result"] = map[string]any{"resultType": "complete", "structuredContent": json.RawMessage(text),
-				"content": []map[string]string{{"type": "text", "text": string(text)}}}
+				reply := i.toolReply(runCtx, id, name, arguments)
+				waitsMu.Lock()
+				delete(waits, string(id))
+				waitsMu.Unlock()
+				cancelled := callCtx.Err() != nil
+				stop()
+				if cancelled && !command {
+					return
+				}
+				_ = write(reply)
+			}(request.Params.Name, request.Params.Arguments)
+			continue
 		default:
 			reply["error"] = map[string]any{"code": -32601, "message": "method not found"}
 		}
@@ -269,6 +294,28 @@ func (i *plugInstance) serve(ctx context.Context, in io.Reader, out io.Writer) e
 			return err
 		}
 	}
+}
+
+// toolReply is the JSON-RPC answer to one tools/call.
+func (i *plugInstance) toolReply(ctx context.Context, id json.RawMessage, name string, arguments json.RawMessage) map[string]any {
+	reply := map[string]any{"jsonrpc": "2.0", "id": id}
+	if name == chatsTool {
+		if text, err := i.chats(ctx, arguments); err != nil {
+			reply["error"] = map[string]any{"code": -32603, "message": "chats: " + err.Error()}
+		} else {
+			reply["result"] = map[string]any{"resultType": "complete", "structuredContent": json.RawMessage(text),
+				"content": []map[string]string{{"type": "text", "text": string(text)}}}
+		}
+		return reply
+	}
+	text, ok := i.call(ctx, name, arguments)
+	if !ok {
+		reply["error"] = map[string]any{"code": -32602, "message": "unknown tool " + name}
+		return reply
+	}
+	reply["result"] = map[string]any{"resultType": "complete", "structuredContent": json.RawMessage(text),
+		"content": []map[string]string{{"type": "text", "text": string(text)}}}
+	return reply
 }
 
 // call answers one tool of the instance as canonical JSON, or false for a
@@ -284,8 +331,12 @@ func (i *plugInstance) call(ctx context.Context, tool string, arguments json.Raw
 	}
 	switch tool {
 	case "app_describe":
+		// A command's name begins with the kind it belongs to: the
+		// connection commands belong to the connection kind and act on the
+		// host entity.
 		host := appmodel.Kind{Name: hostEntity, Title: "Agent program", Schema: `{"type":"object"}`, Fields: []appmodel.KindField{}}
-		return encode(&appmodel.DescriptionResult{Outcome: appmodel.ReadingOutcomePage, Description: &appmodel.Description{Version: "appmodel@1", Kinds: []appmodel.Kind{host},
+		link := appmodel.Kind{Name: connectionKind, Title: "Connection", Schema: `{"type":"object"}`, Fields: []appmodel.KindField{}}
+		return encode(&appmodel.DescriptionResult{Outcome: appmodel.ReadingOutcomePage, Description: &appmodel.Description{Version: "appmodel@1", Kinds: []appmodel.Kind{host, link},
 			Commands: []appmodel.CommandSpec{
 				{Name: connectionUpdate, Title: "Connect", Class: appmodel.CommandClassEdit, InputSchema: `{"type":"object","additionalProperties":false}`, OutputSchema: `{"type":"object"}`, Targets: []string{hostEntity}},
 				{Name: connectionRemove, Title: "Disconnect", Class: appmodel.CommandClassDestroy, InputSchema: `{"type":"object","additionalProperties":false}`, OutputSchema: `{"type":"object"}`, Targets: []string{hostEntity}},
@@ -305,6 +356,12 @@ func (i *plugInstance) call(ctx context.Context, tool string, arguments json.Raw
 		result := i.wake(ctx, arguments)
 		return applications.EncodeHostActivationResult(&result), true
 	case connectionUpdate, connectionRemove:
+		// One connection command at a time; a read shared before it ends
+		// is never handed to a reader that comes after it.
+		i.commandMu.Lock()
+		defer i.commandMu.Unlock()
+		i.forgetSharedRead()
+		defer i.forgetSharedRead()
 		method, change := "UpdateConnection", i.host.UpdateConnection
 		if tool == connectionRemove {
 			method, change = "RemoveConnection", i.host.RemoveConnection
@@ -322,6 +379,65 @@ func (i *plugInstance) call(ctx context.Context, tool string, arguments json.Raw
 // and whether the plug's pieces in it are in place. A fact the Host cannot
 // read is left at its default.
 func (i *plugInstance) hostProperties(ctx context.Context) []byte {
+	i.readMu.Lock()
+	r := i.read
+	if r == nil {
+		readCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		r = &hostRead{done: make(chan struct{}), cancel: cancel}
+		i.read = r
+		go func() {
+			r.raw = i.readHostProperties(readCtx)
+			i.readMu.Lock()
+			if i.read == r {
+				i.read = nil
+			}
+			i.readMu.Unlock()
+			cancel()
+			close(r.done)
+		}()
+	}
+	r.waiters++
+	i.readMu.Unlock()
+	select {
+	case <-r.done:
+		return r.raw
+	case <-ctx.Done():
+		// The last waiter that leaves ends the read and the programs it
+		// started; a later app_read starts a new one.
+		i.readMu.Lock()
+		r.waiters--
+		if r.waiters == 0 {
+			if i.read == r {
+				i.read = nil
+			}
+			r.cancel()
+		}
+		i.readMu.Unlock()
+		// The caller left: its call answers nothing.
+		return nil
+	}
+}
+
+// forgetSharedRead leaves the read in progress to the callers waiting for
+// it; a later app_read starts its own.
+func (i *plugInstance) forgetSharedRead() {
+	i.readMu.Lock()
+	i.read = nil
+	i.readMu.Unlock()
+}
+
+// hostRead is one connection read shared by the app_read calls waiting for
+// it.
+type hostRead struct {
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	raw     []byte
+}
+
+// readHostProperties reads the host entity's facts once.
+func (i *plugInstance) readHostProperties(ctx context.Context) []byte {
+	ctx = withDeclaredRead(ctx)
 	properties := map[string]any{hostVersionProperty: "", "installed": false, "running": true, "connected": false, "detail": ""}
 	if program, err := hostCall(ctx, "Program", i.host.Program); err == nil {
 		properties[hostVersionProperty], properties["installed"] = program.Version, true

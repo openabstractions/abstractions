@@ -77,6 +77,7 @@ func (d *applicationDirectory) movedHelperSubject(ctx context.Context, peer *ide
 // movedHelperSubjectLock proves facts 1 to 5 for the caller and application.
 // The directory lock must not be held; lock takes it, and its error leaves the
 // question open: the caller is then neither a moved helper nor refused as one.
+// A caller that left before the lock was taken still gets its log line.
 // A background check passes a lock that never waits, because a waiting writer
 // holds up every reader while a message is published. A refusal of a caller
 // that may be a moved helper logs its cause once per process and cause.

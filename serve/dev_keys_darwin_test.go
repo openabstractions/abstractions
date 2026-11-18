@@ -58,7 +58,7 @@ func TestDarwinDevKeyEntryFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := strings.Fields(out.String())[1] + ".json"
-	key, err := identity.DecodeDevTrustEntry(name, raw, "darwin")
+	key, err := identity.DecodeDevTrustEntry(name, raw)
 	if err != nil || key.Publisher != publisher {
 		t.Fatalf("entry %+v %v", key, err)
 	}

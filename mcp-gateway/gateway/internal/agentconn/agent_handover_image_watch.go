@@ -81,6 +81,16 @@ func recoverWithin(ctx context.Context, stdio *agentStdio) error {
 	return stdio.Recover(ctx)
 }
 
+// enrollmentMarkFolder is the runtime's folder that holds the enrollment mark
+// files of this account.
+func enrollmentMarkFolder() (string, error) {
+	state, err := modelplace.RuntimeStateFor(runtime.GOOS, os.Getenv, os.UserHomeDir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(state, "applications"), nil
+}
+
 func watchNativeAgentHandover(ctx context.Context, stdio *agentStdio, program string, read agentEnrollmentRead, ready *agentRuntimeChanges) {
 	imageChanges, stopImage, err := newAgentPublishedImageWatch(program)
 	if err == nil {
@@ -90,8 +100,7 @@ func watchNativeAgentHandover(ctx context.Context, stdio *agentStdio, program st
 	// notification prompts the existing authenticated enrollment read again.
 	// It reads no contents of the mark file and supplies no authority.
 	var enrollmentChanges <-chan struct{}
-	if state, err := modelplace.RuntimeStateFor(runtime.GOOS, os.Getenv, os.UserHomeDir); err == nil {
-		folder := filepath.Join(state, "applications")
+	if folder, err := enrollmentMarkFolder(); err == nil {
 		if changes, stop, err := watch.NativeDirEvents(folder, []string{filepath.Join(folder, "self-registered.json")}); err == nil {
 			enrollmentChanges = changes
 			defer stop()

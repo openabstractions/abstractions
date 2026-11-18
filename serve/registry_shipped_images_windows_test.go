@@ -791,7 +791,7 @@ func TestShippedProviderUpgradeAppliesInstalledDeclarationInSamePass(t *testing.
 	previous := d.v3.programSources[key]
 	pin := replaceShippedMachineTestProgram(t, program)
 	admitShippedMachineTestPrograms(t, map[string]string{program: pin}, nil)
-	stores.Declaration.Models = []string{"chat:ollama", "chat:lemonade", "chat:swarmui"}
+	stores.Declaration.Models = []string{"chat:ollama", "chat:lemonade", "chat:huggingface"}
 	quiet.Declaration.Models = []string{"chat:quiet-next"}
 	registry3WriteLegacy(t, p.installation, stores)
 	registry3WriteLegacy(t, p.installation, quiet)
@@ -808,7 +808,7 @@ func TestShippedProviderUpgradeAppliesInstalledDeclarationInSamePass(t *testing.
 			models[facet.Name] = append(models[facet.Name], m.Model)
 		}
 	}
-	if !reflect.DeepEqual(models["stores"], []string{"ollama", "lemonade", "swarmui"}) || !reflect.DeepEqual(models["quiet"], []string{"quiet-next"}) {
+	if !reflect.DeepEqual(models["stores"], []string{"ollama", "lemonade", "huggingface"}) || !reflect.DeepEqual(models["quiet"], []string{"quiet-next"}) {
 		t.Fatal("upgrade pass left shipped declarations for a later start", models)
 	}
 	if !reflect.DeepEqual(models["mine"], []string{"person"}) || !d.v3.programFacetConditions[key][quietFacet].Disabled {

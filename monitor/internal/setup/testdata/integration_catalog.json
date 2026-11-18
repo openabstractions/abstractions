@@ -15,10 +15,12 @@
       "upgrade_code": "{8E0B8005-0E00-5720-9556-E5B984F15A96}",
       "version": "0.9.1",
       "min_core": "0.9.1",
-      "file": "integration-8E0B8005-0E00-5720-9556-E5B984F15A96-0.9.1.msi",
-      "sha256": "8e72065af83130e824af4b55bd75489fe707ad35209a500336bb978cafaa0e42",
-      "bytes": 36,
-      "product_code": "{11111111-2222-3333-4444-555555555555}"
+      "file": "OpenAbstractions-for-OpenCode-0.9.1.msi",
+      "sha256": "fdf1c84dbc240befdf30bce71dbd1f29974d2f0db04dd2e5b3cae55d901c90d7",
+      "bytes": 53,
+      "product_code": "{11111111-2222-3333-4444-555555555555}",
+      "app": "opencode",
+      "title": "OpenCode"
     },
     {
       "upgrade_code": "{E850FD30-7D24-59C1-8625-AD2F515808B9}",

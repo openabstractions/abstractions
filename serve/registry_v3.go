@@ -83,9 +83,6 @@ func (r *runtimeRegistry) registerProgram(ctx context.Context, caller inference.
 		if errors.Is(err, errApplicationManifestUnsupported) {
 			return registration.Change{Outcome: registration.OutcomeUnsupported, Reason: "unsupported:not_implemented"}
 		}
-		if errors.Is(err, errUntrustedImagePath) {
-			return registration.Change{Outcome: registration.OutcomeForbidden, Reason: errUntrustedImagePath.Error(), Refusal: &rights.RefusalDetail{Source: rights.RefusalSourceIdentity, Decision: rights.RefusalDecisionDenied, Action: ActionProviderManage}}
-		}
 		if err != nil {
 			return registration.Change{Outcome: registration.OutcomeForbidden, Reason: "identity:probe", Refusal: &rights.RefusalDetail{Source: rights.RefusalSourceIdentity, Decision: rights.RefusalDecisionDenied, Ask: rights.RefusalAskAvailable, Action: ActionProviderManage}}
 		}

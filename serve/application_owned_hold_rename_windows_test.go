@@ -20,6 +20,11 @@ import (
 // the instance runs, the image hold refuses a rename; once it runs, an update
 // can move the file aside, and a write to the file stays refused.
 func TestAnOwnedInstancesFileCanBeMovedAsideOnceItRuns(t *testing.T) {
+	// The owned start runs the program in this account's desktop session,
+	// whose runtime refuses to start while that shell runs elevated.
+	if desktopShellElevated() {
+		t.Skip("not run: this account's desktop shell is elevated")
+	}
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

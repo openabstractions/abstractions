@@ -25,6 +25,7 @@ type standInIntegration struct {
 	running  bool
 	updates  int
 	silent   bool
+	refuse   string // the reason word of a refused connection.update
 }
 
 func (s *standInIntegration) command(_ context.Context, _ string, tool string) (appmodel.CommandResult, error) {
@@ -32,6 +33,9 @@ func (s *standInIntegration) command(_ context.Context, _ string, tool string) (
 	defer s.mu.Unlock()
 	if s.silent {
 		return appmodel.CommandResult{}, errors.New("the helper did not start")
+	}
+	if tool == integrationConnectionUpdate && s.refuse != "" {
+		return appmodel.CommandResult{Outcome: appmodel.CommandOutcomeFailed, Reason: s.refuse}, nil
 	}
 	if tool == integrationConnectionUpdate {
 		s.updates++
@@ -218,7 +222,6 @@ func TestRunningAppNeedsRestartUntilItsHelperAttaches(t *testing.T) {
 		t.Fatalf("after the helper attached and a restart: %+v", row)
 	}
 }
-
 
 // A repair the start check could not finish runs again at the next
 // discovery pass of the same registration.

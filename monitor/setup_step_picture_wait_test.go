@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -89,6 +90,11 @@ func assertPicturesLate(t *testing.T, pictures *setup.StepPictures) {
 func TestSetupStepPictureOfferReadEndsWhenTheProviderNeverAnswers(t *testing.T) {
 	for name, requester := range stepPictureRequesters {
 		t.Run(name, func(t *testing.T) {
+			// A sign-in offer first names a reviewed picture package for
+			// this computer; those packages are reviewed for Windows.
+			if requester != nil && runtime.GOOS != "windows" {
+				t.Skip("not run: no reviewed picture package for this platform")
+			}
 			offerRead := stepOfferModel
 			stepOfferModel = func(_ stepPictureOwners, ctx context.Context, _ setup.StepPictureOffer) (setup.StepPictureOffer, error) {
 				if _, ok := ctx.Deadline(); !ok {

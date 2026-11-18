@@ -12,7 +12,7 @@ import (
 var agentBasisRevision = strings.Repeat("ab", 24)
 
 func enrolledQuestionMark(basis string) selfMark {
-	return selfMark{Kind: "agent", Program: `C:\Apps\agent.exe`, ProgramKey: "key", RegistrationRevision: agentBasisRevision, Question: "q1",
+	return selfMark{Kind: "agent", Program: appProgram("agent"), ProgramKey: "key", RegistrationRevision: agentBasisRevision, Question: "q1",
 		Agent: &applicationAgentMark{Account: "acct", Binding: strings.Repeat("cd", 32), State: "enrolled", AnsweredBy: asks.AnsweredByOperator, AnsweredMs: 1, Basis: basis}}
 }
 
@@ -42,7 +42,7 @@ func TestUnknownBasisIsRefused(t *testing.T) {
 func TestTurnOnEnrollsWithItsOwnBasis(t *testing.T) {
 	run := agent1478Fixture(t)
 	agent1478Register(t, run, "agent", run.f.answerer.Program)
-	got := run.d.enrollByTurnOn(run.ctx, run.f.panel, "agent", "", func() error { return nil })
+	got := run.d.enrollByTurnOn(run.ctx, run.f.panel, "agent", "", placeTurnOn{}, func() error { return nil })
 	if got.Outcome != applications.OutcomeApplied || got.Enrollment == nil || got.Enrollment.State != applications.AgentEnrollmentStateEnrolled {
 		t.Fatalf("turn on enrollment: %+v", got)
 	}
@@ -65,7 +65,7 @@ func TestTurnOnEnrollsWithItsOwnBasis(t *testing.T) {
 func TestConnectFromAnotherProgramLeavesNoMark(t *testing.T) {
 	run := agent1478Fixture(t)
 	agent1478Register(t, run, "agent", run.f.answerer.Program)
-	_ = run.d.enrollByTurnOn(run.ctx, run.f.answerer, "agent", "", func() error { return nil })
+	_ = run.d.enrollByTurnOn(run.ctx, run.f.answerer, "agent", "", placeTurnOn{}, func() error { return nil })
 	run.d.mu.Lock()
 	m := run.d.unconfirmed["agent"]
 	run.d.mu.Unlock()
@@ -79,7 +79,7 @@ func TestConnectFromAnotherProgramLeavesNoMark(t *testing.T) {
 func TestTurnOnSurvivesAPanelUpdate(t *testing.T) {
 	run := agent1478Fixture(t)
 	agent1478Register(t, run, "agent", run.f.answerer.Program)
-	if got := run.d.enrollByTurnOn(run.ctx, run.f.panel, "agent", "", func() error { return nil }); got.Outcome != applications.OutcomeApplied {
+	if got := run.d.enrollByTurnOn(run.ctx, run.f.panel, "agent", "", placeTurnOn{}, func() error { return nil }); got.Outcome != applications.OutcomeApplied {
 		t.Fatalf("turn on: %+v", got)
 	}
 	run.d.operator = func(string) bool { return false }
@@ -99,8 +99,8 @@ func TestOldQuestionMarkStillAdmits(t *testing.T) {
 	if back := e.mark(); back.Agent.basis() != agentBasisQuestion || !back.validAgent() {
 		t.Fatalf("a Keep from an earlier release: %+v", back.Agent)
 	}
-	turned := selfMark{Kind: "agent", Program: `C:\Apps\agent.exe`, ProgramKey: "key", RegistrationRevision: agentBasisRevision,
-		Agent: &applicationAgentMark{Account: "acct", Binding: strings.Repeat("cd", 32), State: "enrolled", AnsweredMs: 1, Basis: agentBasisTurnOn, TurnedOnBy: `C:\OA\panel.exe`, TurnedOnRevision: agentBasisRevision}}
+	turned := selfMark{Kind: "agent", Program: appProgram("agent"), ProgramKey: "key", RegistrationRevision: agentBasisRevision,
+		Agent: &applicationAgentMark{Account: "acct", Binding: strings.Repeat("cd", 32), State: "enrolled", AnsweredMs: 1, Basis: agentBasisTurnOn, TurnedOnBy: appProgram("panel"), TurnedOnRevision: agentBasisRevision}}
 	e = registrationEnrollmentsOf(map[string]selfMark{"agent": turned})["agent"]
 	if back := e.mark(); back.Agent.basis() != agentBasisTurnOn || back.Agent.TurnedOnBy == "" || !back.validAgent() {
 		t.Fatalf("a Turn on through the enrollment record: %+v", back.Agent)
@@ -112,7 +112,7 @@ func TestOldQuestionMarkStillAdmits(t *testing.T) {
 func TestTurnOnRefusedAfterTheRevisionMoves(t *testing.T) {
 	run := agent1478Fixture(t)
 	agent1478Register(t, run, "agent", run.f.answerer.Program)
-	if got := run.d.enrollByTurnOn(run.ctx, run.f.panel, "agent", "", func() error { return nil }); got.Outcome != applications.OutcomeApplied {
+	if got := run.d.enrollByTurnOn(run.ctx, run.f.panel, "agent", "", placeTurnOn{}, func() error { return nil }); got.Outcome != applications.OutcomeApplied {
 		t.Fatalf("turn on: %+v", got)
 	}
 	run.d.mu.Lock()
@@ -144,7 +144,7 @@ func TestTurnOnClosesTheWaitingQuestion(t *testing.T) {
 	if !q.Pending() {
 		t.Fatal("the enrollment question is not pending")
 	}
-	got := run.d.enrollByTurnOn(run.ctx, run.f.panel, "agent", pending.Revision, func() error { return nil })
+	got := run.d.enrollByTurnOn(run.ctx, run.f.panel, "agent", pending.Revision, placeTurnOn{}, func() error { return nil })
 	if got.Enrollment == nil || got.Enrollment.State != applications.AgentEnrollmentStateEnrolled {
 		t.Fatalf("Turn on over a waiting question: %+v", got)
 	}

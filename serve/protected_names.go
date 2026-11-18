@@ -247,6 +247,11 @@ func (d *applicationDirectory) protectedNameWaits(ctx context.Context, program, 
 		select {
 		case <-wait.Done():
 			timer.Stop()
+			if caller := budget.Caller(ctx).Err(); errors.Is(caller, context.Canceled) {
+				// The caller stopped waiting: its end is the answer, and the
+				// trust stays as it was.
+				return fmt.Errorf("trust of %s: the caller stopped waiting: %w", program, caller)
+			}
 			slog.Warn("applications: trust of a program holding a protected name could not be read yet; the name stays unusable and keeps its rules",
 				"program", program, "app", name, "cause", err)
 			return fmt.Errorf("trust of %s %w: %v", program, errTrustNotRead, err)
@@ -289,6 +294,9 @@ func (d *applicationDirectory) storedProtectedNameBinds(ctx context.Context, hel
 			return errStoredNameUntrusted
 		}
 		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	err := d.trustOf(ctx, f.Source.Program, held)
 	switch readingOf(err) {

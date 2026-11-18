@@ -53,12 +53,22 @@ vm.runInContext(fs.readFileSync(__dirname+'/app_page.go','utf8').match(/^async f
  state='off';reply={outcome:'unavailable',message:'Example isn\'t installed.'};await context.appStateRead();sw.checked=true;await sw.onchange();await settle();
  assert.deepStrictEqual(said.at(-1),['error','Example isn\'t installed.'],'a refused On says why');assert.strictEqual(sw.checked,false);
  // The Apps list's button sends the same confirmed request.
- const part=()=>({dataset:{},classList:{add(){}},setAttribute(){},append(...c){this.children=(this.children||[]).concat(c)}});
+ const part=()=>({dataset:{},classList:{add(){}},setAttribute(){},addEventListener(type,f){(this.listeners=this.listeners||{})[type]=f},append(...c){this.children=(this.children||[]).concat(c)}});
  context.document={createElement:part};context.key='k';context.location={};context.appsReadRows=()=>{};context.oaPlain=line=>({line});
- const list=fs.readFileSync(__dirname+'/service_page.go','utf8'),from=list.indexOf('function appsRowsRow(r){');
+ const list=fs.readFileSync(__dirname+'/service_page.go','utf8'),from=list.indexOf('let appsOpening=');
  vm.runInContext(list.slice(from,list.indexOf('async function appsReadRows()',from)),context);
  reply={outcome:'applied'};const before=posts.length,row=context.appsRowsRow({application:'example',title:'Example',...lines.off});
  const [,control,status]=row.children;await control.children[0].onclick();
  assert.deepStrictEqual(posts.slice(before),['/app/example/connect']);assert.strictEqual(status.dataset.state,'idle');
+ // A second click on a row whose page is on its way lets that page arrive;
+ // another row, a button and a click after the page failed to come still act.
+ let now=1000;context.Date={now:()=>now};
+ const click=(row,extra)=>{const e={target:{closest:()=>null},stopped:false,preventDefault(){},stopImmediatePropagation(){this.stopped=true},...extra};row.listeners.click(e);return !e.stopped};
+ const other=context.appsRowsRow({application:'other',title:'Other',page:true,line:'Connected'});
+ const open=context.appsRowsRow({application:'example',title:'Example',page:true,line:'Connected'});
+ assert.strictEqual(click(open),true);now+=1500;assert.strictEqual(click(open),false,'the first click goes on');
+ assert.strictEqual(click(open,{target:{closest:s=>s==='button'?{}:null}}),true,'a button in the row acts');
+ assert.strictEqual(click(other),true);assert.strictEqual(click(open),true,'the last row pressed opens');
+ now+=10001;assert.strictEqual(click(open),true,'a page that did not come can be asked for again');
  console.log('PASS: the app page shows its state with one switch and a box only when there is something to say');
 })().catch(e=>{console.error(e);process.exit(1)});

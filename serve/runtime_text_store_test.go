@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	casapi "github.com/openabstractions/abstraction-cas/go/api"
+	credwire "github.com/openabstractions/abstraction-credentials/go/abstraction/credentials/api"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/go/privatedir/privatetest"
@@ -85,8 +86,8 @@ func (k *fakeTextKeys) revoke() {
 const textOwner = "account-1"
 
 var (
-	textApp   = inference.Subject{Account: textOwner, Program: `C:\Apps\opencode.exe`}
-	textOther = inference.Subject{Account: textOwner, Program: `C:\Apps\other.exe`}
+	textApp   = inference.Subject{Account: textOwner, Program: appProgram("opencode")}
+	textOther = inference.Subject{Account: textOwner, Program: appProgram("other")}
 )
 
 func chatText(n int) ([]byte, string) {
@@ -525,8 +526,15 @@ func TestStoredTextThroughTheRuntimeStart(t *testing.T) {
 	default:
 		t.Fatal("the runtime opened no text store")
 	}
-	if _, ok := store.keys.(holderTextKeys); !ok {
+	keys, ok := store.keys.(holderTextKeys)
+	if !ok {
 		t.Fatalf("keys %T, want the credentials holder", store.keys)
+	}
+	// Stored text is sealed with a key the platform credential store
+	// keeps; a machine without one stores no chat text and its chats stay
+	// inline.
+	if r := keys.holder.WrapKey(credwire.Subject{Account: store.owner, Program: selfProgram(t)}, textWrapScope, make([]byte, 32), nil); r.Outcome == credwire.WrapKeyOutcomeUnavailable {
+		t.Skip("not run: this machine has no platform credential store to seal stored text")
 	}
 	endpoint, err := runtimeContentEndpoint(options)
 	if err != nil {
@@ -545,7 +553,7 @@ func TestStoredTextThroughTheRuntimeStart(t *testing.T) {
 	if err != nil || !bytes.Equal(got, text) {
 		t.Fatalf("own read: %d bytes, %v", len(got), err)
 	}
-	if _, outcome := store.open(ctx, inference.Subject{Account: store.owner, Program: `C:\Apps\other.exe`}, digest); outcome != inference.ContentUnknown {
+	if _, outcome := store.open(ctx, inference.Subject{Account: store.owner, Program: appProgram("other")}, digest); outcome != inference.ContentUnknown {
 		t.Fatalf("other program: %v", outcome)
 	}
 	files, _ := filepath.Glob(filepath.Join(store.dir, "text-*"))
@@ -599,7 +607,7 @@ func textOf(i, size int) ([]byte, string) {
 func TestStoredTextMakesRoomFromIdleText(t *testing.T) {
 	const size = 256 << 10
 	content, subject, _, ctx := textWriter(t, textDisk(4*size))
-	flooder := inference.Subject{Account: subject.Account, Program: `C:\Apps\flooder.exe`}
+	flooder := inference.Subject{Account: subject.Account, Program: appProgram("flooder")}
 	clock := time.Now()
 	content.text.now = func() time.Time { return clock }
 	var digests []string
@@ -652,7 +660,7 @@ func TestStoredTextMakesRoomFromIdleText(t *testing.T) {
 func TestStoredTextFloodNeverFailsARunningRequest(t *testing.T) {
 	const size = 128 << 10
 	content, subject, _, ctx := textWriter(t, textDisk(4*size))
-	other := inference.Subject{Account: subject.Account, Program: `C:\Apps\other.exe`}
+	other := inference.Subject{Account: subject.Account, Program: appProgram("other")}
 	running, runningDigest := textOf(0, size)
 	idle, idleDigest := textOf(1, size)
 	for _, x := range []struct {
@@ -695,7 +703,7 @@ func TestStoredTextFloodNeverFailsARunningRequest(t *testing.T) {
 // names the text, and the text is held while it reads.
 func TestStoredTextReadByTheRelayedModelHost(t *testing.T) {
 	content, subject, _, ctx := textWriter(t)
-	writerProgram := inference.Subject{Account: subject.Account, Program: `C:\Apps\opencode.exe`}
+	writerProgram := inference.Subject{Account: subject.Account, Program: appProgram("opencode")}
 	text, digest := textOf(1, 300<<10)
 	if err := content.text.put(ctx, writerProgram, digest, bytes.NewReader(text)); err != nil {
 		t.Fatal(err)
@@ -921,8 +929,8 @@ func TestStoredTextKeepsListsUntilTheirRequestStarts(t *testing.T) {
 func TestStoredTextTableBoundedPerProgram(t *testing.T) {
 	s, _, _ := newTextStore(t)
 	ctx := context.Background()
-	flooder := inference.Subject{Account: textOwner, Program: `C:\Apps\flooder.exe`}
-	other := inference.Subject{Account: textOwner, Program: `C:\Apps\other.exe`}
+	flooder := inference.Subject{Account: textOwner, Program: appProgram("flooder")}
+	other := inference.Subject{Account: textOwner, Program: appProgram("other")}
 	put := func(subject inference.Subject, i int) (string, error) {
 		text, digest := textOf(i, 64)
 		return digest, s.put(ctx, subject, digest, bytes.NewReader(text))
@@ -1020,7 +1028,7 @@ func TestPictureDigestNamingTextIsInvalid(t *testing.T) {
 func TestStoredTextWaitingTextOfAnotherProgramYields(t *testing.T) {
 	const size = 256 << 10
 	content, subject, _, ctx := textWriter(t, textDisk(2*size))
-	other := inference.Subject{Account: subject.Account, Program: `C:\Apps\other.exe`}
+	other := inference.Subject{Account: subject.Account, Program: appProgram("other")}
 	for i := range 2 {
 		text, digest := textOf(400+i, size)
 		if err := content.text.put(ctx, other, digest, bytes.NewReader(text)); err != nil {
@@ -1039,7 +1047,7 @@ func TestStoredTextWaitingTextOfAnotherProgramYields(t *testing.T) {
 func TestStoredTextTableKeepsNamedTexts(t *testing.T) {
 	s, _, _ := newTextStore(t)
 	ctx := context.Background()
-	app := inference.Subject{Account: textOwner, Program: `C:\Apps\chat.exe`}
+	app := inference.Subject{Account: textOwner, Program: appProgram("chat")}
 	put := func(i int) (string, error) {
 		text, digest := textOf(i, 64)
 		return digest, s.put(ctx, app, digest, bytes.NewReader(text))

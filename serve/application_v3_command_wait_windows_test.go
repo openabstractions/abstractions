@@ -179,12 +179,13 @@ func TestApplicationV3HungCommandRetiresTheSession(t *testing.T) {
 	case <-testWait(t):
 		t.Fatal("the first caller's command kept the session's turn")
 	}
-	draining := f.s.draining != nil
+	abandoned := f.s.abandonedCount()
 	f.s.turn <- struct{}{}
-	if !draining {
-		t.Fatal("the first caller's command was not left draining")
+	if abandoned != 1 {
+		t.Fatalf("the first caller's command was not recorded as abandoned: %d", abandoned)
 	}
-	// A later caller's ended wait retires the session. A caller whose wait
+	// A later caller's ended wait behind more abandoned commands than may stay
+	// unanswered retires the session. A caller whose wait
 	// ended before its call reached the host leaves the session as it was, and
 	// the next caller tries again.
 	for key := 3; sessionOpen(f); key++ {

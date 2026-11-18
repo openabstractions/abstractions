@@ -1121,6 +1121,12 @@ func (d *applicationDirectory) registerApplicationV3Checked(ctx context.Context,
 		return applicationV3Change(wire.ApplicationOutcomeUnavailable, "manifest_owner"), nil
 	}
 	held, err := openSignedApplicationManifest(ctx, peer, program)
+	if err != nil && ctx.Err() != nil {
+		// A read the caller stopped waiting for has no answer: the image is
+		// not known, so it is unavailable and nothing is granted.
+		slog.WarnContext(context.WithoutCancel(ctx), "applications: "+program+"'s image could not be read before its caller stopped waiting; it registers at the next try", "cause", err)
+		return applicationV3Change(wire.ApplicationOutcomeUnavailable, "image_unread"), nil
+	}
 	if err != nil {
 		return applicationV3Change(wire.ApplicationOutcomeForbidden, registrationImageRefusal(ctx, program, err)), nil
 	}
@@ -1795,6 +1801,7 @@ func (d *applicationDirectory) changeApplicationV3Locked(ctx context.Context, na
 	programKey := identity.ProgramKey(program)
 	changed := false
 	recorded, indexWritten := false, false
+	heldAt := int64(0)
 	err := d.withRegistrationStorageLocked(ctx, func(legacy map[string]wire.ApplicationDescriptor) error {
 		e, ok := d.v3.entries[name]
 		if !ok || e.Revision != revision || e.State == "removing" && !messageReserved ||
@@ -1821,6 +1828,12 @@ func (d *applicationDirectory) changeApplicationV3Locked(ctx context.Context, na
 				return err
 			}
 			recorded = true
+			// The person's Turn off holds the app place's identity for Turn
+			// on; every other removal drops it.
+			heldAt = record.RemovedAt.UnixMilli()
+			if err := d.holdEnrollmentPlacesLocked(ctx, name, heldAt, record.Install); err != nil {
+				return err
+			}
 		}
 		if state == "remove" && d.connectRules != nil {
 			// Revoke while this revision still owns the entry. If the
@@ -1844,8 +1857,10 @@ func (d *applicationDirectory) changeApplicationV3Locked(ctx context.Context, na
 			if err := d.endProgramLocked(ctx, d.v3.files[name].Source.Program, legacy); err != nil {
 				return err
 			}
-			if err := d.removeEnrollmentPlacesLocked(ctx, name); err != nil {
-				return err
+			if !person {
+				if err := d.removeEnrollmentPlacesLocked(ctx, name); err != nil {
+					return err
+				}
 			}
 		}
 		if state == "remove" && e.LegacyJoin.Predecessor != "" {
@@ -1882,10 +1897,13 @@ func (d *applicationDirectory) changeApplicationV3Locked(ctx context.Context, na
 				log.Printf("applications: stale removal of %s stays: %v", name, err)
 			}
 		}
-		if state == "remove" {
+		if state == "remove" && !person {
 			if err := d.removeEnrollmentPlacesLocked(ctx, name); err != nil {
 				log.Printf("applications: enrollment place of removed application %s stays void: %v", name, err)
 			}
+		}
+		if state == "remove" {
+
 			delete(d.v3.files, name)
 			_ = os.Remove(d.v3.filePath(e.FileRevision))
 		}
@@ -1900,6 +1918,12 @@ func (d *applicationDirectory) changeApplicationV3Locked(ctx context.Context, na
 			if _, dropErr := d.v3.dropRemoval(ctx, name, removal); dropErr != nil {
 				log.Printf("applications: removal of %s failed and its record stays: %v", name, dropErr)
 			}
+			if heldAt != 0 {
+				if releaseErr := d.releaseHeldEnrollmentPlacesLocked(ctx, name, heldAt); releaseErr != nil {
+					log.Printf("applications: removal of %s failed and its enrollment place stays held: %v", name, releaseErr)
+				}
+			}
+
 		}
 		return false
 	}
@@ -2509,13 +2533,9 @@ func (d *applicationDirectory) finishLegacyCarryLocked(ctx context.Context, lega
 }
 
 // registrationImageRefusal is the reason a self-registration answers when its
-// program image was not admitted. A Linux image outside a root-only folder
-// answers untrusted_path, and every other failure signed_source. The cause is logged once per refusal.
+// program image was not admitted: signed_source. The cause is logged once
+// per refusal.
 func registrationImageRefusal(ctx context.Context, program string, err error) string {
-	if errors.Is(err, errUntrustedImagePath) {
-		slog.WarnContext(ctx, "applications: "+program+" was refused: on Linux a program that registers itself must sit in a folder that only root can change, such as /opt or /usr/local, until unsigned programs can be allowed by the person.", "cause", err)
-		return "untrusted_path"
-	}
 	slog.WarnContext(ctx, "applications: "+program+" was refused: its image has no trusted signature", "cause", err)
 	return "signed_source"
 }

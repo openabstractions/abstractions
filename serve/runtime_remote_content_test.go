@@ -49,7 +49,7 @@ func TestPairedKeyStoresOnlyItsOwnChatText(t *testing.T) {
 	writer := sapi.NewContentWriterClient(transport)
 
 	text, digest := chatText(3<<16 + 100)
-	local := inference.Subject{Account: rights.owner, Program: `C:\Apps\local.exe`}
+	local := inference.Subject{Account: rights.owner, Program: appProgram("local")}
 	if err := store.put(context.Background(), local, digest, bytes.NewReader(text)); err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestPairedKeyStoresOnlyItsOwnChatText(t *testing.T) {
 	if got, outcome := readText(t, store, paired, digest); outcome != inference.ContentResolved || !bytes.Equal(got, text) {
 		t.Fatalf("the paired key's text: %v, %d bytes", outcome, len(got))
 	}
-	if left := store.missing(inference.Subject{Account: rights.owner, Program: `C:\Apps\other.exe`}, []string{digest}); len(left) != 1 {
+	if left := store.missing(inference.Subject{Account: rights.owner, Program: appProgram("other")}, []string{digest}); len(left) != 1 {
 		t.Fatal("another program reads the paired key's text")
 	}
 
@@ -158,7 +158,7 @@ func TestPairedKeyPictureFollowsTheReceivingRights(t *testing.T) {
 	if missing, err := reader.Missing([]string{digest}); err != nil || len(missing.Missing) != 0 {
 		t.Fatalf("the key's own picture: %+v %v", missing, err)
 	}
-	if err := content.authorizeRead(context.Background(), rwire.Subject{Account: rights.owner, Program: `C:\Apps\other.exe`}, digest, inference.InputImage); err == nil {
+	if err := content.authorizeRead(context.Background(), rwire.Subject{Account: rights.owner, Program: appProgram("other")}, digest, inference.InputImage); err == nil {
 		t.Fatal("another program reads the key's picture")
 	}
 }

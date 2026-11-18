@@ -191,6 +191,29 @@ type session struct {
 
 func main() {
 	args := os.Args[1:]
+	if len(args) == 2 && args[0] == "-hold-orders" {
+		for n := 1; ; n++ {
+			verb := nextOrder(args[1], n)
+			if verb == "" {
+				return
+			}
+			fmt.Printf("%d %s\n", n, verb)
+		}
+	}
+	if len(args) > 0 && args[0] == "-hold" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		// A kept-open chat started by a host app carries no deadline variable;
+		// it then lives as long as one package update may take.
+		deadline, err := time.Parse(time.RFC3339Nano, os.Getenv("OA_AGENT_CHECK_DEADLINE"))
+		if err != nil {
+			deadline = time.Now().Add(holdLifetime)
+		}
+		ctx, cancel := context.WithDeadline(ctx, deadline)
+		code := runHold(ctx, args[1:])
+		cancel()
+		os.Exit(code)
+	}
 	part, chats := "", ""
 	if len(args) >= 4 && args[0] == "-part" {
 		part, chats = args[1], args[3]
@@ -706,12 +729,15 @@ func stepContext(ctx context.Context) (context.Context, context.CancelFunc) {
 
 // pause spaces two tries of one step: a hundredth of the time the caller
 // has left, or until the caller's context ends.
-func pause(ctx context.Context) {
+func pause(ctx context.Context) { pauseShare(ctx, 100) }
+
+// pauseShare waits for the given share of the caller's remaining time.
+func pauseShare(ctx context.Context, share int64) {
 	deadline, ok := ctx.Deadline()
 	if !ok {
 		return
 	}
-	t := time.NewTimer(time.Until(deadline) / 100)
+	t := time.NewTimer(time.Until(deadline) / time.Duration(share))
 	defer t.Stop()
 	select {
 	case <-ctx.Done():

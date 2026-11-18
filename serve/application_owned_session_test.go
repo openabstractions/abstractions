@@ -76,17 +76,31 @@ func ownedSessionFixture(t *testing.T, guard func(context.Context, ownedApplicat
 	return session, server
 }
 
-func ownedFixtureRequest(t *testing.T, r *bufio.Reader) map[string]json.RawMessage {
+// ownedFixtureFrame is the next frame the application received, a cancel
+// included, or nil when the session ended.
+func ownedFixtureFrame(t *testing.T, r *bufio.Reader) map[string]json.RawMessage {
 	t.Helper()
 	line, err := listen.ReadFrameFrom(r, ownedApplicationFrameLimit)
 	if err != nil {
 		return nil
 	}
-	var request map[string]json.RawMessage
-	if err := json.Unmarshal(line, &request); err != nil {
+	var frame map[string]json.RawMessage
+	if err := json.Unmarshal(line, &frame); err != nil {
 		return nil
 	}
-	return request
+	return frame
+}
+
+// ownedFixtureRequest is the next request the application received. The
+// cancel an abandoned command sends is no request.
+func ownedFixtureRequest(t *testing.T, r *bufio.Reader) map[string]json.RawMessage {
+	t.Helper()
+	for {
+		request := ownedFixtureFrame(t, r)
+		if request == nil || string(request["method"]) != `"notifications/cancelled"` {
+			return request
+		}
+	}
 }
 
 func ownedFixtureReply(w io.Writer, id json.RawMessage, result any) {

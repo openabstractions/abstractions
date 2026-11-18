@@ -121,3 +121,35 @@ func TestHelperLabelSurvivesAnUnreadableManifest(t *testing.T) {
 		t.Fatalf("manifest naming another integration: label %q", got)
 	}
 }
+
+// Every helper an app's own package installs has a manifest that names the
+// helper itself. It keeps its label, which waking a closed chat and handing an
+// open chat to an updated helper need. The name of another helper gives none.
+func TestHelperLabelOfAnAppsOwnPackage(t *testing.T) {
+	for _, e := range All() {
+		base := HelperBase(e, "windows")
+		if base == "" {
+			continue
+		}
+		dir := t.TempDir()
+		program := filepath.Join(dir, base+".exe")
+		write := func(name string) {
+			raw := []byte(`{"name": "` + name + `", "panel": {"sections": [{"id": "assistant", "title": "Assistant", "kind": "agent"}]}}`)
+			if err := os.WriteFile(filepath.Join(dir, ManifestFile(base)), raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(base)
+		if got := HelperLabel(program, "windows"); got != base {
+			t.Errorf("%s: label %q", base, got)
+		}
+		for _, other := range All() {
+			if name := HelperBase(other, "windows"); name != "" && name != base {
+				write(name)
+				if got := HelperLabel(program, "windows"); got != "" {
+					t.Errorf("%s with the manifest of %s: label %q", base, name, got)
+				}
+			}
+		}
+	}
+}

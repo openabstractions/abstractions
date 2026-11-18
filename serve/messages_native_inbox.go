@@ -367,9 +367,17 @@ func (d *applicationDirectory) openNativeInboxClaimOnce(ctx context.Context, cal
 	l, exists := d.instances[instance]
 	d.unlock()
 	if !exists {
+		// The account and program are proven: a program of an app the
+		// person turned off learns the reason, which every feature call of
+		// that program already carries.
+		if application, _, off := d.turnedOffApplication(ctx, subject.Program); off {
+			logNotTurnedOn(application, subject.Program)
+			return nativeInboxView{outcome: "forbidden", rule: "instance_unknown", reason: appNotTurnedOn}
+		}
 		return nativeInboxView{outcome: "forbidden", rule: "instance_unknown"}
 	}
 	subject = d.presenceSubject(ctx, p, subject, l.application)
+
 	view := nativeInboxView{outcome: "forbidden", rule: "instance_changed"}
 	var admission applicationAgentAdmission
 	var checkpoint func() error

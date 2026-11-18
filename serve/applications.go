@@ -2047,6 +2047,15 @@ func (d *applicationDirectory) announceFromProcess(ctx context.Context, s rights
 // than applied with its cause.
 func (d *applicationDirectory) announceFromCaller(ctx context.Context, s rights.Subject, session string, proc, announcer *identity.Process, p wire.ApplicationPresence) wire.ApplicationChange {
 	change, cause := d.announceFromCallerCause(ctx, s, session, proc, announcer, p)
+	if change.Outcome == wire.ApplicationOutcomeForbidden && change.Reason == "" && s.Account == d.owner {
+		// The caller's program is proven, and the person turned its app off:
+		// the refusal names that, as the inbox open does, so an open chat
+		// waits for Turn on. Every other refusal keeps no reason.
+		if application, _, off := d.turnedOffApplication(ctx, s.Program); off && application == p.Application {
+			logNotTurnedOn(application, s.Program)
+			change.Reason = appNotTurnedOn
+		}
+	}
 	if change.Outcome != wire.ApplicationOutcomeApplied {
 		if cause == "" {
 			cause = "unnamed"

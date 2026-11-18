@@ -22,6 +22,7 @@ import (
 	configwire "github.com/openabstractions/abstraction-config/go/abstraction/config"
 	credentials "github.com/openabstractions/abstraction-credentials/go"
 	credservice "github.com/openabstractions/abstraction-credentials/go/service"
+	"github.com/openabstractions/abstraction-facade/go-core/ownpublisher"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/appmodel"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
@@ -159,10 +160,13 @@ type runtimeRights struct {
 	// pendingQuestions returns which of the first-use questions firstUse
 	// returned are still pending about subject.
 	// Nil names none. Assign before serving.
-	pendingQuestions        func(subject rwire.Subject, ids []string) ([]string, error)
+	pendingQuestions func(subject rwire.Subject, ids []string) ([]string, error)
 	// changedProgramKept reports whether the person answered Allow to the
 	// changed-program question about program at image.
 	changedProgramKept func(program, image string) bool
+	// changedProgramStands reports whether a changed-program question about
+	// program at image stands: open, or answered Not now or Allow.
+	changedProgramStands    func(program, image string) bool
 	pendingQuestionsContext func(context.Context, rwire.Subject, []string) ([]string, error)
 	// pairedInput admits the paired input-profile question a consuming request
 	// raised. Nil admits none. Assign before serving.
@@ -371,6 +375,8 @@ func composeRightsBeforeLoad(start context.Context, options runtimeFlags) (retai
 	}
 	r.policy.BeforeRemoval = r.recordAutomaticPermissionRemoval
 	r.stopDevTrust = followDevTrust(start)
+	// Linux programs signed with OA's release certificate stand as OA's.
+	identity.SetReleaseSigner(ownpublisher.LinuxReleaseAnchor())
 	r.serving = runtimeServingProcess(func(err error) { slog.Warn(err.Error()) })
 	// Account-wide defaults: every
 	// program of this account may register itself, ask, announce, notify and

@@ -82,7 +82,7 @@ func TestReleaseWrittenIntegrationEntryUpdatesThroughTheCatalogRead(t *testing.T
 		return nil
 	}
 	got := catalog.MaintainIntegrations(t.Context(), "0.9.1", nil)
-	want := "https://github.com/openabstractions/redist/releases/download/v0.9.1/integration-8E0B8005-0E00-5720-9556-E5B984F15A96-0.9.1.msi"
+	want := "https://github.com/openabstractions/redist/releases/download/v0.9.1/OpenAbstractions-for-OpenCode-0.9.1.msi"
 	if len(got) != 1 || !got[0].Updated || len(applied) != 1 || applied[0].URL != want || applied[0].Bytes <= 0 {
 		t.Fatalf("core 0.9.1 updates the 0.9.0 integration to the release-written entry: %+v %+v", got, applied)
 	}

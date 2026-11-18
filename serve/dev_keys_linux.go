@@ -3,20 +3,203 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/pem"
 	"errors"
+	"fmt"
+	"github.com/openabstractions/abstraction-storage/go/layout"
+	"math/big"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
 )
 
-// devStore is the account's development key store. Linux has none until
-// its verifier lands.
-func devStore() devKeyStore { return nil }
-
-func ensureDevTrustFolder(folder string) (func(), error) {
-	return func() {}, os.MkdirAll(folder, 0o755)
+// linuxDevStore keeps development keys as files in folder: <key-id>.pem,
+// the certificate, and <key-id>.key.pem, its private key (mode 0600), in a
+// folder of mode 0700. A certificate brought with --identity is kept
+// without a key; its key stays where the developer keeps it.
+type linuxDevStore struct {
+	folder string
 }
 
-func holdDevTrustFolder(string) (func(), error) { return func() {}, nil }
+func devStore() devKeyStore {
+	folder, err := linuxDevSigningFolder()
+	if err != nil {
+		return nil
+	}
+	return linuxDevStore{folder: folder}
+}
 
-func elevateSelf([]string) error {
-	return errors.New("development keys are not available on Linux yet")
+// linuxDevSigningFolder is dev-signing in the account's OA config folder,
+// $XDG_CONFIG_HOME/openabstractions or ~/.config/openabstractions.
+func linuxDevSigningFolder() (string, error) {
+	roots, err := layout.Resolve(layout.Current())
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(roots.Config, "dev-signing"), nil
+}
+
+func devKeyID(public []byte) string {
+	sum := sha256.Sum256(public)
+	return hex.EncodeToString(sum[:])
+}
+
+func (s linuxDevStore) certPath(public []byte) string {
+	return filepath.Join(s.folder, devKeyID(public)+".pem")
+}
+
+func (s linuxDevStore) keyPath(public []byte) string {
+	return filepath.Join(s.folder, devKeyID(public)+".key.pem")
+}
+
+func (s linuxDevStore) create(publisher, identityName string) ([]byte, bool, error) {
+	if err := os.MkdirAll(s.folder, 0o700); err != nil {
+		return nil, false, err
+	}
+	if err := os.Chmod(s.folder, 0o700); err != nil {
+		return nil, false, err
+	}
+	if identityName != "" {
+		public, err := readCertificateFile(identityName)
+		if err != nil {
+			return nil, false, err
+		}
+		if err := writeNew(s.certPath(public), pemBlock("CERTIFICATE", public), 0o644); err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, false, err
+		}
+		return public, false, nil
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, false, err
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
+	if err != nil {
+		return nil, false, err
+	}
+	now := time.Now().UTC()
+	tmpl := &x509.Certificate{
+		SerialNumber: serial,
+		Subject:      pkix.Name{CommonName: publisher + devKeySubjectSuffix},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.AddDate(10, 0, 0),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
+	}
+	public, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return nil, false, err
+	}
+	private, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := writeNew(s.keyPath(public), pemBlock("PRIVATE KEY", private), 0o600); err != nil {
+		return nil, false, err
+	}
+	if err := writeNew(s.certPath(public), pemBlock("CERTIFICATE", public), 0o644); err != nil {
+		os.Remove(s.keyPath(public))
+		return nil, false, err
+	}
+	return public, true, nil
+}
+
+// readCertificateFile reads one certificate, PEM or DER, from path.
+func readCertificateFile(path string) ([]byte, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if block, _ := pem.Decode(raw); block != nil {
+		if block.Type != "CERTIFICATE" {
+			return nil, fmt.Errorf("%s holds a %s, want a certificate", path, block.Type)
+		}
+		raw = block.Bytes
+	}
+	if _, err := x509.ParseCertificate(raw); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return raw, nil
+}
+
+func pemBlock(kind string, der []byte) []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der})
+}
+
+// writeNew writes raw to the new file path with mode.
+func writeNew(path string, raw []byte, mode os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(raw)
+	if err := errors.Join(werr, f.Close()); err != nil {
+		os.Remove(path)
+		return err
+	}
+	return nil
+}
+
+// signable is the certificate's path when the store holds it; the
+// signing line names the store's key when it has one.
+func (s linuxDevStore) signable(public []byte) (string, bool) {
+	path := s.certPath(public)
+	if _, err := os.Stat(path); err != nil {
+		return "", false
+	}
+	return path, true
+}
+
+func (s linuxDevStore) remove(public []byte) error {
+	return errors.Join(ignoreMissing(os.Remove(s.keyPath(public))), ignoreMissing(os.Remove(s.certPath(public))))
+}
+
+func ignoreMissing(err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func (linuxDevStore) signingLine(cert string) string {
+	key := strings.TrimSuffix(cert, ".pem") + ".key.pem"
+	if _, err := os.Stat(key); err != nil {
+		key = "<your key.pem>"
+	}
+	return "openssl cms -sign -binary -md sha256 -outform DER -in <file> -signer " + shellQuote(cert) + " -inkey " + shellQuote(key) + " -out <file>.p7s"
+}
+
+// devPkexec is the pkexec program elevateSelf uses; tests replace it.
+var devPkexec = func() (string, error) { return exec.LookPath("pkexec") }
+
+// elevateSelf runs this program with args as root through pkexec and waits
+// for it. Without pkexec it names the two commands that do the same.
+func elevateSelf(args []string) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	pkexec, err := devPkexec()
+	if err != nil {
+		return errors.New("pkexec is not installed: run openabstractions dev trust --publisher <name> --entry-file <path>, then sudo openabstractions dev write-entry <path>")
+	}
+	cmd := exec.Command(pkexec, append([]string{self}, args...)...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stderr, os.Stderr
+	if err := cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && (exit.ExitCode() == 126 || exit.ExitCode() == 127) {
+			return errors.New("administrator approval was declined")
+		}
+		return fmt.Errorf("the elevated step failed: %w", err)
+	}
+	return nil
 }

@@ -380,4 +380,25 @@ func (a *runtimeAsks) retireChangedProgram(program, image string) {
 func (a *runtimeAsks) bindChangedProgram(r *runtimeRights) {
 	r.policy.AskChangedProgram = a.askChangedProgram
 	r.changedProgramKept = a.changedProgramKept
+	r.changedProgramStands = a.changedProgramStands
 }
+
+// changedProgramStands reports whether a changed-program question about
+// program at image stands: open, answered Not now, or answered Allow. A
+// Connect or Turn on of that image then applies the question's Allow.
+func (a *runtimeAsks) changedProgramStands(program, image string) bool {
+	if a == nil || a.book == nil || program == "" || image == "" {
+		return false
+	}
+	for _, record := range append(a.book.List(true), a.book.List(false)...) {
+		target, ok := changedProgramTarget(record)
+		if !ok || !samePrograms(target.Program, program) || !strings.EqualFold(target.Image, image) {
+			continue
+		}
+		if record.Pending() || record.AnsweredBy == asks.AnsweredByOperator && (record.Option == "not_now" || record.Option == "keep") {
+			return true
+		}
+	}
+	return false
+}
+

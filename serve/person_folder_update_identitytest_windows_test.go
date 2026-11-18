@@ -39,24 +39,39 @@ var personFolderMaker = identity.Code{Organization: "Example Software Ltd", Comm
 // personFolderBuild is a build of the app with its manifests, told apart by
 // tag.
 func personFolderBuild(tag string) []byte {
+	names, payloads := personFolderResources()
+	raw := namedResourcesPE(true, names, payloads)
+	return append(raw, []byte("\x00oa-person-folder-build:"+tag)...)
+}
+
+// personFolderResources are the app's manifest resources, by name.
+func personFolderResources() ([]string, [][]byte) {
 	app := starterManifest(starterRequest(grants.NotificationPostAction, `"account"`))
 	app.Name, app.Title = fixturePanelApp, "Panel sections"
 	app.Offers = appmodel.CommandDeclaration{Version: "appmodel@1", Commands: []appmodel.DeclaredCommand{
 		{Name: "host.connect", Class: appmodel.CommandClassEdit}, {Name: "host.add", Class: appmodel.CommandClassEdit}, {Name: "host.suggest", Class: appmodel.CommandClassPropose}}}
-	raw := namedResourcesPE(true, []string{applicationManifestResourceName, applicationPanelResourceName},
-		[][]byte{registrationwire.EncodeManifest(app), registrationwire.EncodePanelManifest(fixturePanelManifest())})
-	return append(raw, []byte("\x00oa-person-folder-build:"+tag)...)
+	return []string{applicationManifestResourceName, applicationPanelResourceName},
+		[][]byte{registrationwire.EncodeManifest(app), registrationwire.EncodePanelManifest(fixturePanelManifest())}
 }
+
 
 // newPersonFolderUpdate places build n, registers it, and connects it as the
 // Panel's Connect does. signers maps each tag to its maker; a tag missing
 // there is unsigned.
 func newPersonFolderUpdate(t *testing.T, signers map[string]identity.Code) *personFolderUpdate {
 	t.Helper()
+	return newPersonFolderUpdateBuilt(t, signers, personFolderBuild)
+}
+
+// newPersonFolderUpdateBuilt is newPersonFolderUpdate with the app's builds
+// made by build.
+func newPersonFolderUpdateBuilt(t *testing.T, signers map[string]identity.Code, build func(tag string) []byte) *personFolderUpdate {
+	t.Helper()
 	u := &personFolderUpdate{builds: map[string][]byte{}}
 	trust := map[string]identity.Code{}
 	for _, tag := range []string{"n", "n1", "other", "unsigned"} {
-		u.builds[tag] = personFolderBuild(tag)
+		u.builds[tag] = build(tag)
+
 		if code, ok := signers[tag]; ok {
 			trust[buildSHA(u.builds[tag])] = code
 		}

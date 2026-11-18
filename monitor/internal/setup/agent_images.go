@@ -16,6 +16,7 @@ import (
 	cas "github.com/openabstractions/abstraction-cas/go"
 	"github.com/openabstractions/abstraction-facade/go/bootstrap"
 	"github.com/openabstractions/abstraction-facade/go/programfiles"
+	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstraction-identity/go/privatedir"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
@@ -199,8 +200,26 @@ func copyAgentImageNamed(ctx context.Context, source, root string, party AgentPa
 	if err := result.Check(ctx); err != nil {
 		return bad(err)
 	}
+	copyAgentSignature(source, path)
 	writeAgentManifest(root, party)
 	return result, nil
+}
+
+// copyAgentSignature puts the installed helper's detached signature,
+// <source>.p7s, beside its copy at path, so the copy keeps the helper's
+// signed standing on Linux. A helper without one leaves none; a failed copy
+// leaves the copy unsigned, with one log line.
+func copyAgentSignature(source, path string) {
+	raw, err := cas.ReadLimit(source+identity.DetachedSignatureSuffix, identity.MaxDetachedSignatureBytes)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err == nil {
+		err = cas.ReplaceLimit(path+identity.DetachedSignatureSuffix, identity.MaxDetachedSignatureBytes, raw)
+	}
+	if err != nil {
+		log.Printf("setup: the helper copy %s has no signature beside it: %v", path, err)
+	}
 }
 
 // writeAgentManifest puts the integration's shipped manifest beside its

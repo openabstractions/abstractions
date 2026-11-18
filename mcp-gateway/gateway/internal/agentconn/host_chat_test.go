@@ -382,8 +382,8 @@ func openHostChat(t *testing.T, host *wakingHost) (*chaosRuntime, string, func()
 }
 
 // TestHostChatWakeRunsOpenChatTurn: each new message starts one turn in an
-// open chat, also while an earlier pointer is unread (messaging-record ruling
-// 2026-12-12, Wake). The first message's pointer stays unread throughout.
+// open chat, also while an earlier pointer is unread. The first message's
+// pointer stays unread throughout.
 func TestHostChatWakeRunsOpenChatTurn(t *testing.T) {
 	shortenAgentTiming(t)
 	host := &wakingHost{}

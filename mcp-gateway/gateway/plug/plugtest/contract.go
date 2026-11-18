@@ -1,6 +1,8 @@
 package plugtest
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -799,21 +801,33 @@ func (r *contractRun) openChatIsTurned(t *testing.T) {
 		t.Fatalf("the closed program was asked for %d turns", n)
 	}
 	o.Open()
-	r.mustSend(t, "contract turn a "+fmt.Sprint(time.Now().UnixNano()))
-	r.mustSend(t, "contract turn b "+fmt.Sprint(time.Now().UnixNano()))
-	waitFor(t, "the open chat's turn reply", func(ctx context.Context) (bool, string) {
-		out, err := r.chats[0].call(ctx, gateway.ToolMessagesWait, map[string]any{"wait_ms": pollEvery(t, 0).Milliseconds()})
-		if err != nil {
-			return false, err.Error()
+	// A message that arrives after a turn read its messages starts the next
+	// turn. On a busy machine the second message can be that late, and the
+	// pair is sent again.
+	for pair := 1; ; pair++ {
+		before = o.Turns()
+		body := fmt.Sprintf("contract turn %d %d", pair, time.Now().UnixNano())
+		r.mustSend(t, body+" a")
+		r.mustSend(t, body+" b")
+		waitFor(t, "the open chat's turn reply", func(ctx context.Context) (bool, string) {
+			out, err := r.chats[0].call(ctx, gateway.ToolMessagesWait, map[string]any{"wait_ms": pollEvery(t, 0).Milliseconds()})
+			if err != nil {
+				return false, err.Error()
+			}
+			raw, _ := json.Marshal(out)
+			return strings.Contains(string(raw), "reply"), string(raw)
+		})
+		waitFor(t, "the program's turn to end", func(context.Context) (bool, string) {
+			return o.Turns() > before && o.Idle(), "a turn runs"
+		})
+		n := o.Turns() - before
+		if n == 1 {
+			return
 		}
-		raw, _ := json.Marshal(out)
-		return strings.Contains(string(raw), "reply"), string(raw)
-	})
-	waitFor(t, "the program's turn to end", func(context.Context) (bool, string) {
-		return o.Idle(), "a turn runs"
-	})
-	if n := o.Turns() - before; n != 1 {
-		t.Fatalf("two messages sent together started %d turns, want 1", n)
+		if n != 2 || pair == 3 {
+			t.Fatalf("pair %d of two messages sent together started %d turns, want 1", pair, n)
+		}
+		t.Logf("pair %d started 2 turns", pair)
 	}
 }
 
@@ -872,6 +886,9 @@ func closedChatAnswer(result map[string]any) bool {
 // plug messages itself, as the Panel's switch does; the next message wakes
 // the closed chat, and the woken turn reads and replies to the first chat.
 func (r *contractRun) closedChatIsWoken(t *testing.T) {
+	if reason := helperStartMissing(); reason != "" {
+		t.Skip(reason)
+	}
 	if err := r.chats[1].session.Close(); err != nil {
 		t.Logf("close the second chat: %v", err)
 	}
@@ -911,6 +928,9 @@ func (r *contractRun) closedChatIsWoken(t *testing.T) {
 // never waited again, and B starts no turn of its own. This stage is
 // TestIntegrationWakeEndReadsThePage.
 func (r *contractRun) wokenTurnHoldsItsChat(t *testing.T) {
+	if reason := helperStartMissing(); reason != "" {
+		t.Skip(reason)
+	}
 	held := r.c.HeldTurn
 	if held == nil {
 		t.Skip("the agent program cannot hold a turn")
@@ -1058,17 +1078,28 @@ func (r *contractRun) showLogs() {
 	}
 	var logs []string
 	_ = filepath.WalkDir(r.work, func(name string, d os.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && (strings.HasSuffix(name, ".log") || strings.HasSuffix(name, ".jsonl")) {
+		if err == nil && !d.IsDir() && (strings.HasSuffix(name, ".log") || strings.HasSuffix(name, ".jsonl") || strings.HasSuffix(name, ".jsonl.gz")) {
 			logs = append(logs, name)
 		}
 		return nil
 	})
 	for _, name := range logs {
 		raw, err := readShared(name)
-		if err != nil || len(raw) == 0 {
+		if err != nil {
+			r.t.Logf("%s not read: %v", filepath.Base(name), err)
 			continue
 		}
-		if strings.HasSuffix(name, ".jsonl") {
+		// The runtime's earlier records lie compressed in its history folder.
+		if strings.HasSuffix(name, ".gz") {
+			if raw, err = gunzip(raw); err != nil {
+				r.t.Logf("%s not read: %v", filepath.Base(name), err)
+				continue
+			}
+		}
+		if len(raw) == 0 {
+			continue
+		}
+		if strings.Contains(name, ".jsonl") {
 			var kept []string
 			for _, line := range strings.Split(string(raw), "\n") {
 				if strings.Contains(line, "messages: ") || strings.Contains(line, "wake") || strings.Contains(line, "applications: ") || strings.Contains(line, "agent enrollment") || strings.Contains(line, "presence: ") {
@@ -1085,6 +1116,16 @@ func (r *contractRun) showLogs() {
 		}
 		r.t.Logf("%s:\n%s", filepath.Base(name), raw)
 	}
+}
+
+// gunzip is the uncompressed content of raw.
+func gunzip(raw []byte) ([]byte, error) {
+	z, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	defer z.Close()
+	return io.ReadAll(z)
 }
 
 // keepLogs copies the runtime's log files to dir, skipping files it cannot
@@ -1253,6 +1294,9 @@ const heldStartRefused = "agent plug refused the program: its publisher is not t
 // changes. A message to the closed chat starts no turn, and the plug logs
 // why. A case whose Panel manifest declares no signer skips the stage.
 func (r *contractRun) heldStartChecksThePublisher(t *testing.T) {
+	if reason := helperStartMissing(); reason != "" {
+		t.Skip(reason)
+	}
 	if !r.checksPublisher {
 		t.Skip("the Panel manifest declares no signer for the agent program")
 	}

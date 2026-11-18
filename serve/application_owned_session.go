@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -87,18 +90,21 @@ type ownedApplicationSession struct {
 	initialized   chan struct{}
 	descriptionMu sync.Mutex
 	description   *appmodel.Description
-	bindMu        sync.RWMutex
-	binding       ownedApplicationBinding
-	in            io.WriteCloser
-	out           io.ReadCloser
-	guard         func(context.Context, ownedApplicationBinding) error
-	turn          chan struct{}
-	messages      chan ownedApplicationMessage
-	done          chan struct{}
-	once          sync.Once
-	release       func() error
-	next          uint64
-	protocol      string
+	// descriptionRead is the description read in progress that callers
+	// arriving meanwhile share; descriptionMu guards it.
+	descriptionRead *applicationV3DescriptionRead
+	bindMu          sync.RWMutex
+	binding         ownedApplicationBinding
+	in              io.WriteCloser
+	out             io.ReadCloser
+	guard           func(context.Context, ownedApplicationBinding) error
+	turn            chan struct{}
+	messages        chan ownedApplicationMessage
+	done            chan struct{}
+	once            sync.Once
+	release         func() error
+	next            uint64
+	protocol        string
 	// catalogue counts the application's notifications/tools/list_changed.
 	// A kept description is current while the count it was read at holds.
 	// Context list changes need no count: contexts are read on every call,
@@ -116,9 +122,17 @@ type ownedApplicationSession struct {
 	// process's exit. A closed session whose process exited leaves nothing
 	// running, and the next open may start the application again.
 	exited atomic.Bool
-	// draining closes once the answer to a command its caller stopped
-	// waiting for has arrived. It is read and written only by the turn holder.
-	draining chan struct{}
+	// abandoned holds the request ids whose callers stopped waiting, in
+	// abandonedOrder; the reader drops a late answer to one of them. An
+	// answer to a later request shows the handler alive and uncounts the
+	// older ids, which stay remembered, at most ownedApplicationAbandonedKept,
+	// to drop their late answers. abandonedMu guards both.
+	abandonedMu    sync.Mutex
+	abandoned      map[string]*ownedAbandonedCall
+	abandonedOrder []string
+	// abandonedRoom is the application's declared calls in flight, 0 where
+	// none is declared yet.
+	abandonedRoom atomic.Int32
 	// written, when set, runs after a request's write returns and before its
 	// result is reported. Tests use it to reach that instant.
 	written func()
@@ -319,7 +333,7 @@ func (s *ownedApplicationSession) read() {
 			}
 		}
 		notifications = 0
-		if err == nil && s.answerSide(line) {
+		if err == nil && (s.answerSide(line) || s.dropAbandoned(line)) {
 			continue
 		}
 		message := ownedApplicationMessage{frame: bytes.Clone(line), err: err}
@@ -353,27 +367,6 @@ func (s *ownedApplicationSession) lock(ctx context.Context) error {
 		return s.closedError()
 	case <-s.turn:
 	}
-	if d := s.draining; d != nil {
-		select {
-		case <-d:
-			s.draining = nil
-		case <-ctx.Done():
-			// A second caller's whole wait passed while the abandoned command
-			// stayed unanswered: the application's handler is taken as hung.
-			// The session retires, so OA can start the application again.
-			select {
-			case <-d:
-				s.draining = nil
-			default:
-				s.retire("an abandoned command never answered")
-			}
-			s.turn <- struct{}{}
-			return ctx.Err()
-		case <-s.done:
-			s.turn <- struct{}{}
-			return s.closedError()
-		}
-	}
 	return nil
 }
 
@@ -385,49 +378,122 @@ func (s *ownedApplicationSession) retire(why string) {
 	s.Close()
 }
 
-// abandon hands the outstanding request id to a reader that drops its
-// answer. The caller holding the turn returns at once; the next turn holder
-// waits for the answer within its own context. The drain ends with the
-// answer, the session, or the end of the next turn holder's wait, which
-// retires the session; an uncorrelated or invalid answer retires it too.
+// ownedAbandonedCall is one abandoned request: seq is its number, counted
+// whether no later request has been answered since.
+type ownedAbandonedCall struct {
+	seq     uint64
+	counted bool
+}
+
+// ownedApplicationAbandonedKept bounds the abandoned ids kept to drop late
+// answers.
+const ownedApplicationAbandonedKept = 256
+
+// abandonRoom is how many abandoned commands may stay unanswered beside a
+// new one before a whole unanswered wait retires the session: the
+// application's declared calls in flight, else 1.
+func (s *ownedApplicationSession) abandonRoom() int {
+	if n := s.abandonedRoom.Load(); n > 0 {
+		return int(n)
+	}
+	return 1
+}
+
+// abandon records the outstanding request id as one whose answer the reader
+// drops, tells the application with notifications/cancelled, and gives the
+// turn back at once. Under the newest protocol an application sends no answer for a
+// cancelled request; an older one answers, late or not at all. Each is
+// served: a late answer is dropped by its id.
 func (s *ownedApplicationSession) abandon(id string, cause error) error {
-	drained := make(chan struct{})
-	s.draining = drained
+	s.abandonedMu.Lock()
+	if s.abandoned == nil {
+		s.abandoned = map[string]*ownedAbandonedCall{}
+	}
+	seq, _ := ownedRequestSeq(id)
+	s.abandoned[id] = &ownedAbandonedCall{seq: seq, counted: true}
+	s.abandonedOrder = append(s.abandonedOrder, id)
+	for len(s.abandonedOrder) > ownedApplicationAbandonedKept {
+		delete(s.abandoned, s.abandonedOrder[0])
+		s.abandonedOrder = s.abandonedOrder[1:]
+	}
+	s.abandonedMu.Unlock()
+	idJSON, _ := json.Marshal(id)
+	note := []byte(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":` + string(idJSON) + `}}`)
 	go func() {
-		defer close(drained)
-		retire := s.retire
-		for {
+		if err := s.writeFrame(note); err != nil {
 			select {
 			case <-s.done:
-				return
-			case message := <-s.messages:
-				if message.err != nil || ownedApplicationJSON(message.frame) != nil {
-					retire("invalid MCP response")
-					return
-				}
-				var reply struct {
-					Version string          `json:"jsonrpc"`
-					ID      json.RawMessage `json:"id"`
-					Method  string          `json:"method"`
-					Result  json.RawMessage `json:"result"`
-					Error   json.RawMessage `json:"error"`
-				}
-				if json.Unmarshal(message.frame, &reply) != nil || reply.Version != "2.0" {
-					retire("invalid MCP response")
-					return
-				}
-				if len(reply.ID) == 0 && reply.Method != "" && len(reply.Result) == 0 && len(reply.Error) == 0 {
-					continue
-				}
-				var gotID string
-				if json.Unmarshal(reply.ID, &gotID) != nil || gotID != id || reply.Method != "" {
-					retire("uncorrelated MCP response")
-				}
-				return
+				// The session ended first; its own reason stands.
+			default:
+				s.retire("the cancel of an abandoned command could not be written")
 			}
 		}
 	}()
 	return errors.Join(errOwnedApplicationAbandoned, cause)
+}
+
+// ownedRequestSeq reads the number of a request id the session wrote.
+func ownedRequestSeq(id string) (uint64, bool) {
+	digits, ok := strings.CutPrefix(id, "oa-")
+	if !ok {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(digits, 10, 64)
+	return n, err == nil
+}
+
+// abandonedCount is how many abandoned commands are unanswered with no
+// later request answered since.
+func (s *ownedApplicationSession) abandonedCount() int {
+	s.abandonedMu.Lock()
+	defer s.abandonedMu.Unlock()
+	n := 0
+	for _, call := range s.abandoned {
+		if call.counted {
+			n++
+		}
+	}
+	return n
+}
+
+// hungAfter reports whether a caller whose wait ended with err takes the
+// application's handler as hung: its whole time limit passed and more
+// abandoned commands than the room stay unanswered with nothing answered
+// since. A caller that only cancelled never retires the session.
+func (s *ownedApplicationSession) hungAfter(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) && s.abandonedCount() > s.abandonRoom()
+}
+
+// dropAbandoned reports whether frame answers an abandoned command, and
+// forgets that command's id. An answer to any other request the session
+// wrote uncounts the abandoned commands started before it.
+func (s *ownedApplicationSession) dropAbandoned(frame []byte) bool {
+	var reply struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+	}
+	if json.Unmarshal(frame, &reply) != nil || len(reply.ID) == 0 || reply.Method != "" {
+		return false
+	}
+	var id string
+	if json.Unmarshal(reply.ID, &id) != nil {
+		return false
+	}
+	s.abandonedMu.Lock()
+	defer s.abandonedMu.Unlock()
+	if _, ok := s.abandoned[id]; ok {
+		delete(s.abandoned, id)
+		s.abandonedOrder = slices.DeleteFunc(s.abandonedOrder, func(kept string) bool { return kept == id })
+		return true
+	}
+	if seq, ok := ownedRequestSeq(id); ok {
+		for _, call := range s.abandoned {
+			if call.seq < seq {
+				call.counted = false
+			}
+		}
+	}
+	return false
 }
 
 // Both dialect generations are already served by the canonical JS/Python host.
@@ -671,6 +737,11 @@ func (s *ownedApplicationSession) exchangeWith(ctx context.Context, abandonable 
 		return nil, s.closedError()
 	default:
 	}
+	// A caller whose wait for the turn used up its time runs no check:
+	// its answer is its own end.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	for _, check := range checks {
 		if err := check(); err != nil {
 			return nil, err
@@ -750,6 +821,13 @@ func (s *ownedApplicationSession) exchangeWith(ctx context.Context, abandonable 
 		done, err := writeDone, writeErr
 		writeMu.Unlock()
 		switch {
+		case !done && s.abandonedCount() > 0:
+			// A write that has not returned may have left a partial frame:
+			// the session ends, as it does for any stalled write. With
+			// abandoned commands unanswered and nothing answered since, the
+			// application read nothing at all, and that is the reason kept.
+			s.retire("an abandoned command never answered")
+			return nil, errors.Join(errOwnedApplicationUncertain, ctx.Err())
 		case !done || !abandonable:
 			return uncertain(ctx.Err())
 		case err != nil:
@@ -763,6 +841,10 @@ func (s *ownedApplicationSession) exchangeWith(ctx context.Context, abandonable 
 		var message ownedApplicationMessage
 		select {
 		case <-ctx.Done():
+			if s.hungAfter(ctx.Err()) {
+				s.retire("an abandoned command never answered")
+				return nil, errors.Join(errOwnedApplicationUncertain, ctx.Err())
+			}
 			if abandonable {
 				return nil, s.abandon(id, ctx.Err())
 			}
@@ -773,6 +855,11 @@ func (s *ownedApplicationSession) exchangeWith(ctx context.Context, abandonable 
 		}
 		if message.err != nil {
 			return uncertain(message.err)
+		}
+		// The reader takes this frame before a caller that leaves records its
+		// request as abandoned: such an answer is dropped here.
+		if s.dropAbandoned(message.frame) {
+			continue
 		}
 		if err := ownedApplicationJSON(message.frame); err != nil {
 			return uncertain(err)

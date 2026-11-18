@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -149,8 +150,12 @@ func TestARecordedHostOfAGoneKindSaysTheConnectionIsTooOld(t *testing.T) {
 // A program that holds no registration and writes a row of a gone kind reads
 // under its own file name, unproven, never under the app of that kind.
 func TestAnUnregisteredProgramsGoneKindRowBorrowsNoAppsName(t *testing.T) {
+	writer := "/home/person/tools/writer.exe"
+	if runtime.GOOS == "windows" {
+		writer = `C:\Users\person\tools\writer.exe`
+	}
 	f := providerFile{Declaration: hostDeclaration(iwire.HostEntry{Name: "comfyui", Kind: "comfyui", Base: "http://127.0.0.1:8188",
-		Profiles: []string{router.ProfileImage}}), DeclaredBy: `C:\Users\person\tools\writer.exe`, Source: declarationSourceOperator}
+		Profiles: []string{router.ProfileImage}}), DeclaredBy: writer, Source: declarationSourceOperator}
 	_, buildErr := f.routerHost()
 	directory := &applicationDirectory{descriptors: map[string]appwire.ApplicationDescriptor{
 		"comfyui": {Name: "comfyui", Program: `C:\Users\person\ComfyUI\custom_nodes\comfyui-openabstractions\comfyui-connector.exe`, Title: "ComfyUI"}}}

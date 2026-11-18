@@ -58,6 +58,15 @@ const appsPageScript = `
 // the runtime words it. While the runtime serves no app states, the
 // Panel's own Your apps rows below stay.
 let appsRowsServed=false;
+// appsOpenOnce lets the page a pressed row opens arrive: another click on the
+// same row would begin that page again from the start.
+let appsOpening={href:'',until:0};
+if(typeof addEventListener==='function')addEventListener('pageshow',()=>{appsOpening={href:'',until:0}});
+function appsOpenOnce(e,href){
+ if(e.target&&e.target.closest&&e.target.closest('button')||e.button||e.ctrlKey||e.shiftKey||e.metaKey||e.altKey)return;
+ if(appsOpening.href===href&&Date.now()<appsOpening.until){e.preventDefault();e.stopImmediatePropagation();return}
+ appsOpening={href,until:Date.now()+10000};
+}
 function appsRowsRow(r){
  const row=document.createElement('div');row.className='oa-row';
  const text=document.createElement(r.page?'a':'div');text.className='oa-row-text';
@@ -74,7 +83,7 @@ function appsRowsRow(r){
   b.onclick=async()=>{b.disabled=true;status.dataset.state='loading';status.textContent=r.act==='turn_on'?'Connecting':'Trying again';
    try{const x=r.act==='update'?await call('/apps/integration-update',{}):await call('/app/'+encodeURIComponent(r.application)+'/connect',{confirm:true});if(x&&x.outcome==='conflict'&&r.page){location.href=text.href;return}const said=x&&(x.later||!['applied','unchanged','waiting'].includes(x.outcome));status.dataset.state=said&&!x.later?'error':'idle';status.textContent=x&&x.outcome==='waiting'?'Updates when you close '+r.title+'.':said&&x.message||''}catch(e){status.dataset.state='error';status.textContent=oaPlain(e&&e.message||String(e)).line}
    b.disabled=false;appsReadRows()};control.append(b)}
- if(r.page){const c=document.createElement('a');c.className='oa-row-chevron';c.href=text.href;c.setAttribute('aria-hidden','true');c.tabIndex=-1;control.append(c);row.classList.add('oa-row-nav');row.onclick=e=>{const t=e.target;if(t&&t.closest&&t.closest('button,a'))return;location.href=text.href}}
+ if(r.page){const c=document.createElement('a');c.className='oa-row-chevron';c.href=text.href;c.setAttribute('aria-hidden','true');c.tabIndex=-1;control.append(c);row.classList.add('oa-row-nav');row.addEventListener('click',e=>appsOpenOnce(e,text.href),true);row.onclick=e=>{const t=e.target;if(t&&t.closest&&t.closest('button,a'))return;location.href=text.href}}
  if(r.page&&typeof oaAppTile==='function'){row.classList.add('app-row-tiled');row.append(oaAppTile(r.application,r.title))}
  row.append(text,control,status);return row}
 async function appsReadRows(){

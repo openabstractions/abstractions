@@ -3,15 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
-	"os/exec"
-	"runtime"
 	"strings"
 	"testing"
 
-	"github.com/openabstractions/abstraction-facade/go/supervision"
 )
 
 func TestPanelConfigurationFailureExplainsStageWithoutVendorData(t *testing.T) {
@@ -72,18 +68,6 @@ func TestPanelConfigurationRunnerPreservesOnlySelectedVendorHome(t *testing.T) {
 	for _, isCodex := range []bool{true, false} {
 		args := []string{"-test.run=^TestPanelConfigurationEnvironmentChild$", "--", "oa-env-child"}
 		raw, err := runPanelConfigurationCommand(t.Context(), program, args, isCodex)
-		if runtime.GOOS != "windows" {
-			if !errors.Is(err, supervision.ErrUnsupported) {
-				t.Fatalf("unsupported command runner returned %v", err)
-			}
-			// Verify projection through the same child without Windows process supervision.
-			cmd := exec.CommandContext(t.Context(), program, args...)
-			cmd.Env, err = panelConfigurationEnvironment(t.TempDir(), isCodex)
-			if err != nil {
-				t.Fatal(err)
-			}
-			raw, err = cmd.Output()
-		}
 		if err != nil {
 			t.Fatal(err)
 		}

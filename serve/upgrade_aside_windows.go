@@ -342,8 +342,17 @@ func laterUpgradeLibrary(scope, path string, cause error) error {
 	return &upgradeLibraryLater{note: fmt.Sprintf("predecessor library %s is still in use (%v); removal waits for the next restart", path, cause)}
 }
 
+// deleteUpgradeFile removes the name of source when source closes, even
+// while another program, such as a virus scanner, still holds the file open:
+// its folder is then empty and removable. A volume without that deletion
+// keeps the name until the last handle closes.
 func deleteUpgradeFile(source *os.File) error {
 	var status windows.IO_STATUS_BLOCK
+	flags := uint32(windows.FILE_DISPOSITION_DELETE | windows.FILE_DISPOSITION_POSIX_SEMANTICS)
+	err := windows.NtSetInformationFile(windows.Handle(source.Fd()), &status, (*byte)(unsafe.Pointer(&flags)), uint32(unsafe.Sizeof(flags)), windows.FileDispositionInformationEx)
+	if !errors.Is(err, windows.STATUS_INVALID_PARAMETER) && !errors.Is(err, windows.STATUS_NOT_SUPPORTED) && !errors.Is(err, windows.STATUS_INVALID_INFO_CLASS) {
+		return err
+	}
 	dispose := byte(1)
 	return windows.NtSetInformationFile(windows.Handle(source.Fd()), &status, &dispose, 1, windows.FileDispositionInformation)
 }

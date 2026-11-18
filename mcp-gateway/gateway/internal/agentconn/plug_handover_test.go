@@ -22,6 +22,7 @@ import (
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/handover"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/personfolders"
 	chatpresence "github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/presence"
 )
 
@@ -516,12 +517,13 @@ func TestSuccessorHoldsTheReplayUntilItsPresenceSettles(t *testing.T) {
 // leaves the enrollment's revision and state as they were starts no new try.
 // A real change of the enrollment does.
 func TestImageWatchTriesRefusedSuccessorOnlyAfterEnrollmentChange(t *testing.T) {
-	t.Setenv("LOCALAPPDATA", t.TempDir())
-	state, err := os.UserCacheDir()
+	if err := personfolders.Under(t.TempDir(), t.Setenv); err != nil {
+		t.Fatal(err)
+	}
+	marks, err := enrollmentMarkFolder()
 	if err != nil {
 		t.Fatal(err)
 	}
-	marks := filepath.Join(state, "openabstractions", "runtime-v1", "applications")
 	if err := os.MkdirAll(marks, 0o700); err != nil {
 		t.Fatal(err)
 	}

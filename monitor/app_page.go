@@ -183,7 +183,7 @@ func (p *servicePanel) appPage(key, name string) http.HandlerFunc {
 		if entry != nil {
 			account = panelAccount(ctx)
 			box = appBoxRead(ctx, appBoxName(name))
-			sections, _ = p.appSectionsAndAssistant(r, key, name)
+			sections = appSectionsPlaceholder(name)
 			notice = p.appIntegrationLine(ctx, name, appEntryTitle(*entry))
 			if native, ok := apps.(*nativeApplications); ok && native.manifest != nil {
 				summary = strings.TrimSpace(native.manifest.Description)

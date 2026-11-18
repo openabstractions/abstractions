@@ -32,8 +32,7 @@
         "store:asus-llmserver",
         "store:asus-whisperrecorder",
         "store:stabilitymatrix",
-        "store:pinokio",
-        "store:swarmui"
+        "store:pinokio"
       ],
       "models": [],
       "required_extensions": [],

@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -943,22 +944,46 @@ func TestChaosTurnStartFails(t *testing.T) {
 			t.Fatal("a queue with an unknown outcome was retried", attempts, before)
 		}
 		// A later message gets its own wake at once: the runtime decides each
-		// wake and no pointer holds a slot.
+		// wake and no pointer holds a slot. The failed wake stays offered,
+		// so the restarted run may start it before the later message lands;
+		// each wake still starts at most one turn, and the later one exactly one.
+		runtime.mu.Lock()
+		earlier := len(runtime.turnWakes)
+		runtime.mu.Unlock()
 		h.recovered()
 		runtime.deliver()
-		deadline = time.Now().Add(testBound(t))
-		for {
-			if _, attempts := queue.snapshot(); attempts == before+2 {
-				break
+		runtime.mu.Lock()
+		latest := fmt.Sprintf("%020d", runtime.revision)
+		runtime.mu.Unlock()
+		started := func() []string {
+			runtime.mu.Lock()
+			defer runtime.mu.Unlock()
+			var keys []string
+			for _, wake := range runtime.turnWakes[earlier:] {
+				if wake != "" {
+					keys = append(keys, wake)
+				}
 			}
+			return keys
+		}
+		deadline = time.Now().Add(testBound(t))
+		for !slices.Contains(started(), latest) {
 			if time.Now().After(deadline) {
-				t.Fatal("a later message never woke after a failed queue")
+				t.Fatal("a later message never woke after a failed queue", started())
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
 		time.Sleep(200 * time.Millisecond)
-		if total, attempts := queue.snapshot(); attempts != before+2 || total != 1 {
-			t.Fatal("the later message woke more than once", total, attempts, before)
+		keys := started()
+		seen := map[string]bool{}
+		for _, wake := range keys {
+			if seen[wake] {
+				t.Fatal("a wake started more than one turn", keys)
+			}
+			seen[wake] = true
+		}
+		if total, _ := queue.snapshot(); total != len(keys) {
+			t.Fatal("turns started without a recorded wake", total, keys)
 		}
 		h.close()
 	}

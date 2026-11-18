@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -92,7 +92,7 @@ func (h *applicationsHost) connectApp(ctx context.Context, account, name string,
 		return err
 	}
 	if result.Outcome != appmodel.CommandOutcomeApplied {
-		cause := connectionFailure(name, result.Reason)
+		cause := connectionFailure(d.connectionTitle(ctx, name), result.Reason)
 		slog.Warn("applications: connecting failed", "app", name, "reason", result.Reason)
 		d.connections.update(name, func(r *appConnection) { r.InProgress, r.Failure = false, cause })
 		return errors.New(cause)
@@ -262,12 +262,33 @@ func (r *appConnection) apply(f hostFacts) {
 	r.Connected, r.Running, r.AppVersion, r.AppMissing = f.Connected, f.Running, f.Version, !f.Installed
 }
 
-// connectionFailure is the row's one sentence for a failed connection.
-func connectionFailure(name, reason string) string {
-	if reason == "" {
-		return fmt.Sprintf("Connecting %s failed.", name)
+// connectionFailure is the row's text for a failed connection of the app
+// titled app: one plain sentence, and a second one for a cause the person
+// can act on. The integration's reason word goes to the log alone.
+func connectionFailure(app, reason string) string {
+	line := "Couldn't update OpenAbstractions for " + app + "."
+	switch reason {
+	case "unsupported":
+		return line + " " + app + "'s settings already start another program under the name OpenAbstractions, and that entry stays as it is."
+	case "not_found":
+		return line + " " + app + " is not installed."
 	}
-	return fmt.Sprintf("Connecting %s failed: %s.", name, reason)
+	return line
+}
+
+// connectionTitle is the app's name as the person knows it, from its
+// registered title: "Editor" for "Editor integration". An app without a
+// title keeps its registered name, with one log line.
+func (d *applicationDirectory) connectionTitle(ctx context.Context, name string) string {
+	if rows, _, err := d.connectionsSnapshot(ctx); err == nil {
+		for _, row := range rows {
+			if row.Application == name && row.Title != "" {
+				return strings.TrimPrefix(strings.TrimSuffix(row.Title, " integration"), "OpenAbstractions for ")
+			}
+		}
+	}
+	slog.Warn("applications: an app's row has no title; its failure names its registered name", "app", name)
+	return name
 }
 
 // callConnection calls one connection command on the integration's

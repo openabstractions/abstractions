@@ -11,6 +11,9 @@ import subprocess
 import sys
 import types
 import unittest
+import os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from personfolders import setUpModule, tearDownModule  # noqa: E402,F401 (per-user folders in a stand-in)
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 FLAT = ROOT / "openabstractions-flat"

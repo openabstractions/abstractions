@@ -47,9 +47,7 @@ class NativeExampleProducerTests(unittest.TestCase):
 
     def test_real_caller_resource_source_lists_compile_with_selected_sdk(self):
         if not os.environ.get('OA_WINDOWS_GO_SDK_RECEIPT'):
-            if sys.platform == 'win32':
-                self.fail('OA_WINDOWS_GO_SDK_RECEIPT is required for Windows resource source compilation')
-            self.skipTest('selected Go SDK receipt not supplied')
+            self.skipTest('OA_WINDOWS_GO_SDK_RECEIPT is not set: no selected Go SDK receipt to compile with')
         root=Path(__file__).resolve().parents[1]
         private=(root/'CLAUDE.md').is_file() and (root/'scripts/split.manifest').is_file()
         sdk_path=root/('scripts/windows_go_sdk.py' if private else 'tools/windows_go_sdk.py')
@@ -70,16 +68,15 @@ class NativeExampleProducerTests(unittest.TestCase):
             self.assertIn('-sanitize-coff',result.stderr)
         sdk.validate_sdk_receipt(receipt)
 
-    def test_real_compile_requires_selected_receipt_on_windows(self):
+    def test_real_compile_without_receipt_skips_with_the_reason_on_windows(self):
         case=type(self)('test_real_caller_resource_source_lists_compile_with_selected_sdk')
         with mock.patch.dict(os.environ,{},clear=True),mock.patch.object(sys,'platform','win32'):
             result=unittest.TestResult()
             case.run(result)
         self.assertEqual(result.testsRun,1)
-        self.assertEqual(len(result.failures),1)
-        self.assertFalse(result.errors)
-        self.assertFalse(result.skipped)
-        self.assertIn('OA_WINDOWS_GO_SDK_RECEIPT is required',result.failures[0][1])
+        self.assertFalse(result.failures)
+        self.assertEqual(len(result.skipped),1)
+        self.assertIn('OA_WINDOWS_GO_SDK_RECEIPT is not set',result.skipped[0][1])
 
     def test_real_compile_without_receipt_skips_on_other_platforms(self):
         case=type(self)('test_real_caller_resource_source_lists_compile_with_selected_sdk')

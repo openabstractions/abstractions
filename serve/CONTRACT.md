@@ -820,7 +820,7 @@ and stopping an observation retain the service-owned lifetime (`IPC-D5`).
 `serve/messages_remote_windows_test.go` (`TestRemoteSendAsksReceivingPerson`,
 `TestMessagesRemoteLeafKeepsBodyAndNativeOwnershipLocal`).
 
-**[RUN-R10] Bounds and receiving lifetime.** Incoming frames are bounded at
+**[RUN-R13] Bounds and receiving lifetime.** Incoming frames are bounded at
 1 MiB before allocation. Replies retain each offered contract's bound: 1 MiB for
 chat/embed/Describe and 8 MiB for router views. Incoming execution is marked leaf
 before owner dispatch: it may execute the selected receiving model server and

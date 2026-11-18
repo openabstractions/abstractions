@@ -365,7 +365,7 @@ func TestWindowsRegisteredLocalHostFixtureProcess(t *testing.T) {
 	}))
 	// The router builds no route for the app's own kind; a named wire it
 	// builds keeps the projected, connection-owned route under test.
-	declaration := applications.LocalHostDeclaration{Base: fixture.Impostor, Profiles: []string{router.ProfileImage}, Wire: "swarmui"}
+	declaration := applications.LocalHostDeclaration{Base: fixture.Impostor, Profiles: []string{router.ProfileImage}, Wire: router.WireOpenAICompatible}
 	if out, err := client.DeclareLocalHost(declaration); err != nil || out.Outcome != applications.OutcomeForbidden || out.Reason != "engine:unverified:comfyui" {
 		t.Fatalf("an unrelated listener claimed the kept app's session: %+v %v", out, err)
 	}

@@ -14,8 +14,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-
-	"github.com/openabstractions/abstraction-identity/go/trustedpath"
 )
 
 // darwinDevStore keeps development keys in a keychain: the login keychain,
@@ -160,34 +158,6 @@ func (darwinDevStore) signingLine(hash string) string {
 // it. A folder that fails the administrator-only check is given to
 // root:wheel with mode 0755 and checked again; one that still fails is
 // refused.
-func ensureDevTrustFolder(folder string) (func(), error) {
-	return func() {}, ensureDevTrustFolderDarwin(folder)
-}
-
-func holdDevTrustFolder(string) (func(), error) { return func() {}, nil }
-
-func ensureDevTrustFolderDarwin(folder string) error {
-	if err := os.MkdirAll(folder, 0o755); err != nil {
-		return err
-	}
-	if devTrustFolderCheck(folder) == nil {
-		return nil
-	}
-	if err := giveFolderToRoot(folder); err != nil {
-		return fmt.Errorf("the trust list folder %s is not administrator-only and could not be repaired: %w", folder, err)
-	}
-	if err := devTrustFolderCheck(folder); err != nil {
-		return fmt.Errorf("the trust list folder %s is not administrator-only: %w", folder, err)
-	}
-	return nil
-}
-
-// devTrustFolderCheck is the check the list reader applies to the folder.
-// Tests replace it.
-var devTrustFolderCheck = func(folder string) error {
-	return trustedpath.CheckFolderWithin(folder, trustedpath.MachineOwners())
-}
-
 // elevateSelf runs this program with args as root through the macOS
 // administrator prompt and waits for it.
 func elevateSelf(args []string) error {
@@ -209,9 +179,6 @@ func elevateSelf(args []string) error {
 	}
 	return nil
 }
-
-// shellQuote is s as one POSIX shell word.
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // appleScriptEscape is s inside an AppleScript string literal.
 func appleScriptEscape(s string) string {

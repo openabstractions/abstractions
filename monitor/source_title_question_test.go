@@ -21,13 +21,13 @@ func TestQuestionWordsNameSourcesByTitle(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The person's own DeepSeek, written by the Panel with no shipped standing.
-	configured := provider("deepseek", `C:\oa\panel.exe`, nil)
+	configured := provider("deepseek", programPath("oa", "panel.exe"), nil)
 	configured.DeclaredBy = "operator"
 	configured.Declaration.Host = &fwire.DeclarationHost{Hosted: true, Base: b.Base, Kind: b.Kind, Credential: b.Credential}
 	names := &programTitler{
-		registered: []fwire.ApplicationEntry{{Scope: fwire.ScopeLocal, Descriptor: fwire.ApplicationDescriptor{Name: "proxy", Title: "DeepSeek", Program: `C:\apps\proxy.exe`}}},
-		providers: []providerState{configured, provider("lmstudio", `C:\oa\serve.exe`, &shipped),
-			provider("lm-studio", `C:\oa\serve.exe`, &shipped), provider("my-proxy", `C:\apps\proxy.exe`, nil), provider("ollama", `C:\apps\proxy.exe`, nil)},
+		registered: []fwire.ApplicationEntry{{Scope: fwire.ScopeLocal, Descriptor: fwire.ApplicationDescriptor{Name: "proxy", Title: "DeepSeek", Program: programPath("apps", "proxy.exe")}}},
+		providers: []providerState{configured, provider("lmstudio", programPath("oa", "serve.exe"), &shipped),
+			provider("lm-studio", programPath("oa", "serve.exe"), &shipped), provider("my-proxy", programPath("apps", "proxy.exe"), nil), provider("ollama", programPath("apps", "proxy.exe"), nil)},
 	}
 	cases := []struct{ action, resource, want string }{
 		{grants.ModelLookupAction, "deepseek", "look up models at DeepSeek"},
@@ -49,7 +49,7 @@ func TestQuestionWordsNameSourcesByTitle(t *testing.T) {
 // an app this computer does not know keeps its quoted name.
 func TestMessageQuestionNamesTheReceiverByTitle(t *testing.T) {
 	names := &programTitler{registered: []fwire.ApplicationEntry{
-		{Scope: fwire.ScopeLocal, Descriptor: fwire.ApplicationDescriptor{Name: "drawing", Title: "Drawing Desk", Program: `C:\apps\drawing.exe`}},
+		{Scope: fwire.ScopeLocal, Descriptor: fwire.ApplicationDescriptor{Name: "drawing", Title: "Drawing Desk", Program: programPath("apps", "drawing.exe")}},
 	}}
 	for resource, want := range map[string]string{
 		"app:drawing":               "send tasks to Drawing Desk's chats",

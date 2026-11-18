@@ -56,14 +56,21 @@ func (r *runtimeRights) silencedTurnedOff(ctx context.Context, program string) b
 // record. An app registered again is on and asks as usual. A program file that two or more apps hold, registered or turned
 // off, matches none and keeps its questions.
 func (d *applicationDirectory) turnedOffProgram(ctx context.Context, program string) (string, bool) {
+	_, title, off := d.turnedOffApplication(ctx, program)
+	return title, off
+}
+
+// turnedOffApplication is turnedOffProgram with the name of the app the
+// person turned off.
+func (d *applicationDirectory) turnedOffApplication(ctx context.Context, program string) (string, string, bool) {
 	if d == nil || d.v3 == nil || program == "" {
-		return "", false
+		return "", "", false
 	}
 	key := identity.ProgramKey(program)
 	all, err := d.v3.readRemovals(ctx)
 	if err != nil {
 		slog.Warn("applications: Turn off records unreadable; the call keeps its question", "program", program, "error", err)
-		return "", false
+		return "", "", false
 	}
 	holders := map[string]bool{}
 	var off applicationRemoval
@@ -79,10 +86,10 @@ func (d *applicationDirectory) turnedOffProgram(ctx context.Context, program str
 		}
 	}
 	if !found {
-		return "", false
+		return "", "", false
 	}
 	if !d.lockRead(ctx) {
-		return "", false
+		return "", "", false
 	}
 	for name, f := range d.v3.files {
 		if applicationRegistrationPrograms(f.Source.Program, program, f.Source.FileKey, key) {
@@ -92,7 +99,7 @@ func (d *applicationDirectory) turnedOffProgram(ctx context.Context, program str
 	_, live := d.v3.files[off.Application]
 	d.mu.RUnlock()
 	if live || len(holders) != 1 {
-		return "", false
+		return "", "", false
 	}
 	title := off.Title
 	if title == "" {
@@ -101,5 +108,6 @@ func (d *applicationDirectory) turnedOffProgram(ctx context.Context, program str
 	if d.turnedOffPace.due(off.Application, time.Now()) && d.activity != nil {
 		d.activity("application.turned_off.refused", title+" is turned off in OpenAbstractions. Turn it on under Apps.", map[string]string{"app": off.Application})
 	}
-	return title, true
+	return off.Application, title, true
 }
+

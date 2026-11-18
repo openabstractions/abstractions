@@ -291,7 +291,7 @@ jobs:
           # These paths are published by split.manifest, not private workspace
           # modules. Public module pins must resolve without sibling replaces.
           status=0
-          for module in serve monitor idl/gen mcp-gateway examples/logging-quickstart examples/pretend-lemonade; do
+          for module in serve monitor idl/gen mcp-gateway examples/logging-quickstart examples/pretend-engine; do
             echo "::group::$module: public dependency build and tests"
             timeout=10m
             if [ "$module" = serve ]; then timeout=60m; fi

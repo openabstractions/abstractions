@@ -78,19 +78,24 @@ func (r *messagesReceiver) InboxOpenChatWithPredecessor(instance, sourceContext,
 	return msg.ChatInboxChange{Outcome: change.Outcome, Context: v.context, Revision: change.Revision, Holder: change.Holder, OpenedUnixMs: change.OpenedUnixMs, Reason: change.Reason}, err
 }
 
+// nativeInboxCauseName names a refused inbox open's cause for the log: the
+// runtime's own fixed inbox errors by their text, which holds no private
+// data, and any other cause by its type alone.
+func nativeInboxCauseName(cause error) string {
+	for _, known := range []error{errNativeInboxEvidenceExpired, errNativeInboxEnrollmentDeferred, errNativeInboxSourceRetired, errNativeInboxChatsMoving, errNativeInboxClaimRetired} {
+		if errors.Is(cause, known) {
+			return known.Error()
+		}
+	}
+	return fmt.Sprintf("%T", cause)
+}
+
 func (r *messagesReceiver) inboxChange(v nativeInboxView) (msg.InboxChange, error) {
 	// A caller that left before its inbox opened chose to; that is no fault.
 	if v.cause != nil && !(errors.Is(v.cause, context.Canceled) && r.ctx.Err() != nil) {
 		// Keep the wire refusal unchanged. The existing diagnostic path records
 		// only the error type and cancellation class, never context/status text.
-		r.reportMessageError("inbox open", fmt.Errorf("%T (canceled=%t deadline=%t)", v.cause, errors.Is(v.cause, context.Canceled), errors.Is(v.cause, context.DeadlineExceeded)))
-	}
-	if v.outcome == "forbidden" || v.outcome == "ended" {
-		var peer *identity.Peer
-		if r.call != nil {
-			peer, _ = r.call.Peer()
-		}
-		logPresenceRefusal("inbox_open", v.context, peer, v.outcome, v.rule, v.cause)
+		r.reportMessageError("inbox open", fmt.Errorf("%s (canceled=%t deadline=%t)", nativeInboxCauseName(v.cause), errors.Is(v.cause, context.Canceled), errors.Is(v.cause, context.DeadlineExceeded)))
 	}
 	outcomes := map[string]msg.Outcome{"opened": msg.OutcomeOpened, "held": msg.OutcomeHeld, "forbidden": msg.OutcomeForbidden, "invalid": msg.OutcomeInvalid, "unavailable": msg.OutcomeUnavailable, "ended": msg.OutcomeEnded}
 	outcome, ok := outcomes[v.outcome]
@@ -104,7 +109,15 @@ func (r *messagesReceiver) inboxChange(v nativeInboxView) (msg.InboxChange, erro
 	if !v.opened.IsZero() {
 		openedAt = v.opened.UnixMilli()
 	}
-	return msg.InboxChange{Outcome: outcome, Revision: v.revision, Holder: v.holder, OpenedUnixMs: openedAt, Reason: inboxReason(outcome, v)}, nil
+	reason := inboxReason(outcome, v)
+	if v.outcome == "forbidden" || v.outcome == "ended" {
+		var peer *identity.Peer
+		if r.call != nil {
+			peer, _ = r.call.Peer()
+		}
+		logPresenceRefusal("inbox_open", v.context, peer, v.outcome, v.rule, reason, v.cause)
+	}
+	return msg.InboxChange{Outcome: outcome, Revision: v.revision, Holder: v.holder, OpenedUnixMs: openedAt, Reason: reason}, nil
 }
 
 // inboxReason is the reason word of a forbidden or unavailable inbox answer:

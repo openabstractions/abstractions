@@ -134,7 +134,7 @@ func TestTurnOffClearsTheMarkWhateverItsBasis(t *testing.T) {
 				writeConnectJSON(t, folder, machineInstall(run, "A"))
 				got = run.d.enrollInstall(run.ctx, "agent", "A", "")
 			} else {
-				got = run.d.enrollByTurnOn(run.ctx, run.f.panel, "agent", "", func() error { return nil })
+				got = run.d.enrollByTurnOn(run.ctx, run.f.panel, "agent", "", placeTurnOn{}, func() error { return nil })
 			}
 			if got.Enrollment == nil || got.Enrollment.State != applications.AgentEnrollmentStateEnrolled {
 				t.Fatalf("enrollment: %+v", got)

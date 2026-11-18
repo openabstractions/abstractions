@@ -250,28 +250,35 @@ type appSectionReads struct {
 // declares no sections or the declaration is unreadable; the latter writes
 // one log line.
 func appSectionsOpen(ctx context.Context, name string) *appSectionReads {
+	reads, _ := appSectionsRead(ctx, name)
+	return reads
+}
+
+// appSectionsRead is appSectionsOpen for a caller that asks again when the
+// declaration could not be read. An app that declares none is no error.
+func appSectionsRead(ctx context.Context, name string) (*appSectionReads, error) {
 	door, err := appPanelDoor(ctx)
 	if err != nil {
 		log.Printf("app page: the Panel sections of %s are unreadable: %v", name, err)
-		return nil
+		return nil, err
 	}
 	reading, err := door.ReadPanel(name)
 	switch {
 	case appUnknownMethod(err):
 		log.Printf("app page: the runtime serves no Panel declarations (ReadPanel answered unknown_method); %s shows no declared sections", name)
-		return nil
+		return nil, nil
 	case err != nil:
 		log.Printf("app page: the Panel sections of %s are unreadable: %v", name, err)
-		return nil
+		return nil, err
 	case reading.Outcome == applications.OutcomeUnknown:
-		return nil
+		return nil, nil
 	case reading.Outcome != applications.OutcomePage:
 		log.Printf("app page: the Panel sections of %s are unreadable: %s %s", name, reading.Outcome, reading.Reason)
-		return nil
+		return nil, errors.New("the app's page parts could not be read")
 	case reading.Manifest == nil || reading.Manifest.Panel == nil || len(reading.Manifest.Panel.Sections) == 0:
-		return nil
+		return nil, nil
 	}
-	return &appSectionReads{ctx: ctx, name: name, door: door, manifest: reading.Manifest, contexts: map[string]*appmodel.ContextPage{}}
+	return &appSectionReads{ctx: ctx, name: name, door: door, manifest: reading.Manifest, contexts: map[string]*appmodel.ContextPage{}}, nil
 }
 
 // section is the declared section id, nil when none is declared.
@@ -1315,25 +1322,12 @@ func appFolderName(folder string) string {
 	return "Folder"
 }
 
-// appSectionsAndAssistant is name's declared sections on its page and, for
-// an agent app that declares no agent section, the core's Assistant identity
-// group (ruling 2026-11-28 adopters-declared-only 2.1). The kept Panel
-// manifest is read once and the assistant enrollment at most once; a failed
-// read shows no group, with one log line.
-func (p *servicePanel) appSectionsAndAssistant(r *http.Request, key, name string) (string, string) {
-	ctx, cancel := context.WithTimeout(r.Context(), appSectionReadBudget)
-	defer cancel()
-	enrollment := p.appEnrollmentReader(ctx, name)
-	sections := ""
-	var panel *registrationwire.PanelManifest
-	if s := appSectionsOpen(ctx, name); s != nil {
-		s.key, s.enrollment = key, enrollment
-		sections, panel = s.renderAll(appSectionsOnPage), s.manifest
-	}
-	if panelDeclaresAgent(panel) || !appIsAgent(name, panel, enrollment) {
-		return sections, ""
-	}
-	return sections, appAgentGroup("app-agent-identity", key, name, enrollment())
+// appSectionsPlaceholder is where name's declared sections go on its page.
+// The app's own helper answers them, so the page arrives without them and
+// its script puts them there (appSectionsArrive). A helper that is busy or
+// does not answer never holds the page.
+func appSectionsPlaceholder(name string) string {
+	return `<div hidden data-oa-sections-place data-oa-app="` + html.EscapeString(name) + `"></div>`
 }
 
 // appSectionsView is GET /app/<name>/sections: every section place shows,
@@ -1350,8 +1344,13 @@ func (p *servicePanel) appSectionsView(w http.ResponseWriter, r *http.Request, k
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), appSectionReadBudget)
 	defer cancel()
+	s, err := appSectionsRead(ctx, name)
+	if err != nil {
+		panelError(w, err)
+		return
+	}
 	out := ""
-	if s := appSectionsOpen(ctx, name); s != nil {
+	if s != nil {
 		s.key, s.enrollment = key, p.appEnrollmentReader(ctx, name)
 		if id := r.URL.Query().Get("section"); id != "" {
 			if sec := s.section(id); sec != nil && (place == appSectionsOnPage || sec.Setup) {
@@ -1893,6 +1892,16 @@ document.addEventListener('change',async event=>{
   if(r.value!==undefined){if(control.type==='checkbox')control.checked=!!r.value;else control.value=String(r.value)}
   control.disabled=!!r.locked;oaSetStatus(status,r.outcome==='applied'?'ok':'error',r.message)}catch(e){control.disabled=false;oaShowError(status,e)}});
 appSectionsStart(document);
+// appSectionsArrive puts the app's sections in the page's place for them.
+// They come from the app's own helper, so the page opens without them; a
+// read that fails is made again while the page is open.
+async function appSectionsArrive(place){
+ for(let wait=2000;place&&place.isConnected;wait=Math.min(wait*2,30000)){
+  let r=null;try{r=await call(appSectionPath(place.dataset.oaApp,'sections'))}catch(e){}
+  if(!place.isConnected)return;
+  if(r){const t=document.createElement('template');t.innerHTML=r.html||'';const arrived=[...t.content.children];place.replaceWith(t.content);for(const group of arrived)appSectionsStart(group);return}
+  await appSectionPause(wait)}}
+appSectionsArrive(document.querySelector('[data-oa-sections-place]'));
 // setupAppSections puts each integration's setup sections in its Catalog
 // card, once per card.
 function setupAppSections(){

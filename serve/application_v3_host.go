@@ -188,7 +188,7 @@ func (r *applicationV3Receiver) Announce(key string, presence legacy.Application
 	c := r.caller()
 	change := r.host.v3.announce(r.ctx, c, key, presence)
 	if change.Outcome != legacy.ApplicationOutcomeApplied {
-		logPresenceRefusal("announce", presence.Application, c.peer, change.Outcome.String(), change.Reason, nil)
+		logPresenceRefusal("announce", presence.Application, c.peer, change.Outcome.String(), change.Reason, change.Reason, nil)
 	}
 	return change, nil
 }
@@ -405,11 +405,15 @@ func (h *applicationsHost) afterPress(ctx context.Context) (context.Context, con
 // installed image first, so Turn on gives the app back in one press.
 func (h *applicationsHost) turnOn(ctx context.Context, subject rwire.Subject, request applications.ChangeRequest, authorize func() error) applications.ConnectResult {
 	d := h.directory
+	// The decision about the app's held enrollment place is read before
+	// the press's Connect moves any pin.
+	place := d.turnOnPlaceDecision(ctx, request.Application)
 	result := h.v3.connectManifest(ctx, subject, request, authorize)
 	settled := result.Outcome == applications.ConnectOutcomeApplied || result.Outcome == applications.ConnectOutcomeUnchanged
 	if settled && !d.registeredName(request.Application) {
 		if found, ok := d.installedIntegrationFound(request.Application); ok {
 			d.registerIntegration(ctx, d.registeredPrograms(ctx), found)
+			place = d.turnOnPlaceDecision(ctx, request.Application)
 			if revision, ok := d.registeredRevisions(ctx)[request.Application]; ok {
 				result = h.v3.connectManifest(ctx, subject, applications.ChangeRequest{Application: request.Application, ExpectedRevision: revision}, authorize)
 			}
@@ -427,7 +431,8 @@ func (h *applicationsHost) turnOn(ctx context.Context, subject rwire.Subject, re
 			if current.Enrollment != nil {
 				revision = current.Enrollment.Revision
 			}
-			enrolled := d.enrollByTurnOn(ctx, subject, request.Application, revision, authorize)
+			enrolled := d.enrollByTurnOn(ctx, subject, request.Application, revision, place, authorize)
+
 			if enrolled.Outcome != applications.OutcomeApplied {
 				slog.Warn("applications: Turn on could not enroll the app's agent", "app", request.Application, "outcome", enrolled.Outcome.String(), "reason", enrolled.Reason)
 			} else {

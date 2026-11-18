@@ -1344,7 +1344,7 @@ func (d *applicationDirectory) commitAgentUpdateRecord(ctx context.Context, s ri
 					}
 				}
 			}
-			_, err = d.storeEnrollmentPlaceLocked(ctx, c.Application, d.owner, v.Program, m.Agent.EnrollmentIdentity, marks[c.Application].agentEnrollmentKeptMs(), true)
+			_, err = d.storeEnrollmentPlaceLocked(ctx, c.Application, d.owner, v.Program, m.Agent.EnrollmentIdentity, marks[c.Application].agentEnrollmentKeptMs(), true, nil)
 			if err != nil {
 				return err
 			}

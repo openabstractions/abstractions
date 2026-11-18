@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -219,5 +220,55 @@ func TestStartAfterAnOlderVersionsResetForgetsTheBook(t *testing.T) {
 	}
 	if kept, _ := filepath.Glob(filepath.Join(state, "asks", asks.BookFileName+".bad-*")); len(kept) != 1 {
 		t.Fatalf("the Book from before the reset is not kept: %v", kept)
+	}
+}
+
+// A runtime state written by .4 whose Book holds a notifier row, an
+// enrollment Keep and an Allow keeps every answer through the update: the
+// enrollment's evidence record is in the Book after the start.
+func TestStartKeepsTheAnswersOfANotifiedPreviewBook(t *testing.T) {
+	options, _ := isolatedRuntime(t)
+	state, err := credentialsState(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(privateInput(t, "..", "openabstractions-flat", "abstraction-asks", "go", "testdata", "published", "0.9.1-preview.4", "notified.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resetWrite(t, filepath.Join(state, "asks", asks.PreviousBookFileName), strings.ReplaceAll(string(raw), "FIXTURE-ACCOUNT", owner.Uid))
+	policy, err := composeRights(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(policy.close)
+	questions, err := composeAsks(options, policy, func(error) {})
+	if err != nil {
+		t.Fatalf("the runtime did not start: %v", err)
+	}
+	if err := policy.policy.EnableRevisionDecisions(rightsRevisionLabel(policy.policy.BoxOwnApplications())); err != nil {
+		t.Fatal(err)
+	}
+	questions.openAfterRights(t.Context(), policy.policy, false)
+	for _, want := range []struct{ key, option string }{{"application.agent_enrollment", "keep"}, {"rights.first_use", "allow"}} {
+		found := false
+		for _, line := range strings.Split(string(raw), `{"id":"`)[1:] {
+			id := line[:strings.Index(line, `"`)]
+			if !strings.Contains(line, `"option":"`+want.option+`"`) {
+				continue
+			}
+			r, held, err := questions.book.ApplicationRecord(id)
+			if err != nil || !held || r.Option != want.option {
+				t.Fatalf("the %s answer %s after the start: held %v, %+v, %v", want.key, id, held, r, err)
+			}
+			found = true
+		}
+		if !found {
+			t.Fatalf("the fixture holds no %s answer", want.option)
+		}
 	}
 }

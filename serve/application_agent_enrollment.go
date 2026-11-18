@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -111,6 +112,9 @@ func (d *applicationDirectory) agentEvidence(m selfMark) (bool, error) {
 		if err != nil {
 			return false, err
 		}
+		if !found {
+			logEvidenceMissing(m.Program, m.Question)
+		}
 		return found && record.ID == m.Question && agentPersonAnswer(m, record), nil
 	case agentBasisTurnOn:
 		// The Panel was proven when the mark was written; an update or a
@@ -122,6 +126,19 @@ func (d *applicationDirectory) agentEvidence(m selfMark) (bool, error) {
 	return false, nil
 }
 
+// evidenceMissingLogged holds the app and question pairs whose missing
+// evidence record is already a warning in this runtime.
+var evidenceMissingLogged sync.Map
+
+// logEvidenceMissing writes one warning per app and question id whose
+// enrollment names an Asks record the Book does not hold.
+func logEvidenceMissing(application, question string) {
+	if _, seen := evidenceMissingLogged.LoadOrStore(application+"\x00"+question, struct{}{}); seen {
+		return
+	}
+	slog.Warn("applications: an enrolled app's answer is not in the Book", "app", application, "question", question)
+}
+
 // turnedOnCurrent reports whether a turn_on enrollment turned on revision,
 // the mark's current registration revision.
 func (a *applicationAgentMark) turnedOnCurrent(revision string) bool {
@@ -129,9 +146,11 @@ func (a *applicationAgentMark) turnedOnCurrent(revision string) bool {
 }
 
 // agentAct is the person's act an enrollment write records in place of a
-// question: Turn on by the Panel program by, or the install install.
+// question: Turn on by the Panel program by, or the install install. turnOn
+// is the Turn on's decision about the app's held enrollment place.
 type agentAct struct {
 	basis, by, install string
+	turnOn             *placeTurnOn
 }
 
 // agentActOf is the act request's write records, read from ctx and checked
@@ -141,8 +160,8 @@ func (d *applicationDirectory) agentActOf(ctx context.Context, request applicati
 	if !request.Enabled {
 		return agentAct{}
 	}
-	if by, _ := ctx.Value(agentTurnOnKey{}).(string); by != "" && d.operator != nil && d.operator(by) {
-		return agentAct{basis: agentBasisTurnOn, by: by}
+	if press, _ := ctx.Value(agentTurnOnKey{}).(agentTurnOnPress); press.by != "" && d.operator != nil && d.operator(press.by) {
+		return agentAct{basis: agentBasisTurnOn, by: press.by, turnOn: &press.place}
 	}
 	if act, ok := ctx.Value(agentInstallKey{}).(agentInstallAct); ok && act.application == request.Application && installEvidence(image.Program, act.install, d.owner) {
 		return agentAct{basis: agentBasisInstall, install: act.install}
@@ -154,10 +173,19 @@ func (d *applicationDirectory) agentActOf(ctx context.Context, request applicati
 // the Panel's press is the person's yes, and no question is asked.
 type agentTurnOnKey struct{}
 
+// agentTurnOnPress is the Panel program that pressed Turn on and the press's
+// decision about the app's held enrollment place.
+type agentTurnOnPress struct {
+	by    string
+	place placeTurnOn
+}
+
 // enrollByTurnOn enrolls application's agent for the Panel subject s whose
-// Turn on press passed authorize, with the turn_on basis.
-func (d *applicationDirectory) enrollByTurnOn(ctx context.Context, s rights.Subject, application, revision string, authorize func() error) applications.AgentEnrollmentResult {
-	return d.setAgentEnrollmentChecked(context.WithValue(ctx, agentTurnOnKey{}, s.Program), s, applications.AgentEnrollmentRequest{Application: application, ExpectedRevision: revision, Enabled: true}, authorize)
+// Turn on press passed authorize, with the turn_on basis. place is the
+// press's decision, read before it moved any pin.
+func (d *applicationDirectory) enrollByTurnOn(ctx context.Context, s rights.Subject, application, revision string, place placeTurnOn, authorize func() error) applications.AgentEnrollmentResult {
+	return d.setAgentEnrollmentChecked(context.WithValue(ctx, agentTurnOnKey{}, agentTurnOnPress{by: s.Program, place: place}), s, applications.AgentEnrollmentRequest{Application: application, ExpectedRevision: revision, Enabled: true}, authorize)
+
 }
 
 // agentImageBytesMatch reports whether image carries the bytes m enrolled.
@@ -392,7 +420,33 @@ func (d *applicationDirectory) programPinImage(ctx context.Context, program stri
 	return d.connectRules.policy.ProgramPinImage(ctx, rights.Subject{Account: d.owner, Program: program})
 }
 
+// turnOnPlaceDecision is a Turn on press's decision about name's held
+// enrollment place, read before the press moves any pin: Rights accepts the
+// image registered for name as the app the person approved, or the press
+// applies the Allow of a changed-program question that stands for it.
+func (d *applicationDirectory) turnOnPlaceDecision(ctx context.Context, name string) placeTurnOn {
+	if !d.registeredName(name) {
+		return placeTurnOn{why: "the app was not registered at the press"}
+	}
+	image, err := d.currentAgentImage(ctx, name)
+	if err != nil {
+		return placeTurnOn{why: "the app's image could not be read"}
+	}
+	continues, err := d.appImageContinues(ctx, name, image.Program, image.Key, image.Hash)
+	if err == nil && continues {
+		return placeTurnOn{image: true}
+	}
+	if d.connectRules != nil && d.connectRules.changedProgramStands != nil && d.connectRules.changedProgramStands(image.Program, image.Hash) {
+		return placeTurnOn{image: true}
+	}
+	if err != nil {
+		return placeTurnOn{why: "Rights could not check the app's image"}
+	}
+	return placeTurnOn{why: "Rights does not accept the image as the app that was turned off"}
+}
+
 // appImageContinues reports whether Rights accepts the image now at program as
+
 // the app the person approved under name.
 func (d *applicationDirectory) appImageContinues(ctx context.Context, name, program, key, hash string) (bool, error) {
 	subject := rights.Subject{Account: d.owner, Program: program}
@@ -768,7 +822,7 @@ func (d *applicationDirectory) setAgentEnrollmentAtImage(ctx context.Context, s 
 				m.Agent.ReleasePending = nil
 			}
 			m.Agent.Companions, m.Agent.CompanionPending = m.Agent.CompanionPending, nil
-			place, err := d.rememberEnrollmentPlaceLocked(ctx, request.Application, d.owner, image.Program, revision, now)
+			place, err := d.rememberEnrollmentPlaceLocked(ctx, request.Application, d.owner, image.Program, revision, now, act.turnOn)
 			if err != nil {
 				return err
 			}
@@ -880,7 +934,7 @@ func (d *applicationDirectory) applyAgentAnswer(ctx context.Context, name, revis
 			m.Question = ""
 		}
 		if record.Yes && record.Option == "keep" {
-			place, err := d.rememberEnrollmentPlaceLocked(ctx, name, d.owner, image.Program, m.RegistrationRevision, record.Answered.UnixMilli())
+			place, err := d.rememberEnrollmentPlaceLocked(ctx, name, d.owner, image.Program, m.RegistrationRevision, record.Answered.UnixMilli(), nil)
 			if err != nil {
 				return err
 			}
@@ -1529,4 +1583,29 @@ func (d *applicationDirectory) agentAwaitsConnect(ctx context.Context, name stri
 		return nil
 	})
 	return waits, err == nil
+}
+
+// markQuestions reads the question ids the current registry marks name as
+// the question their enrollment rests on. The Book's import retry adds an
+// answered Keep only when a mark names it; it reads this before it takes
+// the Book's lock, the order every other reader of both keeps.
+func (d *applicationDirectory) markQuestions(ctx context.Context) (map[string]bool, error) {
+	if !d.lock(ctx) {
+		return nil, ctx.Err()
+	}
+	defer d.unlock()
+	named := map[string]bool{}
+	err := d.withRegistrationReadLocked(ctx, func(map[string]wire.ApplicationDescriptor) error {
+		marks, _, err := d.readSelfMarksAtDescriptorLocked(ctx)
+		if err != nil {
+			return err
+		}
+		for _, m := range marks {
+			if m.Question != "" {
+				named[m.Question] = true
+			}
+		}
+		return nil
+	})
+	return named, err
 }

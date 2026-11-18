@@ -74,7 +74,9 @@ func TestOwnedApplicationSessionDrainEndsWithAnswerOrSession(t *testing.T) {
 	}
 
 	// The late answer ends the drain; the next command is sent and answered.
-	answer(abandoned)
+	// The reader still hands the second acknowledgement to the next caller;
+	// the late answer is written beside that.
+	go answer(abandoned)
 	done = call(base)
 	select {
 	case id := <-sent:
@@ -99,9 +101,7 @@ func TestOwnedApplicationSessionDrainEndsWithAnswerOrSession(t *testing.T) {
 	if err := <-done; !errors.Is(err, errOwnedApplicationAbandoned) {
 		t.Fatal("the second caller was not abandoned", err)
 	}
-	drain := s.draining
 	s.Close()
-	<-drain
 }
 
 // A caller that stops waiting after its request's write returned, before

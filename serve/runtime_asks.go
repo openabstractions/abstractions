@@ -280,6 +280,24 @@ func (a *runtimeAsks) openAfterRights(ctx context.Context, policy *rights.Decisi
 	}
 }
 
+var errNoRegistryMarks = errors.New("asks: this runtime has no applications directory")
+
+// bindRetryMarks gives the Book the question ids the registry marks of d
+// name, read now, before the Book's opening takes its lock.
+func (a *runtimeAsks) bindRetryMarks(ctx context.Context, d *applicationDirectory) {
+	if a == nil || a.book == nil {
+		return
+	}
+	if d == nil {
+		// Without the registry no mark can be read: the retry waits for a
+		// start that has one.
+		a.book.SetRetryMarks(func(string) (bool, error) { return false, errNoRegistryMarks })
+		return
+	}
+	named, err := d.markQuestions(ctx)
+	a.book.SetRetryMarks(func(id string) (bool, error) { return named[id], err })
+}
+
 // decisionEpoch reads the rights epoch for the opening; a test slows or
 // fails it.
 var decisionEpoch = func(ctx context.Context, policy *rights.DecisionPolicy) (string, error) {

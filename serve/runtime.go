@@ -913,6 +913,7 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 	if questions != nil && rightsState != nil && rightsState.policy != nil {
 		// The configured rights state has its final epoch: the Book is
 		// compared with it before anything can decide.
+		questions.bindRetryMarks(ctx, agentDirectory)
 		questions.openAfterRights(ctx, rightsState.policy, rightsState.policyOutage)
 	}
 	if rightsState != nil && hostOptions.RightsPolicy != nil && inference != nil && inference.provenance != nil {

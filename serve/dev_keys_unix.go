@@ -9,8 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/go/trustedpath"
 	"golang.org/x/sys/unix"
 )
 
@@ -67,3 +69,34 @@ func consumeDevHandover(path string, use func([]byte) error) error {
 	}
 	return unix.Unlinkat(dirfd, base, 0)
 }
+
+func ensureDevTrustFolder(folder string) (func(), error) {
+	return func() {}, ensureRootDevTrustFolder(folder)
+}
+
+func holdDevTrustFolder(string) (func(), error) { return func() {}, nil }
+
+func ensureRootDevTrustFolder(folder string) error {
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		return err
+	}
+	if devTrustFolderCheck(folder) == nil {
+		return nil
+	}
+	if err := giveFolderToRoot(folder); err != nil {
+		return fmt.Errorf("the trust list folder %s is not administrator-only and could not be repaired: %w", folder, err)
+	}
+	if err := devTrustFolderCheck(folder); err != nil {
+		return fmt.Errorf("the trust list folder %s is not administrator-only: %w", folder, err)
+	}
+	return nil
+}
+
+// devTrustFolderCheck is the check the list reader applies to the folder.
+// Tests replace it.
+var devTrustFolderCheck = func(folder string) error {
+	return trustedpath.CheckFolderWithin(folder, trustedpath.MachineOwners())
+}
+
+// shellQuote is s as one POSIX shell word.
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

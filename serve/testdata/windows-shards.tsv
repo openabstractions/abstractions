@@ -71,6 +71,7 @@ TestARuntimeWithoutDurableStateServesTheTableAlone	0.00	2
 TestASamePathDifferentImageReregisterConflictsAndLeavesTheEntry	0.22	2
 TestASameSignerUpdateApplies	0.35	3
 TestASavedRuleOrBlockSettlesAPendingTypedRequest	0.34	3
+TestASavedSwarmUIServerStopsNothing	0.50	2
 TestASetAsideDisabledEntryKeepsItsName	0.75	2
 TestASharedClientReceivesNoAccountDefault	0.01	3
 TestASilentHelperIsCheckedOncePerEvent	0.5	2
@@ -1377,6 +1378,7 @@ TestLinuxAgentImageKeyIsTheBoundCallerKey	2.59	3
 TestLinuxAgentImageRefusesNonExecutablesAndLinks	2.59	1
 TestLinuxAgentIntegrationsCopyHoldsProtectedName	2.59	2
 TestLinuxCallerInAnotherMountNamespaceIsNotTheProgram	0.10	1
+TestLinuxDevTrustMakesKeyAndEntry	0.10	2
 TestLinuxJobOwnerIsTheAccountsProgram	0.10	2
 TestLinuxLogonChangesOnlyLoginTriggerAndKeepsInstallation	0.03	2
 TestLinuxLogonManagerFailureAndOriginalDeadlineRemainVisible	0.06	1
@@ -1384,8 +1386,6 @@ TestLinuxLogonRechecksSelectionAndAccountAfterManager	0.02	1
 TestLinuxLogonRefusesUnselectedOrForeignInstallationBeforeManager	0.07	2
 TestLinuxLogonUsesHeldFileIdentityForSelectedAlias	0.01	2
 TestLinuxOtherAccountRefusedWithReason	0.10	3
-TestLinuxPlugInHomeFolderAnswersUntrustedPath	0.10	1
-TestLinuxPlugOpenedFromAUserFolderAnswersUntrustedPath	0.10	2
 TestLinuxRegisteredLocalHostRefusesOverNativeSession	2.59	3
 TestLinuxSameAccountDifferentSessionsAnnounces	0.10	3
 TestLinuxSameAccountWithoutSessionsAnnounces	0.10	1
@@ -2252,6 +2252,8 @@ TestOwnedApplicationSessionCatalogueChangeDuringAuthorizationWritesNothing	0.02	
 TestOwnedApplicationSessionCompleteFrameBoundAndPartialWrite	0.01	3
 TestOwnedApplicationSessionDrainEndsWithAnswerOrSession	0.00	2
 TestOwnedApplicationSessionIdleReaderFailureRetiresBeforeDispatch	0.00	2
+TestOwnedApplicationSessionLateAnswerAfterAnsweredCallIsDropped	0.01	2
+TestOwnedApplicationSessionManyCancelledCallsKeepSession	0.01	2
 TestOwnedApplicationSessionNotificationMovesCatalogueAndCloseOnlyEndsPipes	0.00	2
 TestOwnedApplicationSessionPerCallAuthoritySeesOriginalContext	0.02	2
 TestOwnedApplicationSessionPreservesCanonicalRefusal	0.00	2
@@ -2259,6 +2261,7 @@ TestOwnedApplicationSessionPreservesOpaqueArgumentBytes	0.00	2
 TestOwnedApplicationSessionRechecksBeforeEveryDispatch	0.02	3
 TestOwnedApplicationSessionRefusesMissingBindingsAndForeignCall	0.00	2
 TestOwnedApplicationSessionRetainsRPCErrorCodeWithoutResend	0.04	3
+TestOwnedApplicationSessionSilentApplicationRetires	0.01	2
 TestOwnedApplicationSessionUncertaintyNeverResends	0.00	2
 TestOwnedApplicationTokenRefusesUnsafeOrUnknownPlacement	0.00	2
 TestOwnedMessageStartKeepsAnEndedHostForItsStart	0.00	2
@@ -2635,7 +2638,6 @@ TestRegistryCompat1687UnknownWriteDoesNotAdvertiseOldReadiness	0.24	2
 TestRegistryCompat1687UnsupportedMethodHasNoEditFallback	0.00	2
 TestRegistryCompat1687WriteUncertaintyRereadsGeneration	0.63	2
 TestRegistryHostDeclarationEstablishesInferenceRules	0.42	1
-TestRegistryImageNeedsARootOnlyPath	2.59	2
 TestRegistryListsWhyADeclarationIsDisabled	0.75	1
 TestRegistryLoadKeepsAnExistingRecordsApprovalState	0.05	3
 TestRegistryObservePagesAndWait	0.20	3
@@ -3644,3 +3646,22 @@ TestWriteEntryRefusesAJunctionedFolder	0.06	3
 TestWriteEntryRefusesAJunctionedListParent	0.07	3
 TestWriteEntryRefusesALink	0.01	1
 TestWriteEntryRepairsOrRefusesAUserFolder	0.02	2
+TestUpgradeDeleteLeavesNoNameWhileAnotherHandleIsOpen	0.10	1
+TestInboxOpenLogNamesTheRuntimesOwnCause	0.10	2
+TestChatOpensAgainAfterTurnOffAndTurnOn	10.00	3
+TestEnrollmentPlacesDecodeHeldFields	0.05	1
+TestClosedChatReopensAfterTurnOffAndTurnOn	9.00	2
+TestOtherProgramAtThePathDoesNotInheritAfterTurnOn	16.00	1
+TestUnknownInstanceOfAnotherProgramGetsNoReason	4.00	2
+TestReinstallAfterTurnOffEndsIdentity	6.00	3
+TestAFailedConnectionReadsInTheAppsTitle	0.6	1
+TestAnAppPackageInstallRunsADiscoveryPass	0.6	2
+TestARegistrationWhoseCallerStoppedIsUnavailable	0.6	3
+TestAProgramInTheAppsFolderIsNoIntegration	0.5	1
+TestOwnedApplicationSessionCancelsAnAbandonedCommand	0.20	2
+TestDescriptionWaitEndsWithItsCaller	0.50	3
+TestStartKeepsTheAnswersOfANotifiedPreviewBook	0.5	2
+TestRetriedAllowThePersonRemovedStaysRemoved	0.5	3
+TestUpdateKeepsAnEnrolledAgentWithANotifier	2	1
+TestOwnedApplicationSessionDeclaredCallsInFlightAreTheRoom	0.10	1
+TestOwnedApplicationSessionAnswerRacingItsCancelIsDropped	0.20	2

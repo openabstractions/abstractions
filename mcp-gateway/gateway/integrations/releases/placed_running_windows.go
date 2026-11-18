@@ -3,6 +3,7 @@ package releases
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"unsafe"
@@ -67,9 +68,12 @@ func processProgram(pid uint32) (string, bool) {
 // file identity, and when one does, a channel closed once every such process
 // has ended. A process whose program cannot be read, or that cannot be
 // waited on, counts as running it, and exited is then nil: the caller learns
-// of its end at its next own check.
+// of its end at its next own check. No process runs a file that is gone.
 func CopyExits(ctx context.Context, path string) (exited <-chan struct{}, running bool, err error) {
 	held, err := fileid.Resolve(ctx, fileid.Self, path, fileid.Options{Links: fileid.RefuseLinks})
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
 	if err != nil {
 		return nil, false, err
 	}

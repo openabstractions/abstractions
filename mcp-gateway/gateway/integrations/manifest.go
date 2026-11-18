@@ -44,9 +44,10 @@ func ManifestFile(base string) string { return base + ManifestSuffix }
 
 // HelperLabel is the routing label of the helper image at program on
 // platform. The helper's name comes from the manifest beside its image;
-// the image's file name only locates that manifest. A manifest whose entry's
-// helper is a different file, or a name outside the catalogue, yields no
-// label and one log line. On systems that publish versioned helper images,
+// the image's file name only locates that manifest. The manifest names the
+// catalogue entry or the entry's helper. A manifest whose entry's helper is a
+// different file, or a name outside the catalogue, yields no label and one log
+// line. On systems that publish versioned helper images,
 // the label carries the image's version as the file name does.
 //
 // The label routes only. The runtime proves which app a helper is from its
@@ -78,6 +79,11 @@ func helperLabel(program, platform string, read func(string) ([]byte, error)) st
 		return legacyHelperLabel(stem, version, platform)
 	}
 	e, ok := Named(manifest.Name)
+	if !ok {
+		// A helper from its app's own package is registered under the name
+		// of its program.
+		e, ok = forHelper(manifest.Name, platform)
+	}
 	base := HelperBase(e, platform)
 	if !ok || base == "" || !sameHelperName(base, stem, platform) {
 		log.Printf("integrations: helper %s: manifest names %q, another helper", leaf, manifest.Name)

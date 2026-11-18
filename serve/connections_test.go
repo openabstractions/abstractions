@@ -17,8 +17,8 @@ import (
 
 // turnOnRecord is a turn_on connection mark of account acct, made at ms.
 func turnOnRecord(ms int64) connectionRecord {
-	m := selfMark{Kind: "agent", Program: `C:\Apps\agent.exe`, ProgramKey: "key", RegistrationRevision: agentBasisRevision,
-		Agent: &applicationAgentMark{Account: "acct", Binding: strings.Repeat("cd", 32), State: "enrolled", AnsweredMs: ms, Basis: agentBasisTurnOn, TurnedOnBy: `C:\OA\panel.exe`, TurnedOnRevision: agentBasisRevision}}
+	m := selfMark{Kind: "agent", Program: appProgram("agent"), ProgramKey: "key", RegistrationRevision: agentBasisRevision,
+		Agent: &applicationAgentMark{Account: "acct", Binding: strings.Repeat("cd", 32), State: "enrolled", AnsweredMs: ms, Basis: agentBasisTurnOn, TurnedOnBy: appProgram("panel"), TurnedOnRevision: agentBasisRevision}}
 	return connectionRecord{Mark: &m, AtMs: ms}
 }
 
@@ -69,7 +69,7 @@ func ninetyZeroAccepts(t *testing.T, raw []byte) {
 func TestSelfRegisteredFilePassesNinetyZeroRules(t *testing.T) {
 	run := agent1478Fixture(t)
 	agent1478Register(t, run, "agent", run.f.answerer.Program)
-	got := run.d.enrollByTurnOn(run.ctx, run.f.panel, "agent", "", func() error { return nil })
+	got := run.d.enrollByTurnOn(run.ctx, run.f.panel, "agent", "", placeTurnOn{}, func() error { return nil })
 	if got.Enrollment == nil || got.Enrollment.State != applications.AgentEnrollmentStateEnrolled {
 		t.Fatalf("turn on: %+v", got)
 	}
@@ -301,7 +301,7 @@ func TestUnreadableNotNowHoldsUntilTurnOn(t *testing.T) {
 func TestGoneRevisionMarkStaysInertUntilNextAct(t *testing.T) {
 	run := agent1478Fixture(t)
 	agent1478Register(t, run, "agent", run.f.answerer.Program)
-	if got := run.d.enrollByTurnOn(run.ctx, run.f.panel, "agent", "", func() error { return nil }); got.Outcome != applications.OutcomeApplied {
+	if got := run.d.enrollByTurnOn(run.ctx, run.f.panel, "agent", "", placeTurnOn{}, func() error { return nil }); got.Outcome != applications.OutcomeApplied {
 		t.Fatalf("turn on: %+v", got)
 	}
 	m := installMark(run)
@@ -332,7 +332,7 @@ func TestGoneRevisionMarkStaysInertUntilNextAct(t *testing.T) {
 func TestDamagedConnectionAsksOnceAndAllowReconnects(t *testing.T) {
 	run := agent1478Fixture(t)
 	agent1478Register(t, run, "agent", run.f.answerer.Program)
-	if got := run.d.enrollByTurnOn(run.ctx, run.f.panel, "agent", "", func() error { return nil }); got.Outcome != applications.OutcomeApplied {
+	if got := run.d.enrollByTurnOn(run.ctx, run.f.panel, "agent", "", placeTurnOn{}, func() error { return nil }); got.Outcome != applications.OutcomeApplied {
 		t.Fatalf("turn on: %+v", got)
 	}
 	writeFileT(t, filepath.Join(run.d.dir, connectionsFile), []byte(`{"agent":{"mark":{"kind":"agent","agent":{"basis":"later"}}}}`))

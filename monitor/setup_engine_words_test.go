@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -19,6 +20,10 @@ import (
 // component phases count as an installed engine and a same-root retry.
 // OA_WRITE_GOLDEN=1 records the file again.
 func TestPictureEnginePagesReadAsRecorded(t *testing.T) {
+	// The recorded pages hold the engine plans reviewed for Windows.
+	if runtime.GOOS != "windows" {
+		t.Skip("not run: the recorded picture engine pages are Windows plans")
+	}
 	var out strings.Builder
 	for _, engine := range []setup.AppID{setup.SelectionEngine, setup.TheNoise, setup.PyTorch} {
 		out.WriteString(engineModelPage(t, engine))

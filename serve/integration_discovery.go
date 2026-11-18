@@ -41,6 +41,17 @@ var (
 	}
 )
 
+// integrationAppsRoot is the account's folder of OpenAbstractions app
+// packages. A package there can carry a piece an integration's connection
+// reads, so a change in it runs a discovery pass, and that pass checks again
+// each app whose last check did not connect it. Tests replace it.
+var integrationAppsRoot = func() string {
+	if root := integrationAccountRoot(); root != "" {
+		return filepath.Join(filepath.Dir(root), "apps")
+	}
+	return ""
+}
+
 // isolateIntegrations makes an isolated runtime read its installed
 // integrations from root alone, as the folder an administrator installs
 // into. The person who started the isolated runtime named that folder, and
@@ -49,6 +60,7 @@ var (
 func isolateIntegrations(root string) {
 	integrationMachineRoot = func() string { return root }
 	integrationAccountRoot = func() string { return "" }
+	integrationAppsRoot = func() string { return "" }
 	integrationMachineCheck = func(program string) error {
 		if _, ok := underIntegrationRoot(program); !ok {
 			return fmt.Errorf("%s is outside the isolated integrations folder %s", program, root)
@@ -377,6 +389,15 @@ func (d *applicationDirectory) dropUninstalledRemovals(ctx context.Context, name
 		return nil
 	}); err != nil {
 		slog.Warn("applications: an uninstalled integration's Turn off records stay", "app", name, "error", err)
+		return
+	}
+	if !d.lock(ctx) {
+		slog.Warn("applications: an uninstalled integration's held enrollment places stay until the next discovery", "app", name)
+		return
+	}
+	defer d.unlock()
+	if err := d.dropHeldEnrollmentPlacesLocked(ctx, name); err != nil {
+		slog.Warn("applications: an uninstalled integration's held enrollment places stay", "app", name, "error", err)
 	}
 }
 
@@ -659,6 +680,10 @@ func (d *applicationDirectory) integrationNameDenied(ctx context.Context, name s
 	}); err != nil {
 		return "removal records unwritable"
 	}
+	if err := d.dropHeldEnrollmentPlacesLocked(ctx, name); err != nil {
+		slog.Warn("applications: a reinstalled app's held enrollment places stay", "app", name, "error", err)
+	}
+
 	slog.Info("applications: a new install turned the app on again for the account that installed it", "app", name, "install", install.Install)
 	return ""
 }
@@ -877,7 +902,7 @@ func (d *applicationDirectory) followIntegrationDiscovery(ctx context.Context) {
 	d.integrationRecheck = worker.Request
 	slog.Info("applications: integration discovery follows", "machine", integrationMachineRoot(), "account", integrationAccountRoot())
 	worker.Request()
-	for _, root := range []string{integrationMachineRoot(), integrationAccountRoot()} {
+	for _, root := range []string{integrationMachineRoot(), integrationAccountRoot(), integrationAppsRoot()} {
 		if root != "" {
 			go followIntegrationRoot(ctx, root, worker)
 		}

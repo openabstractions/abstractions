@@ -36,7 +36,7 @@ func TestNinetyOneStateStartsNinetyZero(t *testing.T) {
 	}
 	run := agent1478Fixture(t)
 	agent1478Register(t, run, "agent", run.f.answerer.Program)
-	if got := run.d.enrollByTurnOn(run.ctx, run.f.panel, "agent", "", func() error { return nil }); got.Enrollment == nil || got.Enrollment.State != applications.AgentEnrollmentStateEnrolled {
+	if got := run.d.enrollByTurnOn(run.ctx, run.f.panel, "agent", "", placeTurnOn{}, func() error { return nil }); got.Enrollment == nil || got.Enrollment.State != applications.AgentEnrollmentStateEnrolled {
 		t.Fatalf("turn on: %+v", got)
 	}
 	installed := installMark(run)

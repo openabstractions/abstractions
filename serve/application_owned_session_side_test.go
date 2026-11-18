@@ -25,7 +25,7 @@ func newSideFixture(t *testing.T) *sideFixture {
 	f := &sideFixture{t: t, s: s, frames: make(chan map[string]json.RawMessage, 16)}
 	go func() {
 		for {
-			request := ownedFixtureRequest(t, r)
+			request := ownedFixtureFrame(t, r)
 			if request == nil {
 				close(f.frames)
 				return

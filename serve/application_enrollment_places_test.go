@@ -119,7 +119,7 @@ func TestEnrollmentPlaceOlderThanRemovalRecordIsVoid(t *testing.T) {
 	if !run.d.lock(run.ctx) {
 		t.Fatal("lock")
 	}
-	next, err := run.d.rememberEnrollmentPlaceLocked(run.ctx, old.Name, old.Account, old.Program, strings.Repeat("33", 24), 300)
+	next, err := run.d.rememberEnrollmentPlaceLocked(run.ctx, old.Name, old.Account, old.Program, strings.Repeat("33", 24), 300, nil)
 	run.d.unlock()
 	if err != nil || next.Identity != strings.Repeat("33", 24) || next.KeptMs != 300 {
 		t.Fatalf("new Keep after removal = %+v, %v", next, err)
@@ -208,7 +208,7 @@ func TestCurrentMarkRepairsConflictingPlace(t *testing.T) {
 			run.start(t)
 		} else {
 			run.d.mu.Lock()
-			got, err := run.d.storeEnrollmentPlaceLocked(run.ctx, name, original.Account, original.Program, original.Identity, original.KeptMs, true)
+			got, err := run.d.storeEnrollmentPlaceLocked(run.ctx, name, original.Account, original.Program, original.Identity, original.KeptMs, true, nil)
 			run.d.mu.Unlock()
 			if err != nil || got != original {
 				t.Fatal(got, err)
@@ -217,5 +217,51 @@ func TestCurrentMarkRepairsConflictingPlace(t *testing.T) {
 		if after, err := enrollmentPlacesForTests(run.d.dir); err != nil || len(after) != 1 || after[0] != original {
 			t.Fatal(after, err)
 		}
+	}
+}
+
+// Rows read with and without the held fields: absent reads as an app that
+// is on, a held row keeps its install, and an install without a Turn off
+// time, a negative time or an oversized install refuses the file.
+func TestEnrollmentPlacesDecodeHeldFields(t *testing.T) {
+	program := identity.NormalizeSubjectProgram(filepath.Join(t.TempDir(), "agent.exe"))
+	row := func(extra string) string {
+		return `{"name":"agent","account":"S-1-5-21-1","program":` + string(mustJSON(t, program)) + `,"identity":"` + strings.Repeat("ab", 24) + `","kept_ms":100` + extra + `}`
+	}
+	file := func(rows ...string) []byte {
+		return []byte(`{"profile":"enrollment-places@1","places":[` + strings.Join(rows, ",") + `]}`)
+	}
+	on, err := decodeEnrollmentPlaces(file(row("")))
+	if err != nil || len(on) != 1 || on[0].held() || on[0].TurnedOffMs != 0 || on[0].Install != "" {
+		t.Fatalf("a row without the held fields: %+v %v", on, err)
+	}
+	held, err := decodeEnrollmentPlaces(file(row(`,"turned_off_ms":200,"install":"install-1"`)))
+	if err != nil || len(held) != 1 || !held[0].held() || held[0].TurnedOffMs != 200 || held[0].Install != "install-1" {
+		t.Fatalf("a held row: %+v %v", held, err)
+	}
+	raw, err := encodeEnrollmentPlaces(held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := decodeEnrollmentPlaces(raw); err != nil || again[0] != held[0] {
+		t.Fatalf("a held row did not survive its own encoding: %+v %v", again, err)
+	}
+	if raw, _ := encodeEnrollmentPlaces(on); bytes.Contains(raw, []byte("turned_off_ms")) || bytes.Contains(raw, []byte(`"install"`)) {
+		t.Fatalf("a row that is on wrote the held fields: %s", raw)
+	}
+	for _, bad := range []string{`,"install":"install-1"`, `,"turned_off_ms":-1`, `,"turned_off_ms":200,"install":"` + strings.Repeat("x", 257) + `"`} {
+		if _, err := decodeEnrollmentPlaces(file(row(bad))); err == nil {
+			t.Errorf("row %s was accepted", bad)
+		}
+	}
+	removed := map[string]int64{"agent": 200}
+	if enrollmentPlaceVoid(held[0], removed) {
+		t.Error("a held row is void by its own Turn off record")
+	}
+	if !enrollmentPlaceVoid(held[0], map[string]int64{"agent": 201}) || !enrollmentPlaceVoid(held[0], nil) {
+		t.Error("a held row outlived a later removal or an unreadable history")
+	}
+	if !enrollmentPlaceVoid(on[0], removed) {
+		t.Error("a row that is on outlived a later removal")
 	}
 }

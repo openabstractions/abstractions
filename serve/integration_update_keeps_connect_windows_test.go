@@ -90,7 +90,16 @@ func agentMarkFor(t *testing.T, run *unsignedRun, name string) (selfMark, string
 // integration MSI removes its folder and the new one puts a new image there,
 // while the runtime runs. The person's Connect and saved message permissions
 // stay, in both directions; the person's own Remove still ends the connection.
+//
+// The turn_on round starts from an app the person turned off and on on the
+// Apps page: its connection rests on Turn on and names no question.
 func TestIntegrationUpdateKeepsTheConnectAndSavedMessagePermissions(t *testing.T) {
+	for _, basis := range []string{agentBasisQuestion, agentBasisTurnOn} {
+		t.Run(basis, func(t *testing.T) { integrationUpdateKeepsTheConnect(t, basis) })
+	}
+}
+
+func integrationUpdateKeepsTheConnect(t *testing.T, basis string) {
 	var once sync.Once
 	run, root := discoverAgentHelpers(t, func(run *unsignedRun, helper string) {
 		once.Do(func() {
@@ -124,6 +133,19 @@ func TestIntegrationUpdateKeepsTheConnectAndSavedMessagePermissions(t *testing.T
 		question := agent1478Question(t, run.selfRegisteredRun, helper)
 		answer(t, run.f, question.ID, "keep")
 		agent1478Wait(t, run.selfRegisteredRun, helper, "enrolled")
+		if basis == agentBasisTurnOn {
+			on := run.d.currentAgentEnrollment(run.ctx, helper).Enrollment
+			if on == nil {
+				t.Fatalf("%s has no enrollment to turn off", helper)
+			}
+			off := agent1478Set(t, run.selfRegisteredRun, helper, on.Revision, false)
+			if got := run.d.enrollByTurnOn(run.ctx, run.f.panel, helper, off.Revision, placeTurnOn{}, func() error { return nil }); got.Outcome != applications.OutcomeApplied {
+				t.Fatalf("turn on %s: %+v", helper, got)
+			}
+		}
+		if mark, _ := agentMarkFor(t, run, helper); mark.Agent.basis() != basis {
+			t.Fatalf("%s starts with basis %q, want %q", helper, mark.Agent.basis(), basis)
+		}
 	}
 	policy := run.f.a.rights.policy
 	if err := policy.Set(subjects[updateClaudeHelper], ActionApplicationMessage, "app:"+updateOpenCodeHelper, true); err != nil {
