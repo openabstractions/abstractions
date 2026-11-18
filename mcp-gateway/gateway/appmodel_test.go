@@ -196,7 +196,7 @@ func TestAppModelCatalogueAndRawRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools.Tools) != 14 {
+	if len(tools.Tools) != 15 {
 		t.Fatalf("generic inventory has %d tools", len(tools.Tools))
 	}
 	names := []string{}

@@ -856,8 +856,10 @@ func handoverFixtureMain() bool {
 	default:
 		return false
 	}
-	// As main: the arguments and environment before the OpenCode owner
-	// removes its adapter key.
+	// As main: a generic box chat start takes the runtime-owned start's
+	// variables; then the arguments and environment before the OpenCode
+	// owner removes its adapter key.
+	boxChat := slices.Contains(os.Args[1:], "--"+boxChatFlag) && adoptBoxChat(os.Getenv, os.Setenv)
 	args, environment := append([]string(nil), os.Args[1:]...), os.Environ()
 	program, err := os.Executable()
 	if err != nil {
@@ -865,7 +867,7 @@ func handoverFixtureMain() bool {
 	}
 	ctx := context.Background()
 	mode := agentStdioOrdinary
-	if slices.Contains(args, "--"+nativecli.RuntimeOwnedOpenCodeFlag) {
+	if boxChat || slices.Contains(args, "--"+nativecli.RuntimeOwnedOpenCodeFlag) {
 		mode = agentStdioRuntimeOwned
 	}
 	stdio := startAgentStdio(ctx, program, args, environment, testEnrollmentOverride(), mode)

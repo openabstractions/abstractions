@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
@@ -381,4 +382,33 @@ func rejectBoxAuthorityOverlap(title, folder string, authority []string) error {
 		}
 	}
 	return nil
+}
+
+// boxSearchPath is env with first placed ahead of the account's PATH: the
+// program's install folder resolves its helpers before any folder the
+// account put on its search path, and the account's tools stay reachable
+// after it.
+func boxSearchPath(env []string, first []string) []string {
+	if len(first) == 0 {
+		return env
+	}
+	out := make([]string, 0, len(env)+1)
+	found := false
+	for _, kv := range env {
+		name, value, ok := strings.Cut(kv, "=")
+		if !ok || !strings.EqualFold(name, "PATH") {
+			out = append(out, kv)
+			continue
+		}
+		found = true
+		dirs := slices.Clone(first)
+		if value != "" {
+			dirs = append(dirs, value)
+		}
+		out = append(out, name+"="+strings.Join(dirs, string(filepath.ListSeparator)))
+	}
+	if !found {
+		out = append(out, "PATH="+strings.Join(first, string(filepath.ListSeparator)))
+	}
+	return out
 }

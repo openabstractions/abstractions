@@ -37,6 +37,7 @@ var coreTools = map[string]bool{
 	ToolComplete:                 true,
 	ToolApplicationsDescribe:     true,
 	ToolToolsMore:                true,
+	ToolToolsCall:                true,
 }
 
 // CoreCatalogueCeiling is the most bytes the core's catalogue JSON may hold:
@@ -107,6 +108,10 @@ type disclosure struct {
 
 	hostMu sync.Mutex
 	host   map[string]bool
+	// direct are the tools DirectOnly keeps out of oa_tools_call.
+	direct map[string]bool
+	// registered are the tools the server held at its last tools/list.
+	registered map[string]bool
 }
 
 // disclosures finds a server's disclosure for its host composition.
@@ -271,6 +276,13 @@ func (d *disclosure) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 		if method != "tools/list" || err != nil || !isList {
 			return result, err
 		}
+		held := make(map[string]bool, len(listed.Tools))
+		for _, tool := range listed.Tools {
+			held[tool.Name] = true
+		}
+		d.hostMu.Lock()
+		d.registered = held
+		d.hostMu.Unlock()
 		state := d.session(request.GetSession())
 		_, names := groups(listed.Tools)
 		copy := *listed
@@ -351,7 +363,7 @@ func (d *disclosure) call(ctx context.Context, request *mcp.CallToolRequest, in 
 	already := state.added[group]
 	state.added[group] = true
 	state.mu.Unlock()
-	out := ToolsMoreOutput{Outcome: "added", Group: group}
+	out := ToolsMoreOutput{Outcome: "added", Group: group, Message: toolsMorePointer}
 	if already {
 		out.Outcome = "listed"
 	}

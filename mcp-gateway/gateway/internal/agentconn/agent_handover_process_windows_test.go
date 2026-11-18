@@ -676,6 +676,29 @@ func TestRuntimeOwnedOpenCodeNeverHandsOffAfterImageUpdate(t *testing.T) {
 	}
 }
 
+// The generic box chat start (--box-chat with OA_BOX_CHAT_ID and
+// OA_BOX_HELPER) binds the OpenCode helper to the runtime's chat as its
+// runtime-owned start does.
+func TestOpenCodeHelperServesTheGenericBoxChatStart(t *testing.T) {
+	image := integrationsImage(t, "oa-opencode-integration")
+	p := startProcessHelperWithArgs(t, image, []string{"--" + boxChatFlag},
+		"OA_HANDOVER_OPENCODE_FIXTURE=1", "OA_HANDOVER_TEST_ENROLLED=published",
+		boxHelperEnvironment+"=0123456789abcdef0123456789abcdef", boxChatEnvironment+"=generic_box_chat")
+	for {
+		answer := p.call(openCodeChatStartTool, map[string]any{})
+		if strings.Contains(answer, "observed") {
+			if !strings.Contains(answer, "generic_box_chat") {
+				t.Fatalf("the helper bound another chat: %s", answer)
+			}
+			return
+		}
+		if p.ctx.Err() != nil {
+			t.Fatalf("the generic box chat start did not bind: %s", answer)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 // The original OpenCode stdio keeps its canonical inbox and adapter key
 // across a real image replacement. The host only watches after publication;
 // the relay must supply the successor's binding from the original start.

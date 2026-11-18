@@ -194,7 +194,7 @@ func TestProtocolMatrixAndCuratedToolList(t *testing.T) {
 				names = append(names, tool.Name)
 			}
 			// The core this backend serves; the rest join through groups.
-			want := []string{ToolComplete, ToolModels, ToolToolsMore, ToolVideoGenerate}
+			want := []string{ToolComplete, ToolModels, ToolToolsMore, ToolToolsCall, ToolVideoGenerate}
 			slices.Sort(names)
 			slices.Sort(want)
 			if !slices.Equal(names, want) {

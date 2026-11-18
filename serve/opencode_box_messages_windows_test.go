@@ -182,7 +182,7 @@ func openCodeStandInMessages(ctx context.Context, seen *openCodeSeen, orders ope
 			reply, text = call("oa_messages_send", send)
 		}
 	}
-	seen.Messages.Sent = reply.Outcome.String() + " " + text
+	seen.Messages.Sent = reply.Outcome.String() + " " + reply.Message + " " + text
 	if !boxMessagingSent.MatchString(text) {
 		fail("Send", fmt.Errorf("unexpected result: %s", seen.Messages.Sent))
 		return

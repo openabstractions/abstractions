@@ -54,7 +54,7 @@ func BuildGateway(t testing.TB, dir, name string) string {
 	if !ok {
 		t.Fatal("cannot locate the fixture source")
 	}
-	module := filepath.Join(filepath.Dir(filepath.Dir(thisFile)), "gateway")
+	module := filepath.Dir(filepath.Dir(filepath.Dir(thisFile)))
 	suffix, err := exec.Command("go", "env", "GOEXE").Output()
 	if err != nil {
 		t.Fatalf("go env GOEXE: %v", err)

@@ -3790,6 +3790,82 @@
       }
     },
     {
+      "_meta": {
+        "org.openabstractions/permission_result_schema": {
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "else": {
+                "properties": {
+                  "question_ids": {
+                    "minItems": 1
+                  }
+                }
+              },
+              "if": {
+                "properties": {
+                  "outcome": {
+                    "const": "permission_blocked"
+                  }
+                }
+              }
+            }
+          ],
+          "properties": {
+            "message": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "outcome": {
+              "enum": [
+                "awaiting_permission",
+                "permission_refused",
+                "permission_blocked"
+              ],
+              "type": "string"
+            },
+            "question_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "outcome",
+            "question_ids",
+            "message"
+          ],
+          "type": "object"
+        }
+      },
+      "annotations": {
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Call an OpenAbstractions tool by its name, with that tool's arguments. Use it for a tool that oa_tools_more described but that does not appear in your tool list.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "arguments": {
+            "additionalProperties": true,
+            "description": "the tool's arguments, as its input schema describes them",
+            "type": "object"
+          },
+          "tool": {
+            "description": "the OpenAbstractions tool's name, such as oa_inference_job_status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tool"
+        ],
+        "type": "object"
+      },
+      "name": "oa_tools_call"
+    },
+    {
       "annotations": {
         "idempotentHint": true,
         "openWorldHint": false,

@@ -516,7 +516,7 @@ func TestMessagesToolsOnlyOnOwnedBackend(t *testing.T) {
 			base := &fixtureBackend{}
 			_, generic := connected(t, base, "forged-kept-agent", version)
 			plain, err := listAllTools(context.Background(), generic)
-			if err != nil || len(plain.Tools) != 10 {
+			if err != nil || len(plain.Tools) != 11 {
 				t.Fatalf("generic tools %+v %v", plain, err)
 			}
 			owned := &messageFixture{Backend: base}
@@ -527,7 +527,7 @@ func TestMessagesToolsOnlyOnOwnedBackend(t *testing.T) {
 				t.Fatal("retained scope discovery")
 			}
 			tools, err := listAllTools(context.Background(), session)
-			if err != nil || len(tools.Tools) != 14 {
+			if err != nil || len(tools.Tools) != 15 {
 				t.Fatalf("owned tools %+v %v", tools, err)
 			}
 			count := 0

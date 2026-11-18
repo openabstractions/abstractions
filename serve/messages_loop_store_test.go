@@ -24,9 +24,17 @@ type messageLoopFixture struct {
 	current msg.SendResult
 }
 
+// messageLoopTestContext carries the test's deadline, so the reply loop
+// counter takes its wait from the test as from a dated caller.
+func messageLoopTestContext(t *testing.T) context.Context {
+	ctx, cancel := runtimeTestContext(t, t.Context())
+	t.Cleanup(cancel)
+	return ctx
+}
+
 func setMessageLoopFixtureLimit(t *testing.T, store *messageStore, limit int) {
 	t.Helper()
-	ctx := t.Context()
+	ctx := messageLoopTestContext(t)
 	_, revision, err := store.readMessageLoopSettings(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +82,7 @@ func TestMessageLoopAlternationRepeatAndPersonReset(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			s, _, _, request := messagesStoreFixture(t)
 			setMessageLoopFixtureLimit(t, s, 6)
-			ctx := t.Context()
+			ctx := messageLoopTestContext(t)
 			f := newMessageLoopFixture(t, s, request, test.seed)
 			sink := &messageAuditSink{}
 			h := &applicationsHost{messages: s}
@@ -140,7 +148,7 @@ func TestMessageLoopAlternationRepeatAndPersonReset(t *testing.T) {
 }
 
 func TestMessageLoopSettingsAndCorruptCounterFailOpen(t *testing.T) {
-	ctx := t.Context()
+	ctx := messageLoopTestContext(t)
 	s, _, _, request := messagesStoreFixture(t)
 	f := newMessageLoopFixture(t, s, request, "seed")
 	pair := messageLoopPairKey(f.people[0].Program, f.people[1].Program)
@@ -224,7 +232,7 @@ func TestMessageLoopCanonicalAcceptanceRecoversProvisionalOnce(t *testing.T) {
 }
 
 func TestMessageLoopStartupIgnoresPersistedPairPauseAndPreservesAcceptance(t *testing.T) {
-	ctx := t.Context()
+	ctx := messageLoopTestContext(t)
 	s, _, a, request := messagesStoreFixture(t)
 	const receiver = "native-target"
 	initial := s.accept(ctx, a, receiver, request, false, "")
@@ -291,7 +299,7 @@ func TestMessageLoopMissingStoreDoesNotBlockRuntimeOrReply(t *testing.T) {
 func TestMessageLoopExpiryAgesOnlyOptionalState(t *testing.T) {
 	s, now, _, request := messagesStoreFixture(t)
 	setMessageLoopFixtureLimit(t, s, 6)
-	ctx := t.Context()
+	ctx := messageLoopTestContext(t)
 	f := newMessageLoopFixture(t, s, request, "start")
 	for i := range 6 {
 		got := f.reply(ctx, (i+1)%2, fmt.Sprintf("reply%d", i), fmt.Sprintf("reply%d", i))

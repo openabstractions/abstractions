@@ -28,7 +28,7 @@ func TestMessagesNativeWatchSchemaAndDedicatedInventory(t *testing.T) {
 	b := &watchFixture{messageFixture: messageFixture{Backend: &fixtureBackend{}}}
 	_, session := connected(t, b, "untrusted-client-name", "2026-07-28")
 	tools, err := listAllTools(context.Background(), session)
-	if err != nil || len(tools.Tools) != 15 {
+	if err != nil || len(tools.Tools) != 16 {
 		t.Fatal("private admitted inventory", tools, err)
 	}
 	for _, args := range []map[string]any{{"wait_ms": 0, "context": "forged"}, {"wait_ms": 0, "instance": "forged"}, {"wait_ms": 0, "after": "body-cursor"}, {"wait_ms": 25001}, {"wait_ms": -1}, {"wait_ms": 0, "revision": strings.Repeat("x", 257)}, {"wait_ms": 0, "health": "peer text"}, {"wait_ms": 0, "health": map[string]any{"context": "foreign"}}, {"wait_ms": 0, "health": "stopped_protocol", "target": "foreign"}} {

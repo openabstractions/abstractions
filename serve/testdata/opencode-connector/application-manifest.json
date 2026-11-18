@@ -3,5 +3,6 @@
   {"action":"abstraction.facade/application.announce","resource":"app:opencode","purpose":"Show when OpenCode is running."},
   {"action":"abstraction.asks/notification.post","resource":"account","purpose":"Notify you when OpenCode needs your attention."},
   {"action":"abstraction.job/acceptance.submit","resource":"job:download","purpose":"Download the models you select for OpenCode."},
-  {"action":"abstraction.router/inventory.read","resource":"abstraction.router/inventory","purpose":"List the available models in OpenCode."}
+  {"action":"abstraction.router/inventory.read","resource":"abstraction.router/inventory","purpose":"List the available models in OpenCode."},
+  {"action":"abstraction.logging/history.read","resource":"abstraction.logging/runtime","purpose":"Let OpenCode read the popups OpenAbstractions showed and how you answered them."}
 ],"network":{"hosts":[]},"needs":{"files":[],"models":[]},"purpose":"","verbs":[]}

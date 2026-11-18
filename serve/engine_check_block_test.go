@@ -86,6 +86,22 @@ func (b *blockAfterSelectorRead) ReadSelectorRuleContext(ctx context.Context, su
 	return read, err
 }
 
+// retryBlock writes the person's Block, reading again when the runtime's own
+// records, such as the test program's image pin, moved the revision.
+func retryBlock(t *testing.T, write func() (rightswire.PolicyEditOutcome, error)) {
+	t.Helper()
+	for attempt := 0; ; attempt++ {
+		outcome, err := write()
+		if err == nil && outcome == rightswire.PolicyEditOutcomeApplied {
+			return
+		}
+		if err != nil || outcome != rightswire.PolicyEditOutcomeConflict || attempt+1 >= engineCheckEditAttempts {
+			t.Errorf("the Block: %v %v", outcome, err)
+			return
+		}
+	}
+}
+
 // A Block that arrives between a writer's read and its edit stops both
 // writers, and the Block stays.
 func TestEngineCheckWritersStopAtABlockBetweenReadAndEdit(t *testing.T) {
@@ -103,15 +119,14 @@ func TestEngineCheckWritersStopAtABlockBetweenReadAndEdit(t *testing.T) {
 	}
 	action, resource := inference.ActionComplete, inference.ResourceHost(engineCheckProvider("block"))
 	legacy := &blockAfterRead{Operator: operator, block: func() {
-		read, err := operator.ReadRuleContext(ctx, subject, action, resource)
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		edit, err := operator.SetRuleForContext(ctx, read.Revision, rights.PolicyRule{Subject: subject, Action: action, Resource: resource, Permit: false}, 0, "the person's Block")
-		if err != nil || edit.Outcome != rightswire.PolicyEditOutcomeApplied {
-			t.Errorf("the Block: %+v %v", edit, err)
-		}
+		retryBlock(t, func() (rightswire.PolicyEditOutcome, error) {
+			read, err := operator.ReadRuleContext(ctx, subject, action, resource)
+			if err != nil {
+				return 0, err
+			}
+			edit, err := operator.SetRuleForContext(ctx, read.Revision, rights.PolicyRule{Subject: subject, Action: action, Resource: resource, Permit: false}, 0, "the person's Block")
+			return edit.Outcome, err
+		})
 	}}
 	if err := writeEngineCheckRule(ctx, legacy, subject, action, resource); !errors.Is(err, errEngineCheckBlock) {
 		t.Fatalf("exact rule writer under a late Block: %v", err)
@@ -126,15 +141,14 @@ func TestEngineCheckWritersStopAtABlockBetweenReadAndEdit(t *testing.T) {
 	}
 	selection := logReadSelection(filepath.Join(t.TempDir(), "modelhostd.exe"))
 	selector := &blockAfterSelectorRead{SelectorOperator: selectors, block: func() {
-		read, err := selectors.ReadSelectorRuleContext(ctx, subject, selection)
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		edit, err := selectors.SetSelectorRuleContext(ctx, read.Revision, rightswire.SelectorRule{Subject: subject, Selection: selection, Permit: false}, 0, "the person's Block")
-		if err != nil || edit.Outcome != rightswire.PolicyEditOutcomeApplied {
-			t.Errorf("the Block: %+v %v", edit, err)
-		}
+		retryBlock(t, func() (rightswire.PolicyEditOutcome, error) {
+			read, err := selectors.ReadSelectorRuleContext(ctx, subject, selection)
+			if err != nil {
+				return 0, err
+			}
+			edit, err := selectors.SetSelectorRuleContext(ctx, read.Revision, rightswire.SelectorRule{Subject: subject, Selection: selection, Permit: false}, 0, "the person's Block")
+			return edit.Outcome, err
+		})
 	}}
 	if err := writeEngineCheckLogRead(ctx, selector, subject, selection); !errors.Is(err, errEngineCheckBlock) {
 		t.Fatalf("history.read writer under a late Block: %v", err)

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 	"unsafe"
 
 	"github.com/openabstractions/abstraction-facade/go/bootstrap"
@@ -55,7 +56,7 @@ func activateInstalled(ctx context.Context) error {
 	}
 	return activateWindows(ctx, windowsActivation{
 		instance: name, sc: filepath.Join(system, "sc.exe"), fallbackReason: reason,
-		run: startCommand, launch: launchDetached, executable: os.Executable, stat: os.Stat, refusal: refuseDuringUpgrade,
+		run: startCommand, launch: func(image string, args ...string) error { return launchDetached(ctx, image, args...) }, executable: os.Executable, stat: os.Stat, refusal: refuseDuringUpgrade,
 		profile: bootstrap.CurrentProfileView, shellLaunch: launchThroughShell,
 		report: func(reason string) { fmt.Fprintln(os.Stderr, "start: "+reason+"; activating the owned per-user host") },
 	})
@@ -181,7 +182,7 @@ func activateWindows(ctx context.Context, a windowsActivation) error {
 			if a.shellLaunch == nil {
 				return refuseVirtualizedProfile("start", a.profile)
 			}
-			err := a.shellLaunch(twin, filepath.Dir(twin), "serve", "supervisor")
+			err := shellWithin(ctx, func() error { return a.shellLaunch(twin, filepath.Dir(twin), "serve", "supervisor") })
 			if errors.Is(err, errNoShell) {
 				return &exitError{code: exitVirtualizedProfile, err: fmt.Errorf("start: virtualized_caller_no_shell: this process sees package %s's private copy of AppData, and no desktop shell of this account can start the runtime: %w", view.Family, err)}
 			}
@@ -210,15 +211,15 @@ const (
 // so. With no such shell the host starts in the caller's job and a log line
 // says so. It does not
 // wait; `start` observes readiness through the resolver.
-func launchDetached(image string, args ...string) error {
-	return launchOutsideCallerJob(image, args, startDetached, launchThroughShell, os.Stderr)
+func launchDetached(ctx context.Context, image string, args ...string) error {
+	return launchOutsideCallerJob(ctx, image, args, startDetached, launchThroughShell, os.Stderr)
 }
 
-func launchOutsideCallerJob(image string, args []string, start func(string, []string, uint32) error, shell func(string, string, ...string) error, log io.Writer) error {
+func launchOutsideCallerJob(ctx context.Context, image string, args []string, start func(string, []string, uint32) error, shell func(string, string, ...string) error, log io.Writer) error {
 	flags := uint32(detachedProcess | createNewProcessGroup)
 	err := start(image, args, flags|createBreakawayFromJob)
 	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-		err = shell(image, filepath.Dir(image), args...)
+		err = shellWithin(ctx, func() error { return shell(image, filepath.Dir(image), args...) })
 		if err == nil {
 			// The start output records which launch path ran.
 			fmt.Fprintln(log, "start: the caller's job forbids breakaway; the desktop shell started the runtime")
@@ -232,6 +233,28 @@ func launchOutsideCallerJob(image string, args []string, start func(string, []st
 		return fmt.Errorf("activation refused: launch %s %v: %w", image, args, err)
 	}
 	return nil
+}
+
+// shellWithin runs a desktop-shell launch and waits for it at most half of
+// the caller's remaining budget, or until the caller ends when it has no
+// deadline. A shell in another logon session can hold the COM activation
+// until it refuses; the in-job fallback then still starts inside the budget.
+// A shell launch that answers after the wait ends also starts a supervisor;
+// that host finds the runtime already served.
+func shellWithin(ctx context.Context, launch func() error) error {
+	wait, cancel := ctx, context.CancelFunc(func() {})
+	if deadline, ok := ctx.Deadline(); ok {
+		wait, cancel = context.WithDeadline(ctx, time.Now().Add(time.Until(deadline)/2))
+	}
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- launch() }()
+	select {
+	case err := <-done:
+		return err
+	case <-wait.Done():
+		return fmt.Errorf("the desktop shell did not answer within half of the start budget: %w", wait.Err())
+	}
 }
 
 func startDetached(image string, args []string, flags uint32) error {

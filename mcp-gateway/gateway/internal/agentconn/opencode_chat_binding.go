@@ -12,7 +12,7 @@ import (
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 )
 
-const openCodeChatEnvironment = "OA_OPENCODE_HOST_CHAT_ID"
+const helperChatEnvironment = "OA_OPENCODE_HOST_CHAT_ID"
 const openCodeChatTitleEnvironment = "OA_OPENCODE_HOST_CHAT_TITLE"
 const openCodeChatStartTool = "oa_opencode_session_start"
 
@@ -22,14 +22,14 @@ func runOpenCodeChatServer(ctx context.Context, server *mcp.Server, b *messagesB
 	// The plugin generated this key for this child; no model sees the
 	// environment it spawns with. Processes this child starts do not inherit it.
 	adapter := new(messagesAdapter)
-	if key := os.Getenv(openCodeAdapterEnvironment); key != "" {
+	if key := os.Getenv(helperAdapterEnvironment); key != "" {
 		adapter.present(key)
 	}
-	_ = os.Unsetenv(openCodeAdapterEnvironment)
+	_ = os.Unsetenv(helperAdapterEnvironment)
 	b.chatMu.Lock()
 	b.adapter = adapter
 	b.chatMu.Unlock()
-	return runOpenCodeChatServerBound(ctx, server, b, transport, os.Getenv(openCodeChatEnvironment), os.Getenv(openCodeChatTitleEnvironment), currentProcessAgentStdio())
+	return runOpenCodeChatServerBound(ctx, server, b, transport, os.Getenv(helperChatEnvironment), os.Getenv(openCodeChatTitleEnvironment), currentProcessAgentStdio())
 }
 
 func runOpenCodeChatServerID(ctx context.Context, server *mcp.Server, b *messagesBackend, transport mcp.Transport, id string) error {

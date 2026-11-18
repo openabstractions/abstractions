@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -27,7 +29,7 @@ func TestLaunchOutsideCallerJobLogsShellDelegation(t *testing.T) {
 		{"shell", denied, shellOK, "start: the caller's job forbids breakaway; the desktop shell started the runtime\n"},
 	} {
 		var log bytes.Buffer
-		if err := launchOutsideCallerJob(`C:\oa\openabstractionsw.exe`, []string{"host"}, c.start, c.shell, &log); err != nil {
+		if err := launchOutsideCallerJob(t.Context(), `C:\oa\openabstractionsw.exe`, []string{"host"}, c.start, c.shell, &log); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		if log.String() != c.want {
@@ -43,10 +45,50 @@ func TestLaunchOutsideCallerJobLogsShellDelegation(t *testing.T) {
 		}
 		return nil
 	}
-	if err := launchOutsideCallerJob(`C:\oa\openabstractionsw.exe`, nil, fallback, shellFails, &log); err != nil {
+	if err := launchOutsideCallerJob(t.Context(), `C:\oa\openabstractionsw.exe`, nil, fallback, shellFails, &log); err != nil {
 		t.Fatal(err)
 	}
 	if lines := strings.Count(log.String(), "\n"); lines != 1 || !strings.Contains(log.String(), "shares the caller's job") {
 		t.Fatalf("shell failure log %q", log.String())
+	}
+}
+
+// A desktop shell that refuses the launch, at once or only after holding
+// the call past the caller's wait, leaves the runtime to the in-job start.
+func TestLaunchOutsideCallerJobFallsBackWhenShellRefuses(t *testing.T) {
+	refused := fmt.Errorf("%w: ShellWindows: HRESULT 0x80070005", errNoShell)
+	held := make(chan struct{})
+	t.Cleanup(func() { close(held) })
+	for _, c := range []struct {
+		name    string
+		shell   func(string, string, ...string) error
+		expired bool
+		want    string
+	}{
+		{"refused at once", func(string, string, ...string) error { return refused }, false, "0x80070005"},
+		{"held past the wait", func(string, string, ...string) error { <-held; return refused }, true, "did not answer"},
+	} {
+		ctx, cancel := context.WithCancel(t.Context())
+		if c.expired {
+			// The caller's wait for the shell ends while the shell holds the call.
+			cancel()
+		}
+		inJob := false
+		start := func(_ string, _ []string, flags uint32) error {
+			if flags&createBreakawayFromJob != 0 {
+				return windows.ERROR_ACCESS_DENIED
+			}
+			inJob = true
+			return nil
+		}
+		var log bytes.Buffer
+		err := launchOutsideCallerJob(ctx, `C:\oa\openabstractionsw.exe`, []string{"serve", "supervisor"}, start, c.shell, &log)
+		cancel()
+		if err != nil || !inJob {
+			t.Fatalf("%s: err %v, in-job start %v", c.name, err, inJob)
+		}
+		if !strings.Contains(log.String(), c.want) || !strings.Contains(log.String(), "shares the caller's job") {
+			t.Fatalf("%s: log %q", c.name, log.String())
+		}
 	}
 }

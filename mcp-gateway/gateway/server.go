@@ -171,7 +171,14 @@ func typedToolResult(r *mcp.CallToolResult) bool {
 // closes stdio. Call it after every other middleware is added, so it is the
 // outermost one.
 func GuardServer(s *mcp.Server, report func(method string, recovered any, stack []byte)) {
+	// A host's own middleware added after the server sees an oa_tools_call
+	// as its inner tool's call too.
+	unwrap := func(next mcp.MethodHandler) mcp.MethodHandler { return next }
+	if value, ok := disclosures.Load(s); ok {
+		unwrap = value.(*disclosure).unwrapToolsCall
+	}
 	s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		next = unwrap(next)
 		return func(ctx context.Context, method string, request mcp.Request) (result mcp.Result, err error) {
 			defer func() {
 				recovered := recover()
@@ -351,6 +358,9 @@ func newServer(backend Backend, messagesOnly bool, narrow ...bool) *mcp.Server {
 	// Outermost: the listed output schemas, permission results included,
 	// admit fields a later OA adds.
 	s.AddReceivingMiddleware(openOutputSchemas)
+	if disclosed != nil {
+		s.AddReceivingMiddleware(disclosed.unwrapToolsCall)
+	}
 	read := &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: boolp(false)}
 	effect := &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: false, OpenWorldHint: boolp(true), DestructiveHint: boolp(false)}
 	submit := &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: true, OpenWorldHint: boolp(true), DestructiveHint: boolp(false)}
@@ -517,5 +527,6 @@ func newServer(backend Backend, messagesOnly bool, narrow ...bool) *mcp.Server {
 		addAsksTools(s, asks, bounded, asksAnswering(backend))
 	}
 	disclosed.addTool(s)
+	addToolsCall(s)
 	return s
 }

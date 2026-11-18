@@ -67,6 +67,7 @@ func TestOpenCodeDeclarationRegistersThroughTheRegistry(t *testing.T) {
 		!validCataloguePublisherKey(h.Signer) || h.UninstallKey == "" {
 		t.Fatalf("the kept agent_host %+v", h)
 	}
+	checkOpenCodeBoxProgramPin(t, kept.Box)
 	preview := previewBoxes[openCodeBoxApplication]
 	if kept.Box == nil || len(kept.Box.Widenings) != len(preview) {
 		t.Fatalf("the kept box %+v differs from the preview widenings %+v", kept.Box, preview)

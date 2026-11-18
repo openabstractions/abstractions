@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -135,7 +136,7 @@ func TestRuntimeStarterHelperProcess(t *testing.T) {
 		}
 		return err
 	}
-	if err := launchOutsideCallerJob(os.Args[0], []string{runtimeStandInArg, marker}, start, launchThroughShell, os.Stderr); err != nil {
+	if err := launchOutsideCallerJob(context.Background(), os.Args[0], []string{runtimeStandInArg, marker}, start, launchThroughShell, os.Stderr); err != nil {
 		os.Stdout.WriteString("error " + err.Error() + "\n")
 		os.Exit(1)
 	}

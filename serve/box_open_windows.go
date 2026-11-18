@@ -250,6 +250,7 @@ func startBoxLaunch(l boxLaunch, output, diagnostics io.Writer) (result error) {
 	if err != nil {
 		return err
 	}
+	env = boxSearchPath(env, []string{filepath.Dir(program)})
 	started := func(*supervision.Process) {}
 	if l.attach != nil {
 		var closeAttached func() error

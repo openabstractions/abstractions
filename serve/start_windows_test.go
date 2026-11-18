@@ -359,7 +359,7 @@ func TestDeniedServiceActivationRetainsOwnedLaunchGuards(t *testing.T) {
 func TestLaunchDetachedDoesNotWait(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "started")
 	began := time.Now()
-	if err := launchDetached(os.Args[0], runtimeStandInArg, marker); err != nil {
+	if err := launchDetached(context.Background(), os.Args[0], runtimeStandInArg, marker); err != nil {
 		t.Fatal(err)
 	}
 	if elapsed := time.Since(began); elapsed > 5*time.Second {

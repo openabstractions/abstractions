@@ -118,6 +118,9 @@ func newGatewayServer(backend gateway.Backend, messagesOnly bool, narrow ...bool
 		return nil, err
 	}
 	server.AddReceivingMiddleware(movedImageMiddleware(routeMovedImageCall))
+	for start, end := range agentBindingTools {
+		gateway.DirectOnly(server, start, end)
+	}
 	return server, nil
 }
 
@@ -201,6 +204,7 @@ func main() {
 	flags, state, check, messagesOnly := commandFlags(os.Stderr, stateDir)
 	replyOnly := messagesReplyOnlyFlag(flags)
 	runtimeOwned := flags.Bool(nativecli.RuntimeOwnedOpenCodeFlag, false, "use the runtime-owned fixed OpenCode helper process; grants no rights")
+	boxChat := flags.Bool(boxChatFlag, false, "serve one boxed chat the runtime started, named by OA_BOX_CHAT_ID and OA_BOX_HELPER; grants no rights")
 	inboxContext := flags.String("inbox-context", "", "explicit recipe routing context; native inbox admission remains required")
 	claudeResume := flags.String("claude-resume-binding", "", "fixed recorded Claude resume correlation; reply-only startup, grants no authority")
 	claudeResumeCwd := flags.String("claude-resume-cwd-key", "", "recorded native cwd identity for fixed Claude resume correlation")
@@ -238,11 +242,14 @@ func main() {
 		fmt.Fprintln(os.Stderr, "openabstractions-mcp: Claude resume requires its native integration")
 		os.Exit(2)
 	}
+	if *boxChat {
+		*runtimeOwned = adoptBoxChat(os.Getenv, os.Setenv)
+	}
 	mode := agentStdioOrdinary
 	if *runtimeOwned {
 		if programErr != nil || dedicatedAgentApplication(program) != integrations.HelperOf("opencode") ||
 			*check || *messagesOnly || *replyOnly || *inboxContext != "" ||
-			!validChatBindingID(os.Getenv(openCodeChatEnvironment)) || !messagesAdapterKeyPattern.MatchString(os.Getenv(openCodeAdapterEnvironment)) {
+			!validChatBindingID(os.Getenv(helperChatEnvironment)) || !messagesAdapterKeyPattern.MatchString(os.Getenv(helperAdapterEnvironment)) {
 			fmt.Fprintln(os.Stderr, "openabstractions-mcp: runtime-owned OpenCode mode requires its fixed chat helper")
 			os.Exit(2)
 		}
