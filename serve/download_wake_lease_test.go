@@ -89,7 +89,7 @@ func TestDownloadRunnerHoldsAwakeThroughLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	table := resclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
+	table := resclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	awake := func() int {
 		state, err := table.Holders(resourceservice.ResourceAwake, false)
 		if err != nil {
@@ -110,7 +110,7 @@ func TestDownloadRunnerHoldsAwakeThroughLease(t *testing.T) {
 	sink := t.TempDir()
 	args := []string{server.URL + "/awake.bin", "--endpoint", options.endpoint, "--out", sink,
 		"--sha256", hex.EncodeToString(sum[:]), "--no-wait", "--json"}
-	submitted := runJSON(t, "download", func(out, diag io.Writer) error { return downloadCommand(args, out, diag) })
+	submitted := runJSON(t, "download", func(out, diag io.Writer) error { return downloadCommand(withRuntimeProgram(t, args), out, diag) })
 	operation := submitted.Receipt.OperationID
 	if operation == "" {
 		t.Fatalf("no receipt: %+v", submitted)
@@ -129,7 +129,7 @@ func TestDownloadRunnerHoldsAwakeThroughLease(t *testing.T) {
 	release()
 	for {
 		shown := runJSON(t, "jobs show", func(out, diag io.Writer) error {
-			return jobsCommand([]string{"show", operation, "--endpoint", options.endpoint, "--json"}, out, diag)
+			return jobsCommand(withRuntimeProgram(t, []string{"show", operation, "--endpoint", options.endpoint, "--json"}), out, diag)
 		})
 		if shown.Snapshot != nil && shown.Snapshot.State == "complete" {
 			break
@@ -195,7 +195,7 @@ func commandLineDownloadHoldsAwakeUntil(t *testing.T, end string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	table := resclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
+	table := resclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint, Server: fixtureServer(endpoint)})
 	awake := func() int {
 		state, err := table.Holders(resourceservice.ResourceAwake, false)
 		if err != nil {
@@ -220,7 +220,7 @@ func commandLineDownloadHoldsAwakeUntil(t *testing.T, end string) {
 	}
 	args := []string{server.URL + "/awake.bin", "--endpoint", options.endpoint, "--out", sink,
 		"--sha256", digest, "--no-wait", "--json"}
-	submitted := runJSON(t, "download", func(out, diag io.Writer) error { return downloadCommand(args, out, diag) })
+	submitted := runJSON(t, "download", func(out, diag io.Writer) error { return downloadCommand(withRuntimeProgram(t, args), out, diag) })
 	operation := submitted.Receipt.OperationID
 	if operation == "" {
 		t.Fatalf("no receipt: %+v", submitted)
@@ -236,14 +236,14 @@ func commandLineDownloadHoldsAwakeUntil(t *testing.T, end string) {
 	}
 	if end == "cancelled" {
 		runJSON(t, "jobs cancel", func(out, diag io.Writer) error {
-			return jobsCommand([]string{"cancel", operation, "--endpoint", options.endpoint, "--json"}, out, diag)
+			return jobsCommand(withRuntimeProgram(t, []string{"cancel", operation, "--endpoint", options.endpoint, "--json"}), out, diag)
 		})
 	} else {
 		release()
 	}
 	for {
 		shown := runJSON(t, "jobs show", func(out, diag io.Writer) error {
-			return jobsCommand([]string{"show", operation, "--endpoint", options.endpoint, "--json"}, out, diag)
+			return jobsCommand(withRuntimeProgram(t, []string{"show", operation, "--endpoint", options.endpoint, "--json"}), out, diag)
 		})
 		if shown.Snapshot != nil && shown.Snapshot.State == end {
 			break
@@ -333,7 +333,7 @@ func TestRefusedWakeLeaseLogsOnce(t *testing.T) {
 	t.Cleanup(server.Close)
 	args := []string{server.URL + "/asleep.bin", "--endpoint", options.endpoint, "--out", t.TempDir(),
 		"--sha256", hex.EncodeToString(sum[:]), "--no-wait", "--json"}
-	submitted := runJSON(t, "download", func(out, diag io.Writer) error { return downloadCommand(args, out, diag) })
+	submitted := runJSON(t, "download", func(out, diag io.Writer) error { return downloadCommand(withRuntimeProgram(t, args), out, diag) })
 	operation := submitted.Receipt.OperationID
 	if operation == "" {
 		t.Fatalf("no receipt: %+v", submitted)
@@ -341,7 +341,7 @@ func TestRefusedWakeLeaseLogsOnce(t *testing.T) {
 	deadline := wakeLeaseWait(t)
 	for {
 		shown := runJSON(t, "jobs show", func(out, diag io.Writer) error {
-			return jobsCommand([]string{"show", operation, "--endpoint", options.endpoint, "--json"}, out, diag)
+			return jobsCommand(withRuntimeProgram(t, []string{"show", operation, "--endpoint", options.endpoint, "--json"}), out, diag)
 		})
 		if shown.Snapshot != nil && shown.Snapshot.State == "complete" {
 			break

@@ -249,6 +249,12 @@ func (p *runtimeProviders) adoptProgramRegistrations(ctx context.Context) error 
 	return p.discoverProviderRegistrations(ctx, d, false)
 }
 
+// registrationUnavailable is a discovery edit the registration owner could
+// not take, as while the startup host adoption holds every registry writer.
+type registrationUnavailable struct{ reason string }
+
+func (e *registrationUnavailable) Error() string { return "registration migration: " + e.reason }
+
 func (p *runtimeProviders) discoverProviderRegistrations(ctx context.Context, d *applicationDirectory, installationOnly bool) error {
 	p.productDeclarationsContext(ctx)
 	canonical, removals, _, err := d.programProviderSnapshot(ctx)
@@ -683,7 +689,7 @@ func (p *runtimeProviders) discoverProviderRegistrations(ctx context.Context, d 
 			finish()
 		}
 		if out.Outcome == registration.OutcomeUnavailable {
-			return errors.New("registration migration: " + out.Reason)
+			return &registrationUnavailable{reason: out.Reason}
 		}
 		if shippedRebind && image != nil && out.Outcome == registration.OutcomeApplied {
 			updated = true

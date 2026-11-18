@@ -107,7 +107,7 @@ func TestEveryRuntimeEndpointDescribesTheServicesItHosts(t *testing.T) {
 	// Check the actual receiving catalogue after the runtime's policy setup.
 	// A registration compiled before callbacks exist would retain the grammar
 	// but falsely describe this ready owned receiver as unavailable.
-	machine := client.New(options.endpoint)
+	machine := fixtureMachine(t, options.endpoint)
 	for _, contract := range []string{ApplicationsContract, "abstraction.facade/applications@3", "abstraction.facade/messages@1"} {
 		_, err := machine.ResolveService(ctx, contract, client.Requirements{})
 		if err != nil {

@@ -76,7 +76,10 @@ func listenActivationChatLeaf(t *testing.T, ctx context.Context, endpoint string
 					defer call.Close()
 				}
 				if err != nil {
-					t.Error(err)
+					// A readiness probe the test's end cancelled is no failure.
+					if ctx.Err() == nil {
+						t.Error(err)
+					}
 					return
 				}
 				dispatch := iwire.ChatV3Dispatcher{Handler: leaf}

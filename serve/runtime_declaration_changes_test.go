@@ -287,12 +287,12 @@ func TestPanelRemovedCardPermissionSurvivesRuntimeRestarts(t *testing.T) {
 	}
 }
 
-// A declaration that repeats OA's shipped declaration (its name and program
-// pair has product standing, and its arguments, endpoint and resources match),
-// as Setup and the installer make them, applies without a question. The same
-// declaration with altered arguments, and a shipped program under a name it
-// does not ship, ask (security review 2026-11-22, F4).
-func TestProductStandingDeclarationIsExempt(t *testing.T) {
+// newStandingInstallation starts a runtime whose installation folder holds
+// OA's shipped model host program, with no declaration yet. It returns the
+// runtime's gate and registration directory, the program and the
+// installation's declarations folder.
+func newStandingInstallation(t *testing.T) (*changeGate, *applicationDirectory, string, string) {
+	t.Helper()
 	shortPendingEditWait(t)
 	tools, dir := newInstallationDir(t)
 	program := filepath.Join(tools, "modelhostd")
@@ -336,6 +336,17 @@ func TestProductStandingDeclarationIsExempt(t *testing.T) {
 	if directory == nil {
 		t.Fatal("runtime did not compose its registration directory")
 	}
+	return g, directory, program, dir
+}
+
+// A declaration that repeats OA's shipped declaration (its name and program
+// pair has product standing, and its arguments, endpoint and resources match),
+// as Setup and the installer make them, applies without a question. The same
+// declaration with altered arguments, and a shipped program under a name it
+// does not ship, ask (security review 2026-11-22, F4).
+func TestProductStandingDeclarationIsExempt(t *testing.T) {
+	g, directory, program, dir := newStandingInstallation(t)
+	image := []byte("shipped")
 	// The bundled input arrives after startup. The installation folder's
 	// notice registers it with product standing; the test waits for that pass.
 	bundled := t.TempDir()

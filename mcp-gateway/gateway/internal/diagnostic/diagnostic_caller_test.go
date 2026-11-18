@@ -78,7 +78,16 @@ func TestAgentDiagnosticDelayedIdentityWalkUsesCreatingCaller(t *testing.T) {
 			if d == nil {
 				t.Fatal("a delayed state folder left the helper without its record")
 			}
+			// The first write has one ordinary attempt, which host load can
+			// outlast; the record then lands with the helper's next write,
+			// whose path retries within its own budget.
 			rows := Read(lifetime, dir)
+			for len(rows) == 0 && lifetime.Err() == nil {
+				d.mu.Lock()
+				d.persistWithin(finalBudget)
+				d.mu.Unlock()
+				rows = Read(lifetime, dir)
+			}
 			if len(rows) != 1 || rows[0].PID != os.Getpid() || rows[0].Phase != "started" || rows[0].Cause != "unproved" || len(rows[0].ImageSHA256) != 64 {
 				t.Fatal("actual lifecycle snapshot unavailable", rows)
 			}

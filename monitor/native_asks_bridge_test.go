@@ -106,6 +106,23 @@ func TestNativeAsksBridgeUsesPublicOperatorAndRejectsInterruptedAnswer(t *testin
 	}
 }
 
+// A lock dismisses the dialog, and the presenter that sees the lock dismisses
+// it again before the dialog's call returns: the launcher is told once.
+func TestNativeAsksBridgeDismissesADialogOnce(t *testing.T) {
+	bridge, frames := nativeBridgeFixture(t)
+	bridge.session(true)
+	bridge.mu.Lock()
+	bridge.activeID, bridge.activeKind, bridge.active = "1", "question", make(chan nativeAsksResponse, 1)
+	bridge.mu.Unlock()
+	bridge.session(false)
+	bridge.Dismiss()
+	if err := bridge.write(nativeAsksFrame{Kind: "end-of-test"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = nextNativeFrame(t, frames, "dismiss")
+	_ = nextNativeFrame(t, frames, "end-of-test")
+}
+
 func TestNativeAsksBridgeMakesHiddenControlsVisibleAndKeepsExactAnswer(t *testing.T) {
 	bridge, frames := nativeBridgeFixture(t)
 	bridge.session(true)

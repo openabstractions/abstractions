@@ -178,7 +178,7 @@ func TestFourFileModelSetResumesAfterRestartAndCommitsOnce(t *testing.T) {
 				t.Fatalf("a member of a partial set reads complete: %+v", s)
 			}
 		}
-		inventory, err := client.New(options.endpoint).ResolveJobInventory(ctx, client.Requirements{Guarantees: api.AdmissionGuarantees})
+		inventory, err := fixtureMachine(t, options.endpoint).ResolveJobInventory(ctx, client.Requirements{Guarantees: api.AdmissionGuarantees})
 		if err != nil {
 			t.Fatal(err)
 		}

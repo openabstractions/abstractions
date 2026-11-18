@@ -32,7 +32,7 @@ func TestModelsHostDeclaresTheCardItLoadsInto(t *testing.T) {
 	w := newWaiting(30 * time.Second)
 	defer w.stop()
 	call, done := w.call()
-	registry, err := client.New(options.endpoint).ResolveRegistry(call, client.Requirements{})
+	registry, err := fixtureMachine(t, options.endpoint).ResolveRegistry(call, client.Requirements{})
 	done()
 	if err != nil {
 		t.Fatal(err)

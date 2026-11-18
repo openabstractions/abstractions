@@ -647,6 +647,7 @@ TestChatInventoryOnlyAcceptsSetupsOwnSource	1.00	2
 TestChatOpensAgainAfterTurnOffAndTurnOn	10.00	3
 TestCloseWaitsForTurnOffRemoval	1	2
 TestCloseWaitsForTurnOnSettingsWrite	1	2
+TestFirstInstallationPassFollowsStartupHostRead	1.92	2
 TestIdleChatSendsAndReceivesAfterTurnOffAndTurnOn	10.00	3
 TestChatPagesStopOnARepeatedCursor	0.01	1
 TestChatSettingsProfileFromCatalogue	2.00	2
@@ -1212,6 +1213,7 @@ TestInstallationLetsOperatorsReadExactlyTheCatalogDigests	0.70	3
 TestInstallationMarkerMergePreservesUnrecognizedMetadata	0.02	3
 TestInstallationMarkerPreservesHistoricReceiptRecords	0.08	3
 TestInstallationMissingBundledProgramIsRefused	0.02	1
+TestInstallationPassRegistersAfterHostAdoption	3.78	2
 TestInstallationRulesAfterAPolicyWithoutAMarker	0.48	2
 TestInstallationRulesAndTheDefaultsMarker	0.39	1
 TestInstallationRulesGiveOperatorsTheDownloadOperator	0.18	1
@@ -2253,6 +2255,7 @@ TestOperatorAllowReleasesOnlyWithCurrentOperatorAndReadableReceipts	0.25	2
 TestOperatorAllowReportsAfterBookPin	0.59	2
 TestOperatorAllowSavesWhenTheSaveOutlastsADecisionRead	0.82	1
 TestOperatorComparisonFollowsSubjectProgramRules	0.00	2
+TestOperatorGateRefusalLogsItsCause	0.00	2
 TestOperatorProgramAcceptsAStateFolderNotYetMade	0.03	3
 TestOperatorProgramIsRefusedOutsideAnIsolatedRuntime	0.22	1
 TestOperatorProgramOpensNothingOffALocalDrive	0.00	2
@@ -3341,6 +3344,7 @@ TestStarterCommandRegistrationRefusesMalformedDeclarations	0.00	2
 TestStarterCommandUndeclaredIsOrdinaryCommit	2.49	3
 TestStarterDeclarationsDropped	0.00	2
 TestStartupHostRefreshCancelsBeforeSupervisorRegistryRepair	0.08	1
+TestStartupReadinessWaitsForNoOutsideWriter	2.15	2
 TestStatusDescribeNamesNoRuntimeListening	0.00	2
 TestStatusDescribeRefusesANonEndpointArgument	0.00	2
 TestStatusHelpNamesExitCodes	0.00	2

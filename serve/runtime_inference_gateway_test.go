@@ -290,7 +290,7 @@ func gatewayRequest(t *testing.T, options runtimeFlags, program, outcome string)
 	t.Helper()
 	call, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	operator, err := client.New(options.endpoint).ResolveInferenceOperator(call, client.Requirements{})
+	operator, err := fixtureMachine(t, options.endpoint).ResolveInferenceOperator(call, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -488,7 +488,7 @@ func TestRuntimeGatewayOpenAIAsksOncePerProgramAfterExplicitOpen(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), runtimeWait)
 	defer cancel()
-	operator, err := client.New(options.endpoint).ResolveInferenceOperator(ctx, client.Requirements{})
+	operator, err := fixtureMachine(t, options.endpoint).ResolveInferenceOperator(ctx, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -647,7 +647,7 @@ func TestRuntimeGatewayRefusesOperatorEngineWithoutProductEvidence(t *testing.T)
 			if mode == "shadows-product" {
 				call, cancel := context.WithTimeout(t.Context(), time.Minute)
 				defer cancel()
-				binding, err := client.New(options.endpoint).ResolveService(call, client.InferenceOperatorContract, client.Requirements{})
+				binding, err := fixtureMachine(t, options.endpoint).ResolveService(call, client.InferenceOperatorContract, client.Requirements{})
 				if err != nil {
 					t.Fatal(err)
 				}

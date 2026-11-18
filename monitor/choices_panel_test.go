@@ -62,11 +62,9 @@ func panelChoiceRuntime(t *testing.T) (*askclient.ChoiceClient, *askclient.Opera
 	if err != nil || denied.Outcome != askclient.ChoiceOutcomeForbidden {
 		t.Fatalf("admission before exact fixture rule %+v %v", denied, err)
 	}
-	program, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := policy.Set(rightsclient.Subject{Account: probe.Self().Account, Program: program}, host.QuestionAskAction, host.QuestionAskResource, true); err != nil {
+	// The rule names the program as the kernel proves it, with links resolved.
+	me := probe.Self()
+	if err := policy.Set(rightsclient.Subject{Account: me.Account, Program: me.Program}, host.QuestionAskAction, host.QuestionAskResource, true); err != nil {
 		t.Fatal(err)
 	}
 	before, err := os.ReadFile(policyPath)

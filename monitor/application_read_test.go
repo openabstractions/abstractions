@@ -137,7 +137,7 @@ func panelApplicationRuntime(t *testing.T) *rights.DecisionPolicy {
 		t.Fatal(err)
 	}
 	panelConfigRuntimeWith(t, func(o *host.Options) {
-		o.RightsPolicy, o.RightsEndpoint = policy, o.ConfigEndpoint+"-rights"
+		o.RightsPolicy, o.RightsEndpoint = policy, sideEndpoint(t, o, "rights-authorization-v1", "-rights")
 		o.RightsOperator = func(_ context.Context, peer *identity.Peer) error {
 			process, err := peer.Process.AtLeast(listen.Program.Process)
 			if err != nil || process.PID != os.Getpid() {

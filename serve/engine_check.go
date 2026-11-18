@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -377,6 +378,9 @@ func (c *engineCheck) startRuntime() error {
 		return fmt.Errorf("modelhostd's state folder: %w", err)
 	}
 	if c.runtime, err = startEngineCheckRuntime(ctx, c.self, c.scratch); err != nil {
+		if runtime.GOOS == "darwin" {
+			return fmt.Errorf("This version of OpenAbstractions can't check engine packages on a Mac.\n%w", err)
+		}
 		return err
 	}
 	who, _, err := principal()

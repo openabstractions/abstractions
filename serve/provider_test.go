@@ -951,7 +951,7 @@ func TestOnDemandImageDeniedCancelledAndLostStart(t *testing.T) {
 				// The router lists the provider's model as not servable.
 				call, cancel := runtimeTestContext(t, context.Background())
 				defer cancel()
-				routes, err := client.New(options.endpoint).ResolveRouter(call, client.Requirements{Scope: client.ScopeLocal})
+				routes, err := fixtureMachine(t, options.endpoint).ResolveRouter(call, client.Requirements{Scope: client.ScopeLocal})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1495,7 +1495,7 @@ func TestACallerWithoutProviderManageIsForbidden(t *testing.T) {
 	}
 	call, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	rightsOperator, err := client.New(options.endpoint).ResolveRightsOperator(call, client.Requirements{})
+	rightsOperator, err := fixtureMachine(t, options.endpoint).ResolveRightsOperator(call, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1507,7 +1507,7 @@ func TestACallerWithoutProviderManageIsForbidden(t *testing.T) {
 	if edit, err := rightsOperator.SetRuleContext(call, page.Revision, deny); err != nil || edit.Outcome != rights.PolicyEditOutcomeApplied {
 		t.Fatalf("deny provider.manage: %+v %v", edit, err)
 	}
-	registry, err := client.New(options.endpoint).ResolveRegistry(call, client.Requirements{})
+	registry, err := fixtureMachine(t, options.endpoint).ResolveRegistry(call, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}

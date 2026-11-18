@@ -137,3 +137,21 @@ func assertPIDRefusal(t *testing.T, err error) {
 		t.Fatalf("want a refusal with the caller proven to pid at most, got %v", err)
 	}
 }
+
+// withRuntimeProgram names this test program as the runtime after args'
+// --endpoint value when that endpoint is an XPC name, where a command
+// verifies the runtime it reaches. Other args come back unchanged.
+func withRuntimeProgram(t *testing.T, args []string) []string {
+	t.Helper()
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "--endpoint" && strings.HasPrefix(args[i+1], "xpc:") {
+			program, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := append(append([]string(nil), args[:i+2]...), "--runtime-program", program)
+			return append(out, args[i+2:]...)
+		}
+	}
+	return args
+}

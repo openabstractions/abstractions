@@ -89,9 +89,9 @@ func TestPermissionRowsReadModelKindsAndLimitedDurations(t *testing.T) {
 		t.Fatal(err)
 	}
 	panelConfigRuntimeWith(t, func(o *host.Options) {
-		o.RightsPolicy, o.RightsEndpoint = policy, o.ConfigEndpoint+"-rights"
+		o.RightsPolicy, o.RightsEndpoint = policy, sideEndpoint(t, o, "rights-authorization-v1", "-rights")
 		o.RightsOperator = func(ctx context.Context, peer *identity.Peer) error { return ctx.Err() }
-		at := o.ConfigEndpoint + "-registry"
+		at := sideEndpoint(t, o, "registry-v1", "-registry")
 		l, err := listen.Listen(at)
 		if err != nil {
 			t.Fatal(err)

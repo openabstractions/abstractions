@@ -341,7 +341,7 @@ func testRegistrationBuildMigration(t *testing.T, pinned bool) {
 		// host appears or the test's deadline passes.
 		call, cancel := testWaitContext(t, context.Background())
 		defer cancel()
-		routes, err := client.New(options.endpoint).ResolveRouter(call, client.Requirements{})
+		routes, err := fixtureMachine(t, options.endpoint).ResolveRouter(call, client.Requirements{})
 		if err != nil {
 			t.Fatalf("%s: %v", round, err)
 		}

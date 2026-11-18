@@ -68,7 +68,7 @@ func TestRightsReadinessFollowsThePolicyFile(t *testing.T) {
 // ends first gets that answer.
 func TestACommandWaitsWhileTheRightsOperatorIsNotReady(t *testing.T) {
 	options := gatedRuntime(t)
-	machine := client.New(options.endpoint)
+	machine := fixtureMachine(t, options.endpoint)
 	policy := filepath.Join(options.stateDir, "rights", "decisions.json")
 	if err := os.Rename(policy, policy+".moved"); err != nil {
 		t.Fatal(err)

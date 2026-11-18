@@ -106,7 +106,9 @@ type nativeAsksBridge struct {
 	activeID   string
 	active     chan nativeAsksResponse
 	activeKind string
-	closed     error
+	// dismissedID is the last dialog the launcher was told to close.
+	dismissedID string
+	closed      error
 	// panel answers the window's requests once the launcher opened it.
 	panel *nativePanelServer
 	// owned is configured only by the Swift main's private native child run.
@@ -228,9 +230,16 @@ func (b *nativeAsksBridge) Dismiss() {
 	b.dismiss(nativeAsksResponse{})
 }
 
+// dismiss closes the active dialog once: a lock and the presenter that sees
+// the lock both dismiss it.
 func (b *nativeAsksBridge) dismiss(reply nativeAsksResponse) {
 	b.mu.Lock()
 	id, active := b.activeID, b.active
+	if id == b.dismissedID {
+		id = ""
+	} else if id != "" {
+		b.dismissedID = id
+	}
 	if active != nil {
 		select {
 		case active <- reply:

@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
-	"time"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/client"
@@ -40,10 +39,10 @@ func TestModelsHostWithOnlyAnEngineDeclaresTheHostedModelsAgain(t *testing.T) {
 		}
 	}
 
-	w := newWaiting(30 * time.Second)
+	w := newWaiting(0)
 	defer w.stop()
 	call, done := w.call()
-	registry, err := client.New(options.endpoint).ResolveRegistry(call, client.Requirements{})
+	registry, err := fixtureMachine(t, options.endpoint).ResolveRegistry(call, client.Requirements{})
 	done()
 	if err != nil {
 		t.Fatal(err)
@@ -112,10 +111,10 @@ func TestModelsHostLeavesTheProviderDeclaration(t *testing.T) {
 	if err := os.WriteFile(engine, []byte("stand-in"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	w := newWaiting(30 * time.Second)
+	w := newWaiting(0)
 	defer w.stop()
 	call, done := w.call()
-	registry, err := client.New(options.endpoint).ResolveRegistry(call, client.Requirements{})
+	registry, err := fixtureMachine(t, options.endpoint).ResolveRegistry(call, client.Requirements{})
 	done()
 	if err != nil {
 		t.Fatal(err)

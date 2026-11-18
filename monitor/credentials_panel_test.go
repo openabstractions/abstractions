@@ -136,7 +136,7 @@ func panelCredentialsRuntimeWith(t *testing.T, configure func(*host.Options)) *r
 	if err != nil {
 		t.Fatal(err)
 	}
-	subject := wire.Subject{Account: account.Uid, Program: filepath.Clean(exe)}
+	subject := wire.Subject{Account: account.Uid, Program: identity.CanonicalProgramPath(filepath.Clean(exe))}
 	for _, action := range []string{credentials.ActionManage, credentials.ActionRead} {
 		if err := policy.Set(subject, action, credentials.ResourceAccount, true); err != nil {
 			t.Fatal(err)
@@ -152,14 +152,9 @@ func panelCredentialsRuntimeWith(t *testing.T, configure func(*host.Options)) *r
 		t.Fatal(err)
 	}
 	prefix := fixtureName("panel-credentials")
-	credEndpoint := listen.Endpoint(prefix + "-cred")
-	credHost, err := credservice.Listen(credEndpoint, holderStore, decide, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	o := host.Options{
 		Endpoint: listen.Endpoint(prefix), LogEndpoint: listen.Endpoint(prefix + "l"), ConfigEndpoint: listen.Endpoint(prefix + "c"),
-		Credentials: credHost, CredentialsEndpoint: credEndpoint,
+		CredentialsEndpoint: listen.Endpoint(prefix + "-cred"),
 		RightsPolicy: policy, RightsEndpoint: listen.Endpoint(prefix + "r"),
 		RightsOperator: func(ctx context.Context, peer *identity.Peer) error {
 			process, err := peer.Process.AtLeast(listen.Program.Process)
@@ -169,6 +164,13 @@ func panelCredentialsRuntimeWith(t *testing.T, configure func(*host.Options)) *r
 			return ctx.Err()
 		},
 	}
+	// The holder listens on the name the runtime's namespace gives it.
+	onFixtureNamespace(t, &o)
+	credHost, err := credservice.Listen(o.CredentialsEndpoint, holderStore, decide, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Credentials = credHost
 	if configure != nil {
 		configure(&o)
 	}

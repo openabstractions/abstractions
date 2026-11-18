@@ -6,6 +6,7 @@ import (
 	inference "github.com/openabstractions/abstraction-inference/go"
 	wire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -52,7 +53,12 @@ func TestInferenceProgramBudgetUsesExistingOperatorAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := &inferenceOperator{credentials: &runtimeCredentials{runtimeRights: f.a.rights}, ceilings: c, report: func(err error) { t.Error(err) }}
+	// A refusal logs its cause; every other report is a fault.
+	o := &inferenceOperator{credentials: &runtimeCredentials{runtimeRights: f.a.rights}, ceilings: c, report: func(err error) {
+		if !strings.Contains(err.Error(), " forbidden for account ") {
+			t.Error(err)
+		}
+	}}
 	caller := inference.Subject{Account: f.panel.Account, Program: f.panel.Program}
 	if page := o.ProgramBudgets(t.Context(), caller, "fixture"); page.Outcome != wire.ProgramBudgetReadOutcomeForbidden || page.Revision != "" || len(page.Entries) != 0 {
 		t.Fatal(page)

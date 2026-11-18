@@ -336,7 +336,7 @@ func TestJobsMigrateLegacyCommandEndToEnd(t *testing.T) {
 	// after the runtime stops hold on every platform.
 	if statusTransportProvesProgram(t) {
 		observeMigratedJobs(t, wait, o.endpoint, epoch[1], f, bodies, finalState)
-	} else if _, err := client.New(o.endpoint).ResolveJobOperations(wait, client.Requirements{}); err == nil {
+	} else if _, err := fixtureMachine(t, o.endpoint).ResolveJobOperations(wait, client.Requirements{}); err == nil {
 		t.Fatal("unproven transport resolved job operations")
 	} else {
 		t.Log("UNPROVEN job operations over the migrated root on Darwin; fail-closed resolution verified")

@@ -81,7 +81,7 @@ func TestRuntimeLogStorageFailurePreservesIndependentServices(t *testing.T) {
 	if err != nil || result.Status != wire.ResolutionStatusResolved {
 		t.Fatalf("logging sink did not resolve with disk writes stopped: %+v %v", result, err)
 	}
-	machine := client.New(options.endpoint)
+	machine := fixtureMachine(t, options.endpoint)
 	logger, err := machine.ResolveLoggingSink(call, client.Requirements{Scope: client.ScopeLocal})
 	if err != nil {
 		t.Fatal(err)

@@ -473,7 +473,7 @@ func TestProviderAddSupportedExtensionUsesRegistryV2(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	registry, err := client.New(options.endpoint).ResolveRegistryV2(ctx, client.Requirements{})
+	registry, err := fixtureMachine(t, options.endpoint).ResolveRegistryV2(ctx, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}

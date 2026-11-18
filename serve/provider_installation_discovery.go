@@ -88,6 +88,16 @@ func (l *adoptLock) Unlock() { <-l.slot }
 // discoverInstallation registers the installation's declarations the Registry
 // lacks. It reports whether the pass ran.
 func (p *runtimeProviders) discoverInstallation(ctx context.Context) bool {
+	// Startup's first host read and adoption go first: a registry edit of
+	// this pass during that read would hand the adoption to the background
+	// owner after readiness.
+	if b := p.hostBindings; b != nil && b.startupRead != nil {
+		select {
+		case <-b.startupRead:
+		case <-ctx.Done():
+			return false
+		}
+	}
 	if !p.adoptMu.lock(ctx) {
 		return false
 	}
@@ -99,10 +109,59 @@ func (p *runtimeProviders) discoverInstallation(ctx context.Context) bool {
 	if d == nil {
 		return false
 	}
-	if err := p.discoverProviderRegistrations(ctx, d, true); err != nil && ctx.Err() == nil {
+	settled := p.hostAdoptionIdle(ctx)
+	err := p.discoverProviderRegistrations(ctx, d, true)
+	// A writer the host adoption refused gets the pass again once the
+	// adoption ends, so a caller's requested pass registers what it saw. A
+	// refusal while the host state stood still is an outage the next request
+	// or start reads again.
+	for refusedByAdoption(err) && ctx.Err() == nil && settled != nil {
+		select {
+		case <-settled:
+		default:
+			settled = nil
+			continue
+		}
+		settled = p.hostAdoptionIdle(ctx)
+		err = p.discoverProviderRegistrations(ctx, d, true)
+	}
+	if err != nil && ctx.Err() == nil {
 		p.report(err)
 	}
 	return true
+}
+
+// hostAdoptionWaiting, when set, runs as an installation pass starts waiting
+// for a host adoption; tests hold the adoption until then.
+var hostAdoptionWaiting func()
+
+func refusedByAdoption(err error) bool {
+	var unavailable *registrationUnavailable
+	return errors.Is(err, errHostAdoptionActive) || errors.As(err, &unavailable)
+}
+
+// hostAdoptionIdle waits while a startup host adoption holds the registry
+// writers, or until ctx ends. It returns the signal of the next change of the
+// host state it saw idle, or nil when the runtime keeps no host state.
+func (p *runtimeProviders) hostAdoptionIdle(ctx context.Context) <-chan struct{} {
+	if p.hostBindings == nil {
+		return nil
+	}
+	b := p.hostBindings
+	for {
+		changed := b.stateChanged()
+		if current := b.current.Load(); current == nil || !current.adopting {
+			return changed
+		}
+		if hostAdoptionWaiting != nil {
+			hostAdoptionWaiting()
+		}
+		select {
+		case <-ctx.Done():
+			return changed
+		case <-changed:
+		}
+	}
 }
 
 // followInstallationDeclarations requests an installation pass whenever the

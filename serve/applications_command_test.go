@@ -31,7 +31,7 @@ func init() {
 func runApplicationCommandAnnouncer(endpoint string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	apps, err := client.New(endpoint).ResolveApplicationsV2(ctx, client.Requirements{Scope: client.ScopeLocal})
+	apps, err := announcerMachine(endpoint).ResolveApplicationsV2(ctx, client.Requirements{Scope: client.ScopeLocal})
 	if err != nil {
 		return 2
 	}
@@ -80,7 +80,7 @@ func TestApplicationsCommandListsFilteredMetadataAndReusesReadyPresence(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	rightsOperator, err := client.New(options.endpoint).ResolveRightsOperator(ctx, client.Requirements{})
+	rightsOperator, err := fixtureMachine(t, options.endpoint).ResolveRightsOperator(ctx, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestApplicationsCommandListsFilteredMetadataAndReusesReadyPresence(t *testi
 	}
 
 	var hidden bytes.Buffer
-	if err := applicationsCommand([]string{"list", "--endpoint", options.endpoint, "--json", "--timeout", "10s"}, &hidden, io.Discard); err != nil {
+	if err := applicationsCommand(withRuntimeProgram(t, []string{"list", "--endpoint", options.endpoint, "--json", "--timeout", "10s"}), &hidden, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(hidden.String(), "editor") || strings.Contains(hidden.String(), program) {
@@ -105,7 +105,7 @@ func TestApplicationsCommandListsFilteredMetadataAndReusesReadyPresence(t *testi
 	}
 
 	var denied bytes.Buffer
-	err = applicationsCommand([]string{"activate", "editor", "--endpoint", options.endpoint, "--json", "--timeout", "10s"}, &denied, io.Discard)
+	err = applicationsCommand(withRuntimeProgram(t, []string{"activate", "editor", "--endpoint", options.endpoint, "--json", "--timeout", "10s"}), &denied, io.Discard)
 	assertExit(t, err, exitRefusedCall, "applications activate without a grant")
 	if !strings.Contains(denied.String(), `"outcome":"forbidden"`) {
 		t.Fatalf("typed activation refusal missing: %s %v", denied.String(), err)
@@ -124,7 +124,7 @@ func TestApplicationsCommandListsFilteredMetadataAndReusesReadyPresence(t *testi
 	setApplicationCommandRule(t, options, self, ActionApplicationActivate, "app:editor")
 
 	var listed bytes.Buffer
-	if err := applicationsCommand([]string{"list", "--endpoint", options.endpoint, "--json", "--timeout", "10s"}, &listed, io.Discard); err != nil {
+	if err := applicationsCommand(withRuntimeProgram(t, []string{"list", "--endpoint", options.endpoint, "--json", "--timeout", "10s"}), &listed, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	var page applicationListOutput
@@ -139,7 +139,7 @@ func TestApplicationsCommandListsFilteredMetadataAndReusesReadyPresence(t *testi
 	}
 
 	var activated bytes.Buffer
-	if err := applicationsCommand([]string{"activate", "editor", "--endpoint", options.endpoint, "--json", "--timeout", "10s"}, &activated, io.Discard); err != nil {
+	if err := applicationsCommand(withRuntimeProgram(t, []string{"activate", "editor", "--endpoint", options.endpoint, "--json", "--timeout", "10s"}), &activated, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	var result applicationActivationOutput
@@ -157,13 +157,13 @@ func TestApplicationsCommandUsageAndAbsentRuntime(t *testing.T) {
 	if err := applicationsCommand([]string{"--help"}, &help, io.Discard); err != nil || !strings.Contains(help.String(), "activate <name>") || !strings.Contains(help.String(), "remove <name>") {
 		t.Fatalf("help: %v %s", err, help.String())
 	}
-	err := applicationsCommand([]string{"list", "--endpoint", unreachableEndpoint(t), "--timeout", "2s"}, io.Discard, io.Discard)
+	err := applicationsCommand(withRuntimeProgram(t, []string{"list", "--endpoint", unreachableEndpoint(t), "--timeout", "2s"}), io.Discard, io.Discard)
 	assertExit(t, err, exitNotResolved, "applications list without runtime")
 	// activate's argument format is not checked client-side (item 1, round
 	// 5): exactly one argument of any shape, including one that looks like a
 	// path, reaches the runtime's own not-ready/unknown outcome instead of a
 	// usage mistake.
-	err = applicationsCommand([]string{"activate", "../editor", "--endpoint", unreachableEndpoint(t), "--timeout", "2s"}, io.Discard, io.Discard)
+	err = applicationsCommand(withRuntimeProgram(t, []string{"activate", "../editor", "--endpoint", unreachableEndpoint(t), "--timeout", "2s"}), io.Discard, io.Discard)
 	assertExit(t, err, exitNotResolved, "applications activate ../editor without runtime")
 }
 
@@ -175,12 +175,12 @@ func TestApplicationsActivateArgumentCount(t *testing.T) {
 	// Exactly one argument, even one no registered application could be
 	// named (mixed case; providerName, the registry's own format, is
 	// lowercase-only): the runtime decides unknown, not this command.
-	err := applicationsCommand([]string{"activate", "SingleName", "--endpoint", endpoint, "--timeout", "2s"}, io.Discard, io.Discard)
+	err := applicationsCommand(withRuntimeProgram(t, []string{"activate", "SingleName", "--endpoint", endpoint, "--timeout", "2s"}), io.Discard, io.Discard)
 	assertExit(t, err, exitNotResolved, "activate SingleName")
-	err = applicationsCommand([]string{"remove", "editor", "--endpoint", endpoint, "--timeout", "2s"}, io.Discard, io.Discard)
+	err = applicationsCommand(withRuntimeProgram(t, []string{"remove", "editor", "--endpoint", endpoint, "--timeout", "2s"}), io.Discard, io.Discard)
 	assertExit(t, err, exitNotResolved, "remove editor without runtime")
 	for _, args := range [][]string{{"activate"}, {"activate", "one", "two"}, {"remove"}, {"remove", "one", "two"}} {
-		err := applicationsCommand(append(args, "--endpoint", endpoint, "--timeout", "2s"), io.Discard, io.Discard)
+		err := applicationsCommand(withRuntimeProgram(t, append(args, "--endpoint", endpoint, "--timeout", "2s")), io.Discard, io.Discard)
 		assertExit(t, err, exitUsage, strings.Join(args, " "))
 	}
 }
@@ -201,7 +201,7 @@ func TestApplicationsRemoveDeletesARegisteredApplicationAndReportsAnUnknownOne(t
 	}
 
 	var removed bytes.Buffer
-	if err := applicationsCommand([]string{"remove", "editor", "--endpoint", options.endpoint, "--timeout", "10s"}, &removed, io.Discard); err != nil {
+	if err := applicationsCommand(withRuntimeProgram(t, []string{"remove", "editor", "--endpoint", options.endpoint, "--timeout", "10s"}), &removed, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if removed.String() != "removed editor\n" {
@@ -209,13 +209,13 @@ func TestApplicationsRemoveDeletesARegisteredApplicationAndReportsAnUnknownOne(t
 	}
 
 	var again bytes.Buffer
-	err = applicationsCommand([]string{"remove", "editor", "--endpoint", options.endpoint, "--json", "--timeout", "10s"}, &again, io.Discard)
+	err = applicationsCommand(withRuntimeProgram(t, []string{"remove", "editor", "--endpoint", options.endpoint, "--json", "--timeout", "10s"}), &again, io.Discard)
 	assertExit(t, err, exitUncertain, "applications remove of an already removed application")
 	var result applicationRemovalOutput
 	if err := json.Unmarshal(again.Bytes(), &result); err != nil || result.Outcome != "unknown" || result.Application != "editor" {
 		t.Fatalf("typed removal refusal: %+v %v %s", result, err, again.String())
 	}
-	err = applicationsCommand([]string{"remove", "never-registered", "--endpoint", options.endpoint, "--timeout", "10s"}, io.Discard, io.Discard)
+	err = applicationsCommand(withRuntimeProgram(t, []string{"remove", "never-registered", "--endpoint", options.endpoint, "--timeout", "10s"}), io.Discard, io.Discard)
 	assertExit(t, err, exitUncertain, "applications remove of an unknown application")
 }
 
@@ -230,4 +230,13 @@ func TestCredentialAndInferenceHelpNameCurrentHostedRequirements(t *testing.T) {
 		!strings.Contains(inferenceHelp.String(), "image, live") || !strings.Contains(inferenceHelp.String(), "all six") {
 		t.Fatalf("inference help: %v\n%s", err, inferenceHelp.String())
 	}
+}
+
+// announcerMachine is the announcer child's resolver, over XPC expecting
+// this test program as the server.
+func announcerMachine(endpoint string) *client.Machine {
+	if server := fixtureServer(endpoint); server != nil {
+		return client.NewVerified(endpoint, *server)
+	}
+	return client.New(endpoint)
 }

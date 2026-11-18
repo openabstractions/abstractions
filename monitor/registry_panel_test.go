@@ -297,7 +297,7 @@ func TestPanelRegistryReadsHostsProvidersAndRemotes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		endpoint := o.ConfigEndpoint + "-inference"
+		endpoint := sideEndpoint(t, o, "inference-v1", "-inference")
 		h, err := inferenceservice.Listen(endpoint, provider)
 		if err != nil {
 			t.Fatal(err)
@@ -305,7 +305,7 @@ func TestPanelRegistryReadsHostsProvidersAndRemotes(t *testing.T) {
 		h.Operator = operator
 		h.SelectionOperatorV2 = selection
 		o.Inference, o.InferenceEndpoint = panelInference{Host: h, provider: provider}, endpoint
-		registryAt := o.ConfigEndpoint + "-registry"
+		registryAt := sideEndpoint(t, o, "registry-v1", "-registry")
 		l, err := listen.Listen(registryAt)
 		if err != nil {
 			t.Fatal(err)
@@ -604,7 +604,7 @@ func TestPanelRegistryReadsModelsOverRouterIPC(t *testing.T) {
 		{Store: "fixture-engine", Names: []string{"fixture-native-model"}},
 	})
 	panelConfigRuntimeWith(t, func(o *host.Options) {
-		o.Router, o.RouterEndpoint = modelRouter, o.ConfigEndpoint+"-router"
+		o.Router, o.RouterEndpoint = modelRouter, sideEndpoint(t, o, "router-v1", "-router")
 		o.RouterPolicy = func(_ context.Context, _ *identity.Peer, action, resource string) error {
 			if action != routerservice.ActionInventory || resource != routerservice.ResourceInventory {
 				return errors.New("unexpected router action")
@@ -624,14 +624,14 @@ func TestPanelRegistryReadsModelsOverRouterIPC(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		inferenceAt := o.ConfigEndpoint + "-inference"
+		inferenceAt := sideEndpoint(t, o, "inference-v1", "-inference")
 		inferenceHost, err := inferenceservice.Listen(inferenceAt, provider)
 		if err != nil {
 			t.Fatal(err)
 		}
 		inferenceHost.Operator = operator
 		o.Inference, o.InferenceEndpoint = panelInference{Host: inferenceHost, provider: provider}, inferenceAt
-		registryAt := o.ConfigEndpoint + "-registry"
+		registryAt := sideEndpoint(t, o, "registry-v1", "-registry")
 		listener, err := listen.Listen(registryAt)
 		if err != nil {
 			t.Fatal(err)

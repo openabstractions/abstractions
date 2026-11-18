@@ -271,7 +271,11 @@ func TestPanelIdentityShowsHowServicesBoundThePanel(t *testing.T) {
 	if rt.Outcome.String() != "observed" || rt.Account != want || !sameFile(rt.Program, exe) || rt.PID != int64(os.Getpid()) || rt.Mechanism != "identity/"+runtime.GOOS || len(rt.Attributes) != 5 {
 		t.Fatalf("runtime caller %+v", rt)
 	}
-	limits := identity.Ceiling()
+	// The ceiling is the one of the transport the runtime endpoint uses.
+	limits, err := listen.Ceiling(os.Getenv("ABSTRACTION_RUNTIME_ENDPOINT"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if rt.Attributes[2].Attribute != "path" || rt.Attributes[2].Ceiling != limits.Best.Path.String() || rt.Transport != limits.Transport {
 		t.Fatalf("runtime proof rungs %+v", rt.Attributes)
 	}

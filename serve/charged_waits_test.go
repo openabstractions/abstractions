@@ -61,7 +61,7 @@ func TestEveryHostsWaitIsCharged(t *testing.T) {
 	}()
 	cases := []chargedWaitCase{
 		{"config observer", func(ctx context.Context, options runtimeFlags) (func(context.Context) error, error) {
-			observer, err := client.New(options.endpoint).ResolveConfigObserver(ctx, client.Requirements{})
+			observer, err := fixtureMachine(t, options.endpoint).ResolveConfigObserver(ctx, client.Requirements{})
 			if err != nil {
 				return nil, fmt.Errorf("resolve: %w", err)
 			}

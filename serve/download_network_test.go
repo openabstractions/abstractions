@@ -37,13 +37,13 @@ func TestDownloadUnmeteredIsUnmetWithoutACostSource(t *testing.T) {
 	endpoint := serviceRuntime(t)
 	source := served(t, []byte("never fetched"))
 	var out, diagnostics bytes.Buffer
-	err := downloadCommand([]string{source, "--unmetered", "--endpoint", endpoint, "--json", "--timeout", "30s"}, &out, &diagnostics)
+	err := downloadCommand(withRuntimeProgram(t, []string{source, "--unmetered", "--endpoint", endpoint, "--json", "--timeout", "30s"}), &out, &diagnostics)
 	exit := assertExit(t, err, exitNotResolved, "download --unmetered without a cost source")
 	if !strings.Contains(exit.Error(), "unmet_requirements") {
 		t.Fatalf("refusal does not name the unmet guarantee: %v", exit)
 	}
 	listed := runJSON(t, "jobs list", func(out, diag io.Writer) error {
-		return jobsCommand([]string{"list", "--endpoint", endpoint, "--json"}, out, diag)
+		return jobsCommand(withRuntimeProgram(t, []string{"list", "--endpoint", endpoint, "--json"}), out, diag)
 	})
 	if len(listed.Snapshots) != 0 {
 		t.Fatalf("an unmet request created work: %+v", listed.Snapshots)
@@ -65,7 +65,7 @@ func TestDownloadUnmeteredWaitsAndJobsShowWhy(t *testing.T) {
 	source := served(t, body)
 
 	submitted := runJSON(t, "download --unmetered --no-wait", func(out, diag io.Writer) error {
-		return downloadCommand([]string{source, "--unmetered", "--sha256", hex.EncodeToString(sum[:]), "--endpoint", endpoint, "--no-wait", "--json"}, out, diag)
+		return downloadCommand(withRuntimeProgram(t, []string{source, "--unmetered", "--sha256", hex.EncodeToString(sum[:]), "--endpoint", endpoint, "--no-wait", "--json"}), out, diag)
 	})
 	operation := submitted.Receipt.OperationID
 	if operation == "" || !slices.Contains(submitted.Receipt.AcceptedGuarantees, downloadserve.NetworkCostGuarantee) {
@@ -75,7 +75,7 @@ func TestDownloadUnmeteredWaitsAndJobsShowWhy(t *testing.T) {
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		var out bytes.Buffer
-		if err := jobsCommand([]string{"show", operation, "--endpoint", endpoint, "--json"}, &out, io.Discard); err != nil {
+		if err := jobsCommand(withRuntimeProgram(t, []string{"show", operation, "--endpoint", endpoint, "--json"}), &out, io.Discard); err != nil {
 			t.Fatal(err)
 		}
 		var raw struct {
@@ -99,13 +99,13 @@ func TestDownloadUnmeteredWaitsAndJobsShowWhy(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	var table, text bytes.Buffer
-	if err := jobsCommand([]string{"list", "--endpoint", endpoint}, &table, io.Discard); err != nil {
+	if err := jobsCommand(withRuntimeProgram(t, []string{"list", "--endpoint", endpoint}), &table, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(table.String(), "127.0.0.1 · thing.bin (derived) (waiting: network:metered)") {
 		t.Fatalf("jobs list does not show the wait beside the label:\n%s", table.String())
 	}
-	if err := jobsCommand([]string{"show", operation, "--endpoint", endpoint}, &text, io.Discard); err != nil {
+	if err := jobsCommand(withRuntimeProgram(t, []string{"show", operation, "--endpoint", endpoint}), &text, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(text.String(), "  waiting    network:metered\n") {
@@ -115,13 +115,13 @@ func TestDownloadUnmeteredWaitsAndJobsShowWhy(t *testing.T) {
 	fake.Set(netcost.Unmetered)
 	sink := filepath.Join(t.TempDir(), "thing.bin")
 	waited := runJSON(t, "jobs wait", func(out, diag io.Writer) error {
-		return jobsCommand([]string{"wait", operation, "--endpoint", endpoint, "--json", "--timeout", "60s"}, out, diag)
+		return jobsCommand(withRuntimeProgram(t, []string{"wait", operation, "--endpoint", endpoint, "--json", "--timeout", "60s"}), out, diag)
 	})
 	if waited.Snapshot == nil || waited.Snapshot.State != "complete" {
 		t.Fatalf("waited work did not complete: %+v", waited.Snapshot)
 	}
 	runJSON(t, "jobs result", func(out, diag io.Writer) error {
-		return jobsCommand([]string{"result", operation, "--out", sink, "--endpoint", endpoint, "--json"}, out, diag)
+		return jobsCommand(withRuntimeProgram(t, []string{"result", operation, "--out", sink, "--endpoint", endpoint, "--json"}), out, diag)
 	})
 	if got, err := os.ReadFile(sink); err != nil || !bytes.Equal(got, body) {
 		t.Fatalf("result differs: %v", err)

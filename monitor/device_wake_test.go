@@ -58,7 +58,7 @@ func (cardRegistry) Observe(string, int64) (fwire.DeclarationObservation, error)
 // serveCardRegistry adds registry to a fixture runtime's options.
 func serveCardRegistry(t *testing.T, o *host.Options, registry cardRegistry) {
 	t.Helper()
-	at := o.ConfigEndpoint + "-registry"
+	at := sideEndpoint(t, o, "registry-v1", "-registry")
 	l, err := listen.Listen(at)
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +107,7 @@ func newWakeFixture(t *testing.T) wakeFixture {
 	// panelConfigRuntimeWith owns the runtime's lifetime, the Panel's trust
 	// in it and the platforms where Program proof is unavailable.
 	panelConfigRuntimeWith(t, func(o *host.Options) {
-		o.RightsPolicy, o.RightsEndpoint = policy, o.ConfigEndpoint+"-rights"
+		o.RightsPolicy, o.RightsEndpoint = policy, sideEndpoint(t, o, "rights-authorization-v1", "-rights")
 		o.RightsOperator = func(ctx context.Context, peer *identity.Peer) error {
 			process, err := peer.Process.AtLeast(listen.Program.Process)
 			if err != nil || process.PID != os.Getpid() || !f.allow.Load() {
@@ -115,7 +115,7 @@ func newWakeFixture(t *testing.T) wakeFixture {
 			}
 			return ctx.Err()
 		}
-		o.ResourceTable, o.ResourceTableEndpoint = table, o.ConfigEndpoint+"-resource-table"
+		o.ResourceTable, o.ResourceTableEndpoint = table, sideEndpoint(t, o, "resource-table-v1", "-resource-table")
 		o.ResourceTablePolicy = func(context.Context, *identity.Peer, string, string) error { return nil }
 		serveCardRegistry(t, o, cardRegistry{cards: []string{f.modelServer, f.idle}, others: []string{f.downloader}})
 	})

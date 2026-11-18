@@ -72,6 +72,10 @@ type runtimeHostBindings struct {
 	startupStopped atomic.Bool
 	startedRights  chan struct{}
 	rightsSignal   sync.Once
+	// startupRead closes once startup's first host read and adoption
+	// attempt has ended, published or handed to the background owner.
+	startupRead     chan struct{}
+	startupReadOnce sync.Once
 
 	recovery      chan struct{}
 	recoveryMu    sync.Mutex
@@ -936,6 +940,7 @@ func (b *runtimeHostBindings) stopStartup() {
 		b.startupStopped.Store(true)
 		b.finishStartup()
 		b.finishRightsStartup()
+		b.finishStartupRead()
 	}
 }
 
@@ -1051,6 +1056,12 @@ func (p *runtimeProviders) adoptHostsBeforeReady(ctx context.Context, report fun
 	if err := p.captureHostBindingsBeforeStartup(ctx); err != nil {
 		report(err)
 	}
+	if p.hostBindings != nil {
+		defer p.hostBindings.finishStartupRead()
+	}
+	if hostAdoptionStarting != nil {
+		hostAdoptionStarting(p)
+	}
 	if err := p.adoptAtStartup(ctx); err != nil {
 		return nil, err
 	}
@@ -1058,6 +1069,15 @@ func (p *runtimeProviders) adoptHostsBeforeReady(ctx context.Context, report fun
 		report(err)
 	}
 	return ready, nil
+}
+
+// hostAdoptionStarting, when set, runs as startup begins the host adoption.
+var hostAdoptionStarting func(*runtimeProviders)
+
+func (b *runtimeHostBindings) finishStartupRead() {
+	if b != nil && b.startupRead != nil {
+		b.startupReadOnce.Do(func() { close(b.startupRead) })
+	}
 }
 
 func (p *runtimeProviders) captureHostBindingsBeforeStartup(ctx context.Context) error {

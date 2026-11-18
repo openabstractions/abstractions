@@ -41,6 +41,9 @@ func panelConfigRuntimeWith(t *testing.T, configure func(*host.Options)) func() 
 	skipWithoutProgramProof(t, "Program proof on macOS needs XPC (ruling 11)")
 	prefix := fmt.Sprintf("panel-config-%d-%d", os.Getpid(), panelRuntimeSerial.Add(1))
 	options := host.Options{Endpoint: listen.Endpoint(prefix), LogEndpoint: listen.Endpoint(prefix + "-log"), ConfigEndpoint: listen.Endpoint(prefix + "-config")}
+	// Services configure adds beside the runtime take names in the
+	// runtime's namespace; the second pass moves the endpoints it named.
+	onFixtureNamespace(t, &options)
 	if configure != nil {
 		configure(&options)
 	}

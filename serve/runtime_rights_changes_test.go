@@ -21,6 +21,7 @@ import (
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
 )
 
 func TestRightsActivityOmitsUndoForBoundHostPermit(t *testing.T) {
@@ -92,13 +93,58 @@ func startChangeGateWithObserve(t *testing.T, lifetime time.Duration, observeSta
 			}
 		}
 	})
+	// The runtime listens before it has read its decision state.
+	ctx, cancel := testWaitContext(t, context.Background())
+	defer cancel()
+	if _, err := g.operator(t, ctx); err != nil {
+		t.Fatalf("the permission service: %v", err)
+	}
 	return g
+}
+
+// operator resolves the rights operator, asking again while the runtime
+// answers not_ready: the runtime reports it not ready for a moment whenever a
+// read of its decision state misses the read budget.
+func (g *changeGate) operator(t *testing.T, ctx context.Context) (*rightsclient.Operator, error) {
+	t.Helper()
+	return whileNotReady(ctx, func(ctx context.Context) (*rightsclient.Operator, error) {
+		return fixtureMachine(t, g.options.endpoint).ResolveRightsOperator(ctx, client.Requirements{Scope: client.ScopeLocal})
+	})
+}
+
+// command runs one rights command as the command line. While the runtime
+// answers not_ready it waits for the operator and runs the command again, as
+// the answer "Retry in a moment" asks; a not_ready answer changed nothing.
+// The test's deadline ends the repeats.
+func (g *changeGate) command(t *testing.T, args []string, out, diagnostics *bytes.Buffer) error {
+	t.Helper()
+	ctx, cancel := testWaitContext(t, context.Background())
+	defer cancel()
+	for {
+		out.Reset()
+		diagnostics.Reset()
+		err := rightsCommand(args, out, diagnostics)
+		if err == nil || ctx.Err() != nil || !strings.Contains(err.Error()+out.String()+diagnostics.String(), "service resolution: not_ready:") {
+			return err
+		}
+		if _, waited := g.operator(t, ctx); waited != nil {
+			return err
+		}
+	}
 }
 
 // rights runs one rights command as the command line.
 func (g *changeGate) rights(t *testing.T, args ...string) (rightsReply, error) {
 	t.Helper()
-	return runRightsCommand(t, append(args, "--endpoint", g.options.endpoint)...)
+	var out, diagnostics bytes.Buffer
+	err := g.command(t, append(args, "--endpoint", g.options.endpoint, "--json"), &out, &diagnostics)
+	var reply rightsReply
+	if out.Len() > 0 {
+		if decodeErr := json.Unmarshal(out.Bytes(), &reply); decodeErr != nil {
+			t.Fatalf("rights %v printed %q: %v", args, out.String(), decodeErr)
+		}
+	}
+	return reply, err
 }
 
 // grantArgs grants (or with extra, denies) the probe the download job.
@@ -123,7 +169,7 @@ func (g *changeGate) asPanel(t *testing.T, id, option string) askclient.Operator
 	defer g.panel.Store(false)
 	ctx, cancel := testWaitContext(t, context.Background())
 	defer cancel()
-	operator, err := client.New(g.options.endpoint).ResolveAsksOperator(ctx, client.Requirements{Scope: client.ScopeLocal})
+	operator, err := fixtureMachine(t, g.options.endpoint).ResolveAsksOperator(ctx, client.Requirements{Scope: client.ScopeLocal})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +187,7 @@ func (g *changeGate) question(t *testing.T, id string) askclient.RecordMetadata 
 	defer g.panel.Store(false)
 	ctx, cancel := testWaitContext(t, context.Background())
 	defer cancel()
-	operator, err := client.New(g.options.endpoint).ResolveAsksOperator(ctx, client.Requirements{Scope: client.ScopeLocal})
+	operator, err := fixtureMachine(t, g.options.endpoint).ResolveAsksOperator(ctx, client.Requirements{Scope: client.ScopeLocal})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +285,7 @@ func TestCommandLineGrantWaitsForThePerson(t *testing.T) {
 		t.Fatalf("the person's Allow: %+v", decision)
 	}
 	var follow bytes.Buffer
-	err = rightsCommand([]string{"requests", "--follow", pending.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint, "--json"}, &follow, &diagnostics)
+	err = g.command(t, []string{"requests", "--follow", pending.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint, "--json"}, &follow, &diagnostics)
 	var followed requestsReply
 	if json.Unmarshal(follow.Bytes(), &followed) != nil || err != nil || followed.Outcome != "applied" || len(followed.Requests) != 1 || followed.Requests[0].Exempt {
 		t.Fatalf("the allowed request: %v %s", err, follow.String())
@@ -264,7 +310,7 @@ func TestCommandLineGrantWaitsForThePerson(t *testing.T) {
 	}
 	g.asPanel(t, revoke.Request, "not_now")
 	follow.Reset()
-	err = rightsCommand([]string{"requests", "--follow", revoke.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint, "--json"}, &follow, &diagnostics)
+	err = g.command(t, []string{"requests", "--follow", revoke.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint, "--json"}, &follow, &diagnostics)
 	if exitCode(err) != exitRefusedCall || !strings.Contains(follow.String(), `"refused"`) {
 		t.Fatalf("a refused revoke: %v %s", err, follow.String())
 	}
@@ -294,7 +340,7 @@ func TestElevatedCommandLineIsExemptUntilTheSwitchIsOff(t *testing.T) {
 	}
 	// The exempt change is listed among this program's requests.
 	var out, diagnostics bytes.Buffer
-	if err := rightsCommand([]string{"requests", "--endpoint", g.options.endpoint, "--json"}, &out, &diagnostics); err != nil || !strings.Contains(out.String(), `"exempt":true`) {
+	if err := g.command(t, []string{"requests", "--endpoint", g.options.endpoint, "--json"}, &out, &diagnostics); err != nil || !strings.Contains(out.String(), `"exempt":true`) {
 		t.Fatalf("the exempt change is not listed: %v %s", err, out.String())
 	}
 
@@ -328,7 +374,7 @@ func TestUnansweredChangeRequestExpires(t *testing.T) {
 		t.Fatalf("an unelevated grant: %v %+v", err, pending)
 	}
 	var follow, diagnostics bytes.Buffer
-	err = rightsCommand([]string{"requests", "--follow", pending.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint, "--json"}, &follow, &diagnostics)
+	err = g.command(t, []string{"requests", "--follow", pending.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint, "--json"}, &follow, &diagnostics)
 	if exitCode(err) != exitRefusedCall || !strings.Contains(follow.String(), `"expired"`) {
 		t.Fatalf("an unanswered request did not expire: %v %s", err, follow.String())
 	}
@@ -377,7 +423,7 @@ func TestPersonRepeatedAnswerIsWritten(t *testing.T) {
 					t.Fatalf("the person's Allow: %+v", decision)
 				}
 				var follow, diagnostics bytes.Buffer
-				if err := rightsCommand([]string{"requests", "--follow", applied.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint, "--json"}, &follow, &diagnostics); err != nil {
+				if err := g.command(t, []string{"requests", "--follow", applied.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint, "--json"}, &follow, &diagnostics); err != nil {
 					t.Fatalf("the allowed request: %v %s", err, follow.String())
 				}
 			}

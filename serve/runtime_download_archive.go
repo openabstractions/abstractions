@@ -206,6 +206,9 @@ func useAccountArchive(life context.Context, report func(error)) *archiveSetting
 	}
 	account := &archiveSetting{now: time.Now, life: life, read: func(_ context.Context, _ []string) (configwire.ReadResult, error) {
 		entries, err := source.ReadKeys(map[string]bool{archiveFolderKey: true})
+		if err != nil {
+			report(fmt.Errorf("download archive: the account's setting in %s is unreadable: %w", source.UserPath, err))
+		}
 		return configwire.ReadResult{Outcome: configwire.ReadOutcomeRead, Entries: entries}, err
 	}}
 	account.unbind = archive.UseAccountFolderSettingContext(state, account.get, account.fresh)

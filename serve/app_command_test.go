@@ -51,7 +51,7 @@ func TestAppCheckPrintsEveryDeclarationDefect(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	err := appCommand([]string{"check", path, "--endpoint", unreachableEndpoint(t), "--timeout", "2s"}, &out, io.Discard)
+	err := appCommand(withRuntimeProgram(t, []string{"check", path, "--endpoint", unreachableEndpoint(t), "--timeout", "2s"}), &out, io.Discard)
 	assertExit(t, err, exitRefusedCall, "app check of a manifest without a name")
 	if out.String() != "manifest: workflow.delete: class missing\n" {
 		t.Fatalf("report: %q", out.String())
@@ -92,7 +92,7 @@ func TestApplicationsCommandsAndCallUsage(t *testing.T) {
 	if err := applicationsCommand([]string{"call", "--help"}, &help, io.Discard); err != nil || !strings.Contains(help.String(), "--expected-revision") || !strings.Contains(help.String(), "commands <name>") {
 		t.Fatalf("help: %v %s", err, help.String())
 	}
-	err := applicationsCommand([]string{"commands", "fixture", "--endpoint", unreachableEndpoint(t), "--timeout", "2s"}, io.Discard, io.Discard)
+	err := applicationsCommand(withRuntimeProgram(t, []string{"commands", "fixture", "--endpoint", unreachableEndpoint(t), "--timeout", "2s"}), io.Discard, io.Discard)
 	assertExit(t, err, exitNotResolved, "applications commands without runtime")
 }
 
@@ -149,7 +149,7 @@ func (p *fakeRecordPages) ReadMemory(logwire.ApplicationLogTarget, string, int64
 func TestApplicationsCommandsResolveTheRuntimeGateway(t *testing.T) {
 	options := gatedRuntime(t)
 	var diagnostics bytes.Buffer
-	err := applicationsCommand([]string{"commands", "never-registered", "--endpoint", options.endpoint, "--timeout", "20s"}, io.Discard, &diagnostics)
+	err := applicationsCommand(withRuntimeProgram(t, []string{"commands", "never-registered", "--endpoint", options.endpoint, "--timeout", "20s"}), io.Discard, &diagnostics)
 	exit := assertExit(t, err, exitRefusedCall, "commands of an unregistered application")
 	if !strings.Contains(exit.Error(), "not_found") {
 		t.Fatalf("gateway answer: %v", exit)
@@ -159,7 +159,7 @@ func TestApplicationsCommandsResolveTheRuntimeGateway(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	err = appCommand([]string{"check", path, "--endpoint", options.endpoint, "--timeout", "20s"}, &out, io.Discard)
+	err = appCommand(withRuntimeProgram(t, []string{"check", path, "--endpoint", options.endpoint, "--timeout", "20s"}), &out, io.Discard)
 	exit = assertExit(t, err, exitRefusedCall, "app check of an unregistered application")
 	if !strings.Contains(exit.Error(), "not_found") || out.String() != "" {
 		t.Fatalf("check: %v %q", exit, out.String())

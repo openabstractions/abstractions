@@ -30,7 +30,7 @@ func TestAppPageOfATurnedOffAppShowsItAndItsSwitch(t *testing.T) {
 			{Application: "later", Title: "Later", State: applications.ConnectionStateNotTurnedOn, Revision: "r2"},
 		}, nil
 	}
-	doc := appPageGet(t, p, "/app/oa-opencode-integration?k="+appPageKey).Body.String()
+	doc := appPageGet(t, p, "/app/oa-opencode-integration?k="+appPageKey+"&platform=windows").Body.String()
 	for _, want := range []string{`document.title="Apps › OpenCode"`, `<h1 class="oa-pagehead-title">OpenCode</h1>`, `id="app-tile"`, `id="app-switch"`,
 		`OpenCode is turned off here`, `<span class="oa-row-caption" id="app-state-caption">Turn it on to give it its permissions.</span>`, `data-name="oa-opencode-integration"`} {
 		if !strings.Contains(doc, want) {

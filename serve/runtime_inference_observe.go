@@ -74,7 +74,7 @@ func (o *inferenceOperator) OperatorReads(ctx context.Context, caller inference.
 		action string
 		held   *bool
 	}{{inference.ActionHostManage, &reads.Hosts}, {inference.ActionKeyIssue, &reads.Keys}, {inference.ActionAuditRead, &reads.Requests}} {
-		switch o.gate(ctx, caller, rule.action) {
+		switch word, _ := o.admits(ctx, caller, rule.action); word {
 		case "":
 			*rule.held = true
 		case "unavailable":

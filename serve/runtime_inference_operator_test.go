@@ -206,7 +206,7 @@ func TestCredentialStoreGrantsHostedSurveyWithoutListing(t *testing.T) {
 	}
 	call, stop := context.WithTimeout(context.Background(), 30*time.Second)
 	defer stop()
-	rightsOperator, err := client.New(options.endpoint).ResolveRightsOperator(call, client.Requirements{})
+	rightsOperator, err := fixtureMachine(t, options.endpoint).ResolveRightsOperator(call, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}

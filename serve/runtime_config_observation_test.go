@@ -40,7 +40,7 @@ func TestIsolatedRuntimeConfigObserverDeliversASnapshot(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	observer, err := client.New(options.endpoint).ResolveConfigObserver(ctx, client.Requirements{})
+	observer, err := fixtureMachine(t, options.endpoint).ResolveConfigObserver(ctx, client.Requirements{})
 	if err != nil {
 		t.Fatalf("resolve abstraction.config/observer@1: %v", err)
 	}

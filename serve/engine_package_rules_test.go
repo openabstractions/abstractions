@@ -137,7 +137,7 @@ func ruleOn(t *testing.T, endpoint, program, action, resource string) rightswire
 	t.Helper()
 	ctx, cancel := runtimeTestContext(t, context.Background())
 	defer cancel()
-	operator, err := client.New(endpoint).ResolveRightsOperator(ctx, client.Requirements{})
+	operator, err := fixtureMachine(t, endpoint).ResolveRightsOperator(ctx, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}

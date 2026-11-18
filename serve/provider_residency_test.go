@@ -79,7 +79,7 @@ func TestARuntimeStartsTheResidencyLenderAndReadsItReady(t *testing.T) {
 	}
 	call, cancel := runtimeTestContext(t, context.Background())
 	defer cancel()
-	operator, err := client.New(options.endpoint).ResolveRightsOperator(call, client.Requirements{})
+	operator, err := fixtureMachine(t, options.endpoint).ResolveRightsOperator(call, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}

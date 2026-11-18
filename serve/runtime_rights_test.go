@@ -607,6 +607,9 @@ func TestConcurrentInstallationsWriteEachRuleOnce(t *testing.T) {
 		if len(got) != len(programs)*len(rules) {
 			t.Fatalf("round %d: %d rules %+v, want %d", round, len(got), got, len(programs)*len(rules))
 		}
+		for _, installer := range installers {
+			flushPendingReceipts(t, installer)
+		}
 		marker := readMarker(t, r)
 		for _, program := range programs {
 			for _, rule := range rules {
@@ -621,6 +624,20 @@ func TestConcurrentInstallationsWriteEachRuleOnce(t *testing.T) {
 		}
 		if len(marker.Applied) != len(programs)*len(rules) {
 			t.Fatalf("round %d: marker holds %d rules, want %d", round, len(marker.Applied), len(programs)*len(rules))
+		}
+	}
+}
+
+// flushPendingReceipts saves r's pending automatic permission receipts
+// through the product's own flush, which a later pass or shutdown repeats
+// after a save that missed its budget. The test's deadline ends the repeats.
+func flushPendingReceipts(t *testing.T, r *runtimeRights) {
+	t.Helper()
+	ctx, cancel := testWaitContext(t, context.Background())
+	defer cancel()
+	for r.automaticReceipts.pending.Load() != nil {
+		if err := r.flushAutomaticReceipts(ctx); err != nil && ctx.Err() != nil {
+			t.Fatalf("pending receipts were not saved: %v", err)
 		}
 	}
 }

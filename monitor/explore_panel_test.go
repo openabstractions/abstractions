@@ -43,7 +43,7 @@ func panelExploreRuntime(t *testing.T, operator *atomic.Bool) {
 		return err == nil && process.PID == os.Getpid()
 	}
 	panelConfigRuntimeWith(t, func(o *host.Options) {
-		o.RightsPolicy, o.RightsEndpoint = policy, o.ConfigEndpoint+"-rights"
+		o.RightsPolicy, o.RightsEndpoint = policy, sideEndpoint(t, o, "rights-authorization-v1", "-rights")
 		o.RightsOperator = func(_ context.Context, peer *identity.Peer) error {
 			if !self(peer) || !operator.Load() {
 				return rightsservice.ErrOperatorForbidden
@@ -51,7 +51,7 @@ func panelExploreRuntime(t *testing.T, operator *atomic.Bool) {
 			return nil
 		}
 		o.RightsEnforcer = func(_ context.Context, peer *identity.Peer, _, _ string) bool { return self(peer) }
-		o.ConfigEditPolicy = host.ConfigEditPolicyFromRights(ipcDecider{rightsclient.NewWithTransport(listen.FrameClient{Endpoint: o.RightsEndpoint})})
+		o.ConfigEditPolicy = host.ConfigEditPolicyFromRights(ipcDecider{rightsclient.NewWithTransport(listen.FrameClient{Endpoint: o.RightsEndpoint, Server: fixtureServer(t, o.RightsEndpoint)})})
 	})
 }
 

@@ -115,7 +115,7 @@ func TestGatewaySettingOpensAndClosesTheWindowAcrossRestarts(t *testing.T) {
 
 	call, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	operator, err := client.New(options.endpoint).ResolveInferenceOperator(call, client.Requirements{})
+	operator, err := fixtureMachine(t, options.endpoint).ResolveInferenceOperator(call, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestGatewaySettingOpensAndClosesTheWindowAcrossRestarts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rightsOperator, err := client.New(options.endpoint).ResolveRightsOperator(call, client.Requirements{})
+	rightsOperator, err := fixtureMachine(t, options.endpoint).ResolveRightsOperator(call, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func TestGatewaySettingOpensAndClosesTheWindowAcrossRestarts(t *testing.T) {
 	if edit, err := rightsOperator.SetRuleContext(call, page.Revision, deny); err != nil || edit.Outcome.String() != "applied" {
 		t.Fatalf("deny host.manage: %+v %v", edit, err)
 	}
-	operator, err = client.New(options.endpoint).ResolveInferenceOperator(call, client.Requirements{})
+	operator, err = fixtureMachine(t, options.endpoint).ResolveInferenceOperator(call, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}

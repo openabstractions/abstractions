@@ -175,7 +175,7 @@ func TestPanelModelsShowNativeOffersThroughTheRouter(t *testing.T) {
 	operator := &panelOperator{emptyHosts: true}
 	var policy atomic.Int32
 	stop := panelConfigRuntimeWith(t, func(o *host.Options) {
-		o.Router, o.RouterEndpoint = r, o.ConfigEndpoint+"-router"
+		o.Router, o.RouterEndpoint = r, sideEndpoint(t, o, "router-v1", "-router")
 		o.RouterPolicy = func(_ context.Context, peer *identity.Peer, action, resource string) error {
 			if peer == nil || !(action == routerservice.ActionInventory && resource == routerservice.ResourceInventory || action == routerservice.ActionRoute && resource == routerservice.ResourceRoutes) {
 				return errors.New("unexpected inventory caller or permission")
@@ -197,7 +197,7 @@ func TestPanelModelsShowNativeOffersThroughTheRouter(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		endpoint := o.ConfigEndpoint + "-inference"
+		endpoint := sideEndpoint(t, o, "inference-v1", "-inference")
 		service, err := inferenceservice.Listen(endpoint, provider)
 		if err != nil {
 			t.Fatal(err)
@@ -280,7 +280,7 @@ func TestPanelModelUsesDrainCatalogueWithoutAvailableModelsAndDiscardGap(t *test
 	var mode, calls atomic.Int32
 	stop := panelConfigRuntimeWith(t, func(o *host.Options) {
 		o.Router = r
-		o.RouterEndpoint = o.ConfigEndpoint + "-router"
+		o.RouterEndpoint = sideEndpoint(t, o, "router-v1", "-router")
 		o.RouterPolicy = func(context.Context, *identity.Peer, string, string) error {
 			switch mode.Load() {
 			case 1:
@@ -403,7 +403,7 @@ func TestPanelInferenceGoesThroughTheOperatorService(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		endpoint := o.ConfigEndpoint + "-inference"
+		endpoint := sideEndpoint(t, o, "inference-v1", "-inference")
 		h, err := inferenceservice.Listen(endpoint, provider)
 		if err != nil {
 			t.Fatal(err)

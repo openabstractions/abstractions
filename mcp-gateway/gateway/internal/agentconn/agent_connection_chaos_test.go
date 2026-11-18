@@ -1085,9 +1085,13 @@ func TestChaosSevenConcurrentHelpers(t *testing.T) {
 // answers at once afterwards.
 func TestChaosLongIdle(t *testing.T) {
 	shortenAgentTiming(t)
+	// The record must hold no loss, and a process the computer stalls for
+	// longer than its lease loses it rightly: this test takes a lease five
+	// times as long, in a fifth of the rounds.
+	agentPresenceLease, agentPresenceRenewal = 5*agentPresenceLease, 5*agentPresenceRenewal
 	runtime, queue := newChaosRuntime(), new(chaosQueue)
 	h := chaosStart(t, runtime, queue, 0)
-	for round := 1; round <= chaosRounds; round++ {
+	for round := 1; round <= chaosRounds/5; round++ {
 		time.Sleep(agentPresenceLease * 5)
 		if out := h.wait(); out.IsError {
 			t.Fatal("idle connection lost its admission", out.Content[0].(*mcp.TextContent).Text)

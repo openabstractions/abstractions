@@ -60,7 +60,7 @@ func TestThirdPartyEnginePackageIsDeclaredOnlyOnThePersonsInstall(t *testing.T) 
 	d := fwire.Declaration{Name: provider, Program: host, Endpoint: provider,
 		Arguments: []string{servePackageCommand, "--endpoint", providerEndpointToken, "--package", dir},
 		Transport: fwire.DeclarationTransportNative, Contracts: []string{"abstraction.inference/chat@3"}, Activation: fwire.ActivationOnDemand}
-	machine := client.New(g.options.endpoint)
+	machine := fixtureMachine(t, g.options.endpoint)
 	w := newWaiting(time.Until(testWaitDeadline(t)))
 	defer w.stop()
 	err = declareEnginePackage(w, machine, d)
@@ -132,7 +132,7 @@ func TestAdmittedPackageDoesNotVouchForAnotherFolderOrProgram(t *testing.T) {
 	}
 	inPackage := filepath.Join(pkg, "modelhostd.exe")
 	trustedpathtest.WriteFile(t, inPackage, []byte("modelhostd"), 0o700)
-	machine := client.New(g.options.endpoint)
+	machine := fixtureMachine(t, g.options.endpoint)
 	w := newWaiting(time.Minute)
 	defer w.stop()
 	for _, c := range []struct {

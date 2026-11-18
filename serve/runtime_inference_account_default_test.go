@@ -208,7 +208,7 @@ func TestSelectionAccountDefaultNativePrecedenceCASRestartAndAuthority(t *testin
 	}
 	// Explicit denial applies to every account-default operation while own raw
 	// reads retain their grant-free behavior.
-	r, err := client.New(options.endpoint).ResolveRightsOperator(ctx, client.Requirements{})
+	r, err := fixtureMachine(t, options.endpoint).ResolveRightsOperator(ctx, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}

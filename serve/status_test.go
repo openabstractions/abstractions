@@ -90,7 +90,7 @@ func TestRuntimeStatusUsesLiveResolver(t *testing.T) {
 	// This read-only identity has never been submitted.
 	call, finish := context.WithTimeout(ctx, 5*time.Second)
 	defer finish()
-	machine := client.New(options.endpoint)
+	machine := fixtureMachine(t, options.endpoint)
 	jobs, err := machine.ResolveJobAcceptance(call, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)

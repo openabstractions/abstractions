@@ -186,8 +186,20 @@ func (b *archiveKeepBed) read(reply storageservice.ArchiveKeepReply, done func(s
 	return reply
 }
 
-// removal is the outcome of the Storage page's "Remove from this PC".
+// removal is the outcome of the Storage page's "Remove from this PC". busy
+// says a process held the PC copy open and the model kept it; the person
+// clicks again, and so does removal until the test's deadline.
 func (b *archiveKeepBed) removal() string {
+	b.t.Helper()
+	for deadline := testWaitDeadline(b.t); ; {
+		got := b.removeOnce()
+		if got != api.RemoveOutcomeBusy.String() || time.Now().After(deadline) {
+			return got
+		}
+	}
+}
+
+func (b *archiveKeepBed) removeOnce() string {
 	b.t.Helper()
 	reply := b.call(storageservice.ArchiveKeepRequest{Action: storageservice.ArchiveKeepRemove, Target: b.ticket()})
 	if reply.Outcome != storageservice.ArchiveKeepVerifying {

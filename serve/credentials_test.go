@@ -65,7 +65,7 @@ func credentialsRuntime(t *testing.T) (runtimeFlags, string) {
 	options, _ := isolatedRuntime(t)
 	writeStateFile(t, filepath.Join(options.stateDir, "credentials", credentialsBackendFile), "file-0600\n")
 	endpoint, _, namespace, err := credentialsEndpoints(options)
-	if err != nil || !strings.HasPrefix(namespace, "oa-runtime-") {
+	if err != nil || !strings.HasPrefix(namespace, "oa-runtime-") && !strings.HasPrefix(namespace, "oa-isolated-") {
 		t.Fatalf("test namespace %q: %v", namespace, err)
 	}
 	// A socket runtime on macOS refuses to start its Program-proof services;

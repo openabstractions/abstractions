@@ -1,11 +1,14 @@
 package main
 
 import (
+	"os"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
+	"github.com/openabstractions/abstraction-identity/listen"
 )
 
 // The oa_xpctest build (xpc_hook_test.go) replaces these with xpctest's: on
@@ -43,9 +46,12 @@ func onFixtureNamespace(t *testing.T, o *host.Options) {
 	if !overXPC() {
 		return
 	}
-	at := xpcEndpointFor
-	if xpcRuntimeSerial.Add(1)%2 == 0 {
-		at = xpcSecondEndpointFor
+	at, ok := fixtureNamespaceOf(o)
+	if !ok {
+		at = xpcEndpointFor
+		if xpcRuntimeSerial.Add(1)%2 == 0 {
+			at = xpcSecondEndpointFor
+		}
 	}
 	for _, field := range []struct {
 		endpoint *string
@@ -68,4 +74,54 @@ func onFixtureNamespace(t *testing.T, o *host.Options) {
 		}
 		*field.endpoint = endpoint
 	}
+}
+
+// fixtureNamespaceOf names the job namespace o's runtime endpoint is already
+// on. ok is false while o keeps its stream endpoints.
+func fixtureNamespaceOf(o *host.Options) (func(string) (string, bool), bool) {
+	if !overXPC() {
+		return nil, false
+	}
+	for _, at := range []func(string) (string, bool){xpcEndpointFor, xpcSecondEndpointFor} {
+		if endpoint, ok := at("runtime-v1"); ok && endpoint == o.Endpoint {
+			return at, true
+		}
+	}
+	return nil, false
+}
+
+// sideEndpoint names the endpoint of a service a fixture runtime hosts
+// beside its own: service's name in the runtime's job namespace over XPC,
+// and the runtime's config endpoint followed by suffix on the stream
+// transport.
+func sideEndpoint(t *testing.T, o *host.Options, service, suffix string) string {
+	t.Helper()
+	at, ok := fixtureNamespaceOf(o)
+	if !ok {
+		return o.ConfigEndpoint + suffix
+	}
+	endpoint, ok := at(service)
+	if !ok {
+		t.Fatalf("no isolated XPC name for %s", service)
+	}
+	return endpoint
+}
+
+// fixtureServer is the server a fixture client expects at endpoint: over XPC
+// this test program running as this user, which hosts every fixture service.
+// Stream endpoints name no server.
+func fixtureServer(t *testing.T, endpoint string) *listen.ServerExpectation {
+	t.Helper()
+	if !strings.HasPrefix(endpoint, "xpc:") {
+		return nil
+	}
+	principal, _, err := currentPrincipal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &listen.ServerExpectation{Principal: principal, Program: program}
 }

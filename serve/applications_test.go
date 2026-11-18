@@ -606,6 +606,10 @@ func TestApplicationNativeDirectoryUsesBoundProgram(t *testing.T) {
 	}
 	endpoint := fullEndpoint(t, "apps-"+d.epoch[:12])
 	h, err := listenApplications(endpoint, d, account.Uid, nil)
+	if afUnixOnDarwin(endpoint) {
+		assertPIDRefusal(t, err)
+		return
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -21,6 +21,10 @@ func TestRuntimeListsRegisteredApplicationForOperators(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A registration names its program without links, as the kernel proves it.
+	if exe, err = filepath.EvalSymlinks(exe); err != nil {
+		t.Fatal(err)
+	}
 	options := gatedRuntimeWith(t, func(o *runtimeFlags) {
 		dir := filepath.Join(o.stateDir, "applications")
 		if err := os.MkdirAll(dir, 0o700); err != nil {

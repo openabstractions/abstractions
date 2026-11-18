@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -136,6 +137,47 @@ func TestEngineCheckKilledAfterItsGrantsLeavesNoRule(t *testing.T) {
 	self := identity.CanonicalProgramPath(filepath.Clean(tools))
 	ctx, cancel := runtimeTestContext(t, context.Background())
 	defer cancel()
+	personUntouched := func() {
+		t.Helper()
+		for _, rule := range []struct{ program, action, resource string }{
+			{self, inference.ActionComplete, inference.ResourceHost(provider)},
+			{modelhostd, resourceservice.ActionHold, resourceMemory},
+		} {
+			if read := ruleOn(t, person.endpoint, rule.program, rule.action, rule.resource); read.Outcome != rightswire.RuleReadOutcomeUnknown {
+				t.Errorf("the person's runtime: %s on %s for %s reads %s %+v", rule.action, rule.resource, rule.program, read.Outcome, read.Record)
+			}
+		}
+		if state := declarationState(t, person.endpoint, provider); state != nil {
+			t.Errorf("the person's runtime lists %s: %+v", provider, state)
+		}
+		for _, r := range storedPolicyRules(t, person.stateDir) {
+			if r.Why == engineCheckWhy || strings.Contains(r.Resource, provider) || identity.SameSubjectProgram(r.Subject.Program, self) {
+				t.Errorf("the person's policy holds the check's rule %+v", r)
+			}
+		}
+	}
+	// On macOS the check's runtime listens on AF_UNIX, where its callers are
+	// proven to pid at most: the check ends with that refusal, in one plain
+	// sentence first, and leaves nothing of the person's and no scratch folder.
+	if runtime.GOOS == "darwin" {
+		select {
+		case <-ended:
+		case <-ctx.Done():
+			t.Fatalf("the check did not end before the test's deadline:\n%s", out.String())
+		}
+		if text := out.String(); !strings.Contains(text, "This version of OpenAbstractions can't check engine packages on a Mac.") || !strings.Contains(text, `proven only at "pid"`) {
+			t.Fatalf("the check's refusal names no pid proof:\n%s", text)
+		}
+		personUntouched()
+		left, err := os.ReadDir(root)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		for _, entry := range left {
+			t.Errorf("the check left %s", entry.Name())
+		}
+		return
+	}
 	var scratch string
 	for ; scratch == ""; time.Sleep(10 * time.Millisecond) {
 		entries, _ := os.ReadDir(root)
@@ -175,22 +217,7 @@ func TestEngineCheckKilledAfterItsGrantsLeavesNoRule(t *testing.T) {
 	}
 
 	// The person's runtime never saw the check.
-	for _, rule := range []struct{ program, action, resource string }{
-		{self, inference.ActionComplete, inference.ResourceHost(provider)},
-		{modelhostd, resourceservice.ActionHold, resourceMemory},
-	} {
-		if read := ruleOn(t, person.endpoint, rule.program, rule.action, rule.resource); read.Outcome != rightswire.RuleReadOutcomeUnknown {
-			t.Errorf("the person's runtime: %s on %s for %s reads %s %+v", rule.action, rule.resource, rule.program, read.Outcome, read.Record)
-		}
-	}
-	if state := declarationState(t, person.endpoint, provider); state != nil {
-		t.Errorf("the person's runtime lists %s: %+v", provider, state)
-	}
-	for _, r := range storedPolicyRules(t, person.stateDir) {
-		if r.Why == engineCheckWhy || strings.Contains(r.Resource, provider) || identity.SameSubjectProgram(r.Subject.Program, self) {
-			t.Errorf("the person's policy holds the check's rule %+v", r)
-		}
-	}
+	personUntouched()
 
 	// The killed check's runtime ends, and the next check's sweep removes
 	// its scratch folder.

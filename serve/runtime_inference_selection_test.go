@@ -79,7 +79,7 @@ func TestSelectionOperatorV2UnpinnedCASAndBoundScope(t *testing.T) {
 	}
 
 	// An edit denial leaves the existing own-read scope available.
-	rightsOperator, err := client.New(options.endpoint).ResolveRightsOperator(call, client.Requirements{})
+	rightsOperator, err := fixtureMachine(t, options.endpoint).ResolveRightsOperator(call, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestSelectionOperatorV2PinAndScope(t *testing.T) {
 	if _, found, err := store.ResolveSelectionV2(ctx, inference.Subject{Account: "different-account", Program: otherProgram}, otherPolicy.Name); err == nil || found {
 		t.Fatalf("cross-account resolve: %v %v", found, err)
 	}
-	rightsOperator, err := client.New(options.endpoint).ResolveRightsOperator(ctx, client.Requirements{})
+	rightsOperator, err := fixtureMachine(t, options.endpoint).ResolveRightsOperator(ctx, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +252,7 @@ func TestSelectionOperatorV2OwnReadNeedsNoGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rightsOperator, err := client.New(options.endpoint).ResolveRightsOperator(ctx, client.Requirements{})
+	rightsOperator, err := fixtureMachine(t, options.endpoint).ResolveRightsOperator(ctx, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -50,7 +50,7 @@ func TestAppsRegistrationsRefusesMalformedRemoteTrustPage(t *testing.T) {
 			registry := &appsRegistryFixture{fixedRegistry: fixed, page: fwire.DeclarationObservation{
 				Outcome: fwire.DeclarationListOutcomePage, Cursor: "malformed", Declarations: list.Declarations}}
 			panelConfigRuntimeWith(t, func(options *host.Options) {
-				endpoint := options.ConfigEndpoint + "-apps-malformed-registry"
+				endpoint := sideEndpoint(t, options, "registry-v1", "-apps-malformed-registry")
 				listener, err := listen.Listen(endpoint)
 				if err != nil {
 					t.Fatal(err)
@@ -91,7 +91,7 @@ func TestAppsRegistrationsReadsNativeProvidersWithoutSavedPermissions(t *testing
 	registry := &appsRegistryFixture{fixedRegistry: fixed, page: fwire.DeclarationObservation{
 		Outcome: fwire.DeclarationListOutcomePage, Cursor: "first", Declarations: declarations.Declarations}}
 	panelConfigRuntimeWith(t, func(options *host.Options) {
-		endpoint := options.ConfigEndpoint + "-apps-registry"
+		endpoint := sideEndpoint(t, options, "registry-v1", "-apps-registry")
 		listener, err := listen.Listen(endpoint)
 		if err != nil {
 			t.Fatal(err)

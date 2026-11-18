@@ -3,7 +3,6 @@ package main
 import (
 	"testing"
 
-	"github.com/openabstractions/abstraction-facade/go/client"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
@@ -15,7 +14,7 @@ func TestDifferentSetIsItsOwnRequest(t *testing.T) {
 	bin := probeBinary(t)
 	ctx, cancel := testWaitContext(t, t.Context())
 	defer cancel()
-	operator, err := client.New(g.options.endpoint).ResolveRightsOperator(ctx, client.Requirements{Scope: client.ScopeLocal})
+	operator, err := g.operator(t, ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +50,7 @@ func TestExemptSetLeavesEveryReaderWhole(t *testing.T) {
 	g.elevated.Store(true)
 	ctx, cancel := testWaitContext(t, t.Context())
 	defer cancel()
-	operator, err := client.New(g.options.endpoint).ResolveRightsOperator(ctx, client.Requirements{Scope: client.ScopeLocal})
+	operator, err := g.operator(t, ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

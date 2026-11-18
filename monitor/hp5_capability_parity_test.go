@@ -285,14 +285,14 @@ func TestHP5RegistryPanelAndPublicV1V2ShareRevisionAndRefusals(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		inferenceAt := o.ConfigEndpoint + "-hp5-inference"
+		inferenceAt := sideEndpoint(t, o, "inference-v1", "-hp5-inference")
 		inferenceHost, err := inferenceservice.Listen(inferenceAt, provider)
 		if err != nil {
 			t.Fatal(err)
 		}
 		inferenceHost.Operator = registryOperator{&panelOperator{}}
 		o.Inference, o.InferenceEndpoint = panelInference{Host: inferenceHost, provider: provider}, inferenceAt
-		endpoint := o.ConfigEndpoint + "-hp5-registry"
+		endpoint := sideEndpoint(t, o, "registry-v1", "-hp5-registry")
 		listener, err := listen.Listen(endpoint)
 		if err != nil {
 			t.Fatal(err)

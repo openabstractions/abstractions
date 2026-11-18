@@ -992,11 +992,7 @@ func (p *runtimePairing) List(ctx context.Context, cursor string, limit int64, a
 	if authorize() != nil {
 		return refuse(mwire.MachineListOutcomeForbidden)
 	}
-	if !p.state.mu.TryLock() {
-		return refuse(mwire.MachineListOutcomeUnavailable)
-	}
-	doc, _, err := p.state.read(ctx)
-	p.state.mu.Unlock()
+	doc, err := p.state.snapshotWaiting(ctx)
 	if err != nil {
 		return refuse(mwire.MachineListOutcomeUnavailable)
 	}

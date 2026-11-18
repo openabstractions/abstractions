@@ -40,7 +40,7 @@ func TestProviderAddCardWritesTheCardAndWakeHoldRules(t *testing.T) {
 
 	call, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	operator, err := client.New(options.endpoint).ResolveRightsOperator(call, client.Requirements{})
+	operator, err := fixtureMachine(t, options.endpoint).ResolveRightsOperator(call, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -597,7 +597,7 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 		providers = nil
 	}
 	if rights := c.runtimeRights; rights != nil && rights.policy != nil {
-		bindings := &runtimeHostBindings{rights: rights, startedView: make(chan struct{}), startedRights: make(chan struct{}), recovery: make(chan struct{}, 1)}
+		bindings := &runtimeHostBindings{rights: rights, startedView: make(chan struct{}), startedRights: make(chan struct{}), startupRead: make(chan struct{}), recovery: make(chan struct{}, 1)}
 		c.hostBindings = bindings
 		rights.policy.CurrentHostBinding = bindings.currentHostBinding
 		rights.policy.HostDamaged = bindings.hostDamaged

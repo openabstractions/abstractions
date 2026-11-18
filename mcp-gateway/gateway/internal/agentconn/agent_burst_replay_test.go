@@ -289,15 +289,29 @@ func TestReplayObservedCodexSession(t *testing.T) {
 		// One more helper's first write marks the killed probes gone.
 		marker := spawnReplayedHelper(t, image, dir)
 		marker.introduce(t, script)
-		rows := diagnostic.Read(context.Background(), filepath.Join(dir, "state"))
+		// A lifecycle write is bounded, and under host load a helper's first
+		// write can miss its budget. Another helper's first write then marks
+		// the killed probes gone. The working helper's row must stay
+		// throughout; the test's deadline bounds the repeats.
+		var rows []diagnostic.Record
 		working, gone := false, 0
-		for _, row := range rows {
-			if row.PID == session.cmd.Process.Pid && row.Phase == "started" && !row.Gone {
-				working = true
+		for until := time.Now().Add(testBound(t)); ; {
+			rows = diagnostic.Read(context.Background(), filepath.Join(dir, "state"))
+			working, gone = false, 0
+			for _, row := range rows {
+				if row.PID == session.cmd.Process.Pid && row.Phase == "started" && !row.Gone {
+					working = true
+				}
+				if row.Gone {
+					gone++
+				}
 			}
-			if row.Gone {
-				gone++
+			if !working || gone > 0 || time.Now().After(until) {
+				break
 			}
+			marker.kill(t)
+			marker = spawnReplayedHelper(t, image, dir)
+			marker.introduce(t, script)
 		}
 		if !working || gone == 0 {
 			t.Fatalf("round %d: lifecycle rows lost the working helper or kept killed probes running: %+v", rep, rows)

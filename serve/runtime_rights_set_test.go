@@ -19,7 +19,7 @@ import (
 func (g *changeGate) downloadsBundle(t *testing.T, program string, wait string) (bundleReply, error) {
 	t.Helper()
 	var out, diagnostics bytes.Buffer
-	err := rightsCommand([]string{"grant", "--for", "downloads", "--program", program, "--wait", wait, "--endpoint", g.options.endpoint, "--json"}, &out, &diagnostics)
+	err := g.command(t, []string{"grant", "--for", "downloads", "--program", program, "--wait", wait, "--endpoint", g.options.endpoint, "--json"}, &out, &diagnostics)
 	var reply bundleReply
 	if json.Unmarshal(out.Bytes(), &reply) != nil {
 		t.Fatalf("bundle reply: %v %s%s", err, out.String(), diagnostics.String())
@@ -33,7 +33,7 @@ func (g *changeGate) pendingChangeQuestions(t *testing.T) int {
 	defer g.panel.Store(false)
 	ctx, cancel := testWaitContext(t, context.Background())
 	defer cancel()
-	operator, err := client.New(g.options.endpoint).ResolveAsksOperator(ctx, client.Requirements{Scope: client.ScopeLocal})
+	operator, err := fixtureMachine(t, g.options.endpoint).ResolveAsksOperator(ctx, client.Requirements{Scope: client.ScopeLocal})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestCommandLineBundleAsksOneQuestion(t *testing.T) {
 		t.Fatalf("Allow: %+v", decision)
 	}
 	var follow, diagnostics bytes.Buffer
-	if err := rightsCommand([]string{"requests", "--follow", pending.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint}, &follow, &diagnostics); err != nil {
+	if err := g.command(t, []string{"requests", "--follow", pending.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint}, &follow, &diagnostics); err != nil {
 		t.Fatalf("follow: %v %s", err, diagnostics.String())
 	}
 	// The download job is already permitted by a default, so the question
@@ -126,7 +126,7 @@ func TestBundleRerunAfterAllowAsksNothing(t *testing.T) {
 	pending, _ := g.downloadsBundle(t, bin, "0s")
 	g.asPanel(t, pending.Request, "allow")
 	var follow, diagnostics bytes.Buffer
-	if err := rightsCommand([]string{"requests", "--follow", pending.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint}, &follow, &diagnostics); err != nil {
+	if err := g.command(t, []string{"requests", "--follow", pending.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint}, &follow, &diagnostics); err != nil {
 		t.Fatalf("follow: %v", err)
 	}
 	again, err := g.downloadsBundle(t, bin, "0s")
@@ -145,7 +145,7 @@ func TestBundleNotNowWritesNone(t *testing.T) {
 	pending, _ := g.downloadsBundle(t, bin, "0s")
 	g.asPanel(t, pending.Request, "not_now")
 	var follow, diagnostics bytes.Buffer
-	err := rightsCommand([]string{"requests", "--follow", pending.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint}, &follow, &diagnostics)
+	err := g.command(t, []string{"requests", "--follow", pending.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint}, &follow, &diagnostics)
 	if exitCode(err) != exitRefusedCall || !strings.Contains(follow.String(), "refused") {
 		t.Fatalf("Not now: %v %s", err, follow.String())
 	}
@@ -163,7 +163,7 @@ func TestBundleWithUnknownSavedKeyAsksNothing(t *testing.T) {
 	g := startChangeGate(t, 0)
 	bin := probeBinary(t)
 	var out, diagnostics bytes.Buffer
-	err := rightsCommand([]string{"grant", "--for", "downloads", "--program", bin, "--credential", "nosuchkey", "--wait", "0s", "--endpoint", g.options.endpoint, "--json"}, &out, &diagnostics)
+	err := g.command(t, []string{"grant", "--for", "downloads", "--program", bin, "--credential", "nosuchkey", "--wait", "0s", "--endpoint", g.options.endpoint, "--json"}, &out, &diagnostics)
 	if exitCode(err) != exitRefusedCall || !strings.Contains(out.String(), `"outcome":"invalid"`) || g.pendingChangeQuestions(t) != 0 {
 		t.Fatalf("a set naming an unknown saved key was asked: %v %s", err, out.String())
 	}
@@ -183,7 +183,7 @@ func TestOldClientPerRuleGrantStillWorks(t *testing.T) {
 	}
 	g.asPanel(t, pending.Request, "allow")
 	var follow, diagnostics bytes.Buffer
-	if err := rightsCommand([]string{"requests", "--follow", pending.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint}, &follow, &diagnostics); err != nil {
+	if err := g.command(t, []string{"requests", "--follow", pending.Request, "--wait", testWaitFlag(t), "--endpoint", g.options.endpoint}, &follow, &diagnostics); err != nil {
 		t.Fatalf("follow: %v", err)
 	}
 	if found := g.bundleMembers(t, bin); found[host.ModelLookupAction+" hf"] != "found" {
@@ -241,7 +241,7 @@ func TestListChangeRequestsLeavesSetsOut(t *testing.T) {
 	}
 	ctx, cancel := testWaitContext(t, context.Background())
 	defer cancel()
-	operator, err := client.New(g.options.endpoint).ResolveRightsOperator(ctx, client.Requirements{Scope: client.ScopeLocal})
+	operator, err := g.operator(t, ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func TestObserveSetRequestShowsNoChange(t *testing.T) {
 	set, _ := g.downloadsBundle(t, bin, "0s")
 	ctx, cancel := testWaitContext(t, context.Background())
 	defer cancel()
-	operator, err := client.New(g.options.endpoint).ResolveRightsOperator(ctx, client.Requirements{Scope: client.ScopeLocal})
+	operator, err := g.operator(t, ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +289,7 @@ func TestUnwordedMemberRefusesTheSet(t *testing.T) {
 	}
 	ctx, cancel := testWaitContext(t, context.Background())
 	defer cancel()
-	operator, err := client.New(g.options.endpoint).ResolveRightsOperator(ctx, client.Requirements{Scope: client.ScopeLocal})
+	operator, err := g.operator(t, ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

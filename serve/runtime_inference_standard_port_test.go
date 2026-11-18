@@ -130,7 +130,7 @@ func TestOllamaStandardPortAnswersOllamaClientsAndAddedExtensions(t *testing.T) 
 	gatewayProductReady(t, options, engine)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	operator, err := client.New(options.endpoint).ResolveInferenceOperator(ctx, client.Requirements{})
+	operator, err := fixtureMachine(t, options.endpoint).ResolveInferenceOperator(ctx, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -559,7 +559,7 @@ func TestExtensionOriginFromAnUnverifiedBrowserNamesTheProgram(t *testing.T) {
 	gatewayProductReady(t, options, engine)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	operator, err := client.New(options.endpoint).ResolveInferenceOperator(ctx, client.Requirements{})
+	operator, err := fixtureMachine(t, options.endpoint).ResolveInferenceOperator(ctx, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}

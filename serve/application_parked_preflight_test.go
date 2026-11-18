@@ -141,6 +141,10 @@ func TestApplicationsParkedDispatchUsesAdmittedLifetime(t *testing.T) {
 			var host *applicationsHost
 			if mode.negotiated {
 				listener, err := listen.ListenFramed(endpoint, listen.Program)
+				if afUnixOnDarwin(endpoint) {
+					assertPIDRefusal(t, err)
+					return
+				}
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -149,6 +153,10 @@ func TestApplicationsParkedDispatchUsesAdmittedLifetime(t *testing.T) {
 					directory: directory, owner: owner, report: report, ctx: lifetime, cancel: stop, slots: listen.NewCallAdmission(4)}
 			} else {
 				host, err = listenApplications(endpoint, directory, owner, report)
+				if afUnixOnDarwin(endpoint) {
+					assertPIDRefusal(t, err)
+					return
+				}
 				if err != nil {
 					t.Fatal(err)
 				}

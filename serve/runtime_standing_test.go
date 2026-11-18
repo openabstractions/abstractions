@@ -12,7 +12,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
 	credentials "github.com/openabstractions/abstraction-credentials/go"
@@ -180,6 +179,8 @@ type checkedRecheckFunc func(context.Context) error
 func (f checkedRecheckFunc) RecheckChecked(ctx context.Context) error { return f(ctx) }
 
 func TestCheckedStandingCapturedCallbackCannotActAfterClose(t *testing.T) {
+	ctx, done := testWaitContext(t, t.Context())
+	defer done()
 	r := testRights(t, t.TempDir())
 	if err := r.install([]string{inference.ActionComplete}, nil); err != nil {
 		t.Fatal(err)
@@ -192,7 +193,9 @@ func TestCheckedStandingCapturedCallbackCannotActAfterClose(t *testing.T) {
 	go func() { edit <- r.policy.Set(r.self(), inference.ActionComplete, "host:test", false) }()
 	select {
 	case <-entered:
-	case <-time.After(2 * time.Second):
+	case err := <-edit:
+		t.Fatalf("the edit ended before its callbacks: %v", err)
+	case <-ctx.Done():
 		t.Fatal("edit did not capture callbacks")
 	}
 	stop()
@@ -202,7 +205,7 @@ func TestCheckedStandingCapturedCallbackCannotActAfterClose(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("captured callback result: %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-ctx.Done():
 		t.Fatal("edit did not finish")
 	}
 	if provider.calls.Load() != 0 {
@@ -213,6 +216,8 @@ func TestCheckedStandingCapturedCallbackCannotActAfterClose(t *testing.T) {
 func TestCheckedStandingCloseJoinsBlockedDecisionAndCapturedCallback(t *testing.T) {
 	for _, owner := range []string{"inference", "resource"} {
 		t.Run(owner, func(t *testing.T) {
+			ctx, done := testWaitContext(t, t.Context())
+			defer done()
 			r := testRights(t, t.TempDir())
 			if err := r.install([]string{inference.ActionComplete}, nil); err != nil {
 				t.Fatal(err)
@@ -249,14 +254,16 @@ func TestCheckedStandingCloseJoinsBlockedDecisionAndCapturedCallback(t *testing.
 			go func() { edit <- r.policy.Set(r.self(), inference.ActionComplete, "host:test", false) }()
 			select {
 			case <-entered:
-			case <-time.After(2 * time.Second):
+			case err := <-edit:
+				t.Fatalf("the edit ended before the pass: %v", err)
+			case <-ctx.Done():
 				t.Fatal("pass did not enter")
 			}
 			closed := make(chan struct{})
 			go func() { stop(); close(closed) }()
 			select {
 			case <-cancelled:
-			case <-time.After(2 * time.Second):
+			case <-ctx.Done():
 				t.Fatal("close did not cancel")
 			}
 			select {
@@ -272,7 +279,7 @@ func TestCheckedStandingCloseJoinsBlockedDecisionAndCapturedCallback(t *testing.
 			close(release)
 			select {
 			case <-closed:
-			case <-time.After(2 * time.Second):
+			case <-ctx.Done():
 				t.Fatal("close did not join")
 			}
 			select {
@@ -280,7 +287,7 @@ func TestCheckedStandingCloseJoinsBlockedDecisionAndCapturedCallback(t *testing.
 				if !errors.Is(err, context.Canceled) {
 					t.Fatalf("edit: %v", err)
 				}
-			case <-time.After(2 * time.Second):
+			case <-ctx.Done():
 				t.Fatal("edit did not join")
 			}
 		})

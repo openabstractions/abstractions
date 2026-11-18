@@ -46,7 +46,7 @@ func TestRuntimeLeaseEndpointIsTheOneTheRuntimeServes(t *testing.T) {
 
 	call, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	got, err := runtimeLeaseEndpoint(call, client.New(options.endpoint))
+	got, err := runtimeLeaseEndpoint(call, fixtureMachine(t, options.endpoint))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestModelsHostCommandDeclaresNoLeaseEndpoint(t *testing.T) {
 		}
 		call, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		registry, err := client.New(options.endpoint).ResolveRegistry(call, client.Requirements{})
+		registry, err := fixtureMachine(t, options.endpoint).ResolveRegistry(call, client.Requirements{})
 		if err != nil {
 			t.Fatal(err)
 		}

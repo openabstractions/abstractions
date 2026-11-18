@@ -82,7 +82,7 @@ func TestRegistryViewFollowsRegistryObserve(t *testing.T) {
 	own(t)
 	registry := &followedRegistry{waiting: make(chan struct{}, 4)}
 	panelConfigRuntimeWith(t, func(o *host.Options) {
-		at := o.ConfigEndpoint + "-registry"
+		at := sideEndpoint(t, o, "registry-v1", "-registry")
 		l, err := listen.Listen(at)
 		if err != nil {
 			t.Fatal(err)
@@ -167,7 +167,7 @@ func TestRegistryViewIgnoresRequestRecords(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		endpoint := o.ConfigEndpoint + "-inference"
+		endpoint := sideEndpoint(t, o, "inference-v1", "-inference")
 		h, err := inferenceservice.Listen(endpoint, provider)
 		if err != nil {
 			t.Fatal(err)

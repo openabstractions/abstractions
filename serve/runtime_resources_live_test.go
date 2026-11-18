@@ -142,7 +142,7 @@ func TestLiveResourceTableSeesTheHolderOfTheCard(t *testing.T) {
 	}
 	call, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	machine := client.New(options.endpoint)
+	machine := fixtureMachine(t, options.endpoint)
 
 	// This test binary is not one of the runtime's operator programs, so it
 	// holds no rule by installation and would see only its own rows.

@@ -134,8 +134,8 @@ func TestPinnedModelJobSurvivesCallerCloseAndRuntimeRestart(t *testing.T) {
 		}
 	})
 	sum := sha256.Sum256(body)
-	args := []string{origin.URL + "/model.gguf", "--endpoint", options.endpoint, "--key", "setup-coding-fixture", "--sha256", hex.EncodeToString(sum[:]), "--label", "Recommended coding model", "--no-wait", "--json"}
-	accepted := runJSON(t, "coding acceptance", func(out, diag io.Writer) error { return downloadCommand(args, out, diag) })
+	args := withRuntimeProgram(t, []string{origin.URL + "/model.gguf", "--endpoint", options.endpoint, "--key", "setup-coding-fixture", "--sha256", hex.EncodeToString(sum[:]), "--label", "Recommended coding model", "--no-wait", "--json"})
+	accepted := runJSON(t, "coding acceptance", func(out, diag io.Writer) error { return downloadCommand(withRuntimeProgram(t, args), out, diag) })
 	select {
 	case <-firstSent:
 	case <-time.After(runtimeWait):
@@ -145,7 +145,7 @@ func TestPinnedModelJobSurvivesCallerCloseAndRuntimeRestart(t *testing.T) {
 	deadline := time.Now().Add(runtimeWait)
 	for {
 		observed := runJSON(t, "coding Activity", func(out, diag io.Writer) error {
-			return jobsCommand([]string{"show", accepted.Receipt.OperationID, "--endpoint", options.endpoint, "--json"}, out, diag)
+			return jobsCommand(withRuntimeProgram(t, []string{"show", accepted.Receipt.OperationID, "--endpoint", options.endpoint, "--json"}), out, diag)
 		})
 		if observed.Snapshot != nil && observed.Snapshot.Label != "Recommended coding model" {
 			t.Fatal("coding work lost its Activity label")
@@ -166,14 +166,14 @@ func TestPinnedModelJobSurvivesCallerCloseAndRuntimeRestart(t *testing.T) {
 	stop, done = start()
 	stopped = false
 	// Replayed acceptance after reopening must name the original operation.
-	again := runJSON(t, "reopened coding acceptance", func(out, diag io.Writer) error { return downloadCommand(args, out, diag) })
+	again := runJSON(t, "reopened coding acceptance", func(out, diag io.Writer) error { return downloadCommand(withRuntimeProgram(t, args), out, diag) })
 	if again.Receipt.OperationID != accepted.Receipt.OperationID {
 		t.Fatal("reopen created another job")
 	}
 	deadline = time.Now().Add(runtimeWait)
 	for {
 		observed := runJSON(t, "resumed coding Activity", func(out, diag io.Writer) error {
-			return jobsCommand([]string{"show", accepted.Receipt.OperationID, "--endpoint", options.endpoint, "--json"}, out, diag)
+			return jobsCommand(withRuntimeProgram(t, []string{"show", accepted.Receipt.OperationID, "--endpoint", options.endpoint, "--json"}), out, diag)
 		})
 		if observed.Snapshot != nil && observed.Snapshot.State == "complete" {
 			break
@@ -290,8 +290,8 @@ func TestDownloadAndJobsThroughTheRuntime(t *testing.T) {
 	sink := t.TempDir()
 
 	// The URL comes first, with flags after it, as the examples write it.
-	args := []string{source, "--endpoint", endpoint, "--out", sink, "--sha256", digest, "--json", "--timeout", "90s"}
-	first := runJSON(t, "download", func(out, diag io.Writer) error { return downloadCommand(args, out, diag) })
+	args := withRuntimeProgram(t, []string{source, "--endpoint", endpoint, "--out", sink, "--sha256", digest, "--json", "--timeout", "90s"})
+	first := runJSON(t, "download", func(out, diag io.Writer) error { return downloadCommand(withRuntimeProgram(t, args), out, diag) })
 	if first.Snapshot == nil || first.Snapshot.State != "complete" {
 		t.Fatalf("download did not complete: %+v", first.Snapshot)
 	}
@@ -316,7 +316,7 @@ func TestDownloadAndJobsThroughTheRuntime(t *testing.T) {
 	}
 
 	shown := runJSON(t, "jobs show", func(out, diag io.Writer) error {
-		return jobsCommand([]string{"show", operation, "--endpoint", endpoint, "--json"}, out, diag)
+		return jobsCommand(withRuntimeProgram(t, []string{"show", operation, "--endpoint", endpoint, "--json"}), out, diag)
 	})
 	if shown.Snapshot == nil || shown.Snapshot.Receipt.OperationID != operation || shown.Snapshot.State != "complete" {
 		t.Fatalf("jobs show did not observe the completed operation: %+v", shown.Snapshot)
@@ -328,7 +328,7 @@ func TestDownloadAndJobsThroughTheRuntime(t *testing.T) {
 	}
 
 	listed := runJSON(t, "jobs list", func(out, diag io.Writer) error {
-		return jobsCommand([]string{"list", "--endpoint", endpoint, "--json"}, out, diag)
+		return jobsCommand(withRuntimeProgram(t, []string{"list", "--endpoint", endpoint, "--json"}), out, diag)
 	})
 	found := false
 	for _, s := range listed.Snapshots {
@@ -338,7 +338,7 @@ func TestDownloadAndJobsThroughTheRuntime(t *testing.T) {
 		t.Fatalf("jobs list omitted this program's own work or its label: %+v", listed.Snapshots)
 	}
 	var table bytes.Buffer
-	if err := jobsCommand([]string{"list", "--endpoint", endpoint}, &table, io.Discard); err != nil {
+	if err := jobsCommand(withRuntimeProgram(t, []string{"list", "--endpoint", endpoint}), &table, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(table.String(), derived+" (derived)") {
@@ -347,7 +347,7 @@ func TestDownloadAndJobsThroughTheRuntime(t *testing.T) {
 
 	// An equal submission returns the original receipt rather than starting a
 	// second transfer (JOB-A2).
-	again := runJSON(t, "download again", func(out, diag io.Writer) error { return downloadCommand(args, out, diag) })
+	again := runJSON(t, "download again", func(out, diag io.Writer) error { return downloadCommand(withRuntimeProgram(t, args), out, diag) })
 	if again.Receipt.OperationID != operation {
 		t.Fatalf("an equal submission created new work: %s then %s", operation, again.Receipt.OperationID)
 	}
@@ -355,7 +355,7 @@ func TestDownloadAndJobsThroughTheRuntime(t *testing.T) {
 	// jobs result writes the file it is told to; the result carries no name.
 	second := filepath.Join(t.TempDir(), "again.bin")
 	copied := runJSON(t, "jobs result", func(out, diag io.Writer) error {
-		return jobsCommand([]string{"result", operation, "--out", second, "--endpoint", endpoint, "--json"}, out, diag)
+		return jobsCommand(withRuntimeProgram(t, []string{"result", operation, "--out", second, "--endpoint", endpoint, "--json"}), out, diag)
 	})
 	if copied.Bytes != int64(len(body)) || copied.Out != second {
 		t.Fatalf("jobs result copied %d of %d bytes to %q", copied.Bytes, len(body), copied.Out)
@@ -367,7 +367,7 @@ func TestDownloadAndJobsThroughTheRuntime(t *testing.T) {
 
 	// Cancelling finished work is not an error: there is nothing to cancel.
 	terminal := runJSON(t, "jobs cancel terminal", func(out, diag io.Writer) error {
-		return jobsCommand([]string{"cancel", operation, "--endpoint", endpoint, "--json"}, out, diag)
+		return jobsCommand(withRuntimeProgram(t, []string{"cancel", operation, "--endpoint", endpoint, "--json"}), out, diag)
 	})
 	if terminal.Outcome != "already_terminal" {
 		t.Fatalf("cancelling complete work: %q", terminal.Outcome)
@@ -375,21 +375,21 @@ func TestDownloadAndJobsThroughTheRuntime(t *testing.T) {
 
 	// Cancelling live work records intent, which is not proof that it stopped.
 	live := runJSON(t, "download no-wait", func(out, diag io.Writer) error {
-		return downloadCommand([]string{"--endpoint", endpoint, "--no-wait", "--json", "--label", "the model that never arrives", "http://127.0.0.1:1/never"}, out, diag)
+		return downloadCommand(withRuntimeProgram(t, []string{"--endpoint", endpoint, "--no-wait", "--json", "--label", "the model that never arrives", "http://127.0.0.1:1/never"}), out, diag)
 	})
 	if live.Receipt.OperationID == "" || live.Snapshot != nil {
 		t.Fatalf("--no-wait reported more than the receipt: %+v", live)
 	}
 	// A caller label wins over derivation and is not marked derived.
 	var liveShown bytes.Buffer
-	if err := jobsCommand([]string{"show", live.Receipt.OperationID, "--endpoint", endpoint}, &liveShown, io.Discard); err != nil {
+	if err := jobsCommand(withRuntimeProgram(t, []string{"show", live.Receipt.OperationID, "--endpoint", endpoint}), &liveShown, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(liveShown.String(), "  label      the model that never arrives\n") {
 		t.Fatalf("jobs show lacks the caller label:\n%s", liveShown.String())
 	}
 	requested := runJSON(t, "jobs cancel live", func(out, diag io.Writer) error {
-		return jobsCommand([]string{"cancel", live.Receipt.OperationID, "--endpoint", endpoint, "--json"}, out, diag)
+		return jobsCommand(withRuntimeProgram(t, []string{"cancel", live.Receipt.OperationID, "--endpoint", endpoint, "--json"}), out, diag)
 	})
 	if requested.Outcome != "requested" {
 		t.Fatalf("cancelling live work: %q", requested.Outcome)
@@ -404,11 +404,11 @@ func TestDownloadRefusesAReusedKeyWithDifferentArguments(t *testing.T) {
 	}
 	endpoint := serviceRuntime(t)
 	var out, diagnostics bytes.Buffer
-	if err := downloadCommand([]string{"--endpoint", endpoint, "--key", "shared", "--no-wait", "http://127.0.0.1:1/first"}, &out, &diagnostics); err != nil {
+	if err := downloadCommand(withRuntimeProgram(t, []string{"--endpoint", endpoint, "--key", "shared", "--no-wait", "http://127.0.0.1:1/first"}), &out, &diagnostics); err != nil {
 		t.Fatalf("first submission: %v (stderr %q)", err, diagnostics.String())
 	}
 	out.Reset()
-	err := downloadCommand([]string{"--endpoint", endpoint, "--key", "shared", "--no-wait", "http://127.0.0.1:1/second"}, &out, &diagnostics)
+	err := downloadCommand(withRuntimeProgram(t, []string{"--endpoint", endpoint, "--key", "shared", "--no-wait", "http://127.0.0.1:1/second"}), &out, &diagnostics)
 	exit := assertExit(t, err, exitRefusedCall, "reused key")
 	if !strings.Contains(exit.Error(), "key_conflict") {
 		t.Fatalf("refusal did not name the contract's word: %v", exit)
@@ -426,14 +426,14 @@ func TestJobsRefusesAnOperationOutsideThisScope(t *testing.T) {
 	}
 	endpoint := serviceRuntime(t)
 	var out bytes.Buffer
-	err := jobsCommand([]string{"show", "absent-operation", "--endpoint", endpoint, "--json"}, &out, io.Discard)
+	err := jobsCommand(withRuntimeProgram(t, []string{"show", "absent-operation", "--endpoint", endpoint, "--json"}), &out, io.Discard)
 	assertExit(t, err, exitRefusedCall, "absent operation")
 	if out.Len() != 0 {
 		t.Fatalf("refusal wrote a document: %s", out.Bytes())
 	}
 	// An empty scope is reported as empty, and that is not a failure.
 	var listed bytes.Buffer
-	if err := jobsCommand([]string{"list", "--endpoint", endpoint}, &listed, io.Discard); err != nil {
+	if err := jobsCommand(withRuntimeProgram(t, []string{"list", "--endpoint", endpoint}), &listed, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(listed.String(), "no work submitted by this program") {
@@ -452,13 +452,13 @@ func TestServiceCommandsRefuseWithoutARuntime(t *testing.T) {
 	}
 	for name, run := range map[string]func(io.Writer, io.Writer) error{
 		"download": func(out, diag io.Writer) error {
-			return downloadCommand([]string{"--endpoint", absent, "--timeout", "3s", "http://127.0.0.1:1/never"}, out, diag)
+			return downloadCommand(withRuntimeProgram(t, []string{"--endpoint", absent, "--timeout", "3s", "http://127.0.0.1:1/never"}), out, diag)
 		},
 		"jobs list": func(out, diag io.Writer) error {
-			return jobsCommand([]string{"list", "--endpoint", absent, "--timeout", "3s"}, out, diag)
+			return jobsCommand(withRuntimeProgram(t, []string{"list", "--endpoint", absent, "--timeout", "3s"}), out, diag)
 		},
 		"jobs show": func(out, diag io.Writer) error {
-			return jobsCommand([]string{"show", "--key", "k", "--endpoint", absent, "--timeout", "3s"}, out, diag)
+			return jobsCommand(withRuntimeProgram(t, []string{"show", "--key", "k", "--endpoint", absent, "--timeout", "3s"}), out, diag)
 		},
 	} {
 		var out, diagnostics bytes.Buffer
@@ -574,7 +574,7 @@ func TestDownloadEndsFailedOnADigestMismatch(t *testing.T) {
 	// satisfy it, however many times it is fetched.
 	wanted := sha256.Sum256([]byte("the bytes the caller asked for"))
 	sink := t.TempDir()
-	args := []string{source, "--endpoint", endpoint, "--out", sink, "--sha256", hex.EncodeToString(wanted[:]), "--json", "--timeout", "90s"}
+	args := withRuntimeProgram(t, []string{source, "--endpoint", endpoint, "--out", sink, "--sha256", hex.EncodeToString(wanted[:]), "--json", "--timeout", "90s"})
 
 	var out, diagnostics bytes.Buffer
 	exit := assertExit(t, downloadCommand(args, &out, &diagnostics), exitEnded, "download with a wrong digest")
@@ -591,7 +591,7 @@ func TestDownloadEndsFailedOnADigestMismatch(t *testing.T) {
 
 	// Terminal and left alone: the work is not adopted again behind the command.
 	listed := runJSON(t, "jobs list", func(out, diag io.Writer) error {
-		return jobsCommand([]string{"list", "--endpoint", endpoint, "--json"}, out, diag)
+		return jobsCommand(withRuntimeProgram(t, []string{"list", "--endpoint", endpoint, "--json"}), out, diag)
 	})
 	if len(listed.Snapshots) != 1 {
 		t.Fatalf("this program's scope holds %d operations, want the one that failed", len(listed.Snapshots))
@@ -604,7 +604,7 @@ func TestDownloadEndsFailedOnADigestMismatch(t *testing.T) {
 		t.Fatalf("the failure document lost its typed cause: %q", cause)
 	}
 	var shown bytes.Buffer
-	if err := jobsCommand([]string{"list", "--endpoint", endpoint}, &shown, &diagnostics); err != nil {
+	if err := jobsCommand(withRuntimeProgram(t, []string{"list", "--endpoint", endpoint}), &shown, &diagnostics); err != nil {
 		t.Fatalf("jobs list: %v", err)
 	}
 	if !strings.Contains(shown.String(), "digest_mismatch") {
@@ -661,7 +661,7 @@ func TestDownloadRetrySubmitsTheNextAttempt(t *testing.T) {
 	t.Cleanup(server.Close)
 	source := server.URL + "/thing.bin"
 	sink := t.TempDir()
-	args := []string{source, "--endpoint", endpoint, "--out", sink, "--sha256", hex.EncodeToString(sum[:]), "--json", "--timeout", "90s"}
+	args := withRuntimeProgram(t, []string{source, "--endpoint", endpoint, "--out", sink, "--sha256", hex.EncodeToString(sum[:]), "--json", "--timeout", "90s"})
 	run := func(extra ...string) (decoded, error) {
 		var out bytes.Buffer
 		err := downloadCommand(append(slices.Clone(args), extra...), &out, io.Discard)
@@ -698,7 +698,7 @@ func TestDownloadRetrySubmitsTheNextAttempt(t *testing.T) {
 
 	// Both attempts are this program's work, each its own operation.
 	listed := runJSON(t, "jobs list", func(out, diag io.Writer) error {
-		return jobsCommand([]string{"list", "--endpoint", endpoint, "--json"}, out, diag)
+		return jobsCommand(withRuntimeProgram(t, []string{"list", "--endpoint", endpoint, "--json"}), out, diag)
 	})
 	states := map[int64]string{}
 	for _, s := range listed.Snapshots {
@@ -712,13 +712,13 @@ func TestDownloadRetrySubmitsTheNextAttempt(t *testing.T) {
 
 	// A key names its latest attempt unless an attempt is given.
 	latest := runJSON(t, "jobs show --key", func(out, diag io.Writer) error {
-		return jobsCommand([]string{"show", "--key", key, "--endpoint", endpoint, "--json"}, out, diag)
+		return jobsCommand(withRuntimeProgram(t, []string{"show", "--key", key, "--endpoint", endpoint, "--json"}), out, diag)
 	})
 	if latest.Snapshot == nil || latest.Snapshot.State != "complete" || latest.Snapshot.Receipt.Identity.Attempt != 1 {
 		t.Fatalf("--key without --attempt: %+v", latest.Snapshot)
 	}
 	original := runJSON(t, "jobs show --attempt 0", func(out, diag io.Writer) error {
-		return jobsCommand([]string{"show", "--key", key, "--attempt", "0", "--endpoint", endpoint, "--json"}, out, diag)
+		return jobsCommand(withRuntimeProgram(t, []string{"show", "--key", key, "--attempt", "0", "--endpoint", endpoint, "--json"}), out, diag)
 	})
 	if original.Snapshot == nil || original.Snapshot.State != "failed" {
 		t.Fatalf("--attempt 0: %+v", original.Snapshot)

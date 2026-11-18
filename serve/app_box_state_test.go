@@ -55,7 +55,7 @@ func TestAppBoxStateFollowsDeclarationThenPerson(t *testing.T) {
 
 	// The person's own command, through the same door.
 	var out, diag bytes.Buffer
-	if err := boxCommand([]string{"app", "thirdparty", "on", "--endpoint", options.endpoint}, &out, &diag); err != nil {
+	if err := boxCommand(withRuntimeProgram(t, []string{"app", "thirdparty", "on", "--endpoint", options.endpoint}), &out, &diag); err != nil {
 		t.Fatalf("box app thirdparty on: %v\n%s", err, diag.String())
 	}
 	if got := out.String(); got != "thirdparty starts in its box from its next start.\n" {
@@ -63,7 +63,7 @@ func TestAppBoxStateFollowsDeclarationThenPerson(t *testing.T) {
 	}
 	want("thirdparty", true, applications.BoxSourcePerson)
 	out.Reset()
-	if err := boxCommand([]string{"app", "thirdparty", "--endpoint", options.endpoint}, &out, &diag); err != nil || out.String() != "thirdparty starts in its box. You set this.\n" {
+	if err := boxCommand(withRuntimeProgram(t, []string{"app", "thirdparty", "--endpoint", options.endpoint}), &out, &diag); err != nil || out.String() != "thirdparty starts in its box. You set this.\n" {
 		t.Fatalf("box app thirdparty: %q %v\n%s", out.String(), err, diag.String())
 	}
 

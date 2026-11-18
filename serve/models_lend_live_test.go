@@ -170,7 +170,7 @@ func TestLiveLendTheSmallestGGUFToLMStudio(t *testing.T) {
 	}
 	call, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	machine := client.New(options.endpoint)
+	machine := fixtureMachine(t, options.endpoint)
 	operator, err := machine.ResolveRightsOperator(call, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)

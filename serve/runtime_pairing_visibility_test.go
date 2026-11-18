@@ -27,6 +27,10 @@ import (
 	routerservice "github.com/openabstractions/abstraction-router/go/service"
 )
 
+// heldPairingListWindow is how long a list must stay unanswered while an edit
+// holds the pairing state. An early answer comes within 10 ms.
+const heldPairingListWindow = 100 * time.Millisecond
+
 type machineVisibilityListFixture struct {
 	mwire.MachineControl
 	page mwire.MachinePage
@@ -105,6 +109,20 @@ func TestPairingLastCallLifecycleAndRevision(t *testing.T) {
 	page := p.List(ctx, "", 64, func() error { return nil })
 	if page.Outcome != mwire.MachineListOutcomePage || len(page.Machines) != 1 || page.Machines[0].LastCallUnixMs <= 0 {
 		t.Fatalf("last-call page: %+v", page)
+	}
+	// An edit in progress holds the state: the list waits for it.
+	s.mu.Lock()
+	waited := make(chan mwire.MachinePage, 1)
+	go func() { waited <- p.List(ctx, "", 64, func() error { return nil }) }()
+	select {
+	case early := <-waited:
+		s.mu.Unlock()
+		t.Fatalf("the list answered during an edit: %+v", early)
+	case <-time.After(heldPairingListWindow):
+	}
+	s.mu.Unlock()
+	if page = <-waited; page.Outcome != mwire.MachineListOutcomePage || len(page.Machines) != 1 {
+		t.Fatalf("list after an edit: %+v", page)
 	}
 	after, err := os.ReadFile(s.path)
 	if err != nil || !bytes.Equal(before, after) {

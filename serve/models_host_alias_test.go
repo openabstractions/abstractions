@@ -105,7 +105,7 @@ func TestModelsHostAsKeepsThePersonsNameThroughTheRefresh(t *testing.T) {
 		t.Helper()
 		call, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		registry, err := client.New(options.endpoint).ResolveRegistry(call, client.Requirements{})
+		registry, err := fixtureMachine(t, options.endpoint).ResolveRegistry(call, client.Requirements{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -281,7 +281,7 @@ func TestModelsHostAsListsOneServableModelHeldInTheStore(t *testing.T) {
 
 	call, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	routes, err := client.New(options.endpoint).ResolveRouter(call, client.Requirements{Scope: client.ScopeLocal})
+	routes, err := fixtureMachine(t, options.endpoint).ResolveRouter(call, client.Requirements{Scope: client.ScopeLocal})
 	if err != nil {
 		t.Fatal(err)
 	}

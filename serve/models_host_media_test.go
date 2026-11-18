@@ -71,7 +71,7 @@ func TestModelsHostRefusedReplacementKeepsTheDeclaration(t *testing.T) {
 	w := newWaiting(30 * time.Second)
 	defer w.stop()
 	call, done := w.call()
-	registry, err := client.New(options.endpoint).ResolveRegistry(call, client.Requirements{})
+	registry, err := fixtureMachine(t, options.endpoint).ResolveRegistry(call, client.Requirements{})
 	done()
 	if err != nil {
 		t.Fatal(err)
@@ -365,7 +365,7 @@ func TestModelsHostConflictBeforeAnyWriteIsRetryable(t *testing.T) {
 	w := newWaiting(30 * time.Second)
 	defer w.stop()
 	call, done := w.call()
-	registry, err := client.New(options.endpoint).ResolveRegistry(call, client.Requirements{})
+	registry, err := fixtureMachine(t, options.endpoint).ResolveRegistry(call, client.Requirements{})
 	done()
 	if err != nil {
 		t.Fatal(err)
@@ -414,7 +414,7 @@ func pinnedModelHostEditor(t *testing.T, w *waiting, options runtimeFlags) model
 	t.Helper()
 	call, done := w.call()
 	defer done()
-	r, err := client.New(options.endpoint).ResolveRegistryV2(call, client.Requirements{})
+	r, err := fixtureMachine(t, options.endpoint).ResolveRegistryV2(call, client.Requirements{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -244,26 +244,42 @@ func newInferenceOperator(dir string, c *runtimeCredentials, r *router.Router, c
 }
 
 // gate decides action on account for caller: "" when permitted, else the
-// operator outcome word.
+// operator outcome word, and logs why it refused.
 func (o *inferenceOperator) gate(ctx context.Context, caller inference.Subject, action string) string {
-	if caller.Account == "" || caller.Program == "" || caller.Account != o.credentials.owner {
-		return "forbidden"
+	word, cause := o.admits(ctx, caller, action)
+	if word != "" && o.report != nil {
+		o.report(fmt.Errorf("inference: operator %s %s for account %q program %q: %s", action, word, caller.Account, caller.Program, cause))
+	}
+	return word
+}
+
+// admits is gate without the log line, for a read that lists what caller
+// may see: the word, and the missing expectation when the word is not "".
+func (o *inferenceOperator) admits(ctx context.Context, caller inference.Subject, action string) (word, cause string) {
+	switch {
+	case caller.Account == "":
+		return "forbidden", "the caller's account is unproven"
+	case caller.Program == "":
+		return "forbidden", "the caller's program is unproven"
+	case caller.Account != o.credentials.owner:
+		return "forbidden", "the caller's account is not this runtime's account " + o.credentials.owner
 	}
 	// A box is never an actor: it holds selection.manage on its own policies
 	// alone, and every operator action here (hosts, keys, audit, the gateway,
 	// budgets, other programs' and the account's selections, provider
 	// declarations) refuses it whatever its rules name.
 	if identity.ValidOneBoxSubject(caller.Program) && action != inference.ActionSelectionManage {
-		return "forbidden"
+		return "forbidden", "a box is no operator"
 	}
 	decision := o.credentials.runtimeRights.decide(ctx, rwire.Subject{Account: caller.Account, Program: caller.Program}, action, credentials.ResourceAccount)
-	switch {
-	case decision.Outcome == rwire.DecisionOutcomePermitted:
-		return ""
-	case enforce.Evaluated(decision.Outcome):
-		return "forbidden"
+	if decision.Outcome == rwire.DecisionOutcomePermitted {
+		return "", ""
 	}
-	return "unavailable"
+	cause = "the rights decision on " + credentials.ResourceAccount + " is " + decision.Outcome.String()
+	if enforce.Evaluated(decision.Outcome) {
+		return "forbidden", cause
+	}
+	return "unavailable", cause
 }
 
 func writeAtomically(path string, value any) error {

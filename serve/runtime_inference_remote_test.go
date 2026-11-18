@@ -175,7 +175,7 @@ func TestRuntimeRegistersARemoteRuntime(t *testing.T) {
 	routerHosts := func() []string {
 		call, stop := context.WithTimeout(context.Background(), 30*time.Second)
 		defer stop()
-		routes, err := client.New(options.endpoint).ResolveRouter(call, client.Requirements{})
+		routes, err := fixtureMachine(t, options.endpoint).ResolveRouter(call, client.Requirements{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -193,7 +193,7 @@ func TestRuntimeRegistersARemoteRuntime(t *testing.T) {
 		t.Fatalf("router@1 hosts lack the remote's host: %v", hosts)
 	}
 	call, stop := context.WithTimeout(context.Background(), 30*time.Second)
-	registry, err := client.New(options.endpoint).ResolveRegistryV3(call, client.Requirements{})
+	registry, err := fixtureMachine(t, options.endpoint).ResolveRegistryV3(call, client.Requirements{})
 	if err != nil {
 		stop()
 		t.Fatal(err)

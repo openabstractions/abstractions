@@ -314,7 +314,7 @@ func (f *gwLiveFixture) wsBase() string { return "ws" + strings.TrimPrefix(f.ser
 func runRights(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	var out, diagnostics bytes.Buffer
-	err := rightsCommand(args, &out, &diagnostics)
+	err := rightsCommand(withRuntimeProgram(t, args), &out, &diagnostics)
 	return out.String() + diagnostics.String(), err
 }
 
