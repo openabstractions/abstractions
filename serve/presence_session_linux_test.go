@@ -3,12 +3,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
 	credservice "github.com/openabstractions/abstraction-credentials/go/service"
 	identity "github.com/openabstractions/abstraction-identity"
@@ -92,8 +94,10 @@ func TestLinuxCallerInAnotherMountNamespaceIsNotTheProgram(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(self, "-test.run=^TestLinuxCallerInAnotherMountNamespaceIsNotTheProgram$")
+	cmd := exec.Command(self, "-test.run=^TestLinuxCallerInAnotherMountNamespaceIsNotTheProgram$", "-test.v")
 	cmd.Env = append(os.Environ(), mountNamespaceCaller+"="+endpoint)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
 		UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
@@ -102,15 +106,49 @@ func TestLinuxCallerInAnotherMountNamespaceIsNotTheProgram(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Skipf("not run: this machine starts no process in its own user and mount namespace: %v", err)
 	}
-	t.Cleanup(func() {
-		if cmd.ProcessState == nil {
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	ended := false
+	end := func() {
+		if !ended {
+			ended = true
 			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
+			<-exited
 		}
-	})
-	conn, err := l.Accept()
-	if err != nil {
-		t.Fatal(err)
+	}
+	t.Cleanup(end)
+	// The caller either calls or ends; one that ends first tells why.
+	type accepted struct {
+		conn listen.Conn
+		err  error
+	}
+	calls := make(chan accepted, 1)
+	go func() {
+		conn, err := l.Accept()
+		calls <- accepted{conn, err}
+	}()
+	// A caller that neither calls nor ends is reported with its output while
+	// half of the test's time is left, before the package's deadline ends
+	// the run without it.
+	wait := t.Context()
+	if deadline, ok := t.Deadline(); ok {
+		var cancel context.CancelFunc
+		wait, cancel = context.WithDeadline(wait, time.Now().Add(time.Until(deadline)/2))
+		defer cancel()
+	}
+	var conn listen.Conn
+	select {
+	case a := <-calls:
+		if a.err != nil {
+			t.Fatal(a.err)
+		}
+		conn = a.conn
+	case err := <-exited:
+		ended = true
+		t.Fatalf("the caller in its own namespaces ended without calling: %v\n%s", err, out.Bytes())
+	case <-wait.Done():
+		end()
+		t.Fatalf("the caller in its own namespaces neither called nor ended: %v\n%s", wait.Err(), out.Bytes())
 	}
 	defer conn.Close()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -136,8 +174,7 @@ func TestLinuxCallerInAnotherMountNamespaceIsNotTheProgram(t *testing.T) {
 	}
 	// The caller ends and its pid is free for another process: the fact
 	// was taken at bind, so the readers still see the sandbox.
-	_ = cmd.Process.Kill()
-	_ = cmd.Wait()
+	end()
 	if _, state := applicationSessionFact(peer); state != sessionSandboxed {
 		t.Fatalf("after the caller ended: %v", state)
 	}
