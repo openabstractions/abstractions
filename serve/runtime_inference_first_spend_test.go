@@ -638,8 +638,10 @@ func TestNativeFirstUseCredentialInputAndOutputAdmission(t *testing.T) {
 				if collector == nil {
 					t.Fatal("active native frame did not own its collector")
 				}
-				if deadline, ok := nativeCtx.Deadline(); !ok || time.Until(deadline) > 35*time.Second || time.Until(deadline) < 30*time.Second {
-					t.Fatalf("native aggregate call deadline: %v %t", deadline, ok)
+				// The caller stated no time limit, so the host adds none: the
+				// call ends when the caller closes.
+				if deadline, ok := nativeCtx.Deadline(); ok {
+					t.Fatalf("the host gave the native call a deadline its caller did not state: %v", deadline)
 				}
 				frame := nativeCtx.Value(collector).(*listen.FramedCall)
 				peer := inference.PeerFromContext(nativeCtx)

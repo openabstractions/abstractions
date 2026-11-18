@@ -81,7 +81,10 @@ func main() {
 	setupTransport := flag.String("setup-transport", "", "bounded loopback qualification transport startup JSON; requires -native=false -open=false -page setup")
 	registerApplication := flag.String("register-application", "", "register the application manifest in this JSON `file` (the Facade's ApplicationDescriptor) without a question; a refused one waits in Apps as Not connected; for an application's installer")
 	removeApplication := flag.String("remove-application", "", "remove the application registered under this `name` when its program is the one its installer put in place; for an application's uninstaller")
-	prepareIntegration := flag.String(prepareConnection, "", "prepare the installed "+connection.title+" MCP image and write its path to a new private installer receipt; grants no enrollment")
+	// The earlier name of -prepare-integration, which installers of 0.9.0
+	// call; it prepares the installed agent connection's integration.
+	prepareIntegration := flag.String(prepareConnection, "", "prepare the installed "+connection.title+" MCP image and write its path to a new private installer receipt; for installers of 0.9.0")
+	prepareNamed := flag.String("prepare-integration", "", "prepare the installed integration whose helper is this `name`, write its path to the new private installer receipt given as the one argument, and register the host it declares")
 	connectIntegration := flag.Bool(connectConnection, false, "open the native "+connection.title+" connection review; grants no answering permission")
 	exampleName := flag.String("review-examples", "", "private panel_review demonstration isolated runtime name")
 	exampleProgram := flag.String("review-example-program", "", "private panel_review example executable")
@@ -169,18 +172,30 @@ func main() {
 		}
 		return
 	}
-	if *prepareIntegration != "" {
+	if *prepareIntegration != "" || *prepareNamed != "" {
+		used, receipt := prepareConnection, *prepareIntegration
+		party, known := connection.party, true
 		valid := flag.NArg() == 0
+		if *prepareNamed != "" {
+			used = "prepare-integration"
+			party, known = integrationPartyOfHelper(*prepareNamed)
+			valid = flag.NArg() == 1
+			receipt = flag.Arg(0)
+		}
 		flag.Visit(func(value *flag.Flag) {
-			if value.Name != prepareConnection {
+			if value.Name != used {
 				valid = false
 			}
 		})
-		if !valid {
-			fmt.Fprintln(os.Stderr, "-"+prepareConnection+" must be used alone")
+		if !valid || !known {
+			fmt.Fprintln(os.Stderr, "-prepare-integration takes an installed integration's helper name and the receipt file, and is used alone")
 			os.Exit(2)
 		}
-		if err := runInstalledIntegrationPreparation(*prepareIntegration); err != nil {
+		if preparationElevated() {
+			fmt.Fprintln(os.Stderr, "-prepare-integration runs as the installing person, never with administrator rights")
+			os.Exit(2)
+		}
+		if err := runInstalledIntegrationPreparation(party, receipt); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(integrationPreparationExitCode(err))
 		}

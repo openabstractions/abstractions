@@ -19,7 +19,7 @@ func TestFullToolsHeadingNamesTheSenderAsTheBodyDoes(t *testing.T) {
 	previous := agentConnectorRoot
 	agentConnectorRoot = func() string { return root }
 	t.Cleanup(func() { agentConnectorRoot = previous })
-	receiver := filepath.Join(root, "oa-opencode-integration.exe")
+	receiver := filepath.Join(root, "oa-opencode-integration"+oaProgramSuffix)
 	saved := oaSameSigner
 	oaSameSigner = func(program string) bool { return program == receiver }
 	t.Cleanup(func() { oaSameSigner = saved })
@@ -61,14 +61,14 @@ func TestSelfRegisteredConnectorCopyReadsAsItsName(t *testing.T) {
 func developerMachine(t *testing.T, root, connector, installed string) {
 	t.Helper()
 	machine := t.TempDir()
-	helper := filepath.Join(machine, "oa-codex-integration", "oa-codex-integration.exe")
+	helper := filepath.Join(machine, "oa-codex-integration", "oa-codex-integration"+oaProgramSuffix)
 	if err := os.MkdirAll(filepath.Dir(helper), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(helper, []byte(installed), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "oa-codex-integration.exe"), []byte(connector), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "oa-codex-integration"+oaProgramSuffix), []byte(connector), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	saved, savedHelper, savedOwned := oaDeveloperMode, oaInstalledHelper, oaMachineOwned
@@ -90,7 +90,7 @@ func TestUnsignedDevelopmentConnectorKeepsItsName(t *testing.T) {
 	previous := agentConnectorRoot
 	agentConnectorRoot = func() string { return root }
 	t.Cleanup(func() { agentConnectorRoot = previous })
-	program := filepath.Join(root, "oa-codex-integration.exe")
+	program := filepath.Join(root, "oa-codex-integration"+oaProgramSuffix)
 	developerMachine(t, root, "helper bytes", "helper bytes")
 	names := newProgramTitler([]fwire.ApplicationEntry{
 		{Scope: fwire.ScopeLocal, Descriptor: fwire.ApplicationDescriptor{Name: "oa-codex-integration", Title: "anything", Program: program}},
@@ -112,7 +112,7 @@ func TestSelfRegisteredCopyAsksUnderItsFileName(t *testing.T) {
 	previous := agentConnectorRoot
 	agentConnectorRoot = func() string { return root }
 	t.Cleanup(func() { agentConnectorRoot = previous })
-	program := filepath.Join(root, "oa-codex-integration.exe")
+	program := filepath.Join(root, "oa-codex-integration"+oaProgramSuffix)
 	developerMachine(t, root, "copied program", "installed helper")
 	resource := grants.MessageFullToolsChatResource("oa-claude-integration", "chat-1")
 	permission := &askclient.PermissionRequest{Targets: []askclient.PermissionTarget{{Account: "account", Program: program, Action: grants.ApplicationMessageFullToolsAction, Resource: resource}}}

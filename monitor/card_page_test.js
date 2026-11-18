@@ -239,7 +239,9 @@ const tick = async () => { for (const fn of liveIntervals.values()) fn(); await 
  // An owner page whose first reads fail still marks itself ready, so a
  // screenshot of the failure is taken instead of waiting.
  {
-  const failing = { ...context, fetch: async () => { throw new Error('dial: no runtime'); }, setInterval: () => 0,
+  // call: undefined lets plainScript define the context's own call over its fetch;
+  // the first context's call would answer from the first context's fetch.
+  const failing = { ...context, call: undefined, fetch: async () => { throw new Error('dial: no runtime'); }, setInterval: () => 0,
    document: { ...context.document, documentElement: { dataset: {} } } };
   fields.clear();
   failing.window = failing;
@@ -258,7 +260,7 @@ const tick = async () => { for (const fn of liveIntervals.values()) fn(); await 
   const app = { program: 'C:\\downloader.exe', account: 'S-1-5-21-7-1001', holding: true, display: false, since: '2026-09-22T09:05:00Z', why: 'a six-hour download', rule: 'none' };
   const server = { apps: [app], edits: [] };
   const intervals = [];
-  const wakeCtx = { ...context, setInterval: fn => { intervals.push(fn); return intervals.length; }, clearInterval() {},
+  const wakeCtx = { ...context, call: undefined, setInterval: fn => { intervals.push(fn); return intervals.length; }, clearInterval() {},
    document: { ...context.document, visibilityState: 'visible', documentElement: { dataset: {} } }, location: { search: '?k=test', href: '' },
    fetch: async (path, opts) => {
     const reply = v => ({ ok: true, json: async () => v });

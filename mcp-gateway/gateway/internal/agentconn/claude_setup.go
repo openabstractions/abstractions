@@ -336,7 +336,7 @@ func applyClaudeSetup(ctx context.Context, options claudeSetupOptions, self stri
 				return errors.New("Claude user configuration location unavailable")
 			}
 		}
-		if options.name != "OpenAbstractions" || fileid.LocalPath(scopePath) != nil {
+		if options.name != "OpenAbstractions" || fileid.LocalPathContext(ctx, scopePath) != nil {
 			return errors.New("unsupported user configuration scope")
 		}
 	}
@@ -344,7 +344,7 @@ func applyClaudeSetup(ctx context.Context, options claudeSetupOptions, self stri
 		if options.action != "disconnect" || !filepath.IsAbs(options.registeredProgram) {
 			return errors.New("registered command selection is removal-only")
 		}
-		if err := fileid.LocalPath(options.registeredProgram); err != nil {
+		if err := fileid.LocalPathContext(ctx, options.registeredProgram); err != nil {
 			return errors.New("registered command must be a local absolute path")
 		}
 	}

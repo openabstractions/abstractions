@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -116,8 +117,15 @@ func permitFixtureHold(context.Context, *identity.Peer, string, string) error { 
 // unbound caller and reads unavailable.
 func fixturePeer() *identity.Peer { return &identity.Peer{} }
 
+// askerSubject is a fixture caller whose program is an absolute path on
+// this system: under C:\fixture on Windows, under /fixture elsewhere, so
+// program comparisons such as identity.SameSubjectProgram match it.
 func askerSubject(name string) resourceservice.Subject {
-	return resourceservice.Subject{Program: `C:\fixture\` + name + `.exe`, Account: "S-1-5-fixture-" + name}
+	program := `C:\fixture\` + name + `.exe`
+	if runtime.GOOS != "windows" {
+		program = "/fixture/" + name
+	}
+	return resourceservice.Subject{Program: program, Account: "S-1-5-fixture-" + name}
 }
 
 // yieldOnObserve runs one holder's side of leases@1: it waits for a yield

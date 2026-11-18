@@ -18,7 +18,7 @@ func TestFullToolsQuestionNamesTheChat(t *testing.T) {
 	previous := agentConnectorRoot
 	agentConnectorRoot = func() string { return root }
 	t.Cleanup(func() { agentConnectorRoot = previous })
-	receiver := filepath.Join(root, "oa-opencode-integration.exe")
+	receiver := filepath.Join(root, "oa-opencode-integration"+oaProgramSuffix)
 	saved := oaSameSigner
 	oaSameSigner = func(program string) bool { return program == receiver }
 	t.Cleanup(func() { oaSameSigner = saved })

@@ -776,7 +776,14 @@ func TestShippedProgramGroupReviewUsesOneActualAnswerAndCapturedImages(t *testin
 				option = "not_now"
 			}
 			answer(t, run.f, id, option)
-			deadline := time.Now().Add(3 * time.Second)
+			positive := mode == "keep" || mode == "panel-replace" || mode == "predecessor" || mode == "restart" || mode == "admission-retry"
+			// A kept answer is waited for until the test's deadline; an
+			// answer that keeps nothing is watched for unchangedWindow.
+			const unchangedWindow = 3 * time.Second
+			deadline := time.Now().Add(unchangedWindow)
+			if positive {
+				deadline = testWaitDeadline(t)
+			}
 			for time.Now().Before(deadline) {
 				rows, _, _, _, _, err := run.d.programRegistrations(run.ctx)
 				if err != nil {
@@ -791,7 +798,6 @@ func TestShippedProgramGroupReviewUsesOneActualAnswerAndCapturedImages(t *testin
 						t.Fatal("group changed Spec", record)
 					}
 				}
-				positive := mode == "keep" || mode == "panel-replace" || mode == "predecessor" || mode == "restart" || mode == "admission-retry"
 				if positive && kept == 2 {
 					return
 				}

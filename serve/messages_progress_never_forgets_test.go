@@ -45,3 +45,18 @@ func TestMessagesSendStaysSentWhenItsRecordIsUnreadable(t *testing.T) {
 		t.Fatalf("a stored message answered %+v", got)
 	}
 }
+
+// The progress loop's decisions carry no cut of OA's own; a caller without a
+// deadline still gets decisionBudget.
+func TestBackgroundDecisionsHaveNoOwnCut(t *testing.T) {
+	step, cancel := decisionStep(withOwnedBackgroundWork(t.Context()))
+	defer cancel()
+	if _, ok := step.Deadline(); ok {
+		t.Fatal("the progress loop's decision got a deadline of its own")
+	}
+	plain, cancelPlain := decisionStep(t.Context())
+	defer cancelPlain()
+	if _, ok := plain.Deadline(); !ok {
+		t.Fatal("a caller without a deadline lost decisionBudget")
+	}
+}

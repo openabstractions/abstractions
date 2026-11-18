@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	watch "github.com/openabstractions/abstraction-watch/go"
+	"log/slog"
 	"sync"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
@@ -92,6 +93,7 @@ func (a *runtimeAsks) settleSoon() {
 // keeps the request pending.
 func (a *runtimeAsks) withdrawSettledPermissions(ctx context.Context) {
 	a.noteEnforced(ctx)
+	a.withdrawDecidedFirstUse(ctx)
 	decide := a.settler.decide
 	if decide == nil {
 		return
@@ -119,6 +121,37 @@ func (a *runtimeAsks) withdrawSettledPermissions(ctx context.Context) {
 		if err != nil {
 			a.report(err)
 		}
+	}
+}
+
+// withdrawDecidedFirstUse withdraws each open first-use question whose every
+// target the person's rules now decide, permitted or denied: a rule written since it was
+// asked, such as the receiver name an installed integration answers, or a
+// Block the person set elsewhere, leaves it nothing to ask.
+func (a *runtimeAsks) withdrawDecidedFirstUse(ctx context.Context) {
+	if a.rights == nil || a.rights.policy == nil {
+		return
+	}
+	withdrawn, err := a.book.WithdrawPendingPermissions(a.rights.owner, func(p asks.PermissionRequest) bool {
+		if len(p.Targets) == 0 || ctx.Err() != nil {
+			return false
+		}
+		for _, t := range p.Targets {
+			// The person's rules alone decide here; a standing default that
+			// permits still leaves a receiver name to the person.
+			switch a.rights.policy.DecideContext(ctx, rwire.Subject{Account: t.Account, Program: t.Program}, t.Action, t.Resource).Outcome {
+			case rwire.DecisionOutcomePermitted, rwire.DecisionOutcomeDenied:
+			default:
+				return false
+			}
+		}
+		return ctx.Err() == nil
+	})
+	if err != nil {
+		a.report(err)
+	}
+	for _, record := range withdrawn {
+		slog.Info("asks: first-use question withdrawn: Rights decides it now", "question_id", record.ID, "key", record.Key)
 	}
 }
 

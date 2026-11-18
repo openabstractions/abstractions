@@ -33,7 +33,7 @@ func TestFreeMemoryAsksOnlyTheModelHostsLeaseOfThatModel(t *testing.T) {
 	book := askerBook(t, in)
 	modelHost, other := askerSubject("modelhostd"), askerSubject("otherapp")
 	panel := askerSubject("panel")
-	residents := callerResidents(book, panel, true, modelHost.Program)
+	residents := callerResidents(t, book, panel, true, modelHost.Program)
 	acquire := func(who resourceservice.Subject, amount int64, model string) string {
 		t.Helper()
 		got := book.Acquire(context.Background(), who, fixturePeer(), instrument.Card0, amount, 0)
@@ -70,7 +70,7 @@ func TestFreeMemoryAsksOnlyTheModelHostsLeaseOfThatModel(t *testing.T) {
 	}()
 	got := residents.Unload(context.Background(), &identity.Peer{}, modelHostName, "qwen")
 	request := <-answered
-	if request.Lease != held || request.Reason != resclient.UnloadReason(true, panel.Program) {
+	if request.Lease != held || request.Reason != resclient.UnloadReason(false, panel.Program) {
 		t.Fatalf("the model host was asked %+v", request)
 	}
 	if got.Outcome != routerwire.ResidentOutcomeUnloaded || got.Freed != 40*askersGiB {
@@ -100,20 +100,20 @@ func TestFreeMemoryAsksOnlyTheModelHostsLeaseOfThatModel(t *testing.T) {
 	}
 }
 
-// callerResidents serves residents@1 over book for one caller, the person
-// or an app, whose model host runs hosts.
-func callerResidents(book *resourceservice.Book, caller resourceservice.Subject, person bool, hosts ...string) *runtimeResidents {
-	return &runtimeResidents{book: book, modelHosts: func() []string { return hosts },
-		person:  func(context.Context, *identity.Peer) bool { return person },
+// callerResidents serves residents@1 over book for one caller, the Panel
+// window or an app, whose model host runs hosts, with the runtime's change
+// gate over a real policy and asks Book and no presenter.
+func callerResidents(t *testing.T, book *resourceservice.Book, caller resourceservice.Subject, panel bool, hosts ...string) *runtimeResidents {
+	c, r := changeGateUnit(t, true)
+	r.operatorDirect = func(*identity.Peer) bool { return panel }
+	return &runtimeResidents{book: book, modelHosts: func() []string { return hosts }, gate: func() *rightsChanges { return c },
 		subject: func(*identity.Peer) (resourceservice.Subject, error) { return caller, nil }}
 }
 
-// The console image's Unload of a model whose app the person keeps asks
-// nothing and reads forbidden, "Use the OpenAbstractions Panel for this.",
-// until operatorRoute asks the person; the Panel window's Unload of the
-// same model passes the switch and asks the model host in the Panel's name
-// with the person's cause.
-func TestFreeMemoryPastTheKeepSwitchIsThePanelWindowsAlone(t *testing.T) {
+// With no presenter watching, an Unload of a model whose app the person
+// keeps asks nothing and reads kept, the console image's and the Panel
+// window's alike: past the switch only the elevated route or an Allow acts.
+func TestFreeMemoryPastTheKeepSwitchReadsKeptWithoutAPresenter(t *testing.T) {
 	in := newAskerFixture(120 * askersGiB)
 	modelHost := askerSubject("modelhostd")
 	table := resourceservice.NewTable(in, nil, time.Nanosecond)
@@ -134,19 +134,16 @@ func TestFreeMemoryPastTheKeepSwitchIsThePanelWindowsAlone(t *testing.T) {
 	}
 	book.Label(modelHost, held.Lease.ID, "qwen")
 	console := askerSubject("openabstractions")
-	got := callerResidents(book, console, false, modelHost.Program).Unload(context.Background(), &identity.Peer{}, modelHostName, "qwen")
-	if got.Outcome != routerwire.ResidentOutcomeForbidden || got.Reason != usePanel {
+	got := callerResidents(t, book, console, false, modelHost.Program).Unload(context.Background(), &identity.Peer{}, modelHostName, "qwen")
+	if got.Outcome != routerwire.ResidentOutcomeKept || got.Reason != errHeldNoPresenter.Error() {
 		t.Fatalf("the console's Free memory on a kept app read %+v", got)
 	}
-	waited, stop := context.WithCancel(context.Background())
-	stop()
 	panel := askerSubject("panel")
-	if got := callerResidents(book, panel, true, modelHost.Program).Unload(waited, &identity.Peer{}, modelHostName, "qwen"); got.Outcome != routerwire.ResidentOutcomeUnloading {
-		t.Fatalf("the person's Free memory on a kept app read %+v", got)
+	if got := callerResidents(t, book, panel, true, modelHost.Program).Unload(context.Background(), &identity.Peer{}, modelHostName, "qwen"); got.Outcome != routerwire.ResidentOutcomeKept {
+		t.Fatalf("the Panel window's Free memory on a kept app read %+v", got)
 	}
-	page, err := book.Observe(context.Background(), modelHost, "", 10000)
-	if err != nil || len(page.Requests) != 1 || page.Requests[0].Reason != resclient.UnloadReason(true, panel.Program) {
-		t.Fatalf("the kept model host was asked %+v, %v", page.Requests, err)
+	if page, err := book.Observe(context.Background(), modelHost, "", 0); err == nil && len(page.Requests) != 0 {
+		t.Fatalf("the kept model host was asked %+v", page.Requests)
 	}
 }
 

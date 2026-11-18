@@ -85,7 +85,7 @@ var rightsActionPlain = map[string]string{
 	"abstraction.credentials/apply":         "use saved credentials",
 	"abstraction.storage/inventory.provide": "provide a model list",
 	"abstraction.storage/inventory.read":    "read the model list",
-	"abstraction.storage/lend":              "lend stored models",
+	"abstraction.storage/lend":              "run its models in an engine",
 	// abstraction-storage/go's BorrowAction, enforced by residencyd.
 	"abstraction.storage/borrow":              "borrow model memory",
 	"abstraction.facade/application.read":     "see the app list",

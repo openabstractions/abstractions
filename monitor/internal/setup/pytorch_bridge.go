@@ -175,7 +175,7 @@ func (j Journal) allocatePyTorchRoot(ctx context.Context, expected State, root s
 	if effect.ComponentRootKey != "" {
 		return expected, false, pyTorchRootMatches(effect, root)
 	}
-	if err := identity.LocalPath(root); err != nil {
+	if err := identity.LocalPathContext(ctx, root); err != nil {
 		return expected, false, err
 	}
 	// Mkdir is the atomic absence check; an existing personal root is kept.

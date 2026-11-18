@@ -327,7 +327,7 @@ func readMessagePair(raw []byte) (messagePair, error) {
 		return p, errors.New("messages: invalid pair index")
 	}
 	seen := map[string]bool{}
-	if len(p.Starts) > messageStartChargeLimit {
+	if len(p.Starts) > messageIndexEntries {
 		return p, errors.New("messages: invalid startup charges")
 	}
 	for _, charge := range p.Starts {

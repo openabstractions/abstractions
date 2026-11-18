@@ -29,6 +29,9 @@ type ownedMessageStarts struct {
 	d    *applicationDirectory
 	ctx  context.Context
 	rows map[*ownedApplicationSession]*ownedMessageStart
+	// hosts names the app process each attempt launched, so the message can
+	// keep it and never start a second one while it runs.
+	hosts map[string]ownedHostNote
 	// turns are the running woken turns, which recheckTurns decides again.
 	turns map[*wokenTurn]struct{}
 	// Failed exit observations stay available to Stop until message expiry.
@@ -43,6 +46,47 @@ func newOwnedMessageStartLauncher(d *applicationDirectory, lifetime context.Cont
 	b := &ownedMessageStarts{d: d, ctx: lifetime, rows: map[*ownedApplicationSession]*ownedMessageStart{}, changed: make(chan struct{}), open: openMessageStartImage, start: startOwnedApplication}
 	d.messageStartOwned = b
 	return b.launch
+}
+
+// ownedHostNote is the app process one attempt launched and when it was noted.
+type ownedHostNote struct {
+	binding ownedApplicationBinding
+	at      time.Time
+}
+
+// ownedHostNoteKept is twice the longest readiness wait of a message start.
+const ownedHostNoteKept = 2 * time.Minute
+
+func (b *ownedMessageStarts) noteHost(attempt string, binding ownedApplicationBinding) {
+	if binding.pid <= 0 || binding.started.IsZero() {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.hosts == nil {
+		b.hosts = map[string]ownedHostNote{}
+	}
+	// A host noted after its start already returned is never taken; it goes
+	// after twice the longest readiness wait, when no start can still take it.
+	now := time.Now()
+	for prior, note := range b.hosts {
+		if now.Sub(note.at) > ownedHostNoteKept {
+			delete(b.hosts, prior)
+		}
+	}
+	b.hosts[attempt] = ownedHostNote{binding: binding, at: now}
+}
+
+// takeHost returns and forgets the app process an attempt launched.
+func (b *ownedMessageStarts) takeHost(attempt string) (int, time.Time) {
+	if b == nil {
+		return 0, time.Time{}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	note := b.hosts[attempt]
+	delete(b.hosts, attempt)
+	return note.binding.pid, note.binding.started
 }
 
 func (b *ownedMessageStarts) notifyLocked() { close(b.changed); b.changed = make(chan struct{}) }
@@ -134,6 +178,7 @@ func (b *ownedMessageStarts) run(wait context.Context, request applicationMessag
 	// A revoke of the turn waits for the launcher and every process it
 	// started, and stops them at its deadline.
 	b.attachLaunch(turn, session.launch)
+	b.noteHost(request.Attempt, session.bindingValue())
 	row := &ownedMessageStart{ctx: lifetime, request: request, authority: authority}
 	b.mu.Lock()
 	b.rows[session] = row

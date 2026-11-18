@@ -186,3 +186,55 @@ func TestStartReadyRequiresAllRuntimeContracts(t *testing.T) {
 		})
 	}
 }
+
+// RULING-2026-12-22-call-budget.md: a call without a limit reaches start
+// through the SDK's runtime activation, and start ends on events. A started
+// runtime that exits ends start at once; one that lives and never becomes
+// ready ends at start's readiness limit (here the test's own cancellation).
+func TestStartEndsWhenTheStartedRuntimeExits(t *testing.T) {
+	exited := make(chan error, 1)
+	probes := 0
+	h := startHooks{guard: func() error { return nil },
+		activate: func(context.Context) error { exited <- errors.New("exit status 5"); return nil },
+		exited:   exited,
+		ready:    func(context.Context) (bool, error) { probes++; return false, nil }}
+	err := startInstalled(context.Background(), h)
+	if err == nil || !strings.Contains(err.Error(), startFailed) || !strings.Contains(err.Error(), "exited before it was ready: exit status 5") {
+		t.Fatalf("start after the runtime exited: %v", err)
+	}
+	if probes > 3 {
+		t.Fatalf("start probed %d times after the runtime exited", probes)
+	}
+}
+
+func TestStartEndsAtTheReadinessLimitWhenTheRuntimeLivesUnready(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	probes := 0
+	h := startHooks{guard: func() error { return nil },
+		activate: func(context.Context) error { return nil },
+		exited:   make(chan error),
+		ready: func(context.Context) (bool, error) {
+			probes++
+			if probes == 3 {
+				cancel() // the readiness limit ends
+			}
+			return false, nil
+		}}
+	err := startInstalled(ctx, h)
+	if err == nil || !strings.Contains(err.Error(), startFailed+": the runtime was not ready within the start limit") {
+		t.Fatalf("start of a runtime that never gets ready: %v", err)
+	}
+}
+
+func TestStartedRuntimeThatIsAlreadyServedIsReady(t *testing.T) {
+	exited := make(chan error, 1)
+	probes := 0
+	h := startHooks{guard: func() error { return nil },
+		activate: func(context.Context) error { exited <- nil; return nil },
+		exited:   exited,
+		ready:    func(context.Context) (bool, error) { probes++; return probes > 2, nil }}
+	if err := startInstalled(context.Background(), h); err != nil {
+		t.Fatalf("a second supervisor's exit with the runtime served: %v", err)
+	}
+}

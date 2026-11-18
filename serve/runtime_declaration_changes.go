@@ -191,8 +191,8 @@ func (c *rightsChanges) applyDeclaration(by rwire.Subject, change rwire.PolicyCh
 // requestDeclaration holds a declaration the person must confirm and asks
 // them, with asked in place of rights.change when it is set; apply runs on
 // the person's yes. It returns the request's state.
-func (c *rightsChanges) requestDeclaration(by rwire.Subject, change rwire.PolicyChange, asked *changeQuestion, apply func(context.Context) bool) rwire.ChangeRequestState {
-	req, outcome := c.admitAsking(by, change, func(ctx context.Context) (rwire.ChangeRequestOutcome, string) {
+func (c *rightsChanges) requestDeclaration(by rwire.Subject, who requester, change rwire.PolicyChange, asked *changeQuestion, apply func(context.Context) bool) rwire.ChangeRequestState {
+	req, outcome := c.admitAsking(by, who, change, func(ctx context.Context) (rwire.ChangeRequestOutcome, string) {
 		if c.applyDeclaration(by, change, routeAllowed, func() bool { return apply(ctx) }) {
 			return rwire.ChangeRequestOutcomeApplied, ""
 		}

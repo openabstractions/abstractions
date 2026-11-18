@@ -208,15 +208,25 @@ func runtimeMessageStartSettings(ctx context.Context, options runtimeFlags) (mes
 		}
 		*target = value.Boolean
 	}
-	rate := values["messages_start_per_hour"]
-	if rate == nil || rate.Kind != wire.ValueKindChoice {
-		return messageStartSettings{}, errors.New("messages: invalid start rate")
-	}
-	settings.PerHour, err = strconv.Atoi(rate.Choice)
-	if err != nil || !validMessageStartRate(settings.PerHour) {
-		return messageStartSettings{}, errors.New("messages: invalid start rate")
+	if settings.PerHour, err = messageStartRateValue(values["messages_start_per_hour"]); err != nil {
+		return messageStartSettings{}, err
 	}
 	return settings, nil
+}
+
+// messageStartRateValue reads the stored hourly start setting.
+func messageStartRateValue(rate *wire.Value) (int, error) {
+	if rate == nil || rate.Kind != wire.ValueKindChoice {
+		return 0, errors.New("messages: invalid start rate")
+	}
+	if rate.Choice == messageStartNoLimitChoice {
+		return messageStartNoLimit, nil
+	}
+	perHour, err := strconv.Atoi(rate.Choice)
+	if err != nil || !validMessageStartRate(perHour) {
+		return 0, errors.New("messages: invalid start rate")
+	}
+	return perHour, nil
 }
 
 func configureRuntimeMessageStartSettings(applications *applicationsHost, options runtimeFlags) {

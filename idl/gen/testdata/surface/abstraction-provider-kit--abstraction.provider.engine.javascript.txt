@@ -28,6 +28,7 @@ enum LoanKind
   DeviceDmabuf
   DeviceMetalShared
   Path
+  Promise
 enum Processor
   Gpu
   Cpu

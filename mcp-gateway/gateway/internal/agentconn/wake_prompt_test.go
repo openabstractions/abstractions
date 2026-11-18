@@ -148,7 +148,7 @@ func TestShortWakeTicketCollisionAndExpiry(t *testing.T) {
 		t.Fatal("retained collision was not redrawn", second, err)
 	}
 	// A ticketless read takes only a pointer within its lease.
-	at = at.Add(codexWakeLease)
+	at = at.Add(wakeTicketLease)
 	if _, ok, err := state.ConfirmChatWake(ctx, ""); err != nil || ok {
 		t.Fatal("expired pointer taken by a ticketless read", ok, err)
 	}

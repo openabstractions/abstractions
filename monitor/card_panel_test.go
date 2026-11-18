@@ -17,7 +17,6 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-resource/go/instrument"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
-	rights "github.com/openabstractions/abstraction-rights/go"
 )
 
 // fakeInstrument reports the samples a test writes, the same fixture shape
@@ -206,7 +205,7 @@ func cardAwakeTestTable(t *testing.T) *resourceservice.Table {
 
 func panelCardAwakeRuntime(t *testing.T, policy resourceservice.Policy) {
 	t.Helper()
-	prefix := fmt.Sprintf("panel-card-awake-%d-%d", os.Getpid(), time.Now().UnixNano())
+	prefix := fmt.Sprintf("card-awake-%d-%d", os.Getpid(), panelRuntimeSerial.Add(1))
 	panelConfigRuntimeWith(t, func(o *host.Options) {
 		o.ResourceTable = cardAwakeTestTable(t)
 		o.ResourceTableEndpoint = listen.Endpoint(prefix + "-resource-table")
@@ -282,7 +281,11 @@ func TestCardAwakeEmptyTableDoesNotConsultLegacyRights(t *testing.T) {
 func cardAwakeEmptyTableDoesNotConsultLegacyRights(t *testing.T) {
 	t.Helper()
 	own(t)
-	legacyState := rights.DefaultStateDir()
+	config, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyState := filepath.Join(config, "openabstractions", "rights")
 	if err := os.MkdirAll(legacyState, 0o700); err != nil {
 		t.Fatal(err)
 	}

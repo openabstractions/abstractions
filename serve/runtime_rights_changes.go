@@ -21,12 +21,12 @@ import (
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/fileid"
-	"github.com/openabstractions/abstraction-identity/listen"
 
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rightsservice "github.com/openabstractions/abstraction-rights/go/authorization"
 	"github.com/openabstractions/abstraction-rights/go/service/enforce"
+	"unicode"
 )
 
 // Rights changes through operator programs (rights RIGHTS-O17, asks ASK-O17;
@@ -70,6 +70,15 @@ type rightsChanges struct {
 	now      func() time.Time
 	// observeStart is the native admission checkpoint for the fixture.
 	observeStart func(string, time.Duration)
+	// presenter reports whether a question presenter watches now; nil is
+	// none (operatorRoute).
+	presenter func() bool
+	// title is the registered title of the app whose program is program,
+	// empty for an unregistered one; nil reads none.
+	title func(program string) string
+	// launcherOf reads a peer's launcher, its path, account and code
+	// (identity ID-S2); nil uses readLauncherStep.
+	launcherOf func(*identity.Peer) (parent *identity.Peer, path, account string, code identity.Code, ok bool)
 
 	mu       sync.Mutex
 	requests []*changeRequest
@@ -79,6 +88,8 @@ type rightsChanges struct {
 // changeRequest is one request as the runtime holds it. Every field but the
 // settled state is fixed at admission.
 type changeRequest struct {
+	// asker is the program the question was admitted under.
+	asker    string
 	id       string
 	by       rwire.Subject
 	change   rwire.PolicyChange
@@ -97,6 +108,13 @@ type changeRequest struct {
 	apply func(context.Context) (rwire.ChangeRequestOutcome, string)
 	// asked is the question the person answers; nil is rights.change.
 	asked *changeQuestion
+	// held marks a request operatorRoute holds for its calls: waiting counts
+	// the calls that wait on it, under rightsChanges.mu, and performed runs
+	// the allowed act once for all of them.
+	held      bool
+	waiting   int
+	performed sync.Once
+	result    any
 	// set is the set of permits a RequestSetRules request carries; change
 	// then carries the same set under changeKindSet, which never leaves the
 	// runtime. A set request's state reads with change absent.
@@ -355,7 +373,7 @@ func (c *rightsChanges) request(ctx context.Context, peer *identity.Peer, by rwi
 	if c.asks == nil {
 		return rightsservice.ChangeResult{State: rwire.ChangeRequestState{Outcome: rwire.ChangeRequestOutcomeUnavailable}}, nil
 	}
-	req, outcome := c.admitWith(by, change, nil)
+	req, outcome := c.admitWith(by, c.requesterOf(peer, by), change, nil)
 	if req == nil {
 		return rightsservice.ChangeResult{State: rwire.ChangeRequestState{Outcome: outcome}}, nil
 	}
@@ -522,24 +540,39 @@ func changeKey(by rwire.Subject, change rwire.PolicyChange) string {
 
 // admitWith holds a new request and asks the person, or joins the same pending
 // request from the same program.
-func (c *rightsChanges) admitWith(by rwire.Subject, change rwire.PolicyChange, apply func(context.Context) (rwire.ChangeRequestOutcome, string)) (*changeRequest, rwire.ChangeRequestOutcome) {
-	return c.admitAsking(by, change, apply, nil)
+func (c *rightsChanges) admitWith(by rwire.Subject, who requester, change rwire.PolicyChange, apply func(context.Context) (rwire.ChangeRequestOutcome, string)) (*changeRequest, rwire.ChangeRequestOutcome) {
+	req, outcome, full := c.admitKeyed(by, who, changeKey(by, change), change, apply, nil, false)
+	logFull(by, full)
+	return req, outcome
 }
 
 // admitAsking is admitWith asking asked in place of rights.change.
-func (c *rightsChanges) admitAsking(by rwire.Subject, change rwire.PolicyChange, apply func(context.Context) (rwire.ChangeRequestOutcome, string), asked *changeQuestion) (*changeRequest, rwire.ChangeRequestOutcome) {
+func (c *rightsChanges) admitAsking(by rwire.Subject, who requester, change rwire.PolicyChange, apply func(context.Context) (rwire.ChangeRequestOutcome, string), asked *changeQuestion) (*changeRequest, rwire.ChangeRequestOutcome) {
+	req, outcome, full := c.admitKeyed(by, who, changeKey(by, change), change, apply, asked, false)
+	logFull(by, full)
+	return req, outcome
+}
+
+// admitKeyed is admitAsking with the request's key given: a held act's key
+// names the act, which no policy change describes. A request admitted to
+// hold counts the calls that wait on it, and a joining call counts itself.
+// full, with an unavailable outcome, says which limit on open questions
+// refused the request; nil for any other outcome.
+func (c *rightsChanges) admitKeyed(by rwire.Subject, who requester, key string, change rwire.PolicyChange, apply func(context.Context) (rwire.ChangeRequestOutcome, string), asked *changeQuestion, hold bool) (_ *changeRequest, _ rwire.ChangeRequestOutcome, full error) {
 	// Engine check's runtime asks the person nothing: a change from any
 	// program but its launcher is forbidden (architect ruling 48a.1).
 	if c.r.engineCheck {
-		return nil, rwire.ChangeRequestOutcomeForbidden
+		return nil, rwire.ChangeRequestOutcomeForbidden, nil
 	}
-	key := changeKey(by, change)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	pending, total := 0, 0
 	for _, held := range c.requests {
 		if held.key == key && held.outcome == rwire.ChangeRequestOutcomePending {
-			return held, rwire.ChangeRequestOutcomePending
+			if held.held {
+				held.waiting++
+			}
+			return held, rwire.ChangeRequestOutcomePending, nil
 		}
 		if held.outcome == rwire.ChangeRequestOutcomePending {
 			total++
@@ -548,39 +581,65 @@ func (c *rightsChanges) admitAsking(by rwire.Subject, change rwire.PolicyChange,
 			}
 		}
 	}
-	if pending >= maxPendingPerRequester || total >= maxPendingPerAccount || c.asks == nil {
-		return nil, rwire.ChangeRequestOutcomeUnavailable
-	}
-	if !c.roomLocked() {
-		return nil, rwire.ChangeRequestOutcomeUnavailable
+	switch {
+	case c.asks == nil:
+		return nil, rwire.ChangeRequestOutcomeUnavailable, nil
+	case pending >= maxPendingPerRequester:
+		return nil, rwire.ChangeRequestOutcomeUnavailable, tooManyOpen(who.words)
+	case total >= maxPendingPerAccount, !c.roomLocked():
+		return nil, rwire.ChangeRequestOutcomeUnavailable, tooManyOpen("")
 	}
 	now := c.now()
 	expires := now.Add(c.lifetime)
 	code := newChangeCode()
-	slots, questionKey := c.questionSlots(by, change, code, expires), asks.RightsChangeKey
+	slots, questionKey := c.questionSlots(who, change, code, expires), asks.RightsChangeKey
 	if asked != nil {
 		questionKey, slots = asked.key, map[string]string{"code": code, "until": expires.UTC().Format(time.RFC3339)}
 		for name, value := range asked.slots {
 			slots[name] = value
 		}
 	}
-	record, outcome, err := c.asks.book.AskApplicationAs(c.asks.scope, c.r.self().Program, "rights-change:"+code, questionKey, slots,
-		listen.Seen{Why: "runtime-owned rights change request"}, asks.Publisher{})
+	askerProgram, publisher, seen := c.asker(who)
+	record, outcome, err := c.asks.book.AskApplicationAs(c.asks.scope, askerProgram, "rights-change:"+code, questionKey, slots, seen, publisher)
 	if err != nil || outcome != "pending" {
 		if err != nil && c.asks.report != nil {
 			c.asks.report(err)
 		}
-		return nil, rwire.ChangeRequestOutcomeUnavailable
+		if errors.Is(err, asks.ErrApplicationCapacity) {
+			return nil, rwire.ChangeRequestOutcomeUnavailable, tooManyOpen(who.words)
+		}
+		return nil, rwire.ChangeRequestOutcomeUnavailable, nil
 	}
-	req := &changeRequest{id: record.ID, by: by, change: change, question: record.ID, expires: expires, key: key,
-		outcome: rwire.ChangeRequestOutcomePending, done: make(chan struct{}), apply: apply, asked: asked, set: heldSet(change)}
+	req := &changeRequest{id: record.ID, by: by, change: change, question: record.ID, expires: expires, key: key, asker: askerProgram,
+		outcome: rwire.ChangeRequestOutcomePending, done: make(chan struct{}), apply: apply, asked: asked, held: hold, set: heldSet(change)}
+	if hold {
+		req.waiting = 1
+	}
 	c.requests = append(c.requests, req)
 	c.workers.Add(1)
 	go func() {
 		defer c.workers.Done()
 		c.settle(req)
 	}()
-	return req, rwire.ChangeRequestOutcomePending
+	return req, rwire.ChangeRequestOutcomePending, nil
+}
+
+// logFull writes the limit that refused a change request to the log: the
+// change request's wire carries no reason.
+func logFull(by rwire.Subject, full error) {
+	if full != nil {
+		slog.Info("permission change not asked", "program", by.Program, "reason", full.Error())
+	}
+}
+
+// tooManyOpen is the reason a request reads when a limit on open questions
+// refused it: words' own limit, or the computer's when words is empty.
+func tooManyOpen(words string) error {
+	if words == "" {
+		return errors.New("Too many questions are open on this computer. Answer them, then try again.")
+	}
+	first, size := utf8.DecodeRuneInString(words)
+	return errors.New(string(unicode.ToUpper(first)) + words[size:] + " has too many questions open. Answer them, then try again.")
 }
 
 // roomLocked makes room for one more request by dropping the oldest settled
@@ -662,7 +721,9 @@ func (c *rightsChanges) answer(req *changeRequest) (allowed, answered bool) {
 	if req.asked != nil {
 		key, yes = req.asked.key, req.asked.yes
 	}
-	exact := record.Key == key && record.AskerProgram == c.r.self().Program && record.AnsweredBy == asks.AnsweredByOperator
+	// The question is the one this request admitted, under the asker it
+	// recorded: the runtime, or the launcher it names.
+	exact := record.Key == key && identity.SameSubjectProgram(record.AskerProgram, req.asker) && record.AnsweredBy == asks.AnsweredByOperator
 	return exact && record.Option == yes && record.Yes, true
 }
 
@@ -794,7 +855,7 @@ func (c *rightsChanges) apply(ctx context.Context, by rwire.Subject, change rwir
 			result.Action = &actionEdit
 			result.State.Outcome, result.State.Revision = actionOutcome(actionEdit.Outcome), actionEdit.Revision
 			if actionEdit.Outcome == rwire.ActionEditOutcomeExhausted {
-				slog.Warn("rights: the permissions store is full (4 MiB); the action was not registered", "action", change.Action)
+				slog.Warn("rights: The permissions store is full: registered actions and descriptions use 4 MiB.", "action", change.Action)
 			}
 		}
 		if err != nil {
@@ -931,7 +992,7 @@ func (c *rightsChanges) requesterWords(program string) string {
 	if c.r.isOperator(program) {
 		return "the command line"
 	}
-	return asks.AskerDisplay(program)
+	return c.appWords(program)
 }
 
 // changeWords is the service's own wording of a change, completing "Let
@@ -1022,7 +1083,7 @@ func programFit(program string, limit int) string {
 	return slotWords(string(head[:min(keep, len(head))]) + "…" + string(base))
 }
 
-func (c *rightsChanges) questionSlots(by rwire.Subject, change rwire.PolicyChange, code string, expires time.Time) map[string]string {
+func (c *rightsChanges) questionSlots(who requester, change rwire.PolicyChange, code string, expires time.Time) map[string]string {
 	program, action, resource := "-", "-", "-"
 	switch change.Kind {
 	case rwire.ChangeKindSetRule, rwire.ChangeKindRevokeRule:
@@ -1046,7 +1107,7 @@ func (c *rightsChanges) questionSlots(by rwire.Subject, change rwire.PolicyChang
 			program = "-"
 		}
 	}
-	return map[string]string{"requester": slotWords(c.requesterWords(by.Program)), "change": slotWords(c.changeText(change)),
+	return map[string]string{"requester": slotWords(who.words), "change": slotWords(c.changeText(change)),
 		"program": programSlot(program), "action": slotWords(action), "resource": slotWords(resource),
 		"code": code, "until": expires.UTC().Format(time.RFC3339)}
 }

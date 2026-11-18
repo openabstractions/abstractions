@@ -26,6 +26,7 @@ inline constexpr std::int32_t kIpcDefaultMaxFrame
 inline constexpr std::int32_t kIpcClientMaxFrame
 inline constexpr std::int32_t kIpcWireMaxFrame
 inline constexpr std::int32_t kIpcDefaultCallBudgetMs
+inline constexpr std::int32_t kIpcIoIdleMs
 inline constexpr std::int32_t kIpcRequestMaxFrame
 inline constexpr std::int32_t kIpcTooLarge
 inline constexpr std::int32_t kIpcBusy

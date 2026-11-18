@@ -1251,7 +1251,7 @@ func TestRuntimeInferenceDiagnosticSinkFailureDoesNotDuplicateWork(t *testing.T)
 	}
 	select {
 	case <-sink.called:
-	case <-time.After(2 * time.Second):
+	case <-testWait(t):
 		t.Fatal("diagnostic sink was not called")
 	}
 	if sink.writes.Load() != 1 {

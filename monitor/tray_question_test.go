@@ -151,8 +151,8 @@ func TestTrayQuestionViewNamesApplicationPublisherAndPlainAction(t *testing.T) {
 
 func TestTrayQuestionViewSaysWhenPublisherIsUnverified(t *testing.T) {
 	prompt := trayQuestionView(firstUseFixture("q1", `C:\tools\bun.exe`, "abstraction.model/lookup", "hf"), trayPublisher{})
-	if prompt.Instruction != "Allow bun (not registered) to look up models?" || prompt.Content != "Publisher not verified." ||
-		!strings.Contains(prompt.Details, "Request: look up models in the model registry \u201chf\u201d.") {
+	if prompt.Instruction != "Allow bun (not registered) to look up models at Hugging Face?" || prompt.Content != "Publisher not verified." ||
+		!strings.Contains(prompt.Details, "Request: look up models at Hugging Face.") {
 		t.Fatalf("unverified prompt = %+v", prompt)
 	}
 	unnamed := trayQuestionView(firstUseFixture("q1", `C:\tools\app.exe`, "abstraction.model/lookup", "hf"), trayPublisher{Trusted: true})
@@ -192,7 +192,7 @@ func TestTrayQuestionViewNamesASignedProgramByItsDescription(t *testing.T) {
 
 	// The same host's other questions keep the script-host line.
 	lookup := trayQuestionView(firstUseFixture("q12", program, "abstraction.model/lookup", "hf"), powershell)
-	if lookup.Instruction != "Allow Windows PowerShell to look up models?" || lookup.Content != "It runs scripts that aren't verified." {
+	if lookup.Instruction != "Allow Windows PowerShell to look up models at Hugging Face?" || lookup.Content != "It runs scripts that aren't verified." {
 		t.Fatalf("a script host's lookup question: %+v", lookup)
 	}
 	curl := trayQuestionView(firstUseFixture("q13", `C:\Windows\System32\curl.exe`, "abstraction.inference/complete", "host:lemonade"),
@@ -209,7 +209,7 @@ func TestTrayQuestionViewNamesASignedProgramByItsDescription(t *testing.T) {
 
 	opencode := trayQuestionView(firstUseFixture("q9", `C:\apps\opencode.exe`, "abstraction.model/lookup", "hf"),
 		trayPublisher{Subject: "Example Publisher", Trusted: true, Description: "OpenCode", OriginalName: "opencode.exe"})
-	if opencode.Instruction != "Allow OpenCode to look up models?" || strings.Contains(opencode.Content, "runs scripts") {
+	if opencode.Instruction != "Allow OpenCode to look up models at Hugging Face?" || strings.Contains(opencode.Content, "runs scripts") {
 		t.Fatalf("a signed program that is no script host: %+v", opencode)
 	}
 
@@ -217,7 +217,7 @@ func TestTrayQuestionViewNamesASignedProgramByItsDescription(t *testing.T) {
 	capped := trayQuestionView(firstUseFixture("q11", `C:\apps\host.exe`, "abstraction.model/lookup", "hf"),
 		trayPublisher{Subject: "Example Publisher", Trusted: true, Description: long, OriginalName: "python.exe"})
 	shown := string([]rune(long)[:maxProgramName-1]) + "…"
-	if capped.Instruction != "Allow "+shown+" to look up models?" ||
+	if capped.Instruction != "Allow "+shown+" to look up models at Hugging Face?" ||
 		!strings.Contains(capped.Details, shown+" runs scripts; its publisher covers "+shown+" and") ||
 		strings.Contains(visibleText(capped), long) || !strings.Contains(capped.Details, "Description: "+long) {
 		t.Fatalf("a long description is shortened to %d runes in visible text and kept whole in the details: %+v", maxProgramName, capped)
@@ -225,7 +225,7 @@ func TestTrayQuestionViewNamesASignedProgramByItsDescription(t *testing.T) {
 
 	claimed := trayQuestionView(firstUseFixture("q10", program, "abstraction.model/lookup", "hf"),
 		trayPublisher{Description: "Windows PowerShell", OriginalName: "PowerShell.EXE"})
-	if claimed.Instruction != "Allow OllamaHelper (not registered) to look up models?" || strings.Contains(claimed.Content, "Windows PowerShell") ||
+	if claimed.Instruction != "Allow OllamaHelper (not registered) to look up models at Hugging Face?" || strings.Contains(claimed.Content, "Windows PowerShell") ||
 		strings.Contains(claimed.Details, "Original file name") {
 		t.Fatalf("an untrusted description must name nothing: %+v", claimed)
 	}
@@ -237,7 +237,7 @@ func TestTrayQuestionViewKeepsUnreadableResourceInDetails(t *testing.T) {
 	if strings.Contains(visibleText(prompt), "0123456789abcdef") || strings.Contains(visibleText(prompt), `D:\`) {
 		t.Fatalf("a path or hash resource must stay behind the expander: %q", visibleText(prompt))
 	}
-	if prompt.Instruction != "Allow app (not registered) to read stored content?" || !strings.Contains(prompt.Details, "Resource: "+resource) {
+	if prompt.Instruction != "Allow app (not registered) to read files OpenAbstractions keeps?" || !strings.Contains(prompt.Details, "Resource: "+resource) {
 		t.Fatalf("prompt = %+v", prompt)
 	}
 	job := trayQuestionView(firstUseFixture("q3", `C:\a\app.exe`, "abstraction.job/acceptance.submit", "abstraction.job/acceptance@1"), trayPublisher{})
@@ -282,8 +282,8 @@ func TestTrayQuestionViewWordsAPairedInputQuestion(t *testing.T) {
 
 func TestTrayQuestionViewWordsALendQuestion(t *testing.T) {
 	prompt := trayQuestionView(firstUseFixture("q6", `C:\a\app.exe`, "abstraction.storage/lend", "engine:lmstudio"), trayPublisher{})
-	if prompt.Instruction != "Allow app (not registered) to lend a model?" ||
-		!strings.Contains(prompt.Details, "Request: lend a model to the engine \u201clmstudio\u201d.") ||
+	if prompt.Instruction != "Allow app (not registered) to run its models in Lmstudio?" ||
+		!strings.Contains(prompt.Details, "Request: run its models in Lmstudio.") ||
 		!strings.Contains(prompt.Details, "Resource: engine:lmstudio") {
 		t.Fatalf("lend prompt = %+v", prompt)
 	}
@@ -293,7 +293,7 @@ func TestTrayQuestionViewWordsALendQuestion(t *testing.T) {
 		}
 	}
 	odd := trayQuestionView(firstUseFixture("q7", `C:\a\app.exe`, "abstraction.storage/lend", `engine:D:\engines\0123456789abcdef0123`), trayPublisher{})
-	if !strings.Contains(odd.Details, "Request: lend a model to an engine.") || strings.Contains(visibleText(odd), `D:\engines`) {
+	if !strings.Contains(odd.Details, "Request: run its models in an engine.") || strings.Contains(visibleText(odd), `D:\engines`) {
 		t.Fatalf("an unreadable engine name must stay behind the expander: %+v", odd)
 	}
 }
@@ -421,7 +421,7 @@ func TestWindows11PermissionCardKeepsTypedIdentityAndSecretTarget(t *testing.T) 
 	view := trayQuestionViewForPermission(record, trayPublisher{Trusted: true, Subject: "Recorded Signer", Description: "Recorded App"}, permission)
 	card := view.Permission
 	if card == nil || card.Requester != "Recorded App" || card.Publisher != "" || !strings.Contains(card.Details, "Publisher: Recorded Signer (verified)") ||
-		card.Question != "Allow Recorded App to use the credential “windows11-test-secret”?" {
+		card.Question != "Allow Recorded App to use your saved key “windows11-test-secret”?" {
 		t.Fatalf("typed card lost exact source: %+v", card)
 	}
 	if !strings.Contains(card.Details, "Access continues if the saved secret or its registration changes.") ||

@@ -470,7 +470,7 @@ func TestPresenterShowsPublisherRecordedAtAdmission(t *testing.T) {
 			surface := &fakeSurface{}
 			testPresenter(unlockedSession(), surface, operator, &fakeRules{}).present(context.Background(), record)
 			if len(surface.shown) != 1 || !strings.Contains(surface.shown[0].Details, tc.publisher) ||
-				surface.shown[0].Instruction != "Allow "+tc.program+" to look up models?" {
+				surface.shown[0].Instruction != "Allow "+tc.program+" to look up models at Hugging Face?" {
 				t.Fatalf("prompt must name %q and show %q: %+v", tc.program, tc.publisher, surface.shown)
 			}
 		})
@@ -559,7 +559,7 @@ func TestPresenterCompletesPermissionWithoutSuccessModal(t *testing.T) {
 					result = p.present(ctx, current)
 					return result
 				}, newTrayAnnouncer(), func() { opened++ })
-			if !ok || len(surface.shown) != 1 || surface.shown[0].Instruction != "Allow opencode to look up models?" {
+			if !ok || len(surface.shown) != 1 || surface.shown[0].Instruction != "Allow opencode to look up models at Hugging Face?" {
 				t.Fatalf("ok=%v prompt shown = %+v", ok, surface.shown)
 			}
 			if result.Outcome != presentAnswered || result.Answered.Decision.Outcome != askclient.OperatorDecisionOutcomeAnswered {

@@ -26,7 +26,7 @@ inline constexpr bool operator!=(EngineBackend value, std::string_view name)
 inline constexpr bool operator==(std::string_view name, EngineBackend value)
 inline constexpr bool operator!=(std::string_view name, EngineBackend value)
 inline const std::vector<std::string> kEngineBackendNames
-enum class LoanKind {Mapping, Bytes, DeviceVkNt, DeviceVkFd, DeviceHipIpc, DeviceCudaVmm, DeviceD3d12Heap, DeviceDmabuf, DeviceMetalShared, Path}
+enum class LoanKind {Mapping, Bytes, DeviceVkNt, DeviceVkFd, DeviceHipIpc, DeviceCudaVmm, DeviceD3d12Heap, DeviceDmabuf, DeviceMetalShared, Path, Promise}
 inline constexpr std::string_view wire_name(LoanKind value)
 inline std::optional<LoanKind> parse_loan_kind(std::string_view name)
 inline constexpr bool operator==(LoanKind value, std::string_view name)

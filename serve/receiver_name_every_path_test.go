@@ -20,6 +20,8 @@ func receiverPathRun(t *testing.T) (*selfRegisteredRun, *rights.DecisionPolicy) 
 	run := newSelfRegisteredRunWith(t, true)
 	run.d.receiveGrant = run.f.a.rights.receiveGrant
 	run.f.a.rights.firstUse = run.f.a.admitFirstUse
+	run.f.a.rights.firstUseAnswered = run.f.a.firstUseAnswered
+	run.f.a.rights.installedHostOnce = run.d
 	policy := run.f.a.rights.policy
 	catalog, err := grants.SelectorPermissionDefinitions(grants.SelectorServices{})
 	if err != nil {

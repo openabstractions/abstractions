@@ -119,7 +119,9 @@ func TestApplicationV3PresenceHoldNativeParkedPastSessionAge(t *testing.T) {
 				// Cross the plain Hold wait, the normal Applications receive
 				// budget, and the shorter binding age. A regression can fail
 				// immediately as soon as its old timer answers the request.
-				afterOldBudget := time.NewTimer(max(watch.MaxWait, applicationsCallBudget) + testWaitMargin)
+				// pastOldBudget carries the watch past both old budgets.
+				const pastOldBudget = 2 * time.Second
+				afterOldBudget := time.NewTimer(max(watch.MaxWait, applicationsCallBudget) + pastOldBudget)
 				defer afterOldBudget.Stop()
 				select {
 				case <-afterOldBudget.C:

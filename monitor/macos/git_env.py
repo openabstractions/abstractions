@@ -1,5 +1,30 @@
 """Environment helpers for Git commands rooted at an explicit repository."""
 import os
+from pathlib import Path
+
+# The Git for Windows folder whose bash and tools release scripts start; ABSTRACTION_GIT_FOLDER names another
+# (a byte-identical copy starts fresh while the installed files carry the per-program start-cost buildup).
+GIT_FOLDER_VARIABLE = "ABSTRACTION_GIT_FOLDER"
+INSTALLED_GIT_FOLDER = "C:/Program Files/Git"
+
+
+def git_folder(environment=None):
+    """The Git for Windows folder: ABSTRACTION_GIT_FOLDER when set, else the installed one."""
+    source = os.environ if environment is None else environment
+    return Path(source.get(GIT_FOLDER_VARIABLE) or INSTALLED_GIT_FOLDER)
+
+
+def git_bash(fallback="bash", environment=None):
+    """Git Bash on Windows (bare bash there is WSL); elsewhere the fallback shell, found on PATH."""
+    if os.name == "nt":
+        return (git_folder(environment) / "bin/bash.exe").as_posix()
+    return fallback
+
+
+def git_tools_path(environment=None):
+    """The PATH prefix that makes Git Bash's utilities and its git come from git_folder()."""
+    folder = git_folder(environment)
+    return ";".join((folder / part).as_posix() for part in ("usr/bin", "bin")) + ";"
 
 
 _REPOSITORY_OVERRIDES = {

@@ -510,7 +510,6 @@
     "openabstractions-flat/abstraction-rights/go/client/authorization.go"
    ],
    "providers": [
-    "openabstractions-flat/abstraction-rights/go/service.go",
     "openabstractions-flat/abstraction-rights/go/authorization/host.go"
    ],
    "definitions": [
@@ -586,7 +585,6 @@
     "openabstractions-flat/abstraction-asks/go/client/application.go"
    ],
    "providers": [
-    "openabstractions-flat/abstraction-asks/go/service.go",
     "openabstractions-flat/abstraction-asks/go/application/host.go"
    ],
    "definitions": [

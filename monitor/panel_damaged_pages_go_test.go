@@ -23,6 +23,27 @@ func TestEveryPanelPageSurvivesDamagedAnswers(t *testing.T) {
 	mux := http.NewServeMux()
 	panel.claudeConnectionRoutes(mux, "fixture")
 	panel.codexConnectionRoutes(mux, "fixture")
+	path := writePanelPageManifest(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "node", "panel_damaged_pages_test.js", path)
+	out, err := cmd.CombinedOutput()
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasSuffix(line, ": ok") || strings.HasPrefix(line, "page ") {
+			continue
+		}
+		t.Errorf("%s", line)
+	}
+	if err != nil {
+		t.Fatalf("damaged page answers failed: %v", err)
+	}
+}
+
+// writePanelPageManifest writes every registered Panel page with its script
+// for panel_damaged_pages_test.js and returns the file's path.
+func writePanelPageManifest(t *testing.T) string {
+	t.Helper()
 	pages := panelPages()
 	ids := make([]string, 0, len(pages))
 	for id := range pages {
@@ -51,18 +72,5 @@ func TestEveryPanelPageSurvivesDamagedAnswers(t *testing.T) {
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "node", "panel_damaged_pages_test.js", path)
-	out, err := cmd.CombinedOutput()
-	for _, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasSuffix(line, ": ok") || strings.HasPrefix(line, "page ") {
-			continue
-		}
-		t.Errorf("%s", line)
-	}
-	if err != nil {
-		t.Fatalf("damaged page answers failed: %v", err)
-	}
+	return path
 }

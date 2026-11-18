@@ -11,8 +11,8 @@ import (
 
 // VISION 2026-10-31: C-68's bounds carry over to waking existing sessions.
 // A note never starts a turn; one start per receiver per hour, also across
-// two different sessions of that receiver; and each start attempt is charged
-// to the pair budget.
+// two different sessions of that receiver, where the hour's limit holds the
+// second start for a later try.
 func TestMessagesAttachStartKeepsC68Bounds(t *testing.T) {
 	h, key, r, calls, _ := chatStartFixture(t)
 	other, otherErr := h.messages.contextForChat(context.Background(), h.directory.owner, r.Receiver, "019a6c1e-2b3d-7e4f-8a5b-000000000002", &msg.ChatBinding{ChatID: "019a6c1e-2b3d-7e4f-8a5b-000000000002"})
@@ -20,6 +20,10 @@ func TestMessagesAttachStartKeepsC68Bounds(t *testing.T) {
 		t.Fatal(otherErr)
 	}
 	allowMessageStartFixture(t, h, key, r)
+	// The person set one start an hour; the standard is no limit.
+	h.messageStartSettings = func(context.Context, string) (messageStartSettings, error) {
+		return messageStartSettings{Questions: true, Receiver: true, PerHour: 1}, nil
+	}
 	send := func(requestKey, contextName string, kind msg.Kind) (string, *messageRecord) {
 		t.Helper()
 		request := msg.SendRequest{To: "app:receiver", Context: contextName, Kind: kind, Subject: "s", Body: "b", IdempotencyKey: requestKey, ExpiresUnixMs: time.Now().Add(time.Hour).UnixMilli()}
@@ -50,9 +54,29 @@ func TestMessagesAttachStartKeepsC68Bounds(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatal("a second session of the same receiver started within the hour", calls.Load())
 	}
+	// The first session's program has ended; the second start comes due and
+	// meets the hour's limit.
 	stored, err := h.messages.readRecord(context.Background(), secondKey)
-	if err != nil || stored.Start == nil || stored.Start.State != "refused" {
-		t.Fatal("hourly refusal not recorded", stored, err)
+	if err != nil || stored.Start == nil {
+		t.Fatal(stored, err)
+	}
+	if !h.directory.lock(context.Background()) {
+		t.Fatal("lock")
+	}
+	delete(h.directory.attempts, "receiver")
+	h.directory.unlock()
+	later := time.UnixMilli(max(stored.Start.Again, time.Now().UnixMilli())).Add(time.Second)
+	h.messages.now = func() time.Time { return later }
+	if err := h.progressMessageStartSettled(context.Background(), secondKey, stored); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatal("a second session of the same receiver started within the hour", calls.Load())
+	}
+	stored, err = h.messages.readRecord(context.Background(), secondKey)
+	// The hour's limit holds the start for a later try; it is not final.
+	if err != nil || stored.Start == nil || stored.Start.State != "unknown" || stored.Start.Reason != "reservation" || stored.Start.Again == 0 {
+		t.Fatal("the hour's limit did not hold the second start", stored, err)
 	}
 	raw, err := cas.ReadLimitContext(context.Background(), h.messages.pairPath(r.Actor, r.Receiver), messageIndexLimit)
 	if err != nil {

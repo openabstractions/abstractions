@@ -128,7 +128,7 @@ func TestServeHelpIsItsOwnScopedPage(t *testing.T) {
 	if !strings.HasPrefix(serve, "Usage: openabstractions serve <capability>") {
 		t.Fatalf("serve --help does not start with its own usage line: %q", serve)
 	}
-	for _, capability := range []string{"runtime", "supervisor", "asks", "rights", "router", "logging", "config", "router-v1"} {
+	for _, capability := range []string{"runtime", "supervisor", "logging", "config", "router-v1"} {
 		if !strings.Contains(serve, "\n  "+capability) {
 			t.Fatalf("serve --help omits capability %q: %s", capability, serve)
 		}
@@ -136,7 +136,7 @@ func TestServeHelpIsItsOwnScopedPage(t *testing.T) {
 	if strings.Contains(serve, "host is its old name") {
 		t.Fatalf("serve --help retains the retired alias: %s", serve)
 	}
-	if !strings.Contains(serve, "legacy standalone question service") || !strings.Contains(serve, "legacy standalone rights service") {
+	if strings.Contains(serve, "\n  asks ") || strings.Contains(serve, "\n  rights ") || strings.Contains(serve, "\n  router ") {
 		t.Fatalf("serve --help does not distinguish standalone services from the runtime: %s", serve)
 	}
 	if strings.Contains(serve, "download") || strings.Contains(serve, "credentials") {
@@ -300,7 +300,7 @@ func TestBareCommandGroupsAreMistakesNotHelp(t *testing.T) {
 // error carries. It calls the wrapped Serve directly; nothing here spawns a
 // process or reads a real process exit status.
 func TestCapabilityUsageErrorsExitTwo(t *testing.T) {
-	for _, name := range []string{"asks", "rights", "router", "logging", "config", "router-v1"} {
+	for _, name := range []string{"logging", "config", "router-v1"} {
 		run, ok := capabilities[name]
 		if !ok {
 			t.Fatalf("no capability called %q", name)

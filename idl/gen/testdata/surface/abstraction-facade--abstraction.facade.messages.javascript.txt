@@ -154,6 +154,8 @@ enum WakeBlocked
   HelperMissing
   WakeFailed
   WakeUnsupported
+  AppClosed
+  HopLimit
 enum WakeOutcome
   Accepted
   Unsupported

@@ -1187,7 +1187,7 @@ func (d *applicationDirectory) registerApplicationV3Checked(ctx context.Context,
 		if d.receiveGrantAsked != nil {
 			grant = d.receiveGrantAsked
 		}
-		grantCtx := rightspolicy.WithBoundPeer(ctx, live)
+		grantCtx := withDeclaredHostCaller(rightspolicy.WithBoundPeer(ctx, live), source == "self")
 		if source == "self" {
 			// Only the program's own registration takes the admin answer.
 			grantCtx = withAdminConnectPath(grantCtx, held)

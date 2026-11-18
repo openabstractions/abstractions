@@ -71,6 +71,7 @@ package win
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -843,35 +844,15 @@ func (w *webView2Window) attach(pageURL string) {
 		return
 	}
 
-	proc, err := webviewCreateProc()
-	if err != nil {
-		w.failed = err
-		return
-	}
-	dataPathPtr, err := syscall.UTF16PtrFromString(filepath.Join(os.Getenv("AppData"), "Abstraction Panel"))
-	if err != nil {
-		w.failed = err
-		return
-	}
-	// The variable only matters while the browser process starts; attach
-	// returns once the controller completed or failed, and the deferred
-	// restore keeps it out of every program the Panel starts afterwards.
-	// WEBVIEW2_* variables the Panel was started with (browser arguments, a
-	// browser executable folder, a user data folder and the rest) would let
-	// whoever started it load another browser or debug this window. None
-	// reaches the browser process.
-	clearWebView2Environment()
 	_, background := webViewBackground(w.mica, appDarkMode())
-	restore, err := setEnvironment(defaultBackgroundVariable, background)
+	// The background variable only matters while the browser process
+	// starts; attach returns once the controller completed or failed, and
+	// the deferred restore keeps it out of every program the Panel starts
+	// afterwards.
+	restore, err := startWebView2Environment(filepath.Join(os.Getenv("AppData"), "Abstraction Panel"), background, w.newEnvironmentCompletedHandler(pageURL))
 	defer restore()
 	if err != nil {
 		w.failed = err
-		return
-	}
-	handler := w.newEnvironmentCompletedHandler(pageURL)
-	hr, _, _ := proc.Call(1, 0, uintptr(unsafe.Pointer(dataPathPtr)), 0, uintptr(unsafe.Pointer(handler))) //unchecked: HRESULT is the result; checkRunningInstance=1, runtimeType=0 (Evergreen)
-	if int32(hr) < 0 {
-		w.failed = fmt.Errorf("CreateWebViewEnvironmentWithOptionsInternal: %#x", uint32(hr))
 		return
 	}
 
@@ -885,6 +866,59 @@ func (w *webView2Window) attach(pageURL string) {
 		translateMessage.Call(uintptr(unsafe.Pointer(&m))) //unchecked: TranslateMessage reports whether a character was produced, never a failure
 		dispatchMessage.Call(uintptr(unsafe.Pointer(&m)))  //unchecked: DispatchMessage returns the window procedure's value, never a failure
 	}
+}
+
+// startWebView2Environment starts the Panel's browser process from the
+// runtime webviewCreateProc loaded, with dataFolder as its user data
+// folder and background as its first-frame color, and hands the
+// environment to handler. The runtime export appends
+// WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS to the browser's command line, which
+// opens a debugging port into the Panel's page, and the Panel clears every
+// WEBVIEW2_* variable before it starts the browser. The browser folder,
+// user data folder and channel overrides belong to Microsoft's loader,
+// which the Panel does not use. Policy
+// values under Software\Policies\Microsoft\Edge\WebView2 are written only
+// by an administrator, in HKCU as well as HKLM, and they stay valid; the
+// Panel logs each one that names it. restore puts the background variable
+// back and is valid even when err is not nil.
+func startWebView2Environment(dataFolder, background string, handler *environmentCompletedHandler) (restore func(), err error) {
+	restore = func() {}
+	proc, err := webviewCreateProc()
+	if err != nil {
+		return restore, err
+	}
+	dataPathPtr, err := syscall.UTF16PtrFromString(dataFolder)
+	if err != nil {
+		return restore, err
+	}
+	clearWebView2Environment()
+	logWebView2Policies()
+	restore, err = setEnvironment(defaultBackgroundVariable, background)
+	if err != nil {
+		return restore, err
+	}
+	hr, _, _ := proc.Call(1, 0, uintptr(unsafe.Pointer(dataPathPtr)), 0, uintptr(unsafe.Pointer(handler))) //unchecked: HRESULT is the result; checkRunningInstance=1, runtimeType=0 (Evergreen)
+	if int32(hr) < 0 {
+		return restore, fmt.Errorf("CreateWebViewEnvironmentWithOptionsInternal: %#x", uint32(hr))
+	}
+	return restore, nil
+}
+
+// webviewOwnsBrowser reports an error unless webview's browser process is
+// one this process started. WebView2 shares one browser among every host
+// of a user data folder, and a browser another program started on the
+// Panel's folder carries that program's arguments, a debugging port among
+// them. The Panel then opens no page and logs the browser's command line.
+func webviewOwnsBrowser(webview *coreWebView2) error {
+	var pid uint32
+	if hr := webview.vtbl.GetBrowserProcessID.call(uintptr(unsafe.Pointer(webview)), uintptr(unsafe.Pointer(&pid))); int32(hr) < 0 {
+		return fmt.Errorf("GetBrowserProcessId: %#x", uint32(hr))
+	}
+	if err := startedByThisProcess(pid); err != nil {
+		log.Printf("WebView2: the Panel opens no page in browser process %d: %v; its command line: %s", pid, err, processCommandLine(pid))
+		return fmt.Errorf("browser process %d: %w", pid, err)
+	}
+	return nil
 }
 
 // newEnvironmentCompletedHandler builds the handler and stores it on w
@@ -959,6 +993,9 @@ func (w *webView2Window) finish(pageURL string) error {
 	// GetCoreWebView2's result the same way.
 	webview.vtbl.AddRef.call(uintptr(unsafe.Pointer(webview)))
 	w.webview = webview
+	if err := webviewOwnsBrowser(webview); err != nil {
+		return err
+	}
 
 	// The same background the environment variable gave the first frame,
 	// set on the controller itself for every later navigation.

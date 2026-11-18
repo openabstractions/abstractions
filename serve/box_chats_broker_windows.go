@@ -5,9 +5,11 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	legacy "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
@@ -44,6 +46,9 @@ type boxChatsBox struct {
 	proof     keptBox
 	messaging *boxChatHelpers
 	rosterMu  sync.Mutex
+	// provedAt is when a proof of the box last succeeded, a call's or the
+	// periodic check's, in Unix nanoseconds.
+	provedAt atomic.Int64
 }
 
 type boxChatsBroker struct {
@@ -192,7 +197,7 @@ func (b *boxChatsBroker) serve(l listen.Listener, slots listen.CallAdmission, wo
 			go func() {
 				defer workers.Done()
 				defer release()
-				bounded, end := context.WithTimeout(b.ctx, boxChatCallBound)
+				bounded, end := context.WithCancel(b.ctx)
 				defer end()
 				call, err := listen.ReceiveFramed(bounded, conn, listen.Program, boxChatMessageFrame)
 				if err != nil {
@@ -267,7 +272,14 @@ func (b *boxChatsBroker) prove(ctx context.Context, caller boxChatCaller, curren
 			if current.closed {
 				return errKeptBoxImage
 			}
-			return current.proof.checkJobRoot(ctx, b.state, current.image, root)
+			if err := current.proof.checkJobRoot(ctx, b.state, current.image, root); err != nil {
+				return err
+			}
+			// Every proof of the box restarts its clock, a call's too. A
+			// decision that cannot be obtained must not end a session
+			// (RIGHTS-R23), so an unavailable retain decision never ends it.
+			current.markProved()
+			return nil
 		}
 		var err error
 		held, proof, err = holdKeptBox(ctx, b.state, caller.app.box, root.Program)
@@ -310,6 +322,7 @@ func (b *boxChatsBroker) attach(ctx context.Context, c boxChatCaller) (*boxChats
 	}
 	c.pin = pin
 	entry = &boxChatsBox{caller: c, image: held, proof: proof}
+	entry.markProved()
 	entry.messaging = newBoxChatHelpers(b.ctx, b.directory, b.output,
 		func(ctx context.Context, job *boxChatHelperJob, image applicationAgentImage, h *boxChatHelper) (func(), error) {
 			return b.record(ctx, entry, job, image, h)
@@ -355,9 +368,7 @@ func (b *boxChatsBroker) authorizeRetain(ctx context.Context, entry *boxChatsBox
 	if _, _, err := b.prove(ctx, entry.caller, entry); err != nil {
 		return errKeptBoxImage
 	}
-	subject := rights.Subject{Account: entry.caller.account, Program: entry.caller.entry.Subject}
-	checked := context.WithValue(ctx, boxRetainScopeKey{}, subject)
-	switch b.directory.authorized(checked, subject, grants.ApplicationMessageRetainAction, "app:"+entry.caller.app.box) {
+	switch b.retainDecision(ctx, entry) {
 	case legacy.ApplicationOutcomeApplied:
 		return nil
 	case legacy.ApplicationOutcomeUnavailable:
@@ -366,6 +377,15 @@ func (b *boxChatsBroker) authorizeRetain(ctx context.Context, entry *boxChatsBox
 		return errPresenceCallerRefused
 	}
 }
+
+// retainDecision decides the box's right to keep its chats, asking nobody.
+func (b *boxChatsBroker) retainDecision(ctx context.Context, entry *boxChatsBox) legacy.ApplicationOutcome {
+	subject := rights.Subject{Account: entry.caller.account, Program: entry.caller.entry.Subject}
+	checked := context.WithValue(ctx, boxRetainScopeKey{}, subject)
+	return b.directory.authorized(checked, subject, grants.ApplicationMessageRetainAction, "app:"+entry.caller.app.box)
+}
+
+func (s *boxChatsBox) markProved() { s.provedAt.Store(time.Now().UnixNano()) }
 
 // Open reserves the box's own one retained row and starts its helper with
 // this same scope held against any concurrent complete reconciliation.
@@ -576,11 +596,52 @@ func (b *boxChatsBroker) expireReceipts(now time.Time) (hasBoxes bool, next time
 	return len(b.boxes) != 0, next
 }
 
+// boxCheckProve is the proof the periodic check runs; tests replace it.
+var boxCheckProve = (*boxChatsBroker).prove
+
+// boxCheckRetain is the retain decision the periodic check runs; tests
+// replace it.
+var boxCheckRetain = (*boxChatsBroker).retainDecision
+
+// boxCheckKeepLimit is how long a box session outlives proofs that all ran
+// out of time: the bound of one call. A box whose session ended this way
+// opens a new one on its next call.
+const boxCheckKeepLimit = boxChatCallBound
+
+// currentBox reports whether a box session may stay (RIGHTS-R23). The box's
+// image and its right to keep chats are decided again, asking nobody; a
+// refusal, however late, ends the session. A decision that could not be
+// obtained keeps it. A proof of the box that ran out of its budget says
+// nothing about the box: the session stays and the next check asks again,
+// until no proof of the box, a call's or this check's, has succeeded for
+// boxCheckKeepLimit.
 func (b *boxChatsBroker) currentBox(entry *boxChatsBox) bool {
 	ctx, cancel := context.WithTimeout(b.ctx, decisionBudget)
 	defer cancel()
-	_, _, err := b.prove(ctx, entry.caller, entry)
-	return err == nil
+	_, _, err := boxCheckProve(b, ctx, entry.caller, entry)
+	if err == nil {
+		// The box itself is proved; only its identity counts toward
+		// boxCheckKeepLimit, never a rights decision.
+		entry.markProved()
+		switch boxCheckRetain(b, ctx, entry) {
+		case legacy.ApplicationOutcomeApplied:
+			return true
+		case legacy.ApplicationOutcomeUnavailable:
+			log.Printf("box chats: the right of %s to keep its chats could not be decided; the session stays until the next check", entry.caller.entry.Subject)
+			return true
+		default:
+			log.Printf("box chats: %s may no longer keep its chats; its session ends", entry.caller.entry.Subject)
+			return false
+		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) && b.ctx.Err() == nil {
+		if since := time.Since(time.Unix(0, entry.provedAt.Load())); since < boxCheckKeepLimit {
+			log.Printf("box chats: the check of %s did not finish within %v; the session stays until the next check", entry.caller.entry.Subject, decisionBudget)
+			return true
+		}
+		log.Printf("box chats: %s has not been proved for %v; its session ends and opens again on its next call", entry.caller.entry.Subject, boxCheckKeepLimit)
+	}
+	return false
 }
 
 func (b *boxChatsBroker) checkBoxes(current func(*boxChatsBox) bool) {

@@ -38,8 +38,7 @@ Every command accepts --endpoint, --timeout and --json. The endpoint is
 --endpoint if given, else ABSTRACTION_RUNTIME_ENDPOINT if set, else the
 installed runtime. pending and answer use abstraction.asks/operator@1;
 permissions uses abstraction.asks/permission-operator@1 and only reads.
-Each operator policy checks this program's native identity. It does not use
-the old standalone asks.json or admin.secret.
+Each operator policy checks this program's native identity.
 
 An answer whose reply was lost may already be recorded. Inspect the Panel's
 Questions page, or explicitly repeat the same id and option; that repeat

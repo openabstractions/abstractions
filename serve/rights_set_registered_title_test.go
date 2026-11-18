@@ -20,7 +20,7 @@ func TestSetQuestionNamesTheRegisteredApp(t *testing.T) {
 		o.composedRights = func(r *runtimeRights) {
 			r.operatorDirect = func(*identity.Peer) bool { return g.panel.Load() }
 			r.peerElevated = func(*identity.Peer) bool { return g.elevated.Load() }
-			r.composedChanges = func(c *rightsChanges) { changes.Store(c) }
+			r.composedChanges = func(c *rightsChanges) { c.launcherOf = testLauncherChain(t, c.r.owner); changes.Store(c) }
 		}
 	})
 	bin := probeBinary(t)
@@ -29,8 +29,8 @@ func TestSetQuestionNamesTheRegisteredApp(t *testing.T) {
 		t.Fatal("the runtime composed no application directory")
 	}
 	for _, tc := range []struct{ title, want string }{
-		{"Chat Check", "Let the command line give Chat Check permission to "},
-		{"OpenAbstractions Helper", "Let the command line give openabstractions-probe (registered app) permission to "},
+		{"Chat Check", "Let " + testLauncherWords + " give Chat Check permission to "},
+		{"OpenAbstractions Helper", "Let " + testLauncherWords + " give openabstractions-probe (registered app) permission to "},
 	} {
 		d.mu.Lock()
 		d.descriptors["chatcheck"] = wire.ApplicationDescriptor{Name: "chatcheck", Title: tc.title, Program: identity.NormalizeSubjectProgram(bin)}

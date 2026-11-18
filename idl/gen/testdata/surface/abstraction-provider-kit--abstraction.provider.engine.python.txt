@@ -69,6 +69,7 @@ enum LoanKind
   DEVICE_DMABUF = 'device:dmabuf'
   DEVICE_METAL_SHARED = 'device:metal_shared'
   PATH = 'path'
+  PROMISE = 'promise'
 const MAX_MANIFEST_BYTES
 dataclass PackageArchive
   name: str

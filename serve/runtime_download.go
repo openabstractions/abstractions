@@ -15,10 +15,15 @@ import (
 	cas "github.com/openabstractions/abstraction-cas/go"
 	casapi "github.com/openabstractions/abstraction-cas/go/api"
 	download "github.com/openabstractions/abstraction-download/go"
+	downloadoperators "github.com/openabstractions/abstraction-download/go/abstraction/download/operators"
 	archive "github.com/openabstractions/abstraction-download/go/archive"
 	downloadserve "github.com/openabstractions/abstraction-download/go/serve"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-job/go/acceptanceprovider"
+	resclient "github.com/openabstractions/abstraction-resource/go/client"
+	"github.com/openabstractions/abstraction-resource/go/wake"
+	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 )
 
 const (
@@ -43,13 +48,76 @@ func configuredDownloadExecutor(ctx context.Context, options runtimeFlags, manag
 			return nil, err
 		}
 	}
-	return managedDownloadExecutor(options.jobRoot, report, options.downloadBackend)
+	leases := &runtimeLeases{options: options, report: report}
+	return managedDownloadExecutorWaking(options.jobRoot, report, options.downloadBackend, leases)
+}
+
+// downloadLeases is every lease ability wake.Holder uses: the plain calls,
+// the acquire for an enforcer's authenticated subject and the label.
+type downloadLeases interface {
+	wake.Leases
+	AcquireForContext(context.Context, rwire.Subject, string, int64, time.Duration) (resclient.AcquireResult, error)
+	LabelContext(context.Context, string, string) (resclient.LeaseChange, error)
+}
+
+var (
+	_ downloadLeases = (*runtimeLeases)(nil)
+	_ downloadLeases = (*resclient.Client)(nil)
+	_ downloadLeases = absentLeases{}
+)
+
+// runtimeLeases names this runtime's resource service at a download's first
+// lease call, so configuring downloads looks up no endpoint.
+type runtimeLeases struct {
+	options runtimeFlags
+	report  func(error)
+	once    sync.Once
+	leases  downloadLeases
+}
+
+func (r *runtimeLeases) bound() downloadLeases {
+	r.once.Do(func() {
+		endpoint, err := resourceTableEndpoint(r.options)
+		if err != nil {
+			r.report(err)
+			r.leases = absentLeases{err: err}
+			return
+		}
+		r.leases = resclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
+	})
+	return r.leases
+}
+
+func (r *runtimeLeases) AcquireContext(ctx context.Context, resource string, amount int64, d time.Duration) (resclient.AcquireResult, error) {
+	return r.bound().AcquireContext(ctx, resource, amount, d)
+}
+
+func (r *runtimeLeases) AcquireForContext(ctx context.Context, subject rwire.Subject, resource string, amount int64, d time.Duration) (resclient.AcquireResult, error) {
+	return r.bound().AcquireForContext(ctx, subject, resource, amount, d)
+}
+
+func (r *runtimeLeases) LabelContext(ctx context.Context, lease, text string) (resclient.LeaseChange, error) {
+	return r.bound().LabelContext(ctx, lease, text)
+}
+
+func (r *runtimeLeases) RenewContext(ctx context.Context, lease string) (resclient.LeaseChange, error) {
+	return r.bound().RenewContext(ctx, lease)
+}
+
+func (r *runtimeLeases) ReleaseContext(ctx context.Context, lease string) (resclient.LeaseChange, error) {
+	return r.bound().ReleaseContext(ctx, lease)
 }
 
 // managedDownloadExecutor pins the selected provider beside the acceptance
 // root. The acceptance profile remains the authority for existing records;
 // this file records the operator's provider choice and its binding.
 func managedDownloadExecutor(root string, onError func(error), backend string) (acceptanceprovider.Executor, error) {
+	return managedDownloadExecutorWaking(root, onError, backend, nil)
+}
+
+// managedDownloadExecutorWaking is managedDownloadExecutor whose jobs hold
+// the machine awake through leases, this runtime's resource service.
+func managedDownloadExecutorWaking(root string, onError func(error), backend string, leases wake.Leases) (acceptanceprovider.Executor, error) {
 	if root == "" {
 		return nil, errors.New("runtime: managed download root required")
 	}
@@ -72,7 +140,7 @@ func managedDownloadExecutor(root string, onError func(error), backend string) (
 	if err := pinDownloadProvider(root, downloadProviderConfig{Backend: backend}); err != nil {
 		return nil, err
 	}
-	return newDownloadExecutor(onError), nil
+	return newWakingDownloadExecutor(onError, leases), nil
 }
 
 // normalizeDownloadProvider admits the one built-in provider; empty selects it.
@@ -182,9 +250,47 @@ func downloadAppTitle(program string) (string, bool) {
 	return d.downloadTitle(program)
 }
 
+// downloadConfirm holds Delete partial file for the person on the caller's
+// route through the runtime's one gate. The
+// error is the sentence the caller reads.
+func downloadConfirm(ctx context.Context, peer *identity.Peer, caller *acceptanceprovider.AuthenticatedSubject, act downloadserve.HeldAct, perform func(context.Context) any) (any, error) {
+	return downloadPanels.Load().operatorChanges().confirmDownload(ctx, peer, caller, act, perform)
+}
+
+func (c *rightsChanges) confirmDownload(ctx context.Context, peer *identity.Peer, caller *acceptanceprovider.AuthenticatedSubject, act downloadserve.HeldAct, perform func(context.Context) any) (any, error) {
+	if caller == nil {
+		return nil, errors.New("Not deleted: the caller is not known.")
+	}
+	done, err := c.operatorRoute(ctx, peer, rwire.Subject{Account: caller.Account, Program: caller.Program},
+		heldAct{key: act.Key, words: act.Words, detail: act.Detail, action: act.Action, resource: act.Resource, panelAsked: true,
+			outcome: func(result any) string {
+				if r, ok := result.(downloadoperators.DeletePartialResult); ok && r.Outcome != downloadoperators.DeletePartialOutcomeDeleted {
+					return string(r.Outcome)
+				}
+				return ""
+			}},
+		func(ctx context.Context, _ changeRoute) any { return perform(ctx) })
+	switch {
+	case err == nil:
+		return done, nil
+	case errors.Is(err, errHeldNoPresenter):
+		return nil, err
+	}
+	if errors.Is(err, errHeldUnavailable) && err != errHeldUnavailable {
+		return nil, errors.New("Not deleted: " + err.Error())
+	}
+	return nil, errors.New("Not deleted: " + err.Error() + ".")
+}
+
 func newDownloadExecutor(onError func(error)) acceptanceprovider.Executor {
-	return downloadserve.HTTPExecution{OnError: onError, Archive: archive.Service{}, Live: downloadLive, Raises: downloadRaises, AppTitle: downloadAppTitle,
-		CheckWriteSpace: checkLocalDownloadSpace, SpaceAboveFloor: localSpaceAboveFloor}
+	return newWakingDownloadExecutor(onError, nil)
+}
+
+// newWakingDownloadExecutor's jobs hold the machine awake through leases,
+// the resource service of the runtime that runs them.
+func newWakingDownloadExecutor(onError func(error), leases wake.Leases) acceptanceprovider.Executor {
+	return downloadserve.HTTPExecution{OnError: onError, Archive: archive.Service{}, Live: downloadLive, Raises: downloadRaises, AppTitle: downloadAppTitle, Confirm: downloadConfirm,
+		CheckWriteSpace: checkLocalDownloadSpace, SpaceAboveFloor: localSpaceAboveFloor, WakeLeases: leases}
 }
 
 // downloadTitle is the title of the registered app whose program is
@@ -229,3 +335,28 @@ type downloadTitleEntry struct {
 
 // downloadTitleCache keeps the directory's answers by program.
 var downloadTitleCache sync.Map
+
+// absentLeases stands in for a resource service this runtime could not name:
+// every lease call fails, so a download holds nothing and never reaches
+// another runtime's service.
+type absentLeases struct{ err error }
+
+func (a absentLeases) AcquireContext(context.Context, string, int64, time.Duration) (resclient.AcquireResult, error) {
+	return resclient.AcquireResult{}, a.err
+}
+
+func (a absentLeases) AcquireForContext(context.Context, rwire.Subject, string, int64, time.Duration) (resclient.AcquireResult, error) {
+	return resclient.AcquireResult{}, a.err
+}
+
+func (a absentLeases) LabelContext(context.Context, string, string) (resclient.LeaseChange, error) {
+	return resclient.LeaseChange{}, a.err
+}
+
+func (a absentLeases) RenewContext(context.Context, string) (resclient.LeaseChange, error) {
+	return resclient.LeaseChange{}, a.err
+}
+
+func (a absentLeases) ReleaseContext(context.Context, string) (resclient.LeaseChange, error) {
+	return resclient.LeaseChange{}, a.err
+}

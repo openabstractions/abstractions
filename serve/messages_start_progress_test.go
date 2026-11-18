@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	identity "github.com/openabstractions/abstraction-identity"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -202,11 +204,76 @@ func TestMessagesStartProgressAfterPermissionAndRestartNeverDuplicatesUnknown(t 
 	if current.Start == nil || current.Start.State != "unknown" {
 		t.Fatalf("%+v", current.Start)
 	}
-	if err := h.progressMessageStartSettled(context.Background(), key, current); err != nil {
+	if err := h.progressMessageStartSettled(context.Background(), key, current); err != nil && !errors.Is(err, errMessageStartLater) {
 		t.Fatal(err)
 	}
 	if calls.Load() != 1 {
 		t.Fatal("uncertain start duplicated")
+	}
+}
+
+// A start that ended without a final answer runs again once its time has
+// come and no program of the receiver runs; a stored refusal from before
+// reasons were kept is tried again too.
+func TestMessagesStartWithoutFinalAnswerRunsAgain(t *testing.T) {
+	h, key, r, calls, _ := messagesStartProgressFixture(t)
+	allowMessageStartFixture(t, h, key, r)
+	// A retried start counts toward the hour; the person allows four.
+	h.messageStartSettings = func(context.Context, string) (messageStartSettings, error) {
+		return messageStartSettings{Questions: true, Receiver: true, PerHour: 4}, nil
+	}
+	if err := h.progressMessageStartSettled(context.Background(), key, r); err != nil {
+		t.Fatal(err)
+	}
+	current, err := h.messages.readRecord(context.Background(), key)
+	if err != nil || current.Start == nil || current.Start.State != "unknown" || current.Start.Again == 0 {
+		t.Fatalf("the unanswered start has no way out: %+v %v", current.Start, err)
+	}
+	later := time.UnixMilli(current.Start.Again).Add(time.Second)
+	h.messages.now = func() time.Time { return later }
+	// While the program started first has not ended, nothing starts again.
+	if err := h.progressMessageStartSettled(context.Background(), key, current); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatal("a second program started while the first one runs", calls.Load())
+	}
+	current, _ = h.messages.readRecord(context.Background(), key)
+	if current.Start == nil || current.Start.State != "unknown" || current.Start.Again == 0 {
+		t.Fatalf("the start behind a running one has no way out: %+v", current.Start)
+	}
+	// The program started first ends.
+	if !h.directory.lock(context.Background()) {
+		t.Fatal("lock")
+	}
+	delete(h.directory.attempts, "receiver")
+	h.directory.unlock()
+	later = time.UnixMilli(current.Start.Again).Add(time.Second)
+	if err := h.progressMessageStartSettled(context.Background(), key, current); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 2 {
+		after, _ := h.messages.readRecord(context.Background(), key)
+		t.Fatalf("the start did not run again %d %+v", calls.Load(), after.Start)
+	}
+	// A refusal stored by an older runtime, without its reason, once its
+	// program has ended.
+	if !h.directory.lock(context.Background()) {
+		t.Fatal("lock")
+	}
+	delete(h.directory.attempts, "receiver")
+	h.directory.unlock()
+	if err := h.messages.updateMessageNotice(context.Background(), key, current.Token, func(record *messageRecord) {
+		record.Start.State, record.Start.Reason, record.Start.Again = "refused", "", 0
+	}); err != nil {
+		t.Fatal(err)
+	}
+	current, _ = h.messages.readRecord(context.Background(), key)
+	if err := h.progressMessageStartSettled(context.Background(), key, current); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 3 {
+		t.Fatal("an older refusal was not tried again", calls.Load())
 	}
 }
 
@@ -277,5 +344,146 @@ func TestMessagesStartProgressNativePersonFirstUseContinuesAfterRPC(t *testing.T
 	}
 	if calls.Load() != 1 {
 		t.Fatal("person allow failed to progress queued question", calls.Load())
+	}
+}
+
+// After a restart the runtime no longer holds the first attempt; the app
+// process it launched, named by id and creation time, still keeps a second
+// one from starting until it has ended.
+func TestMessagesStartNeverStartsTwiceAfterRestart(t *testing.T) {
+	h, key, r, calls, _ := messagesStartProgressFixture(t)
+	allowMessageStartFixture(t, h, key, r)
+	// A retried start counts toward the hour; the person allows four.
+	h.messageStartSettings = func(context.Context, string) (messageStartSettings, error) {
+		return messageStartSettings{Questions: true, Receiver: true, PerHour: 4}, nil
+	}
+	if err := h.progressMessageStartSettled(context.Background(), key, r); err != nil {
+		t.Fatal(err)
+	}
+	current, _ := h.messages.readRecord(context.Background(), key)
+	// The launched process, as the start recorded it.
+	launched := time.Now()
+	if err := h.messages.updateMessageNotice(context.Background(), key, current.Token, func(record *messageRecord) {
+		record.Start.HostPID, record.Start.HostStarted = 4242, launched.UnixNano()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The runtime restarted: its directory holds no attempt.
+	if !h.directory.lock(context.Background()) {
+		t.Fatal("lock")
+	}
+	delete(h.directory.attempts, "receiver")
+	h.directory.unlock()
+	alive := true
+	saved := startedHostRunning
+	startedHostRunning = func(p identity.Process) bool {
+		return alive && p.PID == 4242 && p.StartTime.Equal(time.Unix(0, launched.UnixNano()))
+	}
+	t.Cleanup(func() { startedHostRunning = saved })
+	current, _ = h.messages.readRecord(context.Background(), key)
+	later := time.UnixMilli(current.Start.Again).Add(time.Second)
+	h.messages.now = func() time.Time { return later }
+	if err := h.progressMessageStartSettled(context.Background(), key, current); err != nil && !errors.Is(err, errMessageStartLater) {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatal("a second app started while the first one runs", calls.Load())
+	}
+	alive = false
+	current, _ = h.messages.readRecord(context.Background(), key)
+	later = time.UnixMilli(current.Start.Again).Add(time.Second)
+	if err := h.progressMessageStartSettled(context.Background(), key, current); err != nil {
+		t.Fatal(err)
+	}
+	// The app ended without opening the chat: the message waits for the
+	// person to open it, with no second start.
+	current, _ = h.messages.readRecord(context.Background(), key)
+	if calls.Load() != 1 || current.Start.State != messageStartWaiting || current.Start.Reason != messageStartAppClosed {
+		t.Fatalf("launches %d, start %+v", calls.Load(), current.Start)
+	}
+}
+
+// An app that ends right after OA started it, without opening the chat, is
+// not started again: the message waits for the person to open the app.
+func TestMessagesStartAppClosedRightAfterStartIsNotStartedAgain(t *testing.T) {
+	h, key, r, calls, _ := messagesStartProgressFixture(t)
+	allowMessageStartFixture(t, h, key, r)
+	if err := h.progressMessageStartSettled(context.Background(), key, r); err != nil {
+		t.Fatal(err)
+	}
+	current, _ := h.messages.readRecord(context.Background(), key)
+	if err := h.messages.updateMessageNotice(context.Background(), key, current.Token, func(record *messageRecord) {
+		record.Start.HostPID, record.Start.HostStarted = 4242, time.Now().UnixNano()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !h.directory.lock(context.Background()) {
+		t.Fatal("lock")
+	}
+	delete(h.directory.attempts, "receiver")
+	h.directory.unlock()
+	saved := startedHostRunning
+	startedHostRunning = func(identity.Process) bool { return false }
+	t.Cleanup(func() { startedHostRunning = saved })
+	for i := 0; i < 3; i++ {
+		current, _ = h.messages.readRecord(context.Background(), key)
+		later := time.UnixMilli(current.Start.Again).Add(time.Minute)
+		h.messages.now = func() time.Time { return later }
+		if err := h.progressMessageStartSettled(context.Background(), key, current); err != nil && !errors.Is(err, errMessageStartLater) {
+			t.Fatal(err)
+		}
+	}
+	current, _ = h.messages.readRecord(context.Background(), key)
+	if calls.Load() != 1 || current.Start.State != messageStartWaiting || current.Start.Reason != messageStartAppClosed {
+		t.Fatalf("launches %d, start %+v", calls.Load(), current.Start)
+	}
+	// The sender and the Panel read why the message waits.
+	request, err := decodeRetainedMessageRequest(current.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiving := messageStateReceiver(current, request)
+	if blocked := h.messages.chatWakeBlocked(context.Background(), receiving.Account, receiving.Program, receiving.Context); blocked == nil || *blocked != msg.WakeBlockedAppClosed {
+		t.Fatal("the chat does not say the app closed", blocked)
+	}
+	// The person opens the app: its inbox delivers the kept message.
+	permitted := messagesPermitted(t, h.messages, messageActor{Account: receiving.Account}, receiving.Program, receiving.Context)
+	page, _ := h.messages.deliveryPage(context.Background(), receiving.Account, receiving.Program, receiving.Context, "opened", "", true, permitted, nil)
+	if len(page.Messages) != 1 || page.Messages[0].Body != "private body" {
+		t.Fatalf("the kept message did not arrive when the app was opened: %+v", page)
+	}
+}
+
+// Preview .4 stored a start that ended without a final answer as
+// "receiver_start_refused" with no reason. After the update such a record is
+// started again through the ordinary start, once.
+func TestMessagesStartStoredPreview4RefusalRunsAgain(t *testing.T) {
+	h, key, r, calls, _ := messagesStartProgressFixture(t)
+	allowMessageStartFixture(t, h, key, r)
+	h.messageStartSettings = func(context.Context, string) (messageStartSettings, error) {
+		return messageStartSettings{Questions: true, Receiver: true, PerHour: 4}, nil
+	}
+	if err := h.progressMessageStartSettled(context.Background(), key, r); err != nil {
+		t.Fatal(err)
+	}
+	current, _ := h.messages.readRecord(context.Background(), key)
+	first := current.Start.Attempt
+	// The record as preview .4 left it: refused, no reason, no retry time.
+	if err := h.messages.updateMessageNotice(context.Background(), key, current.Token, func(record *messageRecord) {
+		record.Start = &messageStartAttempt{Resource: record.Start.Resource, Attempt: first, State: "refused", At: record.Start.At, AuditDone: true}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !h.directory.lock(context.Background()) {
+		t.Fatal("lock")
+	}
+	delete(h.directory.attempts, "receiver")
+	h.directory.unlock()
+	current, _ = h.messages.readRecord(context.Background(), key)
+	if err := h.progressMessageStartSettled(context.Background(), key, current); err != nil && !errors.Is(err, errMessageStartLater) {
+		t.Fatal(err)
+	}
+	if calls.Load() != 2 {
+		t.Fatal("the stored .4 refusal was not started again", calls.Load())
 	}
 }

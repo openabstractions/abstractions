@@ -83,6 +83,7 @@ func startChangeGateWithObserve(t *testing.T, lifetime time.Duration, observeSta
 			r.operatorDirect = func(*identity.Peer) bool { return g.panel.Load() }
 			r.peerElevated = func(*identity.Peer) bool { return g.elevated.Load() }
 			r.composedChanges = func(c *rightsChanges) {
+				c.launcherOf = testLauncherChain(t, c.r.owner)
 				c.observeStart = observeStart
 				if lifetime > 0 {
 					c.lifetime = lifetime
@@ -209,7 +210,7 @@ func TestCommandLineGrantWaitsForThePerson(t *testing.T) {
 		t.Fatalf("a pending grant changed the policy: %+v", read)
 	}
 	question := g.question(t, pending.Request)
-	if question.Key != "rights.change" || !strings.HasPrefix(question.Text, "Let the command line give ") || question.Option != "" {
+	if question.Key != "rights.change" || !strings.HasPrefix(question.Text, "Let "+testLauncherWords+" give ") || question.Option != "" {
 		t.Fatalf("the person's question: %+v", question)
 	}
 

@@ -22,7 +22,7 @@ func TestOpenCodePreparationDiagnosticRefusalHasPrivateExitStatus(t *testing.T) 
 	if err := output.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if code := integrationPreparationExitCode(runInstalledIntegrationPreparation(receipt)); code != integrationPreparationDiagnosticsFailed {
+	if code := integrationPreparationExitCode(runInstalledIntegrationPreparation(installedConnection().party, receipt)); code != integrationPreparationDiagnosticsFailed {
 		t.Fatalf("preparation exit = %d", code)
 	}
 }

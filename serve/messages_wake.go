@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/wakeblocked"
 	"slices"
 	"strings"
 	"sync"
@@ -25,7 +26,7 @@ import (
 // turn may wake a third; the third's questions start nothing. A longer chain is
 // a loop or a runaway more often than a task the person asked for, and each
 // step that starts an agent costs one start from the person's hourly start setting.
-const messageWakeHopLimit = 2
+const messageWakeHopLimit = wakeblocked.WakeHopLimit
 
 type messageOriginKey struct{}
 

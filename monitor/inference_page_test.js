@@ -1000,6 +1000,12 @@ async function modelsPage() {
   await freeRow.parts.free.onclick({preventDefault() {}}); await settle();
   assert.deepStrictEqual(calls.slice(freeBefore).find(c => c.path === "/models/free").body, {host: 'modelhost', model: 'qwen3.6-demo'});
   assert.strictEqual(freeRow.parts.status.textContent, 'Freed 21.4 GB.');
+  const keptPage = load({freeReply: {Outcome: 'kept', Reason: "The person keeps OpenCode's memory."}, library: {reading: false, files_known: true, catalog_known: true, models: [], running: [{key: 'qwen3.6-demo', name: 'qwen3.6-demo', engine: 'modelhost', uses: ['chat'], memory: 21.4 * GB, resident: 'qwen3.6-demo', unloadable: true}]}}); await settle();
+  const keptRow = kids(keptPage.element('models-running-rows'))[0];
+  const pressed = keptRow.parts.free.onclick({preventDefault() {}});
+  assert.strictEqual(keptRow.parts.status.textContent, 'Waiting for your answer', 'a held call shows it waits');
+  await pressed; await settle();
+  assert.strictEqual(keptRow.parts.status.textContent, "The person keeps OpenCode's memory.", 'a kept answer reads its reason');
   assert.strictEqual(empty.element('models-local-status').textContent, '');
   rules(empty);
   // A failed read says so in one sentence.

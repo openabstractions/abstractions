@@ -94,10 +94,10 @@ func (b receiverBinding) dispatch(ctx context.Context, run setupRunner) error {
 	if err := b.check(ctx); err != nil {
 		return err
 	}
-	// The wake's ticket is issued when Codex reads the pointer, after the
+	// The wake's ticket is issued when the agent reads the pointer, after the
 	// queue; the queue gets the whole lease, within which no second wake is
 	// issued. A queue that never returns ends there and the receiver restarts.
-	call, cancel := context.WithTimeout(ctx, codexWakeLease)
+	call, cancel := context.WithTimeout(ctx, wakeTicketLease)
 	defer cancel()
 	began := time.Now()
 	result, err := run(call, b.cli.Program(), b.directory, codexQueueArguments(b.thread, messagesHookPointer))
@@ -240,7 +240,7 @@ func runInboxReceiverProgress(ctx context.Context, binding receiverBinding, watc
 		// The runtime offers a wake only for a message newer than the chat's
 		// recorded wake, and records each one queued, so every offered wake
 		// is queued once. A
-		// wake into a thread already in a turn is harmless: Codex reads at
+		// wake into a thread already in a turn is harmless: the agent reads at
 		// its next turn.
 		if page.Wake != "" {
 			if err := binding.dispatch(ctx, run); err != nil {

@@ -808,6 +808,12 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 		}
 		applications.startApplicationSessions()
 		runtimeApplicationsComposed(options.stateDir, applications)
+		// A held operator act is asked only while a presenter watches, read
+		// as Setup requests read it (command-line-asks §5).
+		if changes != nil {
+			changes.presenter = applications.setup.watching
+			changes.title = applications.directory.applicationDisplayTitleForProgram
+		}
 	}
 	configureApplications(&hostOptions, applications, applicationsEndpoint)
 	if inference != nil {
@@ -883,6 +889,9 @@ func runRuntimeReadyAddress(ctx context.Context, options runtimeFlags, ready fun
 			if err := applications.directory.upgradeReceiverGrants(ctx, rightsState.permitReceiverOnUpgrade); err != nil {
 				complain("runtime receiver names:", err)
 			}
+			// Receiver names the installed integrations granted follow
+			// their declarations as they stand now.
+			rightsState.followIntegrationDeclarations(ctx, "")
 		}
 		if applications != nil && applications.directory != nil {
 			names, err := applications.directory.registeredApplicationNames(ctx)

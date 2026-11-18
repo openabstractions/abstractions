@@ -28,6 +28,12 @@ func TestToastShowBuildsQuietToastAndRemovesIt(t *testing.T) {
 	}
 	defer center.Close()
 	if _, err := center.Enabled(); err != nil {
+		// HRESULT_FROM_WIN32(ERROR_NOT_FOUND): this Windows has no
+		// notification platform to keep a setting in, as on a server
+		// session without the Windows Push Notifications service.
+		if strings.HasSuffix(err.Error(), "0x80070490") {
+			t.Skip("not run: no notification platform: the notifier setting is not found")
+		}
 		t.Fatalf("the notifier setting reads for any sender: %v", err)
 	}
 	toast := Toast{XML: `<toast><visual><binding template="ToastGeneric"><text>OpenAbstractions test</text></binding></visual></toast>`, Tag: "a1", Group: "g1", Expires: time.Now().Add(time.Minute), Silently: true}

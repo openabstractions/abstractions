@@ -368,7 +368,7 @@ func TestReplyOnlyCodexLateTurnAfterTheSlotWasReplaced(t *testing.T) {
 		return ticket
 	}
 	late := issue("0001")
-	at = at.Add(codexWakeLease + time.Second)
+	at = at.Add(wakeTicketLease + time.Second)
 	issue("0002")
 	question := wire.Message{Header: wire.Header{MessageID: "m1", From: "app:peer-app", FromContext: "source", To: "app:oa-codex-integration", Context: chat, Kind: wire.KindQuestion, ContextID: "thread", ExpiresUnixMs: time.Now().Add(time.Hour).UnixMilli()}, IdempotencyKey: "question-key", Body: "Edit main.go."}
 	probe.page = wire.Page{Outcome: wire.OutcomePage, Messages: []wire.Message{question}}

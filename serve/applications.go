@@ -1020,7 +1020,7 @@ func (d *applicationDirectory) registerWithCreationHeld(ctx context.Context, s r
 		if d.receiveGrantAsked != nil {
 			grant = d.receiveGrantAsked
 		}
-		if refusal, question := grant(ctx, named, namedPublisher, v.Name, identity.Code{}, identity.ProofUnsigned); refusal != "" {
+		if refusal, question := grant(withDeclaredHostCaller(ctx, own), named, namedPublisher, v.Name, identity.Code{}, identity.ProofUnsigned); refusal != "" {
 			if refusal == receiveNamePending && !applying {
 				via := "operator"
 				if own {

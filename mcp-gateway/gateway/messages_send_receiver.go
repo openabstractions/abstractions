@@ -296,6 +296,16 @@ func sendResultContent(names AgentNames, out wire.SendResult, args MessagesSendI
 		switch {
 		case out.AwaitingPermission:
 			r.Content = append(r.Content, assistantText(heldText(names, args.To)))
+		case out.WakeBlocked != nil && (*out.WakeBlocked == wire.WakeBlockedAppClosed || *out.WakeBlocked == wire.WakeBlockedHopLimit):
+			app, ok := names.AgentTitle(strings.TrimPrefix(ReceiverName(names, args.To), "app:"))
+			if !ok {
+				app = "The app"
+			}
+			if *out.WakeBlocked == wire.WakeBlockedHopLimit {
+				r.Content = append(r.Content, assistantText(wakeblocked.HopLimitForSender(app)))
+			} else {
+				r.Content = append(r.Content, assistantText(wakeblocked.AppClosedForSender(app)))
+			}
 		case out.WakeBlocked != nil:
 			r.Content = append(r.Content, assistantText(nextTurnText(title)+" "+wakeblocked.Sentence(*out.WakeBlocked, integrationTitle(names, ReceiverName(names, args.To)))))
 		default:

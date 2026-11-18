@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -323,7 +325,7 @@ func providerCommandInput(args []string, input io.Reader, output, diagnostics io
 			change, err = registry.WithContext(call).Declare(list.Revision, declaration)
 		}
 	} else {
-		change, err = registry.WithContext(call).Withdraw(list.Revision, name)
+		change, err = withdrawWhileRowHolds(call, registry, list, name)
 	}
 	done()
 	if err != nil {
@@ -341,6 +343,48 @@ func providerCommandInput(args []string, input io.Reader, output, diagnostics io
 		return refusal(command, change.Outcome.String(), change.Reason)
 	}
 	return credentialReport(output, options.asJSON, change, fmt.Sprintf("%s %s; revision %s", strings.TrimPrefix(command, "provider "), name, change.Revision))
+}
+
+// withdrawWhileRowHolds withdraws name at the listed revision. When another
+// writer saved meanwhile and the named declaration still reads as listed, the
+// person's turn-off repeats at the new revision; a changed one returns the
+// conflict.
+func withdrawWhileRowHolds(ctx context.Context, registry *wire.RegistryClient, list wire.DeclarationList, name string) (wire.DeclarationChange, error) {
+	row := func(list wire.DeclarationList) (wire.Declaration, string, bool) {
+		i := slices.IndexFunc(list.Declarations, func(d wire.DeclarationState) bool { return d.Declaration.Name == name })
+		if i < 0 {
+			return wire.Declaration{}, "", false
+		}
+		return list.Declarations[i].Declaration, list.Declarations[i].DeclaredBy, true
+	}
+	pause := time.Millisecond
+	for {
+		change, err := registry.WithContext(ctx).Withdraw(list.Revision, name)
+		if err != nil || change.Outcome != wire.DeclarationEditOutcomeConflict || change.Reason != "revision" {
+			return change, err
+		}
+		select {
+		case <-ctx.Done():
+			change.Reason = "the list kept changing; try again"
+			return change, nil
+		case <-time.After(pause):
+		}
+		pause = min(2*pause, time.Second)
+		before, by, had := row(list)
+		next, err := registry.WithContext(ctx).Declarations()
+		if err != nil {
+			return change, err
+		}
+		if next.Outcome != wire.DeclarationListOutcomePage {
+			return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeUnavailable, Revision: change.Revision, Reason: next.Outcome.String()}, nil
+		}
+		after, nextBy, has := row(next)
+		if had != has || by != nextBy || !reflect.DeepEqual(before, after) {
+			change.Reason = "changed"
+			return change, nil
+		}
+		list = next
+	}
 }
 
 func readProviderRegistration(input io.Reader) (*registration.RegistrationSpec, error) {

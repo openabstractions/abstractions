@@ -9,7 +9,6 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	"os"
 	"testing"
-	"time"
 )
 
 func exerciseApplicationAgentNativePeer(t *testing.T, endpoint, otherProgram string) {
@@ -41,7 +40,7 @@ func exerciseApplicationAgentNativePeer(t *testing.T, endpoint, otherProgram str
 		t.Fatal(err)
 	}
 	defer l.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := testWaitContext(t, context.Background())
 	defer cancel()
 	accepted := make(chan *listen.FramedCall, 1)
 	serverDone := make(chan error, 1)

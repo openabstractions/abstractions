@@ -64,10 +64,7 @@ var ownProgramTitles = oaOwnPrograms
 // prompt's missing Publisher line or the OpenAbstractions prompt level.
 func oaOwnPrograms() []oaProgramTitle {
 	var own []oaProgramTitle
-	suffix := ""
-	if runtime.GOOS == "windows" {
-		suffix = ".exe"
-	}
+	suffix := oaProgramSuffix
 	exe, err := os.Executable()
 	if err != nil {
 		exe = ""

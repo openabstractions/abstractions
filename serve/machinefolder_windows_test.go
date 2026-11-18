@@ -49,6 +49,18 @@ func folderSecurity(t *testing.T, path string) (owner, dacl string) {
 	return o.String(), s[strings.Index(s, "D:"):]
 }
 
+// canonicalDACL is sddl's DACL as Windows spells it back, with well-known
+// SIDs such as the built-in Administrator's in their short form.
+func canonicalDACL(t *testing.T, sddl string) string {
+	t.Helper()
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := sd.String()
+	return s[strings.Index(s, "D:"):]
+}
+
 func writeFiles(t *testing.T, paths ...string) {
 	t.Helper()
 	for _, f := range paths {
@@ -110,7 +122,7 @@ func TestRepairMachineFolderMovesASquattedFolderAside(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(moved, "config.json")); err != nil {
 		t.Fatalf("the moved folder lost what it held: %v", err)
 	}
-	if owner, dacl := folderSecurity(t, dir); owner != user || dacl != ops.sddl {
+	if owner, dacl := folderSecurity(t, dir); owner != user || dacl != canonicalDACL(t, ops.sddl) {
 		t.Fatalf("the new folder is %s's with %s", owner, dacl)
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
@@ -125,7 +137,7 @@ func TestRepairMachineFolderMovesASquattedFolderAside(t *testing.T) {
 	if err := windows.SetKernelObjectSecurity(kept, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, open); err != nil {
 		t.Fatal(err)
 	}
-	if _, dacl := folderSecurity(t, dir); dacl != ops.sddl {
+	if _, dacl := folderSecurity(t, dir); dacl != canonicalDACL(t, ops.sddl) {
 		t.Fatalf("a kept handle changed the new folder: %s", dacl)
 	}
 	if _, dacl := folderSecurity(t, moved); !strings.Contains(dacl, ";WD)") {
@@ -154,7 +166,7 @@ func TestRepairMachineFolderMovesASquattedFolderAside(t *testing.T) {
 	if notes, err := repairMachineFolder(fresh, ops); err != nil || len(notes) != 0 {
 		t.Fatalf("a missing folder: %v %q", err, notes)
 	}
-	if owner, dacl := folderSecurity(t, fresh); owner != user || dacl != ops.sddl {
+	if owner, dacl := folderSecurity(t, fresh); owner != user || dacl != canonicalDACL(t, ops.sddl) {
 		t.Fatalf("the created folder is %s's with %s", owner, dacl)
 	}
 }
@@ -187,7 +199,7 @@ func TestRepairMachineFolderKeepsAnAdministratorsFolder(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(admins, "installer-actions.txt")); err != nil {
 		t.Fatalf("the administrator's child: %v", err)
 	}
-	if owner, dacl := folderSecurity(t, dir); owner != user || dacl != ops.sddl {
+	if owner, dacl := folderSecurity(t, dir); owner != user || dacl != canonicalDACL(t, ops.sddl) {
 		t.Fatalf("the folder is %s's with %s", owner, dacl)
 	}
 	if data, err := os.ReadFile(keep); err != nil || string(data) != "x" {

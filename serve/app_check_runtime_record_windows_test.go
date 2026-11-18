@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,6 +30,12 @@ type runtimeFixtureApp struct {
 	manifest    *registrationwire.Manifest
 	description *appmodel.Description
 	instance    string
+	// held receives each call of a command named "note.hold", which the
+	// fixture never answers; host is the application host's end of the
+	// session, and session the runtime's.
+	held    chan string
+	host    net.Conn
+	session *ownedApplicationSession
 }
 
 // newRuntimeFixtureApp starts the shipped runtime composition (gatedRuntime)
@@ -66,7 +73,7 @@ func newRuntimeFixtureApp(t *testing.T, declared []appmodel.DeclaredCommand, ser
 			t.Fatal(err)
 		}
 	}
-	f := &runtimeFixtureApp{options: options, g: g}
+	f := &runtimeFixtureApp{options: options, g: g, held: make(chan string, 4)}
 	f.manifest = &registrationwire.Manifest{Version: "applications@3", Name: "fixture", Title: "Fixture", Host: registrationwire.HostRecipe{ReadinessDeadlineMs: 1000},
 		Offers: appmodel.CommandDeclaration{Version: "appmodel@1", Commands: declared}}
 	f.description = &appmodel.Description{Version: "appmodel@1", Kinds: []appmodel.Kind{{Name: "note", Schema: `{}`, Fields: []appmodel.KindField{}}}, Commands: served, Extensions: []string{},
@@ -91,6 +98,7 @@ func newRuntimeFixtureApp(t *testing.T, declared []appmodel.DeclaredCommand, ser
 	s, server := applicationV3PendingSession(t, peer)
 	s.binding.runtimeEpoch, s.binding.manifestRevision = g.epoch, revision
 	reader := ownedFixtureInitialize(t, s, server, "2025-11-25")
+	f.host, f.session = server, s
 	g.mu.Lock()
 	g.owned["fixture"] = s
 	g.mu.Unlock()
@@ -107,6 +115,10 @@ func newRuntimeFixtureApp(t *testing.T, declared []appmodel.DeclaredCommand, ser
 				return
 			}
 			var raw []byte
+			if params.Name == "note.hold" {
+				f.held <- string(request["id"])
+				continue
+			}
 			switch params.Name {
 			case "app_describe":
 				raw, _ = appmodel.ToJSON(&appmodel.DescriptionResult{Outcome: appmodel.ReadingOutcomePage, Description: f.description})

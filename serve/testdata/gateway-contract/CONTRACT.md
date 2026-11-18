@@ -738,7 +738,10 @@ body, message, prompt text and headers are discarded. Parts already
 delivered stay delivered. An engine that exits or closes the stream without
 a terminal event remains `unavailable` with `upstream:stream`, a stream
 error of another kind remains `unavailable` with `upstream:error`, and an
-unreachable server remains `upstream:unreachable`.
+unreachable server remains `upstream:unreachable`. A stream the model host
+ends because the proof of a part the call read failed ends `unavailable`
+with `part:proof_failed` (abstraction-storage STO-L10). A tool call is
+complete only after the model's bytes are proven.
 
 A running call holds the machine awake in its caller's name while that
 program may hold `awake` (abstraction-resource RES-A1); without that rule the

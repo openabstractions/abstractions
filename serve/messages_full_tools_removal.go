@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"log/slog"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -196,7 +197,11 @@ func (r *runtimeRights) fullToolsPendingFor(account, resource string) bool {
 
 // revokeFullToolsRule revokes one full-tools rule; a test replaces it.
 var revokeFullToolsRule = func(r *runtimeRights, subject rwire.Subject, action, resource string) error {
-	return r.policy.Revoke(subject, action, resource)
+	if err := r.policy.Revoke(subject, action, resource); err != nil {
+		return err
+	}
+	slog.Info("applications: full-tools rule revoked with its removed app or chat", "program", subject.Program, "resource", resource)
+	return nil
 }
 
 // forgetFullToolsChat removes the full-tools rules of account on the retired
@@ -332,6 +337,13 @@ func (r *runtimeRights) sweepUnregisteredFullTools() {
 		return
 	}
 	senders := map[string]bool{}
+	receivers := map[string]bool{}
+	live := map[string]bool{}
+	for _, rule := range snapshot.Rules {
+		if rule.Action == grants.ApplicationReceiveAction && rule.Permit {
+			live[rule.Subject.Program] = true
+		}
+	}
 	for _, rule := range snapshot.Rules {
 		if rule.Action != grants.ApplicationMessageFullToolsAction {
 			continue
@@ -343,10 +355,27 @@ func (r *runtimeRights) sweepUnregisteredFullTools() {
 		if ok && !r.fullToolsSenderRegistered(sender) {
 			senders[sender] = true
 		}
+		if program := rule.Subject.Program; r.fullToolsProgramRegistered != nil && filepath.IsAbs(program) &&
+			!r.fullToolsProgramRegistered(program) && !receiving(live, program) {
+			receivers[program] = true
+		}
 	}
 	for sender := range senders {
 		r.forgetFullToolsFrom(sender)
 	}
+	for program := range receivers {
+		r.forgetFullToolsOf(program)
+	}
+}
+
+// receiving reports whether program holds a receive permit in live.
+func receiving(live map[string]bool, program string) bool {
+	for holder := range live {
+		if identity.SameSubjectProgram(holder, program) {
+			return true
+		}
+	}
+	return false
 }
 
 // fullToolsRemain reads the rules again and reports whether any matches.
@@ -360,10 +389,11 @@ func (r *runtimeRights) fullToolsRemain(match func(subject rwire.Subject, action
 }
 
 // receiverRemovalPending reports whether a listed receiver removal names
-// program, compared as the revoke compares it. It reads only memory.
+// program by its path name, in any case. It reads only memory.
 func (r *runtimeRights) receiverRemovalPending(program string) bool {
+	program = identity.NormalizeSubjectProgram(program)
 	for _, name := range r.fullTools.listed() {
-		if listed, ok := strings.CutPrefix(name, removedReceiverPrefix); ok && identity.SameSubjectProgram(program, listed) {
+		if listed, ok := strings.CutPrefix(name, removedReceiverPrefix); ok && identity.SamePathName(identity.NormalizeSubjectProgram(listed), program) {
 			return true
 		}
 	}

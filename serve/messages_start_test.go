@@ -97,12 +97,16 @@ func TestMessagesStartPairChargeIsDurableAndIdempotent(t *testing.T) {
 	}
 }
 
-func TestMessagesStartPairBudgetRefusesBeforeDispatch(t *testing.T) {
+// A pair keeps no count limit of its own: every request's start is charged,
+// and charging one request again adds no second start.
+func TestMessagesStartChargesEachRequestOnceWithoutAPairLimit(t *testing.T) {
 	s, now, actor, request := messagesStoreFixture(t)
 	request.Kind, request.AnswerByUnixMs = msg.KindQuestion, now.Add(time.Minute).UnixMilli()
-	const launchBudget = 20
-	want := make([]messageStartCharge, 0, launchBudget)
-	for i := range launchBudget + 1 {
+	const requests = 21
+	want := make([]messageStartCharge, 0, requests)
+	var first *messageRecord
+	var firstKey string
+	for i := range requests {
 		request.IdempotencyKey = string(rune('a' + i))
 		request.Body = request.IdempotencyKey
 		if got := s.accept(context.Background(), actor, "native-receiver", request, false, ""); got.Outcome != msg.OutcomeSent {
@@ -114,15 +118,19 @@ func TestMessagesStartPairBudgetRefusesBeforeDispatch(t *testing.T) {
 			t.Fatalf("read canonical question %d: %v", i+1, err)
 		}
 		charged, err := s.chargeMessageStart(context.Background(), key, r)
-		if err != nil || charged != (i < launchBudget) {
+		if err != nil || !charged {
 			t.Fatalf("launch charge %d = %v, %v", i+1, charged, err)
 		}
-		if charged {
-			want = append(want, messageStartCharge{Key: key, Token: r.Token, At: now.UnixMilli()})
+		want = append(want, messageStartCharge{Key: key, Token: r.Token, At: now.UnixMilli()})
+		if i == 0 {
+			first, firstKey = r, key
 		}
 	}
+	if charged, err := s.chargeMessageStart(context.Background(), firstKey, first); err != nil || !charged {
+		t.Fatalf("charging the first request again = %v, %v", charged, err)
+	}
 	if p := messagesReadPair(t, s, actor, "native-receiver"); !slices.Equal(p.Starts, want) {
-		t.Fatalf("launch charges after refusal = %+v, want %+v", p.Starts, want)
+		t.Fatalf("launch charges = %+v, want %+v", p.Starts, want)
 	}
 }
 

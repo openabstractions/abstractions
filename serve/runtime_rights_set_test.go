@@ -85,7 +85,7 @@ func TestCommandLineBundleAsksOneQuestion(t *testing.T) {
 		t.Fatalf("one command raised %d questions", n)
 	}
 	question := g.question(t, pending.Request)
-	want := "Let the command line give openabstractions-probe permission to find models on Hugging Face and Ollama? "
+	want := "Let " + testLauncherWords + " give openabstractions-probe permission to find models on Hugging Face and Ollama? "
 	if !strings.HasPrefix(question.Text, want) {
 		t.Fatalf("the person's question: %q", question.Text)
 	}

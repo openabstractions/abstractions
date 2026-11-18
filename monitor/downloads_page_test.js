@@ -181,7 +181,9 @@ const visible = r => Object.entries(r.buttons).filter(([, b]) => !b.hidden).map(
   ['delete', { Outcome: 'in_use' }, 'A download is using these files; nothing was deleted.'],
  ]) {
   replies.push(reply);
-  await stopped.buttons[action].onclick({ preventDefault() {} });
+  const pressed = stopped.buttons[action].onclick({ preventDefault() {} });
+  if (action === 'delete') assert.strictEqual(stopped.status.textContent, 'Waiting for your answer', 'a held delete shows it waits');
+  await pressed;
   assert.deepStrictEqual(posts[posts.length - 1], { operation: 'op-5', action });
   assert.strictEqual(stopped.status.textContent, sentence, action + ' ' + reply.Outcome);
  }

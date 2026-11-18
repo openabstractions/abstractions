@@ -50,8 +50,8 @@ SHA = re.compile(r"[0-9a-f]{64}\Z")
 GIT_SHA = re.compile(r"[0-9a-f]{40}\Z")
 ZIP_TIME = (1980, 1, 1, 0, 0, 0)
 # The build ZIP, and the chat engine package the repin phase writes.
-BUILD_ZIP = "llama-b13171-oa.1-build-win-vulkan-x64.zip"
-PACKAGE_VERSION = "b13171-oa.1"
+BUILD_ZIP = "llama-b13171-oa.3-build-win-vulkan-x64.zip"
+PACKAGE_VERSION = "b13171-oa.3"
 # The Linux x64 CPU server: one ZIP is both its build archive and its bundle.
 LINUX_ZIP = "llama-b13171-oa.1-linux-cpu-x64.zip"
 LINUX_REVIEW = "research/security-reviews/llama.cpp-b13171-linux-cpu-x64.md"
@@ -560,7 +560,7 @@ def repin(work: Path, runtime: Path, manifest: Path = MANIFEST) -> dict:
     build.pop("excluded", None)
     for part in value["parts"]:
         if part["role"] == "weights":
-            part["loans"] = ["device:vk_nt", "mapping", "path"]
+            part["loans"] = ["device:vk_nt", "mapping", "promise", "path"]
     value.setdefault("profile", {})["slot_state"] = "target+draft-inline"
     value["profile"]["prefill_share"] = True
     Path(manifest).write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8", newline="\n")

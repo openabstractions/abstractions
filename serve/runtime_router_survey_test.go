@@ -25,11 +25,14 @@ func TestRuntimeRouterReadShowsPulledModelAndIdleReadsNothing(t *testing.T) {
 	var mu sync.Mutex
 	var tags atomic.Int32
 	models := []string{"fixture-chat:1b"}
+	started := time.Now()
+	var listedAt []time.Duration
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/tags", func(w http.ResponseWriter, _ *http.Request) {
 		tags.Add(1)
 		mu.Lock()
 		defer mu.Unlock()
+		listedAt = append(listedAt, time.Since(started))
 		names := make([]string, len(models))
 		for i, m := range models {
 			names[i] = fmt.Sprintf(`{"name":%q}`, m)
@@ -40,8 +43,17 @@ func TestRuntimeRouterReadShowsPulledModelAndIdleReadsNothing(t *testing.T) {
 	upstream := httptest.NewServer(mux)
 	t.Cleanup(upstream.Close)
 
-	const every = 200 * time.Millisecond
-	const quietSpan = 3 * every // ROUTE-IDLE observes three complete reading bounds.
+	// The reading bound is a small share of the test's own deadline, long
+	// enough for a burst of reads to finish within it. The idle span and the
+	// burst also end while the runtime's product reading from startup is
+	// fresh: a later product survey lists the same upstream once more to
+	// prove the engine program behind each request.
+	deadline, ok := t.Deadline()
+	if !ok {
+		t.Skip("not run: the reading bound is sized from the test deadline")
+	}
+	every := min(time.Until(deadline)/600, productDeclarationAge/16)
+	quietSpan := 3 * every // ROUTE-IDLE observes three complete reading bounds.
 	options, _ := isolatedRuntime(t)
 	options.routerReadingEvery = every
 	saved := declarationEnv
@@ -90,6 +102,7 @@ func TestRuntimeRouterReadShowsPulledModelAndIdleReadsNothing(t *testing.T) {
 	}
 	read("fixture-chat:1b")
 	before := tags.Load()
+	idleFrom := time.Since(started)
 	add := func(name string) {
 		mu.Lock()
 		models = append(models, name)
@@ -98,12 +111,16 @@ func TestRuntimeRouterReadShowsPulledModelAndIdleReadsNothing(t *testing.T) {
 	add("pulled-chat:2b")
 	time.Sleep(quietSpan)
 	if tags.Load() != before {
-		t.Fatalf("idle listed upstream %d times", tags.Load()-before)
+		mu.Lock()
+		defer mu.Unlock()
+		t.Fatalf("idle listed upstream %d times; idle began %v after the test, bound %v, listings at %v", tags.Load()-before, idleFrom, every, listedAt)
 	}
 	count := func(before, want int32) {
 		t.Helper()
 		if got := tags.Load() - before; got != want {
-			t.Fatalf("upstream listings = %d, want %d", got, want)
+			mu.Lock()
+			defer mu.Unlock()
+			t.Fatalf("upstream listings = %d, want %d; every listing since the test began, with the bound %v: %v", got, want, every, listedAt)
 		}
 	}
 
@@ -121,6 +138,7 @@ func TestRuntimeRouterReadShowsPulledModelAndIdleReadsNothing(t *testing.T) {
 		}()
 	}
 	launched := time.Now()
+	t.Logf("the burst starts %v after the test began", launched.Sub(started))
 	close(launch)
 	readers.Wait()
 	count(before, 1)

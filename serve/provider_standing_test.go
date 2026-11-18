@@ -34,7 +34,13 @@ func signedByRuntimeSigner(t *testing.T, programs ...string) {
 // with no per-user install folder, and returns it.
 func installedPerMachine(t *testing.T) string {
 	t.Helper()
-	machine := t.TempDir()
+	return installedPerMachineAt(t, t.TempDir())
+}
+
+// installedPerMachineAt makes machine the per-machine install folder, with
+// no per-user install folder, and returns it.
+func installedPerMachineAt(t *testing.T, machine string) string {
+	t.Helper()
 	savedMachine, savedUser := standingInstallFolders, standingUserInstallFolder
 	t.Cleanup(func() { standingInstallFolders, standingUserInstallFolder = savedMachine, savedUser })
 	standingInstallFolders = func() []string { return []string{machine} }

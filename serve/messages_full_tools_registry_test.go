@@ -61,7 +61,7 @@ func TestUnreadableRemovalsRecordSweepsRulesOfUnregisteredSenders(t *testing.T) 
 	policy, host := start()
 	program := registration1459Program("comfyui-connector.exe")
 	self := rights.Subject{Account: host.directory.owner, Program: program}
-	if err := policy.install([]string{ActionApplicationRegisterSelf, grants.ApplicationMessageFullToolsAction}, nil); err != nil {
+	if err := policy.install([]string{ActionApplicationRegisterSelf, grants.ApplicationMessageFullToolsAction, grants.ApplicationReceiveAction}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := policy.policy.Set(self, ActionApplicationRegisterSelf, "account", true); err != nil {
@@ -78,6 +78,15 @@ func TestUnreadableRemovalsRecordSweepsRulesOfUnregisteredSenders(t *testing.T) 
 		if err := policy.policy.Set(receiver, grants.ApplicationMessageFullToolsAction, resource, true); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// The receiver still holds its receive name; the removed receiver holds
+	// neither a name nor a registration.
+	if err := policy.policy.Set(receiver, grants.ApplicationReceiveAction, "app:opencode", true); err != nil {
+		t.Fatal(err)
+	}
+	removed := rights.Subject{Account: host.directory.owner, Program: registration1459Program("removed-receiver.exe")}
+	if err := policy.policy.Set(removed, grants.ApplicationMessageFullToolsAction, kept, true); err != nil {
+		t.Fatal(err)
 	}
 	record := policy.fullTools.record.path
 	host.Close()
@@ -99,5 +108,8 @@ func TestUnreadableRemovalsRecordSweepsRulesOfUnregisteredSenders(t *testing.T) 
 	}
 	if found(gone) || found("app:removed-agent") {
 		t.Fatal("a rule naming an unregistered sender survived the lost record")
+	}
+	if policy.policy.ReadRule(removed, grants.ApplicationMessageFullToolsAction, kept).Outcome == rights.RuleReadOutcomeFound {
+		t.Fatal("a rule of a receiving app that is no longer registered survived the lost record")
 	}
 }

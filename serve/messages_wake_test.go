@@ -175,6 +175,21 @@ func TestMessageStartHopLimit(t *testing.T) {
 		if row == nil || row["outcome"] != "receiver_start_hop_limit" || row["origin_chain"] != "q-person,q-second" {
 			t.Fatal("hop limit Activity row", row)
 		}
+		// The sender and the Panel read why no app opened, and the receiver's
+		// open inbox still gets the message at once.
+		request, err := decodeRetainedMessageRequest(stored.Spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		receiving := messageStateReceiver(stored, request)
+		if blocked := h.messages.chatWakeBlocked(context.Background(), receiving.Account, receiving.Program, receiving.Context); blocked == nil || *blocked != msg.WakeBlockedHopLimit {
+			t.Fatal("the chat does not say why no app opened", blocked)
+		}
+		permitted := messagesPermitted(t, h.messages, messageActor{Account: receiving.Account}, receiving.Program, receiving.Context)
+		page, _ := h.messages.deliveryPage(context.Background(), receiving.Account, receiving.Program, receiving.Context, "open", "", true, permitted, nil)
+		if len(page.Messages) != 1 {
+			t.Fatalf("the open inbox did not get the message: %+v", page)
+		}
 		// A later pass never starts it either.
 		if err := h.progressMessageStartSettled(context.Background(), key, stored); err != nil || calls.Load() != 0 {
 			t.Fatal("hop-limited question started later", err)

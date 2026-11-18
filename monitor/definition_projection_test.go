@@ -17,7 +17,7 @@ func TestCredentialDefinitionProjectsSameNamedSlotDisclosureToNativeAndWeb(t *te
 	record.Text = "unrelated display text"
 	permission := askclient.PermissionRequest{Targets: []askclient.PermissionTarget{{Account: "test-account", Program: record.About, Action: credentials.ActionApply, Resource: resource}}}
 	prompt := trayQuestionViewForPermission(record, trayPublisher{}, &permission)
-	if prompt.Permission == nil || !strings.Contains(prompt.Permission.Question, "credential “demo-secret”") {
+	if prompt.Permission == nil || !strings.Contains(prompt.Permission.Question, "saved key “demo-secret”") {
 		t.Fatal("native named Use target missing")
 	}
 	disclosure := grants.FirstUseDisclosure(credentials.ActionApply, resource)

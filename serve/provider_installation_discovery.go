@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	watch "github.com/openabstractions/abstraction-watch/go"
@@ -64,10 +65,32 @@ func (p *runtimeProviders) followInstallationDiscovery(ctx context.Context) {
 	}()
 }
 
+// adoptLock serializes installation passes with a person's removals. Its
+// zero value is ready, and a waiter leaves when its context ends.
+type adoptLock struct {
+	once sync.Once
+	slot chan struct{}
+}
+
+func (l *adoptLock) lock(ctx context.Context) bool {
+	l.once.Do(func() { l.slot = make(chan struct{}, 1) })
+	select {
+	case l.slot <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// Unlock releases a held lock; called without a holder it waits for one.
+func (l *adoptLock) Unlock() { <-l.slot }
+
 // discoverInstallation registers the installation's declarations the Registry
 // lacks. It reports whether the pass ran.
 func (p *runtimeProviders) discoverInstallation(ctx context.Context) bool {
-	p.adoptMu.Lock()
+	if !p.adoptMu.lock(ctx) {
+		return false
+	}
 	defer p.adoptMu.Unlock()
 	if ctx.Err() != nil || p.registrationDirectory == nil {
 		return false

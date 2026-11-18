@@ -538,6 +538,12 @@ func trayQuestionViewForContent(record askclient.RecordMetadata, publisher trayP
 			Dismiss: notNow,
 			Level:   promptLevelFor(promptEvidence{Program: askerProgram, Publisher: publisher}),
 		}
+		if record.Key == asks.RightsChangeKey && view.Level == promptLevelBlue {
+			// The program that started the command line is evidence of who
+			// ran it and never authority: its question is at most yellow,
+			// whatever its publisher.
+			view.Level = promptLevelYellow
+		}
 		if record.Key == asks.PairingKey {
 			// Runtime-only occurrence; exact directional wording is supplied
 			// by the frozen agreement under the owner's approved copy.
@@ -835,8 +841,8 @@ func firstUseHeadingPhrase(names *programTitler, action, resource string) string
 		if as, _, ok := strings.Cut(object, ";"); ok {
 			return verb + " " + as
 		}
-	case grants.ApplicationMessageFullToolsAction:
-		return verb + " " + object
+	case grants.ApplicationMessageFullToolsAction, grants.LendAction, grants.ModelLookupAction:
+		return strings.TrimSpace(verb + " " + object)
 	case grants.ApplicationMessageAction:
 		// "to “codex”'s chats", or "to “codex” on paired computer “mac”,
 		// which receives them …" up to its comma: the heading names who
@@ -1217,6 +1223,24 @@ func plainFirstUseNamed(names *programTitler, action, resource string) (verb, ob
 			}
 		}
 	}
+	if action == grants.LendAction {
+		// An engine reads by its product name only when OpenAbstractions
+		// shipped its declaration; any other by its name in words.
+		if engine, ok := strings.CutPrefix(resource, "engine:"); ok && plainName(engine) {
+			shipped := false
+			var providers []providerState
+			if names != nil {
+				providers = names.providers
+			}
+			for _, state := range providers {
+				if state.Declaration.Name == engine {
+					shipped = shippedProvider(state)
+				}
+			}
+			title, _ := providerDisplay(engine, shipped)
+			return "run its models", "in " + title
+		}
+	}
 	if action == grants.ApplicationMessageFullToolsAction {
 		if sender, _, ok := grants.MessageFullToolsResource(resource); ok {
 			// The sender reads as the runtime names it in the body: an agent
@@ -1237,6 +1261,9 @@ func plainFirstUse(action, resource string) (verb, object string) {
 		return verb, object
 	}
 	verb = "use an OpenAbstractions capability"
+	if phrase, ok := grants.PersonWords(action, resource); ok && phrase != "" {
+		return phrase, ""
+	}
 	if phrase := rightsActionPlain[action]; phrase != "" {
 		verb = phrase
 	}

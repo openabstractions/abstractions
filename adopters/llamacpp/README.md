@@ -4,7 +4,7 @@ OA builds llama-server from llama.cpp release b13171 with one patch, and signs
 it in the release build (architect rulings 2026-11-22, D: engines OA modifies
 are built from source and signed with OA's certificate). ModelHost's chat
 engine package (`llama.cpp-vulkan`) moves to this build, version
-`b13171-oa.1`: commit `88405c1afe4557e6e90e078650d94d61a3a568aa`, tree
+`b13171-oa.3`: commit `88405c1afe4557e6e90e078650d94d61a3a568aa`, tree
 `961e89b72077a359535d7dea44f357d213753e17`. b13171 (2026-12-11) follows
 b13122 (2026-12-09), the first release with Qwen4 (`qwen4exp`, ggml-org/llama.cpp#33626, b12969), the MTP
 draft fixes (#33702, #33778) and the Vulkan `hc_post` fusion for Qwen4
@@ -41,6 +41,16 @@ model file handle.
 - `src/llama-model-loader.cpp`: an `oa-loan:` model reads its metadata with
   `gguf_init_from_buffer` from the `weights` region and loads its tensors
   from it. A loaned model is one GGUF; a split model is refused.
+- `src/llama-model-loader.cpp` and `src/llama-model.cpp`: a lent model is
+  mapped already. Its CPU tensors point into the lent region whatever
+  `--load-mode` says, with no copy (`CPU_Mapped`). A lent region has no
+  path: the MoE expert reader skips it and reads those experts where they
+  lie. On Linux and macOS the rows of a lazily read table in a lent region
+  get the random-access hint, as a mapped file's do.
+- `table-read-ahead.patch` (part of this patch, and the upstream PR text):
+  `--lazy-read-rate B` reads a lazily read table whole once reading its rows
+  one batch at a time has cost as long as one whole read at `B` bytes per
+  second. Each batch's row read is logged at debug level with its time.
 - `ggml/src/ggml-vulkan/ggml-vulkan.cpp` and `ggml-vulkan-types.h`: the device enables
   `VK_KHR_external_memory_win32` when it offers it, and the backend registry
   answers `ggml_backend_vk_buffer_import_win32`: a buffer over exportable
@@ -55,6 +65,13 @@ model file handle.
   there. Those tensors are not uploaded. Every other tensor, and every tensor
   of a part that does not import, loads from the mapping. Weights are only
   read by shaders, so the imported buffers need no device address.
+- `src/llama-oa-loan.cpp`, `src/llama-context.cpp` and `ggml-backend.cpp`:
+  a `promise` part of `weights` (storage STO-L10) is imported as a device
+  part is, while the lender still fills it. The context's reserve then walks
+  the prompt's graph and the graphs of 1 to 4 tokens on each backend that
+  offers `ggml_backend_walk_graph`; Vulkan compiles their pipelines and
+  submits nothing. The first graph that computes waits for the part's ready
+  byte. End of file without the byte ends the engine with exit code 1.
 - Upstream now carries two former OA changes. `gguf.cpp` checks each
   product of a tensor's dimensions before it is formed, so a wrapped zero no
   longer skips the element-count guard. A slot save appends the draft
@@ -131,19 +148,19 @@ py -3.12 -I adopters/llamacpp/build_native.py repin --work WORK --runtime VC_RED
 - `build` writes `WORK/build-native.bat`: `vcvars64.bat` by its absolute
   path, then CMake with Ninja and the pinned options and targets. It sets
   llama.cpp's build number and commit to the release and OA's package
-  version, so `--version` reports `build 13171, commit b13171-oa.1` and
+  version, so `--version` reports `build 13171, commit b13171-oa.3` and
   never reads the Git repository around the work folder.
 - `bundle` packs the 17 outputs and llama.cpp's licence text (`llama.cpp.txt`)
-  into the build ZIP `llama-b13171-oa.1-build-win-vulkan-x64.zip` (sorted,
+  into the build ZIP `llama-b13171-oa.3-build-win-vulkan-x64.zip` (sorted,
   stored, 1980 times) and writes its receipt. In the release build each PE is
   signed with OA's certificate before this phase.
 - `repin` writes the build receipt into ModelHost's chat engine package
   (`go/host/packages/llama.cpp-vulkan/oa-engine.json`): version, archive,
-  files, and the installer bundle `llama-b13171-oa.1-win-vulkan-x64.zip` that
+  files, and the installer bundle `llama-b13171-oa.3-win-vulkan-x64.zip` that
   `installer/modelhost_engine.py derive` makes from the build ZIP and the
   package's pinned Visual C++ runtime (`--runtime`, the toolchain's
   `VC\Redist\MSVC\14.51.36231\x64\Microsoft.VC145.CRT`). The weights part
-  takes `device:vk_nt`, then `mapping`, then `path` (KIT-PK3), and the
+  takes `device:vk_nt`, then `mapping`, then `promise`, then `path` (KIT-PK3), and the
   profile states `slot_state: target+draft-inline`. The release build runs it after
   signing and before it builds modelhostd, which embeds the manifest.
 

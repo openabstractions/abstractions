@@ -1039,6 +1039,8 @@ func proveHostEngine(command string, settings hostSettings, diagnostics io.Write
 	// The model host's own words can quote the engine's output; they are
 	// shown only as redact.Line makes them.
 	if errors.As(err, &exit) && exit.ExitCode() == 1 && reason != "" {
+		// The model host's refusal begins with its word; the line names it once.
+		reason = strings.TrimSpace(strings.TrimPrefix(reason, "engine:none:"))
 		return flagMistake(diagnostics, command, modelsUsage,
 			fmt.Sprintf("--engine %s is refused engine:none: %s", engine, redact.Line(reason, 0)))
 	}

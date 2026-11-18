@@ -13,6 +13,7 @@ import (
 	inference "github.com/openabstractions/abstraction-inference/go"
 	logwire "github.com/openabstractions/abstraction-logging/go/abstraction/logging"
 	router "github.com/openabstractions/abstraction-router/go"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )
 
 // An oa-ipc engine package's declaration serves profile chat on chat@3
@@ -84,9 +85,7 @@ func TestEngineCheckOfAnUnpackedPackageStartsNoRuntime(t *testing.T) {
 	// A kit binding whose OA IPC receiver OA does not build is one the model
 	// host refuses to open.
 	data = []byte(strings.Replace(string(data), `"kind": "oa-ipc"`, `"kind": "oa-ipc", "kit": "whispercpp"`, 1))
-	if err := os.WriteFile(manifest, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	plugtest.WriteFile(t, manifest, data, 0o600)
 	temp := t.TempDir()
 	t.Setenv("TMP", temp)
 	t.Setenv("TEMP", temp)

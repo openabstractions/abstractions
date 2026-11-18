@@ -14,11 +14,8 @@ import (
 	"os"
 	"path/filepath"
 
-	asks "github.com/openabstractions/abstraction-asks/go"
 	config "github.com/openabstractions/abstraction-config/go/service"
 	logging "github.com/openabstractions/abstraction-logging/go/service"
-	rights "github.com/openabstractions/abstraction-rights/go"
-	router "github.com/openabstractions/abstraction-router/go"
 	routerservice "github.com/openabstractions/abstraction-router/go/service"
 
 	identity "github.com/openabstractions/abstraction-identity"
@@ -30,9 +27,6 @@ import (
 var capabilities = map[string]func([]string) error{
 	"runtime":    serveRuntime,
 	"supervisor": serveHost,
-	"asks":       accountCapability(asks.Serve, asks.ErrUsage),
-	"rights":     accountCapability(serveRights, rights.ErrUsage),
-	"router":     accountCapability(router.Serve, router.ErrUsage),
 	"logging":    accountCapability(logging.Serve, logging.ErrUsage),
 	"config":     accountCapability(config.Serve, config.ErrUsage),
 	"router-v1":  accountCapability(routerservice.Serve, routerservice.ErrUsage),
@@ -269,9 +263,6 @@ For developers and packagers:
   service <command>             Windows Installer upgrade actions
   serve runtime                 hosts resolution, logging, config and durable jobs in one process
   serve supervisor              the per-user service that keeps the runtime running (Windows)
-  serve asks                    answers questions a person has to answer
-  serve rights                  holds the runtime's granted rights policy
-  serve router                  reports the model servers on this machine
   serve logging                 receives identity-bound structured log records
   serve config                  answers configuration through the service
   serve router-v1                answers model discovery and routing requests
@@ -304,9 +295,6 @@ does not install or register it with the OS.
 
   runtime      hosts resolution, logging, config and durable jobs in one process
   supervisor   the per-user service that keeps the runtime running (Windows)
-  asks         legacy standalone question service; runtime uses its own question book
-  rights       legacy standalone rights service; runtime uses its own policy service
-  router       reports the model servers on this machine
   logging      receives identity-bound structured log records
   config       answers configuration through the service
   router-v1    answers model discovery and routing requests

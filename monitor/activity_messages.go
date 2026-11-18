@@ -179,7 +179,17 @@ func (p *servicePanel) activityMessages(w http.ResponseWriter, r *http.Request) 
 							label = "Chat last seen " + time.UnixMilli(row.LastSeenUnixMs).Local().Format("2006-01-02 15:04")
 						}
 					}
-					if row.WakeBlocked != nil {
+					if row.WakeBlocked != nil && (*row.WakeBlocked == msg.WakeBlockedAppClosed || *row.WakeBlocked == msg.WakeBlockedHopLimit) {
+						app, ok := names.title(row.Program)
+						if !ok {
+							app = names.name(row.Program)
+						}
+						if *row.WakeBlocked == msg.WakeBlockedHopLimit {
+							label += " · " + wakeblocked.HopLimitForPerson(app)
+						} else {
+							label += " · " + wakeblocked.AppClosedForPerson(app)
+						}
+					} else if row.WakeBlocked != nil {
 						label += " · " + wakeblocked.Sentence(*row.WakeBlocked, integrationTitle(names, row.Program))
 					}
 					labels[row.Program+"\x00"+row.Context] = label

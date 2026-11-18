@@ -22,6 +22,7 @@ func TestMain(m *testing.M) {
 		// runtime_crash_test.go: crash with this process's output captured.
 		crashChild(mode)
 	}
+	selectShard()
 	temp, err := durabletemp.Enter()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "durabletemp:", err)

@@ -147,8 +147,7 @@ func (r *runtimeRegistry) ReplacePinned(ctx context.Context, caller inference.Su
 // ID-O1) declares a provider that names a local file: a program the runtime
 // starts outside the box, or a remote trust's roots, certificate and key the
 // runtime reads. A box reaches files only through its grants, and such a
-// declaration is refused whatever rights say (box admission ruling §3
-// condition 3).
+// declaration is refused whatever rights say.
 func boxedDeclarationFiles(caller inference.Subject, d wire.Declaration) bool {
 	if !identity.ValidOneBoxSubject(caller.Program) {
 		return false
@@ -246,7 +245,7 @@ func (r *runtimeRegistry) declare(ctx context.Context, caller inference.Subject,
 		return change
 	}
 	if pending {
-		state := changes.requestDeclaration(by, request, asked, func(ctx context.Context) bool {
+		state := changes.requestDeclaration(by, changes.requesterOf(boundPeer(ctx, by), by), request, asked, func(ctx context.Context) bool {
 			_, current, err := r.providers.listPinnedContext(ctx)
 			// The answered request names each exact rule the person allowed.
 			return err == nil && apply(ctx, current, true).Outcome == wire.DeclarationEditOutcomeApplied
@@ -466,7 +465,7 @@ func (h *registryHost) Serve(ctx context.Context) error {
 			defer h.workers.Done()
 			defer release()
 			defer conn.Close()
-			callCtx, cancel := context.WithTimeout(h.ctx, (maxObserveWait+5000)*time.Millisecond)
+			callCtx, cancel := context.WithCancel(h.ctx)
 			defer cancel()
 			call, err := listen.ReceiveFramed(callCtx, conn, listen.Program, 1<<20)
 			if call != nil {
@@ -474,7 +473,7 @@ func (h *registryHost) Serve(ctx context.Context) error {
 			}
 			if err == nil {
 				var reply []byte
-				receiver := &registryReceiver{host: h, call: call, ctx: callCtx}
+				receiver := &registryReceiver{host: h, call: call, ctx: call.WaitContext()}
 				v1 := &wire.RegistryDispatcher{Handler: receiver}
 				v2 := &wire.RegistryV2Dispatcher{Handler: &registryV2Receiver{receiver}}
 				v3 := &registration.RegistryV3Dispatcher{Handler: &registryV3Receiver{receiver}}

@@ -242,7 +242,7 @@ func logsConsentCase(t *testing.T, option string, wantReads int) {
 	permission := func(ctx context.Context) (logsPermission, error) { return machine.ResolveAsksPermission(ctx, local) }
 	// answer is the person answering the command's question in the prompt.
 	answer := func(option string) {
-		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		for deadline := testWaitDeadline(t); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 			page, err := questions.ListPermissionsContext(t.Context(), "", 64)
 			if err != nil {
 				t.Error(err)

@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	facade "github.com/openabstractions/abstraction-facade/go"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/fileid"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rightsclient "github.com/openabstractions/abstraction-rights/go/client"
@@ -296,8 +298,35 @@ func (p *servicePanel) cardWake(w http.ResponseWriter, r *http.Request) {
 	view := wakeView{Outcome: "page", Apps: joinWake(holds, cards, rules), Rules: word}
 	titles := p.programTitler(ctx)
 	for i := range view.Apps {
-		view.Apps[i].Title = titles.deviceName(view.Apps[i].Program)
+		view.Apps[i].Title = wakeHolderTitle(titles, view.Apps[i].Program)
 		view.Apps[i].Own = titles.isOwn(view.Apps[i].Program)
 	}
 	panelJSON(w, view)
+}
+
+// oaCommandLineTitle names the runtime program in a wake row: the runtime
+// holds awake only for a download the command line started, in that
+// owner's name.
+const oaCommandLineTitle = "OpenAbstractions command line"
+
+// wakeHolderTitle is the wake row's name for program: an installed runtime
+// program reads as the command line, any other program as the device list
+// names it.
+func wakeHolderTitle(titles *programTitler, program string) string {
+	if titles.isOwn(program) && isRuntimeProgramFile(program) {
+		return oaCommandLineTitle
+	}
+	return titles.deviceName(program)
+}
+
+// isRuntimeProgramFile reports whether program's file name is one of the
+// runtime program names.
+func isRuntimeProgramFile(program string) bool {
+	stem := strings.TrimSuffix(filepath.Base(program), filepath.Ext(program))
+	for _, name := range oaRuntimeProgramNames {
+		if fileid.SamePathName(stem, name) {
+			return true
+		}
+	}
+	return false
 }

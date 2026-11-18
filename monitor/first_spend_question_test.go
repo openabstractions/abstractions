@@ -82,7 +82,7 @@ func TestFirstSpendQuestionNamesTheServiceAndItsBudget(t *testing.T) {
 		return spendLimit{}, false
 	}
 	p.present(context.Background(), other)
-	if len(surface.shown) != 1 || surface.shown[0].Instruction != "Allow opencode to look up models?" {
+	if len(surface.shown) != 1 || surface.shown[0].Instruction != "Allow opencode to look up models at Hugging Face?" {
 		t.Fatalf("another question %+v", surface.shown)
 	}
 }

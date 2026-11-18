@@ -183,7 +183,7 @@ func TestTheAssistantYesIsWordedFromTheTierTableAndRefusesScriptHosts(t *testing
 			t.Fatalf("the yes does not name %q: %s", want, answers)
 		}
 	}
-	for _, want := range []string{"lend your model files to another app", "use a model on a server OpenAbstractions does not run, which can cost money", "passwords and keys"} {
+	for _, want := range []string{"run your models in an engine", "use a model on a server OpenAbstractions does not run, which can cost money", "passwords and keys"} {
 		if !strings.Contains(stays, want) {
 			t.Fatalf("the yes does not keep %q with the person: %s", want, stays)
 		}
@@ -660,7 +660,7 @@ func TestTheQuestionsPageShowsAssistantsAndAnsweredForYou(t *testing.T) {
 		t.Fatalf("assistants %+v (%s)", report.Assistants, report.AssistantStatus)
 	}
 	warning := strings.Join(report.AssistantWarning, "\n")
-	for _, want := range []string{"use a model on this device", "lend your model files to another app", "Warning: ", "until you stop it"} {
+	for _, want := range []string{"use a model on this device", "run your models in an engine", "Warning: ", "until you stop it"} {
 		if !strings.Contains(warning, want) {
 			t.Fatalf("the warning lacks %q:\n%s", want, warning)
 		}

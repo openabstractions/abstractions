@@ -2,5 +2,5 @@
   "name": "opencode",
   "title": "OpenAbstractions for OpenCode",
   "program": "{local_app_data}/Programs/@opencode-aidesktop/OpenCode.exe",
-  "start_guidance": "Open OpenCode from its normal shortcut after this installer completes. Installing grants no permission; review each OA request at first use."
+  "start_guidance": "Open OpenCode as usual. Installing connected it to OpenAbstractions: your other apps reach OpenCode under the name opencode. OpenAbstractions asks you once when OpenCode first needs anything more."
 }

@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	asks "github.com/openabstractions/abstraction-asks/go"
@@ -157,29 +158,33 @@ func TestFirstUseAdmissionRecordsRequesterPublisher(t *testing.T) {
 // answered within its lifetime (ASK-A7) is replaced on the next refusal by a
 // new question under the same key; expiry consumes no generation.
 func TestExpiredFirstUseQuestionIsAskedAgain(t *testing.T) {
-	a, book := firstUseBook(t)
-	if err := book.SetPendingLifetime(200 * time.Millisecond); err != nil {
-		t.Fatal(err)
-	}
-	subject := rwire.Subject{Account: a.rights.owner, Program: filepath.Join(t.TempDir(), "opencode.exe")}
-	a.admitFirstUse(context.Background(), subject, nil, host.ModelLookupAction, "hf")
-	first, _, err := book.ApplicationHistory()
-	if err != nil || len(first) != 1 {
-		t.Fatalf("first question %+v %v", first, err)
-	}
-	time.Sleep(300 * time.Millisecond)
-	if expired, _, err := book.ApplicationHistory(); err != nil || len(expired) != 0 {
-		t.Fatalf("the expired question must no longer be listed: %+v %v", expired, err)
-	}
-	a.admitFirstUse(context.Background(), subject, nil, host.ModelLookupAction, "hf")
-	second, _, err := book.ApplicationHistory()
-	if err != nil || len(second) != 1 || second[0].ID == first[0].ID || !second[0].Pending() {
-		t.Fatalf("a refusal after expiry must ask again: %+v %v", second, err)
-	}
-	sum := sha256.Sum256([]byte(expectedSubjectProgram(subject.Program) + "\x00" + host.ModelLookupAction + "\x00" + "hf"))
-	if _, outcome, err := book.ObserveApplication(a.scope, "first-use:"+hex.EncodeToString(sum[:20])); err != nil || outcome != "pending" {
-		t.Fatalf("the new question must reuse generation 0 of the key: %q %v", outcome, err)
-	}
+	// The question's lifetime runs on the bubble's clock: the reads before
+	// it ends take no time there, however loaded the machine is.
+	synctest.Test(t, func(t *testing.T) {
+		a, book := firstUseBook(t)
+		if err := book.SetPendingLifetime(200 * time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		subject := rwire.Subject{Account: a.rights.owner, Program: filepath.Join(t.TempDir(), "opencode.exe")}
+		a.admitFirstUse(context.Background(), subject, nil, host.ModelLookupAction, "hf")
+		first, _, err := book.ApplicationHistory()
+		if err != nil || len(first) != 1 {
+			t.Fatalf("first question %+v %v", first, err)
+		}
+		time.Sleep(300 * time.Millisecond)
+		if expired, _, err := book.ApplicationHistory(); err != nil || len(expired) != 0 {
+			t.Fatalf("the expired question must no longer be listed: %+v %v", expired, err)
+		}
+		a.admitFirstUse(context.Background(), subject, nil, host.ModelLookupAction, "hf")
+		second, _, err := book.ApplicationHistory()
+		if err != nil || len(second) != 1 || second[0].ID == first[0].ID || !second[0].Pending() {
+			t.Fatalf("a refusal after expiry must ask again: %+v %v", second, err)
+		}
+		sum := sha256.Sum256([]byte(expectedSubjectProgram(subject.Program) + "\x00" + host.ModelLookupAction + "\x00" + "hf"))
+		if _, outcome, err := book.ObserveApplication(a.scope, "first-use:"+hex.EncodeToString(sum[:20])); err != nil || outcome != "pending" {
+			t.Fatalf("the new question must reuse generation 0 of the key: %q %v", outcome, err)
+		}
+	})
 }
 
 // TestFirstUseWithoutPeerRecordsNoPublisher: a not_granted decision that

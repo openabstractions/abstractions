@@ -212,7 +212,9 @@ const (
 // says so. It does not
 // wait; `start` observes readiness through the resolver.
 func launchDetached(ctx context.Context, image string, args ...string) error {
-	return launchOutsideCallerJob(ctx, image, args, startDetached, launchThroughShell, os.Stderr)
+	watch := exitWatch(ctx)
+	start := func(image string, args []string, flags uint32) error { return startDetachedWatched(image, args, flags, watch) }
+	return launchOutsideCallerJob(ctx, image, args, start, launchThroughShell, os.Stderr)
 }
 
 func launchOutsideCallerJob(ctx context.Context, image string, args []string, start func(string, []string, uint32) error, shell func(string, string, ...string) error, log io.Writer) error {
@@ -258,6 +260,13 @@ func shellWithin(ctx context.Context, launch func() error) error {
 }
 
 func startDetached(image string, args []string, flags uint32) error {
+	return startDetachedWatched(image, args, flags, nil)
+}
+
+// startDetachedWatched starts the host and, with watch, reports its exit on
+// watch from the process handle, so `start` ends at once when the runtime it
+// started dies.
+func startDetachedWatched(image string, args []string, flags uint32, watch chan<- error) error {
 	cmd := childproc.Hidden(exec.Command(image, args...))
 	cmd.Dir = filepath.Dir(image)
 	cmd.SysProcAttr.HideWindow = true
@@ -265,5 +274,18 @@ func startDetached(image string, args []string, flags uint32) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	return cmd.Process.Release()
+	if watch == nil {
+		return cmd.Process.Release()
+	}
+	go func() {
+		state, err := cmd.Process.Wait()
+		if err == nil && !state.Success() {
+			err = fmt.Errorf("exit status %d", state.ExitCode())
+		}
+		select {
+		case watch <- err:
+		default:
+		}
+	}()
+	return nil
 }

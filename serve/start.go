@@ -24,7 +24,8 @@ never a different runtime. ABSTRACTION_RUNTIME_ENDPOINT is a client concern:
 start ignores it and waits on this installation's own registered endpoint.
 
 Options:
-  --timeout D   deadline for activation and readiness (default 20s)
+  --timeout D   deadline for activation and readiness (default 20s, the
+                readiness limit while a started runtime lives and is not ready)
 
 Exit codes: 0 done (ready), 1 not now (an installer holds the upgrade
 exclusion), 2 misuse (a flag mistake), 3 refused (this caller sees a
@@ -32,10 +33,33 @@ packaged app's private copy of AppData), 5 failed (any other failure, the
 end of --timeout included).
 `
 
+// startReadinessLimit is start's declared wait for a runtime that lives and
+// does not become ready: no event reports that state. A started runtime that
+// exits, or a service manager that reports failure, ends start at once.
+const startReadinessLimit = 20 * time.Second
+
 type startHooks struct {
 	guard    func() error
 	activate func(context.Context) error
 	ready    func(context.Context) (bool, error)
+	// exited receives the started runtime's exit, when activation started a
+	// process it can watch. Nil when there is none.
+	exited <-chan error
+}
+
+// startFailed begins every readiness failure of start.
+const startFailed = "OpenAbstractions could not start"
+
+// exitWatchKey carries the channel a detached launch reports its process's exit on.
+type exitWatchKey struct{}
+
+func withExitWatch(ctx context.Context, exited chan<- error) context.Context {
+	return context.WithValue(ctx, exitWatchKey{}, exited)
+}
+
+func exitWatch(ctx context.Context) chan<- error {
+	exited, _ := ctx.Value(exitWatchKey{}).(chan<- error)
+	return exited
 }
 
 func runtimeStart(args []string, output, diagnostics io.Writer) error {
@@ -48,7 +72,7 @@ func runtimeStart(args []string, output, diagnostics io.Writer) error {
 	//unchecked: usage text on a help/error path; a failed write to diagnostics has nothing further to report
 	// badFlag below prints this program's own three-line mistake shape;
 	flags.Usage = func() {} // the flag package's own per-error usage call must print nothing
-	budget := flags.Duration("timeout", 20*time.Second, "deadline for activation and readiness")
+	budget := flags.Duration("timeout", startReadinessLimit, "deadline for activation and readiness")
 	// Start always refuses an elevated or root token; the installer names the
 	// requirement on its activation command line.
 	flags.Bool("require-unelevated", false, "refuse an elevated token (always enforced; accepted for the installer's command line)")
@@ -88,7 +112,9 @@ func runtimeStart(args []string, output, diagnostics io.Writer) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *budget)
 	defer cancel()
-	hooks := startHooks{guard: startGuard, activate: activateInstalled, ready: func(ctx context.Context) (bool, error) { return startReady(ctx, endpoint) }}
+	exited := make(chan error, 1)
+	ctx = withExitWatch(ctx, exited)
+	hooks := startHooks{guard: startGuard, activate: activateInstalled, exited: exited, ready: func(ctx context.Context) (bool, error) { return startReady(ctx, endpoint) }}
 	if err := startInstalled(ctx, hooks); err != nil {
 		return err
 	}
@@ -126,13 +152,14 @@ func startInstalled(ctx context.Context, h startHooks) error {
 	if err := h.activate(ctx); err != nil {
 		return err
 	}
+	exited := h.exited
 	for {
 		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("start readiness: %w", err)
+			return fmt.Errorf("%s: the runtime was not ready within the start limit: %w", startFailed, err)
 		}
 		ready, err := h.ready(ctx)
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return fmt.Errorf("%s: the runtime was not ready within the start limit: %w", startFailed, ctx.Err())
 		}
 		if err != nil {
 			return err
@@ -144,7 +171,18 @@ func startInstalled(ctx context.Context, h startHooks) error {
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return fmt.Errorf("start readiness: %w", ctx.Err())
+			return fmt.Errorf("%s: the runtime was not ready within the start limit: %w", startFailed, ctx.Err())
+		case cause := <-exited:
+			timer.Stop()
+			// A second supervisor exits when the runtime is already served:
+			// one more probe tells that from a failed start.
+			if ready, err := h.ready(ctx); err == nil && ready {
+				return nil
+			}
+			if cause == nil {
+				cause = errors.New("exit status 0")
+			}
+			return fmt.Errorf("%s: the started runtime exited before it was ready: %w", startFailed, cause)
 		case <-timer.C:
 		}
 	}

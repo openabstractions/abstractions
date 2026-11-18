@@ -59,7 +59,7 @@ function typedDurationText(ms){if(ms===0)return '0 seconds';for(const[unit,size]
 function typedValueText(v){if(!v)return 'Default';switch(v.kind){case 'boolean':return v.boolean?'On':'Off';case 'bytes':return Number.isSafeInteger(v.bytes||0)?typedBytesText(v.bytes||0):'Custom amount';case 'duration':return Number.isSafeInteger(v.duration_ms||0)?typedDurationText(v.duration_ms||0):'Custom duration';case 'choice':return v.choice;case 'unlimited':return 'No limit';case 'text':return v.text||'Not set';default:return 'Managed automatically'}}
 // typedValueWords reads a setting whose bare value needs its unit: an agent
 // start limit of "1" reads "1 start an hour".
-const typedValueWords={messages_start_per_hour:v=>v&&v.kind==='choice'&&/^[0-9]+$/.test(v.choice)?v.choice+(v.choice==='1'?' start':' starts')+' an hour':'',
+const typedRetiredChoices={messages_start_per_hour:['1','2','4']};const typedValueWords={messages_start_per_hour:v=>v&&v.kind==='choice'&&v.choice==='none'?'No limit':v&&v.kind==='choice'&&/^[0-9]+$/.test(v.choice)?v.choice+(v.choice==='1'?' start':' starts')+' an hour':'',
  // The folders inventoryd reads, so a person sees a folder that changed.
  'storage.local_store_roots':v=>v&&v.kind==='text_map'?Object.keys(v.text_map||{}).sort().map(s=>(s==='oa-picture'?'Pictures':'Chat models')+': '+v.text_map[s]).join('; ')||'Not set':''};
 function typedKeyValueText(key,v){return (typedValueWords[key]&&typedValueWords[key](v))||typedValueText(v)}
@@ -95,7 +95,7 @@ function typedRender(){
    control.onchange=()=>typedSave(d.key,{kind:'boolean',boolean:control.checked},status,control);controls.append(control);
   }else if(['choice','bytes','duration'].includes(d.kind)){
    const control=document.createElement('select');control.setAttribute('aria-label',label);control.disabled=locked||!available;
-   const values=[null,...(d.presets||[])];if(d.kind==='choice')for(const choice of d.choices||[])if(!values.some(v=>v&&v.choice===choice))values.push({kind:'choice',choice:choice});
+   const values=[null,...(d.presets||[])];if(d.kind==='choice')for(const choice of d.choices||[])if(!(typedRetiredChoices[d.key]||[]).includes(choice)&&!values.some(v=>v&&v.choice===choice))values.push({kind:'choice',choice:choice});
    if(d.allows_unlimited&&!values.some(v=>v&&v.kind==='unlimited'))values.push({kind:'unlimited'});
    if(v&&!values.some(x=>JSON.stringify(x)===JSON.stringify(v)))values.push(v);
    values.forEach((value,index)=>{const option=document.createElement('option');option.value=String(index);option.textContent=value?typedValueText(value):typedDefaultText(d);option.disabled=!!value&&(!Number.isSafeInteger(value.bytes||0)||!Number.isSafeInteger(value.duration_ms||0));control.append(option)});

@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	asks "github.com/openabstractions/abstraction-asks/go"
+	identity "github.com/openabstractions/abstraction-identity"
 	"log"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +35,124 @@ type messageStartAttempt struct {
 	// Delivery is how the addressed session received the turn, once the
 	// launcher reported it: copy, desktop_queue, read_only or resumed.
 	Delivery string `json:",omitempty"`
+	// Reason is why a start that did not end ready ended as it did. A
+	// refused start recorded without one predates it and is tried again.
+	Reason string `json:",omitempty"`
+	// Again is when an unsettled start may run again, and Tries how many
+	// times it ran without a final answer. A start that timed out, met a
+	// busy reservation or an app that has not bound yet waits for it.
+	Again int64 `json:",omitempty"`
+	Tries int   `json:",omitempty"`
+	// HostPID and HostStarted (Unix nanoseconds) name the app process the
+	// start launched, so a later try never starts a second one while it runs,
+	// also after the runtime restarted.
+	HostPID     int   `json:",omitempty"`
+	HostStarted int64 `json:",omitempty"`
+}
+
+// messageStartWaiting is a start whose app already has the chat open: the
+// message waits for that chat's own reading, and no second start runs.
+const messageStartWaiting = "waiting"
+
+// messageStartAppClosed is the reason of a waiting start whose app ended
+// right after OA started it.
+const messageStartAppClosed = "app_closed"
+
+// startedHostRunning reports whether the app process a start launched still
+// runs; a test replaces it.
+var startedHostRunning = identity.ProcessInstanceRunning
+
+// errMessageStartLater asks the progress loop to try a start again later.
+var errMessageStartLater = errors.New("messages: the start is tried again later")
+
+// messageStartFinalRefusal reports a refusal that only the person, a removed
+// app or a withdrawn permission ends a start with.
+func messageStartFinalRefusal(reason string) bool {
+	switch reason {
+	case "running", "starting", "registration_changed", "reservation", "cancelled", "chat", "wake:" + msg.WakeOutcomeUnavailable.String():
+		return false
+	}
+	return true
+}
+
+// messageStartAgainAt is when an unsettled start runs again after tries
+// attempts: further apart each time, capped like the progress loop.
+func messageStartAgainAt(now int64, tries int) int64 {
+	return messageProgressRetryAt(now, max(tries, 1))
+}
+
+// againMessageStart decides an unsettled start: nil when a new attempt may
+// run, errMessageStartLater while it waits, and the chat's own reading when
+// it is open. A program of the receiver that still runs is never started a
+// second time.
+func (h *applicationsHost) againMessageStart(ctx context.Context, key string, r *messageRecord, reached func() (bool, error)) (*messageRecord, error) {
+	now := h.messages.now().UnixMilli()
+	if now < r.Start.Again {
+		return nil, errMessageStartLater
+	}
+	if open, err := reached(); err == nil && open {
+		return nil, h.settleMessageStart(ctx, key, r, func(start *messageStartAttempt) { start.State = messageStartWaiting })
+	}
+	if running, err := h.receiverRunning(ctx, r.Receiver); err != nil || running || r.Start.HostPID > 0 && startedHostRunning(identity.Process{PID: r.Start.HostPID, StartTime: time.Unix(0, r.Start.HostStarted)}) {
+		if err := h.settleMessageStart(ctx, key, r, func(start *messageStartAttempt) {
+			start.Tries++
+			start.Again = messageStartAgainAt(now, start.Tries)
+		}); err != nil {
+			return nil, err
+		}
+		return nil, errMessageStartLater
+	}
+	if r.Start.HostPID > 0 {
+		// The app OA started has ended without opening the chat. Starting it
+		// again would flash a window each time; the message waits until the
+		// person opens the app, which opens the chat's inbox.
+		log.Printf("messages: %s closed right after OA started it for message %s; the message waits until the app is opened", r.Receiver, key)
+		// Senders and the Panel read the reason until the chat takes a turn.
+		if request, err := decodeRetainedMessageRequest(r.Spec); err == nil {
+			receiving := messageStateReceiver(r, request)
+			if err := h.messages.recordChatWakeBlockedReason(ctx, receiving.Account, receiving.Program, receiving.Context, msg.WakeBlockedAppClosed); err != nil && h.report != nil {
+				h.report(fmt.Errorf("messages: chat wake blocked record: %w", err))
+			}
+		}
+		return nil, h.settleMessageStart(ctx, key, r, func(start *messageStartAttempt) {
+			start.State, start.Reason, start.Again = messageStartWaiting, messageStartAppClosed, 0
+		})
+	}
+	log.Printf("messages: starting %s again for message %s after %d unsettled attempts", r.Receiver, key, r.Start.Tries)
+	if h.directory != nil {
+		if err := h.directory.releaseMessageStart(ctx, r.Start.Attempt); err != nil {
+			return nil, err
+		}
+	}
+	if err := h.messages.updateMessageNotice(ctx, key, r.Token, func(current *messageRecord) {
+		if current.Start != nil && current.Start.Attempt == r.Start.Attempt {
+			current.Start = nil
+		}
+	}); err != nil {
+		return nil, err
+	}
+	fresh, err := h.messages.readRecord(ctx, key)
+	if err != nil || fresh == nil {
+		return nil, err
+	}
+	return fresh, nil
+}
+
+// settleMessageStart edits this record's current start and writes its audit.
+func (h *applicationsHost) settleMessageStart(ctx context.Context, key string, r *messageRecord, edit func(*messageStartAttempt)) error {
+	if err := h.messages.updateMessageNotice(ctx, key, r.Token, func(current *messageRecord) {
+		if current.Start != nil && current.Start.Attempt == r.Start.Attempt {
+			edit(current.Start)
+			current.Start.AuditDone = false
+		}
+	}); err != nil {
+		return err
+	}
+	current, err := h.messages.readRecord(ctx, key)
+	if err != nil || current == nil {
+		return err
+	}
+	return h.flushMessageStartAudit(ctx, key, current)
 }
 
 // The launcher's delivery words on the owned-start channel (mcp-gateway
@@ -246,10 +366,10 @@ func (s *messageStore) currentMessageStartCharge(ctx context.Context, key string
 	return errors.New("messages: startup pair admission ended")
 }
 
-// Active launch attempts retain the launch budget that protects application
-// dispatch. Ordinary message acceptance has no pair budget.
-const messageStartChargeLimit = 20
-
+// Active launch attempts are recorded on the pair so each is charged once;
+// the pair keeps no count limit of its own. Loop detection and the wake hop
+// limit stop agents that wake each other, and the person's hourly setting
+// bounds starts.
 func (s *messageStore) chargeMessageStart(ctx context.Context, key string, r *messageRecord) (bool, error) {
 	allowed := false
 	now := s.now().UnixMilli()
@@ -271,8 +391,11 @@ func (s *messageStore) chargeMessageStart(ctx context.Context, key string, r *me
 		if err != nil || current == nil || current.Alias || current.Token != r.Token {
 			return nil, errors.New("messages: startup canonical charge unavailable")
 		}
-		if len(p.Starts) >= messageStartChargeLimit {
-			return raw, nil
+		if len(p.Starts) >= messageIndexEntries {
+			// The oldest recorded starts drop out so the pair stays readable
+			// and the newest still count.
+			log.Printf("messages: start records of one pair reached %d; the oldest drop out", messageIndexEntries)
+			p.Starts = slices.Clone(p.Starts[len(p.Starts)-messageIndexEntries+1:])
 		}
 		p.Starts = append(p.Starts, messageStartCharge{key, r.Token, now})
 		allowed = true
@@ -333,6 +456,24 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 		return nil
 	}
 	canonical := messageCanonicalChatContext(request.Context)
+	application := strings.TrimPrefix(request.To, "app:")
+	attach := request.Context
+	if !canonical {
+		attach = ""
+	}
+	reached := func() (bool, error) {
+		if attach == "" {
+			return h.receiverRunning(ctx, r.Receiver)
+		}
+		return h.directory.messageContextOpen(ctx, application, attach)
+	}
+	if r.Start != nil && (r.Start.State == "unknown" && r.Start.Again != 0 || r.Start.State == "refused" && r.Start.Reason == "") {
+		fresh, err := h.againMessageStart(ctx, key, r, reached)
+		if err != nil || fresh == nil {
+			return err
+		}
+		r = fresh
+	}
 	if r.Start != nil && r.Start.State != "" {
 		if canonical {
 			log.Printf("messages: no wake for %s chat %s: a start was already decided (%s)", request.To, request.Context, r.Start.State)
@@ -349,7 +490,6 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 			}
 		}()
 	}
-	application := strings.TrimPrefix(request.To, "app:")
 	// Where starts are limited to existing chats, only a retained chat is
 	// woken; the question to any other context waits for its inbox.
 	if h.directory != nil && h.directory.messageStartChatsOnly && !canonical {
@@ -357,10 +497,6 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 	}
 	// An attach context starts its own session even while other sessions of
 	// the same agent run; only an open inbox for that session suppresses it.
-	attach := request.Context
-	if !canonical {
-		attach = ""
-	}
 	// skip logs why a message to a known chat starts no turn, so the log
 	// answers what a sender's send does not.
 	skip := func(why string) error {
@@ -368,12 +504,6 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 			log.Printf("messages: no wake for %s chat %s: %s", application, attach, why)
 		}
 		return nil
-	}
-	reached := func() (bool, error) {
-		if attach == "" {
-			return h.receiverRunning(ctx, r.Receiver)
-		}
-		return h.directory.messageContextOpen(ctx, application, attach)
 	}
 	// A running receiver or an open session needs no start. The in-memory
 	// presence check precedes the eligibility check, whose fresh consent read
@@ -476,6 +606,14 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 			}
 		}); err != nil {
 			return err
+		}
+		// The sender and the Panel read why no app opens, until the chat
+		// takes a turn.
+		if request, err := decodeRetainedMessageRequest(r.Spec); err == nil {
+			receiving := messageStateReceiver(r, request)
+			if err := h.messages.recordChatWakeBlockedReason(ctx, receiving.Account, receiving.Program, receiving.Context, msg.WakeBlockedHopLimit); err != nil && h.report != nil {
+				h.report(fmt.Errorf("messages: chat wake blocked record: %w", err))
+			}
 		}
 		current, err := h.messages.readRecord(ctx, key)
 		if err != nil || current == nil {
@@ -603,7 +741,7 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 					return err
 				}
 				policy, err := h.readMessageStartSettings(checkCtx, application)
-				if err != nil || policy.PerHour < target.PerHour {
+				if err != nil || messageStartRateTighter(policy.PerHour, target.PerHour) {
 					return errors.New("messages: startup settings changed")
 				}
 				if err := h.messages.currentMessageStartCharge(checkCtx, key, current); err != nil {
@@ -692,7 +830,20 @@ func (h *applicationsHost) progressMessageStart(ctx context.Context, key string,
 			}
 			if err = h.messages.updateMessageNotice(ctx, key, r.Token, func(record *messageRecord) {
 				if record.Start != nil && record.Start.Attempt == target.Attempt && record.Start.State == "unknown" {
-					record.Start.State = result.State
+					record.Start.State, record.Start.Reason = result.State, result.Reason
+					if result.HostPID > 0 && !result.HostStarted.IsZero() {
+						record.Start.HostPID, record.Start.HostStarted = result.HostPID, result.HostStarted.UnixNano()
+					}
+					switch {
+					case result.State == "refused" && result.Reason == "running":
+						record.Start.State = messageStartWaiting
+					case result.State == "unknown" || result.State == "refused" && !messageStartFinalRefusal(result.Reason):
+						// No final answer: the start runs again later,
+						// never while the program it started still runs.
+						record.Start.State = "unknown"
+						record.Start.Tries++
+						record.Start.Again = messageStartAgainAt(h.messages.now().UnixMilli(), record.Start.Tries)
+					}
 					record.Start.AuditDone = false
 				}
 			}); err != nil {

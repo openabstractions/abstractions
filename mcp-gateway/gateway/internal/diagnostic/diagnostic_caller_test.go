@@ -33,11 +33,12 @@ func diagnosticCallerFixture(t *testing.T) (string, string) {
 	return dir, program
 }
 
-// Delay an actual native identity walk, after its locality check. The ordinary
-// host budget remains a refusal; a live test caller owns the longer fixture.
+// Delay an actual native identity walk, after its locality check, past the
+// ordinary write budget. A helper started without a deadline and a caller
+// with one both keep their record: opening runs under the caller alone.
 func TestAgentDiagnosticDelayedIdentityWalkUsesCreatingCaller(t *testing.T) {
 	for _, withCaller := range []bool{false, true} {
-		name := "ordinary-budget"
+		name := "no-deadline"
 		if withCaller {
 			name = "creating-caller"
 		}
@@ -74,17 +75,8 @@ func TestAgentDiagnosticDelayedIdentityWalkUsesCreatingCaller(t *testing.T) {
 			if !observed.Load() {
 				t.Fatal("actual state identity walk was not delayed")
 			}
-			if !withCaller {
-				if d != nil {
-					t.Fatal("ordinary construction accepted its expired identity budget")
-				}
-				if _, err := os.Stat(filepath.Join(dir, Name)); !os.IsNotExist(err) {
-					t.Fatal("refused construction published a lifecycle record", err)
-				}
-				return
-			}
 			if d == nil {
-				t.Fatal("live creating caller did not retain its identity walk")
+				t.Fatal("a delayed state folder left the helper without its record")
 			}
 			rows := Read(lifetime, dir)
 			if len(rows) != 1 || rows[0].PID != os.Getpid() || rows[0].Phase != "started" || rows[0].Cause != "unproved" || len(rows[0].ImageSHA256) != 64 {

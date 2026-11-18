@@ -302,7 +302,7 @@ func hostChatLaunch(ctx context.Context, chat string, launch *wire.ChatLaunch) (
 		return nil, "outside the wire bounds"
 	case launch.Session != chat:
 		return nil, "session is another chat"
-	case !filepath.IsAbs(launch.Cwd) || identity.LocalPath(launch.Cwd) != nil:
+	case !filepath.IsAbs(launch.Cwd) || identity.LocalPathContext(ctx, launch.Cwd) != nil:
 		return nil, "folder is not an absolute local path"
 	case launch.Origin != wire.ChatOriginDesktop && launch.Origin != wire.ChatOriginCli:
 		return nil, "unknown origin"

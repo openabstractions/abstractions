@@ -19,6 +19,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/fileid"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	rights "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )
 
 func TestShippedProviderPublisherContinuity(t *testing.T) {
@@ -66,11 +67,21 @@ func registry3LegacyFixture(t *testing.T) (*runtimeProviders, *applicationDirect
 	d := registration1459Directory(t, t.TempDir())
 	p := &runtimeProviders{dir: t.TempDir(), installation: t.TempDir(), disabledPath: filepath.Join(t.TempDir(), "disabled.json"), report: func(err error) { t.Log(err) }, supervisors: map[string]*providerSupervisor{}, retiring: map[string]*providerSupervisor{}, changes: make(chan struct{})}
 	p.registrationDirectory = func() *applicationDirectory { return d }
+	return p, d, registrableSelf(t)
+}
+
+// registrableSelf is the test binary as a registration image: on Linux a
+// copy in a folder root alone can change, elsewhere the binary itself.
+func registrableSelf(t *testing.T) string {
+	t.Helper()
 	program, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return p, d, program
+	if runtime.GOOS != "linux" {
+		return program
+	}
+	return plugtest.PlaceFile(t, program)
 }
 
 func registry3KeptLegacyFixtureImage(t *testing.T, d *applicationDirectory, program string) {

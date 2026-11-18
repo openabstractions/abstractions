@@ -138,7 +138,9 @@ const control=row=>row.children[1].children,status=row=>row.children[2];
  // The real Settings follower owns one cancellable long wait, retaining only
  // service-issued cursors. No browser, owner service, or timer sleep is used.
  const events={},pending=[],requests=[],timers=new Map();let timerID=0;
- const followContext={...context,AbortController,window:{addEventListener:(name,fn)=>{events[name]=fn}},
+ // A context of its own: the first context's call would answer every observe at once
+ // (plainScript keeps a call it finds), and the follower would never wait.
+ const followContext={URLSearchParams,Date,location:context.location,AbortController,window:{addEventListener:(name,fn)=>{events[name]=fn}},
   document:{...context.document,visibilityState:'visible',addEventListener:(name,fn)=>{events[name]=fn}},
   setTimeout:fn=>{timers.set(++timerID,fn);return timerID},clearTimeout:id=>timers.delete(id),
   fetch:async(path,options)=>{
@@ -163,8 +165,10 @@ const control=row=>row.children[1].children,status=row=>row.children[2];
  assert.equal(requests.at(-1),'','a gap requests a fresh authoritative snapshot');
  pending.at(-1).reply({Outcome:'snapshot',Cursor:'next-epoch/1',Snapshot:snapshot});await tick();
  vm.runInNewContext('settingsEditing=true',followContext);
- pending.at(-1).reply({Outcome:'snapshot',Cursor:'next-epoch/2',Snapshot:snapshot});await tick();
+ const editingCount=requests.length;
+ pending.at(-1).reply({Outcome:'snapshot',Cursor:'next-epoch/2',Snapshot:snapshot});await tick();await tick();
  assert.equal(timers.size,1,'an active edit pauses changed-state receiving');
+ assert.equal(requests.length,editingCount,'an active edit asks again only after the pause');
  vm.runInNewContext('settingsEditing=false',followContext);
  [...timers.values()][0]();await tick();
  assert.equal(requests.at(-1),'next-epoch/1','an edit does not consume an unapplied snapshot cursor');
@@ -181,6 +185,17 @@ const control=row=>row.children[1].children,status=row=>row.children[2];
  const failedCount=requests.length;await tick();assert.equal(requests.length,failedCount);
  const retry=[...timers.values()][0];retry();await tick();
  assert.equal(requests.at(-1),'next-epoch/1','reconnect preserves the service cursor');
+ // A runtime that answers without moving the cursor gets the bounded pause, never an
+ // immediate request: a gap to the empty cursor, and a snapshot that keeps the cursor.
+ pending.at(-1).reply({Outcome:'gap',Cursor:'next-epoch/1'});await tick();
+ assert.equal(requests.at(-1),'','a gap asks for a fresh snapshot at once');
+ for(const page of [{Outcome:'gap',Cursor:''},{Outcome:'snapshot',Cursor:'',Snapshot:snapshot}]){
+  const before=requests.length;pending.at(-1).reply(page);await tick();await tick();
+  assert.equal(requests.length,before,page.Outcome+' without progress waits before asking again');
+  assert.equal(timers.size,1,page.Outcome+' without progress pauses');
+  [...timers.values()][0]();await tick();
+  assert.equal(requests.length,before+1,'the pause ends in one request');
+ }
  events.pagehide();await tick();assert.equal(timers.size,0,'close leaves no retry timer');
  console.log('PASS: Settings shows locations in words with the path on the title, saves through choosers with one sentence per row, switches download delegates, and reloads on a conflict');
 })().catch(e=>{console.error(e);process.exitCode=1});

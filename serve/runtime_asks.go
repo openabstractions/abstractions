@@ -296,6 +296,7 @@ func composeAsks(options runtimeFlags, r *runtimeRights, report func(error)) (*r
 		a.boxes = root
 	}
 	r.firstUse = a.admitFirstUse
+	r.firstUseAnswered = a.firstUseAnswered
 	a.bindFullToolsQuestions()
 	r.firstUseHost = a.admitSelectedHostFirstUse
 	r.firstUseExtension = a.admitFirstUseFromExtension
@@ -1080,6 +1081,30 @@ func (a *runtimeAsks) admitPermissionWith(ctx context.Context, subject rwire.Sub
 	return ""
 }
 
+// firstUseAnswered reports whether the person answered subject's first-use
+// question for action on resource: Allow, Not now or Never.
+func (a *runtimeAsks) firstUseAnswered(subject rwire.Subject, action, resource string) (bool, error) {
+	permission, err := asks.NewPermissionRequest(asks.PermissionTarget{Account: subject.Account, Program: firstUseProgram(subject.Program), Action: action, Resource: resource})
+	if err != nil {
+		return false, err
+	}
+	key := firstUsePermissionKey(permission)
+	for generation := 0; generation < maxFirstUseGenerations; generation++ {
+		_, outcome, err := a.book.ObserveApplication(a.scope, firstUseGenerationKey(key, generation))
+		if err != nil {
+			return false, err
+		}
+		switch outcome {
+		case "gone":
+			continue
+		case "answered":
+			return true, nil
+		}
+		return false, nil
+	}
+	return false, nil
+}
+
 // awaitQuestions holds a gateway window call whose refusal admitted the
 // first-use questions ids (INF-W10). It returns true once every target of a
 // pending or allowed question reads permitted, and false on a Block, once
@@ -1353,6 +1378,25 @@ func requesterPublisher(peer *identity.Peer) func() asks.Publisher {
 // leaves the service time to answer unavailable inside that wait.
 const decisionBudget = rights.DecisionReadBudget
 
+// ownedBackgroundWork marks a context of OA's own background work, which no
+// caller waits on: its decisions run until the work's own end.
+type ownedBackgroundWork struct{}
+
+// withOwnedBackgroundWork marks ctx as OA's own background work.
+func withOwnedBackgroundWork(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ownedBackgroundWork{}, true)
+}
+
+// decisionStep is one decision's context: the caller's deadline, at least
+// decisionBudget; decisionBudget for a caller without one; and the work's
+// own end for OA's background work without a deadline.
+func decisionStep(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); !ok && ctx.Value(ownedBackgroundWork{}) != nil {
+		return context.WithCancel(ctx)
+	}
+	return budget.Within(ctx, decisionBudget, decisionBudget)
+}
+
 // decide reads one decision within the caller's deadline, at least decisionBudget. A
 // decision that does not read in time is unavailable. Nothing is cached.
 func (r *runtimeRights) decide(ctx context.Context, subject rwire.Subject, action, resource string) rwire.Decision {
@@ -1363,7 +1407,7 @@ func (r *runtimeRights) decide(ctx context.Context, subject rwire.Subject, actio
 // decideNoted is decide that also reports whether the elevated-callers
 // default permitted the decision.
 func (r *runtimeRights) decideNoted(ctx context.Context, subject rwire.Subject, action, resource string) (rwire.Decision, bool) {
-	ctx, cancel := budget.Within(ctx, decisionBudget, decisionBudget)
+	ctx, cancel := decisionStep(ctx)
 	defer cancel()
 	ctx, note := r.bindCaller(ctx, subject)
 	decision := r.servingStanding(ctx, subject, action, resource, r.policy.DecideContext(ctx, subject, action, resource))

@@ -289,9 +289,9 @@ func TestQuestionsPageNamesASignedProgramByItsDescription(t *testing.T) {
 	// The sentence names each program as the native prompt does: by its
 	// signed description only when the signature was trusted (D5).
 	for id, want := range map[string]string{
-		signed:   "Windows PowerShell wants to look up models in the model registry “hf”.",
-		unsigned: newProgramTitler(nil).name(program) + " wants to look up models in the model registry “ollama”.",
-		unnamed:  newProgramTitler(nil).name(program) + " wants to look up models in the model registry “lmstudio”.",
+		signed:   "Windows PowerShell wants to look up models at Hugging Face.",
+		unsigned: newProgramTitler(nil).name(program) + " wants to look up models at Ollama.",
+		unnamed:  newProgramTitler(nil).name(program) + " wants to look up models at Lmstudio.",
 	} {
 		if got := page.Sentences[id]; got != want {
 			t.Fatalf("sentence %q, want %q", got, want)

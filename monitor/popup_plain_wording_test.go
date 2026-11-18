@@ -199,3 +199,25 @@ func TestPopupQuestionLineWithoutSlotsAsksAQuestion(t *testing.T) {
 		})
 	}
 }
+
+// A permission change the command line raised names the program that
+// started it as its asker. A trusted publisher does not lift the question
+// above yellow.
+func TestACommandLineChangeIsAtMostYellow(t *testing.T) {
+	program := `C:\Users\person\AppData\Local\AnthropicClaude\claude.exe`
+	slots := map[string]string{"requester": "Claude", "change": "give OpenCode permission to download files", "program": program,
+		"action": "abstraction.job/acceptance.submit", "resource": "job:download", "code": "0123456789abcdef", "until": "2026-12-22T12:00:00Z"}
+	q, _ := asks.Find(asks.RightsChangeKey)
+	text, err := q.Render(asks.Ask{Asker: "claude.exe", Slots: slots})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := askclient.RecordMetadata{ID: "q-cli", Key: asks.RightsChangeKey, Asker: "claude.exe", Asked: "2026-12-22T11:50:00Z", Options: []string{"allow", "not_now"}, Text: text}
+	trusted := trayPublisher{Trusted: true, Subject: "publisher:anthropic", Description: "Claude"}
+	if view := trayQuestionViewForContent(record, trusted, nil, program, &askclient.CatalogueContent{Slots: slots}); view.Level != promptLevelYellow {
+		t.Fatalf("a signed launcher's change question is %v, want yellow", view.Level)
+	}
+	if level := promptLevelFor(promptEvidence{Program: program, Publisher: trusted}); level != promptLevelBlue {
+		t.Fatalf("the cap is the question's: the same publisher's own prompt reads %v", level)
+	}
+}

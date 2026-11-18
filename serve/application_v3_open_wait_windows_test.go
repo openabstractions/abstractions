@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -8,12 +9,11 @@ import (
 )
 
 // beginOpenWaiting runs one agent Activate of the stopped fixture through a
-// caller that waits up to wait, and returns once the runtime admitted its
-// open question. wait is the caller's own wait under test; the poll for the
-// question lasts as long as the test may.
-func beginOpenWaiting(t *testing.T, f *applicationV3GatewayFixture, permission *answererFixture, n int, wait time.Duration) (<-chan openReceived, asks.Record) {
+// caller that waits until call ends, and returns once the runtime admitted
+// its open question.
+func beginOpenWaiting(t *testing.T, f *applicationV3GatewayFixture, permission *answererFixture, n int, call context.Context) (<-chan openReceived, asks.Record) {
 	t.Helper()
-	return beginOpenKey(t, f, permission, receiptKey(n, time.Now()), f.client(wait))
+	return beginOpenKey(t, f, permission, receiptKey(n, time.Now()), f.leaving(call))
 }
 
 // Installed check 2026-11-21: every "Open ComfyUI?" question was withdrawn
@@ -28,7 +28,7 @@ func TestApplicationV3GatewayOpenQuestionLastsWhileCallerWaits(t *testing.T) {
 	f, permission, launches := run.f, run.permission, run.launches
 
 	asked := time.Now()
-	done, question := beginOpenWaiting(t, f, permission, 120, 30*time.Second)
+	done, question := beginOpenWaiting(t, f, permission, 120, t.Context())
 	if question.Content == nil {
 		t.Fatal("the open question retained no slots")
 	}
@@ -39,8 +39,8 @@ func TestApplicationV3GatewayOpenQuestionLastsWhileCallerWaits(t *testing.T) {
 	if lifetime := until.Sub(asked); lifetime < applicationV3OpenQuestionLife-time.Minute {
 		t.Fatalf("the open question expires %v after it was asked, short of %v", lifetime, applicationV3OpenQuestionLife)
 	}
-	// The person answers well after the fixture client's ordinary 3 s
-	// frame timeout; the caller still waits and the answer reaches the start.
+	// The person answers late; the caller still waits and the answer
+	// reaches the start.
 	time.Sleep(3500 * time.Millisecond)
 	if record, found, err := permission.a.book.ApplicationRecord(question.ID); err != nil || !found || !record.Pending() {
 		t.Fatalf("the question did not stay open while its caller waited: found %v pending %v %v", found, record.Pending(), err)
@@ -56,10 +56,12 @@ func TestApplicationV3GatewayOpenQuestionLastsWhileCallerWaits(t *testing.T) {
 	}
 
 	// A caller that stops waiting leaves its question up.
-	left, second := beginOpenWaiting(t, f, permission, 121, 1500*time.Millisecond)
+	call, leave := context.WithCancel(t.Context())
+	left, second := beginOpenWaiting(t, f, permission, 121, call)
+	leave()
 	select {
 	case <-left:
-	case <-time.After(5 * time.Second):
+	case <-time.After(openTestWait(t)):
 		t.Fatal("the caller's own wait did not end")
 	}
 	time.Sleep(300 * time.Millisecond)

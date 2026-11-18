@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	identity "github.com/openabstractions/abstraction-identity"
 	"io"
 	"os"
 	"path/filepath"
@@ -339,5 +340,20 @@ func TestApplicationMessageStartReadinessCountsFromTheLaunch(t *testing.T) {
 	got := d.startMessageReceiver(context.Background(), r)
 	if got.State != "unknown" || got.Reason != "readiness" || calls.Load() != 1 {
 		t.Fatalf("%+v calls %d", got, calls.Load())
+	}
+}
+
+// A host that ended stays noted for its own start while another start notes
+// its host, so the first start still learns which process it launched.
+func TestOwnedMessageStartKeepsAnEndedHostForItsStart(t *testing.T) {
+	saved := startedHostRunning
+	startedHostRunning = func(identity.Process) bool { return false }
+	t.Cleanup(func() { startedHostRunning = saved })
+	b := &ownedMessageStarts{}
+	first := time.Now()
+	b.noteHost("a", ownedApplicationBinding{pid: 11, started: first})
+	b.noteHost("b", ownedApplicationBinding{pid: 12, started: first})
+	if pid, started := b.takeHost("a"); pid != 11 || !started.Equal(first) {
+		t.Fatal("the ended host was dropped before its start took it", pid)
 	}
 }

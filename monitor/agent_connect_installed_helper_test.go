@@ -26,6 +26,13 @@ func shippedAgentPrograms(t *testing.T) (gateway, claude, codex, vendor string) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The helpers are the adopters' programs. The public abstractions tree
+	// carries no adopters/; the private tree runs these tests.
+	for _, helper := range []string{"claude/cmd/oa-claude-integration", "codex/cmd/oa-codex-integration"} {
+		if _, err := os.Stat(filepath.Join(root, "adopters", filepath.FromSlash(helper))); err != nil {
+			t.Skipf("not run: this tree has no adopters/%s to build the installed helper from", helper)
+		}
+	}
 	dir := t.TempDir()
 	runtimeSource := filepath.Join(dir, "plugruntime.go")
 	if err := os.WriteFile(runtimeSource, []byte("package plugruntime\n\nimport facade \"github.com/openabstractions/abstraction-facade/go/client\"\n\nvar Machine = func() *facade.Machine { return facade.New(`"+unservedRuntimeEndpoint+"`) }\n"), 0o600); err != nil {

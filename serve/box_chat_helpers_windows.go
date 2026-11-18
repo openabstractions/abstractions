@@ -32,8 +32,7 @@ import (
 // bound the plugin kept for its own helpers.
 const boxChatHelperLimit = 32
 
-// boxChatCallBound bounds one call on the launcher's session endpoint. A
-// messaging call ends earlier when its caller ends it.
+// boxChatCallBound is how long the broker keeps an ended call's receipt.
 const boxChatCallBound = 2 * time.Minute
 
 // boxChatCallFrame bounds one request frame on the session endpoint: the

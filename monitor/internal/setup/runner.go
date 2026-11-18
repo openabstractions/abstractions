@@ -359,6 +359,21 @@ func (r Runner) Advance(ctx context.Context, componentID string) (Status, error)
 				return Status{}, err
 			}
 		}
+		if errors.Is(installErr, identity.ErrLocalityUnknown) {
+			// The folder's volume did not answer before anything was
+			// written; the component goes back to Verified, to be tried
+			// again.
+			reason := "the install folder's volume did not answer: " + installErr.Error()
+			state, err = r.Journal.Update(ctx, state.Plan.ID, componentID, state.Effects[componentID], Effect{Phase: Uncertain, Reason: reason})
+			if err != nil {
+				return Status{}, err
+			}
+			state, err = r.Journal.Update(ctx, state.Plan.ID, componentID, state.Effects[componentID], Effect{Phase: Verified, StagedPath: effect.StagedPath, Reason: reason})
+			if err != nil {
+				return Status{}, err
+			}
+			return r.status(ctx, state), installErr
+		}
 		if errors.Is(installErr, identity.ErrNotLocalPath) {
 			// InstallArchive refused the folder before writing anything; it
 			// is not probed either, since a probe would open it.

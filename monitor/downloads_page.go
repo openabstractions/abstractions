@@ -93,7 +93,7 @@ const dlRestartSaid={restarted:r=>Number(r.KeptBytes||0)>0?'Downloading again fr
 const dlDeleteSaid={deleted:r=>'Deleted '+oaBytes(r.Freed)+' of partial files.',nothing_kept:()=>'Nothing was kept; nothing was deleted.',in_use:()=>'A download is using these files; nothing was deleted.',unfinished:()=>'Cancel the download first; nothing was deleted.',unsupported:()=>'This download keeps no files; nothing was deleted.'};
 function dlAnswer(action,r){const own=action==='restart'?dlRestartSaid:action==='delete'?dlDeleteSaid:null;if(r.Reason)return String(r.Reason);if(own&&Object.prototype.hasOwnProperty.call(own,r.Outcome))return own[r.Outcome](r);return dlSentence(action,r.Outcome)}
 function dlSentence(action,outcome){const s=dlSaid[outcome];if(!s)return 'The runtime gave an answer this Panel does not know; nothing may have changed.';return typeof s==='string'?s:s[action]}
-async function dlAct(row,action){const id=row.download.Head;try{const r=await call('/downloads/rows',{operation:id,action});row.status.textContent=dlAnswer(action,r)}catch(e){row.status.textContent=oaPlain(e&&e.message||e).line}await dlRead()}
+async function dlAct(row,action){const id=row.download.Head;if(action==='delete')row.status.textContent='Waiting for your answer';try{const r=await call('/downloads/rows',{operation:id,action});row.status.textContent=dlAnswer(action,r)}catch(e){row.status.textContent=oaPlain(e&&e.message||e).line}await dlRead()}
 
 // dlRow builds a row: a plain row for one download, an expander for a
 // grouped install. Both hold the label, caption, progress bar, buttons and

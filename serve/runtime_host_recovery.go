@@ -13,7 +13,8 @@ import (
 
 type hostSourceStamp map[string]struct{ Size, Changed int64 }
 
-// Observe directory metadata only. A missing directory contributes no files.
+// Observe directory metadata only. A missing directory, or a path that is
+// no directory, contributes no files.
 // The immutable stamp travels with the exact publication it witnessed.
 func (p *runtimeProviders) hostSources(d *applicationDirectory) hostSourceStamp {
 	stamp := hostSourceStamp{}
@@ -27,7 +28,7 @@ func (p *runtimeProviders) hostSources(d *applicationDirectory) hostSourceStamp 
 		}
 		entries, err := os.ReadDir(dir)
 		if err != nil {
-			return errors.Is(err, os.ErrNotExist)
+			return hostSourceAbsent(dir, err)
 		}
 		for _, entry := range entries {
 			path := filepath.Join(dir, entry.Name())
@@ -170,4 +171,17 @@ func (p *runtimeProviders) readStampedDeclarations(ctx context.Context, d *appli
 		}
 	}
 	return nil, "", nil, errHostSourceChanged
+}
+
+// hostSourceAbsent reports a source folder that holds no files: missing, or
+// a path that is no folder. Reading a plain file as a folder answers ENOTDIR
+// on Linux and macOS and ERROR_DIRECTORY on Windows, so the path's own
+// metadata decides, through a link as the read went. Any other read error
+// keeps the last view.
+func hostSourceAbsent(dir string, err error) bool {
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	info, statErr := os.Stat(dir)
+	return statErr == nil && !info.IsDir()
 }

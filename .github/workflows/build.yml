@@ -77,6 +77,113 @@ jobs:
           go env GOOS GOARCH CGO_ENABLED CC GOWORK GOFLAGS
           go build ./...
           go test -v -count=1 -timeout=20m ./...
+  small-modules:
+    # Every published module gets a public run; the small ones share this job.
+    name: Go small modules (${{ matrix.os }})
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: serve/go.mod
+          cache: false
+      - name: select verified Windows Go SDK and smoke duplex pipes
+        if: runner.os == 'Windows'
+        run: python3 tools/windows_go_sdk.py --cache-dir "$RUNNER_TEMP/windows-go-sdk" --github-env --smoke-dir "$RUNNER_TEMP/windows-go-smoke" > windows-go-sdk-proof.json
+      - name: release candidate workspace
+        # As the MCP gateway job: a nightly builds with the sibling heads its
+        # commit names; every other branch builds with GOWORK=off.
+        if: github.ref_name == 'release_candidate'
+        shell: bash
+        env:
+          GOWORK: ${{ github.workspace }}/go.work
+        run: |
+          set -eu
+          siblings="$RUNNER_TEMP/oa-siblings"
+          own="${GITHUB_REPOSITORY#*/}"
+          repos=$(grep -rhoE --include=go.mod 'github\.com/openabstractions/[A-Za-z0-9._-]+' . | cut -d/ -f3 | sort -u | { grep -vx "$own" || true; })
+          python3 tools/nightly_workspace.py --siblings "$siblings" $repos
+          go work init
+          find . "$siblings" -name go.mod -not -path '*/testdata/*' -exec dirname {} \; | tr '\n' '\0' | xargs -0 go work use
+      - name: build and test
+        run: |
+          if [ -f "$GITHUB_WORKSPACE/go.work" ]; then export GOWORK="$GITHUB_WORKSPACE/go.work"; fi
+          unelevated=
+          if [ "$RUNNER_OS" = Windows ]; then unelevated="python3 $GITHUB_WORKSPACE/tools/unelevated.py --"; fi
+          status=0
+          for module in mcp-gateway/gateway examples/agent-plug examples/first-chat/go examples/rights-playground conformance/clients/fixture conformance/faults/closebeforedispatch/go conformance/faults/lostreply/go; do
+            echo "::group::$module"
+            if [ ! -f "$module/go.mod" ]; then
+              echo "::error::$module/go.mod missing"
+              status=1
+            elif ! (cd "$module" && go build ./... && $unelevated go test -count=1 -timeout=10m ./...); then
+              status=1
+              printf '%s: %s FAILED (build or Go tests)\n' "$RUNNER_OS" "$module" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            echo "::endgroup::"
+          done
+          exit "$status"
+  serve-windows:
+    # The serve package's tests take longer than one job's hour on Windows;
+    # serve/testdata/windows-shards.tsv splits them in three by measured time.
+    name: serve (windows-latest, shard ${{ matrix.shard }}/3)
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: serve/go.mod
+          cache: false
+      - name: select verified Windows Go SDK and smoke duplex pipes
+        run: python3 tools/windows_go_sdk.py --cache-dir "$RUNNER_TEMP/windows-go-sdk" --github-env --smoke-dir "$RUNNER_TEMP/windows-go-smoke" > windows-go-sdk-proof.json
+      - name: release candidate workspace
+        # As the MCP gateway job: a nightly builds with the sibling heads its
+        # commit names (tools/nightly_workspace.py --siblings); every other
+        # branch builds with GOWORK=off from tagged modules.
+        if: github.ref_name == 'release_candidate'
+        shell: bash
+        env:
+          GOWORK: ${{ github.workspace }}/go.work
+        run: |
+          set -eu
+          siblings="$RUNNER_TEMP/oa-siblings"
+          own="${GITHUB_REPOSITORY#*/}"
+          repos=$(grep -rhoE --include=go.mod 'github\.com/openabstractions/[A-Za-z0-9._-]+' . | cut -d/ -f3 | sort -u | { grep -vx "$own" || true; })
+          python3 tools/nightly_workspace.py --siblings "$siblings" $repos
+          go work init
+          find . "$siblings" -name go.mod -not -path '*/testdata/*' -exec dirname {} \; | tr '\n' '\0' | xargs -0 go work use
+          cat go.work
+      - name: every serve test in exactly one shard
+        run: python3 tools/serve_shards.py --check
+      - name: build and test
+        env:
+          OA_TEST_SHARD: ${{ matrix.shard }}/3
+        run: |
+          if [ -f "$GITHUB_WORKSPACE/go.work" ]; then export GOWORK="$GITHUB_WORKSPACE/go.work"; fi
+          cd serve
+          go build ./...
+          # The page shows the failures; the artifact keeps the whole output.
+          log="$RUNNER_TEMP/go-test-serve-${{ matrix.shard }}-3.log"
+          st=0; python3 "$GITHUB_WORKSPACE/tools/unelevated.py" -- go test -v -count=1 -timeout=60m . > "$log" 2>&1 || st=$?
+          grep -E '^\s*--- FAIL|^(FAIL|ok|panic)|_test\.go:[0-9]+:|^\s+\S.*\.go:[0-9]+' "$log" || true
+          exit $st
+      - name: keep verbose Go test output
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: go-test-${{ github.job }}-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/go-test-*.log
+          if-no-files-found: warn
   go:
     name: go (${{ matrix.os }})
     timeout-minutes: 120
@@ -110,10 +217,9 @@ jobs:
             ${{ runner.temp }}/windows-go-smoke/smoke-receipt.json
           if-no-files-found: error
       - name: release candidate workspace
-        # The nightly release_candidate may require sibling modules at the next
-        # release version before any tag exists. Its CI builds them from the
-        # sibling repositories' release_candidate heads in a job-time go.work.
-        # Every other branch builds with GOWORK=off from tagged modules.
+        # As the MCP gateway job: a nightly builds with the sibling heads its
+        # commit names (tools/nightly_workspace.py --siblings); every other
+        # branch builds with GOWORK=off from tagged modules.
         if: github.ref_name == 'release_candidate'
         shell: bash
         env:
@@ -121,13 +227,9 @@ jobs:
         run: |
           set -eu
           siblings="$RUNNER_TEMP/oa-siblings"
-          mkdir -p "$siblings"
           own="${GITHUB_REPOSITORY#*/}"
-          for repo in $(grep -rhoE --include=go.mod 'github\.com/openabstractions/[A-Za-z0-9._-]+' . | cut -d/ -f3 | sort -u); do
-            [ "$repo" = "$own" ] && continue
-            git clone --quiet --depth 1 --branch release_candidate "https://github.com/openabstractions/$repo.git" "$siblings/$repo" ||
-              echo "$repo has no release_candidate branch; its tagged module is used"
-          done
+          repos=$(grep -rhoE --include=go.mod 'github\.com/openabstractions/[A-Za-z0-9._-]+' . | cut -d/ -f3 | sort -u | { grep -vx "$own" || true; })
+          python3 tools/nightly_workspace.py --siblings "$siblings" $repos
           go work init
           find . "$siblings" -name go.mod -not -path '*/testdata/*' -exec dirname {} \; | tr '\n' '\0' | xargs -0 go work use
           cat go.work
@@ -156,7 +258,22 @@ jobs:
               # elevated session (tools/unelevated.py).
               unelevated=
               if [ "$RUNNER_OS" = Windows ]; then unelevated="python3 $GITHUB_WORKSPACE/tools/unelevated.py --"; fi
-              go build ./... && $unelevated go test -v -count=1 "-timeout=$timeout" ./...
+              packages=./...
+              if [ "$module" = serve ] && [ "$RUNNER_OS" = Windows ]; then
+                # serve's own tests run in the serve-windows job's three shards.
+                packages=$(go list ./... | grep -vx "$(go list .)")
+              fi
+              # On Linux serve's fixture programs are placed by root
+              # (tools/linux_root_step.sh); without it those tests say
+              # "not run: no root step".
+              rootstep=
+              if [ "$RUNNER_OS" = Linux ] && [ "$module" = serve ]; then rootstep="bash $GITHUB_WORKSPACE/tools/linux_root_step.sh --"; fi
+              # The page shows the failures; the artifact keeps the whole output.
+              log="$RUNNER_TEMP/go-test-$(printf %s "$module" | tr / -).log"
+              go build ./... || exit 1
+              st=0; $unelevated $rootstep go test -v -count=1 "-timeout=$timeout" $packages > "$log" 2>&1 || st=$?
+              grep -E '^\s*--- FAIL|^(FAIL|ok|panic)|_test\.go:[0-9]+:|^\s+\S.*\.go:[0-9]+' "$log" || true
+              exit $st
             )
             if [ ! -f "$module/go.mod" ]; then
               echo "::error::$module/go.mod missing"
@@ -174,3 +291,10 @@ jobs:
           # verbose output. This job is Go build proof, not all-language proof.
           printf 'Inspect generator SKIP lines for unavailable external toolchains; this is not an all-language conformance verdict.\n' >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
+      - name: keep verbose Go test output
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: go-test-${{ github.job }}-${{ matrix.os }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/go-test-*.log
+          if-no-files-found: warn

@@ -1304,6 +1304,10 @@ func goImports(s *Definition) []string {
 			imports = append(imports, name)
 		}
 	}
+	// A receiver with ready pipes guards what WaitPart has read.
+	if r, err := receiverOf(s); err == nil && r != nil && r.Ready != nil {
+		imports = append(imports, "sync")
+	}
 	return imports
 }
 

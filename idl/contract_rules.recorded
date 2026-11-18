@@ -1361,17 +1361,10 @@ R11	openabstractions-flat/abstraction-config/config.thrift	ConfigEditor:storage_
 R11	openabstractions-flat/abstraction-config/config.thrift	ConfigReader:storage_unavailable	error code without a row in abstraction-ipc IPC-E2
 R11	openabstractions-flat/abstraction-logging/logging.thrift	HistoryObserver:policy_unavailable	error code without a row in abstraction-ipc IPC-E2
 R11	openabstractions-flat/abstraction-logging/logging.thrift	HistoryReader:policy_unavailable	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-resource/resource.thrift	Leases:caller_refused	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-resource/resource.thrift	Leases:invalid_request	error code without a row in abstraction-ipc IPC-E2
 R11	openabstractions-flat/abstraction-resource/resource.thrift	Leases:policy_unavailable	error code without a row in abstraction-ipc IPC-E2
 R11	openabstractions-flat/abstraction-resource/resource.thrift	Leases:unknown_resource	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-resource/resource.thrift	Table:caller_refused	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-resource/resource.thrift	Table:invalid_request	error code without a row in abstraction-ipc IPC-E2
 R11	openabstractions-flat/abstraction-resource/resource.thrift	Table:policy_unavailable	error code without a row in abstraction-ipc IPC-E2
 R11	openabstractions-flat/abstraction-resource/resource.thrift	Table:unknown_resource	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-router/router.thrift	Router:caller_refused	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-router/router.thrift	Router:invalid_request	error code without a row in abstraction-ipc IPC-E2
-R11	openabstractions-flat/abstraction-router/router.thrift	Router:unknown_operation	error code without a row in abstraction-ipc IPC-E2
 R9	openabstractions-flat/abstraction-asks/asks.thrift	ApplicationQuestion.request_key	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
 R9	openabstractions-flat/abstraction-asks/asks.thrift	QuestionApplication.Observe(request_key)	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)
 R9	openabstractions-flat/abstraction-credentials/credentials.thrift	Holder.Revoke(expected_revision)	unbounded string: declare length (idl/LANGUAGE.md DEF-A12)

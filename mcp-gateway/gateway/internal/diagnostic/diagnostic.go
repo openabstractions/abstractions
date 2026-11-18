@@ -12,6 +12,7 @@ import (
 	chatpresence "github.com/openabstractions/abstractions/mcp-gateway/gateway/internal/presence"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/setupio"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -473,31 +474,44 @@ func writeBudget(deadline time.Time, ordinary time.Duration) time.Duration {
 	return ordinary
 }
 
+// New opens this helper's record under the caller's context alone: a helper
+// started without a deadline waits as long as opening takes. A record that
+// cannot be opened writes one log line with the step and its cause.
 func New(caller context.Context, state, program string) *Diagnostic {
 	if caller.Err() != nil {
+		log.Printf("helper record: not opened at start: the caller ended")
 		return nil
 	}
 	deadline, _ := caller.Deadline()
-	ctx, cancel := context.WithTimeout(caller, writeBudget(deadline, attempt))
-	defer cancel()
-	root, _, err := setupio.Open(ctx, state, true)
+	root, _, err := setupio.Open(caller, state, true)
 	if err != nil {
+		log.Printf("helper record: not opened at the state folder: %v", openCause(caller, err))
 		return nil
 	}
-	image, err := fileid.Open(ctx, fileid.Self, program, fileid.Options{Links: fileid.RefuseLinks, Read: true})
+	image, err := fileid.Open(caller, fileid.Self, program, fileid.Options{Links: fileid.RefuseLinks, Read: true})
 	if err != nil {
 		root.Close()
+		log.Printf("helper record: not opened at the program file: %v", openCause(caller, err))
 		return nil
 	}
 	defer image.Close()
 	if image.FileID().IsDir() {
 		root.Close()
+		log.Printf("helper record: not opened at the program file: it is a folder")
 		return nil
 	}
 	hash := sha256.New()
 	n, err := io.Copy(hash, io.LimitReader(image.File(), (512<<20)+1))
 	if err != nil || n > 512<<20 || caller.Err() != nil {
 		root.Close()
+		switch {
+		case caller.Err() != nil:
+			log.Printf("helper record: not opened at the program hash: the caller ended")
+		case err != nil:
+			log.Printf("helper record: not opened at the program hash: the program file could not be read")
+		default:
+			log.Printf("helper record: not opened at the program hash: the program is larger than 512 MiB")
+		}
 		return nil
 	}
 	d := &Diagnostic{root: root, record: Record{PID: os.Getpid(), Birth: birth(), ImageSHA256: hex.EncodeToString(hash.Sum(nil)), Phase: "started", Cause: "unproved"}, deadline: deadline, base: context.WithoutCancel(caller)}
@@ -508,9 +522,25 @@ func New(caller context.Context, state, program string) *Diagnostic {
 	stopWrite()
 	if caller.Err() != nil {
 		d.close()
+		log.Printf("helper record: not opened after its first write: the caller ended")
 		return nil
 	}
 	return d
+}
+
+// openCause names why an open failed without its path: the caller's end, or
+// the error's kind.
+func openCause(caller context.Context, err error) string {
+	switch {
+	case caller.Err() != nil:
+		return "the caller ended"
+	case errors.Is(err, os.ErrNotExist):
+		return "not found"
+	case errors.Is(err, os.ErrPermission):
+		return "access denied"
+	default:
+		return "it could not be opened"
+	}
 }
 
 func (d *Diagnostic) close() {

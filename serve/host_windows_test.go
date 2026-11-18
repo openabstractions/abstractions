@@ -36,6 +36,10 @@ func TestMain(m *testing.M) {
 		// runtime_gateway_scripthost_windows_test.go: a script host allowing itself.
 		os.Exit(selfAllowClientMain(endpoint))
 	}
+	if endpoint := os.Getenv(awakeClientEnv); endpoint != "" {
+		// download_wake_lease_windows_test.go: a second runtime-image process.
+		os.Exit(awakeClientMain(endpoint))
+	}
 	if endpoint := os.Getenv(nativeChatClientEnv); endpoint != "" {
 		// runtime_gateway_scripthost_windows_test.go: a native chat@1 client.
 		os.Exit(nativeChatClientMain(endpoint))
@@ -124,6 +128,7 @@ func TestMain(m *testing.M) {
 		}
 	}
 	setFixtureDeadline()
+	selectShard()
 	os.Exit(withInstalledStoresPinned(func() int { return personfolders.Main(knownfolders.Pinned(m)) }))
 }
 

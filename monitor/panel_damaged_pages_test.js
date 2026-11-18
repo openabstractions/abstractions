@@ -1,8 +1,12 @@
 // Runs every registered Panel page script with fake answers, then each call
 // damaged: missing field, unknown word, empty body, half body, HTTP 500.
 // Usage: node panel_damaged_pages_test.js <manifest.json>; exit 1 on a failure.
+// With --calls it only prints each page's first calls, one line per page:
+// "calls <id> <JSON list of {method,url}>", for a caller that sends them to a
+// real Panel handler.
 const fs=require('fs'), path=require('path'), vm=require('vm');
 const input=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+const callsOnly=process.argv[3]==='--calls';
 let activeErrors=[];
 process.on('uncaughtException',e=>activeErrors.push('uncaught: '+String(e&&e.message||e)));
 process.on('unhandledRejection',e=>activeErrors.push('unhandled: '+String(e&&e.message||e)));
@@ -20,6 +24,7 @@ async function runPage(page){
  const errors=[]; activeErrors=errors;
  const logs=[];
  const calls=[];
+ const sent=[];
  const frag=page.fragment;
  const scripts=[...frag.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m=>m[1]);
  let damaged=null; // {path, mode, index}
@@ -46,6 +51,7 @@ async function runPage(page){
  async function fetch(pathname,options){
   const key=typeof pathname==='string'?pathname:(pathname&&pathname.url)||'/';
   calls.push(key.split('?')[0]);
+  sent.push({method:String((options&&options.method)||'GET').toUpperCase(),url:key});
   if(waitingFetch(key,options))return new Promise(()=>{});
   return responseFor(key.split('?')[0]);
  }
@@ -78,6 +84,7 @@ async function runPage(page){
   for(const s of scripts)vm.runInContext(s,context,{filename:page.id+'.js'});
   await new Promise(r=>setTimeout(r,30));
  }catch(e){errors.push('load: '+String(e&&e.stack||e))}
+ if(callsOnly){console.log('calls '+page.id+' '+JSON.stringify(sent));return {id:page.id,errors}}
  if(errors.length)return {id:page.id,errors,logs:logs.length,calls:calls.length};
  const unique=[...new Set(calls)];
  const failures=[];let counts=[];

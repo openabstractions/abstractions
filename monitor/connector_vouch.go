@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sync"
 
 	identity "github.com/openabstractions/abstraction-identity"
@@ -38,11 +37,7 @@ var (
 		if root == "" || base == "" {
 			return ""
 		}
-		file := base
-		if runtime.GOOS == "windows" {
-			file += ".exe"
-		}
-		return filepath.Join(root, base, file)
+		return filepath.Join(root, base, base+oaProgramSuffix)
 	}
 	oaMachineOwned = func(path string) bool {
 		return trustedpath.CheckExecutable(path, trustedpath.MachineOwners()) == nil

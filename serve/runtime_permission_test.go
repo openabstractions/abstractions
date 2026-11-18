@@ -362,7 +362,7 @@ func TestRuntimeApplicationPermissionNativeConsentLifecycle(t *testing.T) {
 				called <- err
 			}()
 			var pending asks.Record
-			until := time.After(2 * time.Second)
+			until := testWait(t)
 			for pending.ID == "" {
 				entries, _, err := f.a.book.ApplicationHistoryScoped()
 				if err != nil {
@@ -392,6 +392,17 @@ func TestRuntimeApplicationPermissionNativeConsentLifecycle(t *testing.T) {
 			if scenario == "rights_unavailable" {
 				if err := os.WriteFile(filepath.Join(filepath.Dir(f.panel.Program), "decisions.json"), []byte("broken policy"), 0o600); err != nil {
 					t.Fatal(err)
+				}
+				// The policy learns of another writer's change from its
+				// folder notification; the answer waits until the rights
+				// service itself reads the store as unreadable.
+				unreadable := testWait(t)
+				for permissionDisposition(f.a.permissionDecision(t.Context(), pending.TypedPermission.Effect, ""), 3) != askswire.PermissionOutcomeUnavailable {
+					select {
+					case <-unreadable:
+						t.Fatal("the rights service still reads the damaged policy")
+					case <-time.After(time.Millisecond):
+					}
 				}
 			}
 			if scenario != "deadline" {

@@ -51,7 +51,7 @@ func TestReusedTicketCanStillBeRead(t *testing.T) {
 	if _, err := before.Reserve(ctx, wake); err != nil {
 		t.Fatal(err)
 	}
-	at = at.Add(codexWakeLease + time.Minute)
+	at = at.Add(wakeTicketLease + time.Minute)
 	after, err := openTurnWakeReceipt(ctx, "oa-codex-integration", chat, binding.thread, clock)
 	if err != nil {
 		t.Fatal(err)

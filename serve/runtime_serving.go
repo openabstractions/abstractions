@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 	"path/filepath"
 
 	credentials "github.com/openabstractions/abstraction-credentials/go"
@@ -160,6 +161,13 @@ func (r *runtimeRights) servingStanding(ctx context.Context, subject rwire.Subje
 		return decision
 	}
 	if peer := decidingPeer(ctx); peerBinds(peer, subject) && r.servingPeer(peer) {
+		return decision
+	}
+	// The serving runtime's download runner holds the awake lease for a job it
+	// admitted, in the job owner's name: for an owner that is a runtime image
+	// (the command line), the installation's awake rule stands for that hold
+	// and for nothing else.
+	if action == resourceservice.ActionHold && resource == resourceservice.ResourceAwake && runtimeDownloadWakeEnforcer(ctx, decidingPeer(ctx), action, resource) {
 		return decision
 	}
 	read := r.policy.ReadRule(subject, action, resource)

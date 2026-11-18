@@ -2,8 +2,12 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/openabstractions/abstraction-identity/remote"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"time"
@@ -23,6 +27,155 @@ type messageNotice struct {
 	ReceiverProgram, NotificationID string
 	Settled                         bool
 	Closed                          bool
+	// Profile is senderNoticeProfile for a notice posted in the sender's
+	// name; empty for one posted in the runtime's name.
+	Profile string `json:",omitempty"`
+	// SenderAccount and SenderProgram are the subject the notice is posted
+	// as and decided for.
+	SenderAccount string `json:",omitempty"`
+	SenderProgram string `json:",omitempty"`
+}
+
+// waitingNoticeTag names one waiting chat: a later question in the same
+// chat to the same receiver replaces the earlier notice.
+func waitingNoticeTag(actor messageActor, to string) string {
+	chat := actor.Context
+	if chat == "" {
+		chat = actor.Application
+	}
+	sum := sha256.Sum256([]byte(noticePoster(actor) + "\x00" + chat + "\x00" + to))
+	return "message-wait-" + hex.EncodeToString(sum[:16])
+}
+
+// noticePoster names the sender in a waiting notice's tag: the local
+// sender's program, or the paired computer's remote subject.
+func noticePoster(actor messageActor) string {
+	if actor.Remote != nil {
+		return remote.SubjectPrefix + actor.Remote.PeerKey
+	}
+	return actor.Program
+}
+
+// pairedNoticeName is a name a paired computer reports, as a notice shows
+// it: no quotes or invisible characters, at most 40 characters.
+func pairedNoticeName(name string) string {
+	clean := []rune(asks.CleanChatTitle(nativeMessageHeader(name)))
+	if len(clean) > 40 {
+		return string(clean[:39]) + "…"
+	}
+	return string(clean)
+}
+
+// newWaitingNoticeProfile is the form a new waiting notice is written in;
+// tests of the runtime-named path set it empty.
+var newWaitingNoticeProfile = senderNoticeProfile
+
+// waitingNoticeScope is the Asks scope waiting notices are posted in. Asks
+// keeps its live-notice limit per scope, so waiting notices replace only
+// each other and never the runtime's own warnings in a.scope.
+func waitingNoticeScope(a *runtimeAsks) string {
+	sum := sha256.Sum256([]byte("message-waiting\x00" + a.scope))
+	return "message-waiting-" + hex.EncodeToString(sum[:16])
+}
+
+// senderNoticeProfile marks a waiting notice posted as the sending app.
+const senderNoticeProfile = "sender@1"
+
+func (n *messageNotice) fromSender() bool { return n != nil && n.Profile == senderNoticeProfile }
+
+// postSenderNotice posts q as the sender's own notification, decided by the
+// sender's notification right. Asks keeps the sender's notification budget
+// and replays a lost answer.
+func (h *applicationsHost) postSenderNotice(ctx context.Context, n messageNotice, guard func() error) (awire.NotificationObservation, error) {
+	a := h.messageNotices
+	if a == nil || a.book == nil || a.rights == nil {
+		return awire.NotificationObservation{}, errMessageNotificationsUnavailable
+	}
+	sender := rights.Subject{Account: n.SenderAccount, Program: n.SenderProgram}
+	result, _, err := a.book.PostNotificationFrom(waitingNoticeScope(a), n.SenderProgram, n.Request, listen.Seen{Why: "message waiting notice"}, asks.Publisher{}, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if guard != nil {
+			if err := guard(); err != nil {
+				return err
+			}
+		}
+		if a.rights.decide(ctx, sender, notificationPostAction, notificationPostResource).Outcome == rights.DecisionOutcomePermitted {
+			return nil
+		}
+		return asks.ErrNotificationSuppressed
+	})
+	if errors.Is(err, asks.ErrNotificationSuppressed) {
+		return awire.NotificationObservation{Outcome: awire.NotificationOutcomeSuppressed}, nil
+	}
+	return result, err
+}
+
+// progressSenderNotice posts a sender-named notice once. A failed post is
+// logged and dropped.
+func (h *applicationsHost) progressSenderNotice(ctx context.Context, key string, r *messageRecord, request *msg.SendRequest, n messageNotice) error {
+	settle := func(id string, live bool) error {
+		return h.messages.updateMessageNotice(ctx, key, r.Token, func(record *messageRecord) {
+			if record.WaitingNotice != nil {
+				record.WaitingNotice.Settled = true
+				record.WaitingNotice.NotificationID = id
+				record.WaitingNotice.Closed = id == "" || !live
+			}
+		})
+	}
+	if err := h.messages.at("notice_before_post"); err != nil {
+		return err
+	}
+	// A paired sender has no program here: the runtime posts the notice
+	// under its own right, naming the app and the computer, at most one per
+	// receiving app an hour, so paired computers cannot spend the runtime's
+	// notification budget.
+	post := h.postSenderNotice
+	if n.SenderProgram == "" {
+		_, owned, err := h.messages.reserveReceiverNotice(ctx, h.messageNotices.rights.owner, r.Receiver, key, r.Token, n)
+		if err != nil {
+			return err
+		}
+		if !owned {
+			return settle("", false)
+		}
+		post = func(ctx context.Context, n messageNotice, guard func() error) (awire.NotificationObservation, error) {
+			return h.postMessageNotice(ctx, waitingNoticeScope(h.messageNotices), n.Request, guard)
+		}
+	}
+	result, err := post(ctx, n, func() error {
+		current, e := h.messages.readRecord(ctx, key)
+		if e != nil {
+			return e
+		}
+		if current == nil || current.Token != r.Token || current.ExpiresUnixMs <= h.messages.now().UnixMilli() {
+			return asks.ErrNotificationSuppressed
+		}
+		state, e := h.messages.currentState(ctx, key, current)
+		if e != nil {
+			return e
+		}
+		if state.Refused || messageTerminal(state.TaskState) || request.AnswerByUnixMs <= h.messages.now().UnixMilli() {
+			return asks.ErrNotificationSuppressed
+		}
+		return h.messages.at("notification_post_authorized")
+	})
+	if err != nil && ctx.Err() != nil {
+		return err
+	}
+	if err == nil {
+		// A lost answer leaves the notice unsettled; the next pass posts the
+		// same request again and Asks replays the first answer.
+		if err := h.messages.at("notification_posted"); err != nil {
+			return err
+		}
+	}
+	if err != nil || !messageNoticeSettled(result.Outcome) {
+		slog.Warn("messages: the waiting notice could not be posted; dropped", "sender", n.SenderProgram, "outcome", result.Outcome.String(), "error", err)
+		return settle("", false)
+	}
+	return settle(result.ID, messageNoticeLive(result.Outcome))
 }
 
 type receiverNoticeReservation struct {
@@ -57,13 +210,13 @@ func (s *messageStore) reserveReceiverNotice(ctx context.Context, account, progr
 	return selected, owned, err
 }
 
-func (h *applicationsHost) postMessageNotice(ctx context.Context, q awire.NotificationRequest, guard func() error) (awire.NotificationObservation, error) {
+func (h *applicationsHost) postMessageNotice(ctx context.Context, scope string, q awire.NotificationRequest, guard func() error) (awire.NotificationObservation, error) {
 	a := h.messageNotices
 	if a == nil || a.book == nil || a.rights == nil {
 		return awire.NotificationObservation{}, errMessageNotificationsUnavailable
 	}
 	program := a.rights.self().Program
-	result, _, err := a.book.PostNotificationFrom(a.scope, program, q, listen.Seen{Why: "runtime message notification"}, asks.Publisher{}, func() error {
+	result, _, err := a.book.PostNotificationFrom(scope, program, q, listen.Seen{Why: "runtime message notification"}, asks.Publisher{}, func() error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -165,7 +318,14 @@ func (d *applicationDirectory) messageApplicationTitle(ctx context.Context, name
 // registered title, a paired one by its existing unverified label.
 func (h *applicationsHost) messageNoticeSender(ctx context.Context, actor messageActor) string {
 	if actor.Remote != nil {
-		return messageSenderLabel(actor)
+		program, peer := pairedNoticeName(actor.Application), pairedNoticeName(actor.Remote.PeerLabel)
+		if program == "" {
+			program = "An app"
+		}
+		if peer == "" {
+			peer = "a paired computer"
+		}
+		return program + " on " + peer
 	}
 	return h.directory.messageApplicationTitle(ctx, actor.Application)
 }
@@ -247,11 +407,36 @@ func (h *applicationsHost) progressMessageNotifications(ctx context.Context, key
 	if err != nil || current == nil || current.Token != r.Token || current.Profile != "messages-record@1" || current.ExpiresUnixMs <= h.messages.now().UnixMilli() {
 		return err
 	}
+	// A notice an earlier version posted in the runtime's name is withdrawn
+	// and posted again in the sender's name, so the chat keeps one notice.
+	if n := current.WaitingNotice; n != nil && !n.fromSender() && !n.Closed && newWaitingNoticeProfile == senderNoticeProfile {
+		if err = h.closeMessageNotice(ctx, key, r.Token); err != nil {
+			return err
+		}
+		if err = h.messages.updateMessageNotice(ctx, key, r.Token, func(record *messageRecord) {
+			if record.WaitingNotice != nil && !record.WaitingNotice.fromSender() {
+				record.WaitingNotice = nil
+			}
+		}); err != nil {
+			return err
+		}
+		current, err = h.messages.readRecord(ctx, key)
+		if err != nil || current == nil || current.Token != r.Token || current.Profile != "messages-record@1" || current.ExpiresUnixMs <= h.messages.now().UnixMilli() {
+			return err
+		}
+	}
 	if current.WaitingNotice == nil {
 		now := h.messages.now().UnixMilli()
+		ref := "message-wait-" + r.Token
+		if newWaitingNoticeProfile == senderNoticeProfile {
+			ref += "-sender"
+		}
 		until := min(request.AnswerByUnixMs, request.ExpiresUnixMs, now+int64(time.Hour/time.Millisecond))
-		q := awire.NotificationRequest{RequestRef: awire.RequestRef{Key: "message-wait-" + r.Token, ReplayUntilMs: now + int64(time.Hour/time.Millisecond)}, Title: "Waiting for an answer", Body: "“" + messageNoticeName(h.messageNoticeSender(ctx, r.Actor)) + "” is waiting for an answer from “" + messageNoticeName(h.directory.messageApplicationTitle(ctx, strings.TrimPrefix(request.To, "app:"))) + "”.", Tag: "message-" + r.Token, Delivery: awire.NotificationDeliveryNow, ExpiresMs: until, Actions: []awire.NotificationAction{}}
-		notice := &messageNotice{Request: q, ReceiverProgram: r.Receiver}
+		q := awire.NotificationRequest{RequestRef: awire.RequestRef{Key: ref, ReplayUntilMs: now + int64(time.Hour/time.Millisecond)}, Title: "Waiting for an answer", Body: "“" + messageNoticeName(h.messageNoticeSender(ctx, r.Actor)) + "” is waiting for an answer from “" + messageNoticeName(h.directory.messageApplicationTitle(ctx, strings.TrimPrefix(request.To, "app:"))) + "”.", Tag: waitingNoticeTag(r.Actor, request.To), Delivery: awire.NotificationDeliveryNow, ExpiresMs: until, Actions: []awire.NotificationAction{}}
+		notice := &messageNotice{Request: q, ReceiverProgram: r.Receiver, Profile: newWaitingNoticeProfile}
+		if r.Actor.Remote == nil {
+			notice.SenderAccount, notice.SenderProgram = r.Actor.Account, r.Actor.Program
+		}
 		if err = h.messages.at("before_notice_record"); err != nil {
 			return err
 		}
@@ -270,6 +455,9 @@ func (h *applicationsHost) progressMessageNotifications(ctx context.Context, key
 	if current.WaitingNotice.Settled {
 		flushFailure = flushFailure || waitingNoticeFailurePending(current)
 		return nil
+	}
+	if current.WaitingNotice.fromSender() {
+		return h.progressSenderNotice(ctx, key, r, request, *current.WaitingNotice)
 	}
 	flushFailure = flushFailure || waitingNoticeFailurePending(current)
 	selected, owned, err := h.messages.reserveReceiverNotice(ctx, h.messageNotices.rights.owner, r.Receiver, key, r.Token, *current.WaitingNotice)
@@ -300,7 +488,7 @@ func (h *applicationsHost) progressMessageNotifications(ctx context.Context, key
 		return err
 	}
 	flushFailure = flushFailure || waitingNoticeFailurePending(current)
-	result, err := h.postMessageNotice(ctx, selected.Request, func() error {
+	result, err := h.postMessageNotice(ctx, h.messageNotices.scope, selected.Request, func() error {
 		current, e := h.messages.readRecord(ctx, key)
 		if e != nil {
 			return e
@@ -346,7 +534,14 @@ func (h *applicationsHost) closeMessageNotice(ctx context.Context, key, token st
 	}
 	a := h.messageNotices
 	program := a.rights.self().Program
-	result, err := a.book.WithdrawOwnNotification(a.scope, r.WaitingNotice.Request.RequestRef, program, func(poster string) error {
+	if r.WaitingNotice.fromSender() && r.WaitingNotice.SenderProgram != "" {
+		program = r.WaitingNotice.SenderProgram
+	}
+	scope := a.scope
+	if r.WaitingNotice.fromSender() {
+		scope = waitingNoticeScope(a)
+	}
+	result, err := a.book.WithdrawOwnNotification(scope, r.WaitingNotice.Request.RequestRef, program, func(poster string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}

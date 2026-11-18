@@ -191,7 +191,7 @@ func genGoResolve(root string, rs []resolved, names *sdkNames) (string, error) {
 		if r.WaitMax > 0 {
 			imports["time"] = ""
 			imports["github.com/openabstractions/abstraction-identity/listen"] = ""
-			fmt.Fprintf(&methods, "\t// The call budget plus the longest wait a method of %s takes.\n\ttransport = transport.WithDefaults(listen.DefaultFrameTimeout+%d*time.Millisecond, listen.DefaultMaxFrame)\n", r.Svc.WireName, r.WaitMax)
+			fmt.Fprintf(&methods, "\t// A caller's time limit gains the longest wait a method of %s takes;\n\t// a call without one stays without one (IPC-D1).\n\ttransport = transport.WithDefaults(0, listen.DefaultMaxFrame).WithWait(%d * time.Millisecond)\n", r.Svc.WireName, r.WaitMax)
 		}
 		fmt.Fprintf(&methods, "\treturn %s.New%sClient(transport), nil\n}\n", alias, r.Svc.Name)
 		for _, method := range r.Svc.Methods {

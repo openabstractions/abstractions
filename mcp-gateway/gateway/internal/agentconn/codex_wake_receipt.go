@@ -75,9 +75,9 @@ const (
 	wakeTicketThreads    = 64
 )
 
-// codexWakeLease is how long a wake's ticket lives; within it no second
+// wakeTicketLease is how long a wake's ticket lives; within it no second
 // wake is issued, and it bounds the queue command that delivers a wake.
-var codexWakeLease = 30 * time.Minute
+var wakeTicketLease = 30 * time.Minute
 
 // errWakeAlreadyIssued refuses a second ticket for a wake key: the chat
 // already has that wake's pointer.
@@ -179,7 +179,7 @@ func chatWakeReceiptWithRandom(ctx context.Context, application, nativeContext, 
 func newChatWakeReceipt(ctx context.Context, application, nativeContext, thread string, random io.Reader, codex bool, clocks ...func() time.Time) (*wakeTicketState, error) {
 	d := diagnostic.From(ctx)
 	if d == nil {
-		return nil, errors.New("Codex durable wake binding unavailable")
+		return nil, errors.New("chat wake binding unavailable: this helper holds no state folder record")
 	}
 	return newWakeReceiptAt(d.Root(), application, nativeContext, thread, random, codex, clocks...)
 }
@@ -188,8 +188,11 @@ func newChatWakeReceipt(ctx context.Context, application, nativeContext, thread 
 // helper passes its own state folder; the runtime's Codex start passes the
 // recipe's, the same folder.
 func newWakeReceiptAt(root setupIdentityRef, application, nativeContext, thread string, random io.Reader, codex bool, clocks ...func() time.Time) (*wakeTicketState, error) {
-	if root == nil || !chatpresence.RoutingContext.MatchString(nativeContext) {
-		return nil, errors.New("Codex durable wake binding unavailable")
+	if root == nil {
+		return nil, errors.New("chat wake binding unavailable: this helper holds no state folder record")
+	}
+	if !chatpresence.RoutingContext.MatchString(nativeContext) {
+		return nil, errors.New("chat wake binding unavailable: the chat's context is not a routing context")
 	}
 	program, err := os.Executable()
 	if err != nil {
@@ -276,7 +279,7 @@ func newWakeReceiptAt(root setupIdentityRef, application, nativeContext, thread 
 		}
 		return err
 	}
-	live := func(t wakeTicket) bool { return now().UnixMilli()-t.Issued < codexWakeLease.Milliseconds() }
+	live := func(t wakeTicket) bool { return now().UnixMilli()-t.Issued < wakeTicketLease.Milliseconds() }
 	reserve := func(call context.Context, wake string) (string, error) {
 		if wake == "" || !validMessageWake(wake) {
 			return "", nil

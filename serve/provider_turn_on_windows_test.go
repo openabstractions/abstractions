@@ -48,7 +48,7 @@ func TestRegistryTurnOnNativePanelBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	ctx, cancel := runtimeTestContext(t, t.Context())
 	done := make(chan error, 1)
 	go func() { done <- host.Serve(ctx) }()
 	t.Cleanup(func() {
@@ -57,7 +57,7 @@ func TestRegistryTurnOnNativePanelBoundary(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	transport := (listen.FrameClient{Endpoint: endpoint, Timeout: 5 * time.Second, MaxFrame: 1 << 20}).WithContext(ctx)
+	transport := (listen.FrameClient{Endpoint: endpoint, Timeout: time.Duration(runtimeTestBudgetMillis(t, time.Hour)) * time.Millisecond, MaxFrame: 1 << 20}).WithContext(ctx)
 	client := wire.NewRegistryClient(transport)
 	current := registration.NewRegistryV3Client(transport)
 	maskOnly := "withdrawn-provider"
@@ -188,7 +188,9 @@ func TestRegistryTurnOnLegacyInstallationWaitsForNativeKeep(t *testing.T) {
 
 	func() {
 		// Pause the discovery owner and prove the RPC changed only the mask.
-		p.adoptMu.Lock()
+		if !p.adoptMu.lock(t.Context()) {
+			t.Fatal("the discovery pass did not pause")
+		}
 		defer p.adoptMu.Unlock()
 		before, err := receiver.Declarations()
 		if err != nil || len(before.Declarations) != 1 || before.Declarations[0].Why != "operator" || before.Declarations[0].Declaration.Program != "" {

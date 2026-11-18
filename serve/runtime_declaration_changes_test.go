@@ -24,6 +24,7 @@ import (
 	inference "github.com/openabstractions/abstraction-inference/go"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
@@ -302,6 +303,17 @@ func TestProductStandingDeclarationIsExempt(t *testing.T) {
 	if err := os.WriteFile(program, image, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// The installation, its program and its declarations folder, lies in a
+	// folder root alone can change on Linux.
+	tools = plugtest.PlaceTree(t, tools)
+	program = filepath.Join(tools, filepath.Base(program))
+	placedDeclarations := filepath.Join(tools, filepath.Base(dir))
+	if placedDeclarations != dir {
+		dir = placedDeclarations
+		savedDeclarations := installationDeclarationPath
+		installationDeclarationPath = func() (string, error) { return dir, nil }
+		t.Cleanup(func() { installationDeclarationPath = savedDeclarations })
+	}
 	saved := standingInstallFolders
 	standingInstallFolders = func() []string { return []string{tools} }
 	t.Cleanup(func() { standingInstallFolders = saved })
@@ -324,10 +336,14 @@ func TestProductStandingDeclarationIsExempt(t *testing.T) {
 	if directory == nil {
 		t.Fatal("runtime did not compose its registration directory")
 	}
-	// This exercise is about the declaration's standing. Introduce the bundled
-	// input after startup adoption, so redeclaring it is a first held image
-	// write and never treats an unsigned legacy image without a digest as kept.
-	writeBundledDeclaration(t, dir, product.ModelHost, filepath.Base(program), "modelhost", []string{"serve"})
+	// The bundled input arrives after startup. The installation folder's
+	// notice registers it with product standing; the test waits for that pass.
+	bundled := t.TempDir()
+	writeBundledDeclaration(t, bundled, product.ModelHost, filepath.Base(program), "modelhost", []string{"serve"})
+	plugtest.PlaceInto(t, dir, bundled)
+	if err := directory.hostBindingOwner.Load().installationDiscovery.Load().RequestAndWait(); err != nil {
+		t.Fatal(err)
+	}
 	offFile := runtimeProviders{disabledPath: filepath.Join(g.options.stateDir, disabledDeclarationsFile)}
 	key := identity.NormalizeSubjectProgram(program)
 	checkRow := func(stage, declarer string, disabled bool) {
@@ -385,11 +401,12 @@ func TestProductStandingDeclarationIsExempt(t *testing.T) {
 		return err
 	}
 	checkRow("bundled input", declaredByInstallation, false)
-	checkRegistration("bundled input", false, "")
+	checkRegistration("bundled input", true, declarationSourceInstallation)
 	pendingID(t, add(product.ModelHost, "--arg", "serve", "--arg", "--debug-port=9222"))
 	checkRow("after the altered declaration asks", declaredByInstallation, false)
-	checkRegistration("after the altered declaration asks", false, "")
-	// OA's declaration is removed; declaring it again as shipped asks nothing.
+	checkRegistration("after the altered declaration asks", true, declarationSourceInstallation)
+	// The person turns OA's declaration off: the off list holds it and its
+	// registration stays. Declaring it again as shipped asks nothing.
 	// The exact repeat records as the installation's own, and the off list
 	// keeps it off until the person turns it on (provider turn-on ruling,
 	// addendum 3).
@@ -397,7 +414,7 @@ func TestProductStandingDeclarationIsExempt(t *testing.T) {
 		t.Fatalf("remove: %v %s", err, out)
 	}
 	checkRow("after the person removes the bundled declaration", declaredByInstallation, true)
-	checkRegistration("after the person removes the bundled declaration", false, "")
+	checkRegistration("after the person removes the bundled declaration", true, declarationSourceInstallation)
 	if err := add(product.ModelHost, "--arg", "serve"); err != nil {
 		t.Fatalf("OA's shipped declaration was asked about: %v", err)
 	}

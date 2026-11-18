@@ -588,7 +588,9 @@ func (h *applicationsHost) reconcileMessageChanges(ctx context.Context, refs []m
 			s.inspect("progress_record", i)
 		}
 		id := expiryIdentity(ref)
-		scoped := context.WithValue(ctx, messageProgressScopeKey{}, messageProgressScope{store: s, id: id})
+		// The loop is OA's own work: no caller waits, so its decisions take
+		// the time they need.
+		scoped := withOwnedBackgroundWork(context.WithValue(ctx, messageProgressScopeKey{}, messageProgressScope{store: s, id: id}))
 		attempt := retrying[id] + 1
 		delete(retrying, id)
 		delete(due.retry, id)

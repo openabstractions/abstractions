@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	configwire "github.com/openabstractions/abstraction-config/go/abstraction/config"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -158,5 +161,50 @@ func TestApplicationMessageStartSettingsRateSurvivesRestart(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// With no limit chosen, which is the default, starts are not counted against
+// the hour; a person's chosen limit still applies.
+func TestApplicationMessageStartNoLimitIsTheDefault(t *testing.T) {
+	if got := defaultMessageStartSettings().PerHour; got != messageStartNoLimit {
+		t.Fatal("default rate", got)
+	}
+	if messageStartRateTighter(messageStartNoLimit, 1) || !messageStartRateTighter(1, messageStartNoLimit) {
+		t.Fatal("no limit must be the loosest rate")
+	}
+	d, _, app, _ := activationFixture(t, time.Second)
+	for index := 0; index < 8; index++ {
+		d.mu.Lock()
+		ok, err := d.reserveMessageStartLocked(context.Background(), applicationMessageStartReservation{Account: app.Account, Program: app.Program, Attempt: fmt.Sprint(index), Message: fmt.Sprint(index)}, func(map[string]wire.ApplicationDescriptor) error { return nil }, messageStartNoLimit)
+		d.mu.Unlock()
+		if !ok || err != nil {
+			t.Fatal(index, ok, err)
+		}
+	}
+}
+
+// A person who chose 4 starts an hour in 0.9.0 keeps 4 after the update: the
+// shipped catalogue still accepts the stored choice and the runtime reads it.
+func TestMessageStartStored090RateSurvivesUpdate(t *testing.T) {
+	var catalogue []struct {
+		Key     string   `json:"key"`
+		Choices []string `json:"choices"`
+	}
+	if err := json.Unmarshal([]byte(configwire.ConfigCatalogueJSON), &catalogue); err != nil {
+		t.Fatal(err)
+	}
+	accepted := false
+	for _, entry := range catalogue {
+		if entry.Key == "messages_start_per_hour" {
+			accepted = slices.Contains(entry.Choices, "4")
+		}
+	}
+	if !accepted {
+		t.Fatal("the catalogue no longer accepts a stored 4")
+	}
+	got, err := messageStartRateValue(&configwire.Value{Kind: configwire.ValueKindChoice, Choice: "4"})
+	if err != nil || got != 4 {
+		t.Fatal("a stored 4 did not survive", got, err)
 	}
 }

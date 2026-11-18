@@ -220,15 +220,18 @@ var settingsReady=settingsLoad();
 let settingsFollowRun=null,settingsFollowCursor='',settingsFollowClosed=false;
 async function settingsFollow(run){
  while(!run.signal.aborted){
-  let retry=false;
+  let retry=false;const sent=settingsFollowCursor;
   try{
    const p=await call('/settings/observe?'+new URLSearchParams({cursor:settingsFollowCursor}),null,run.signal);
    if(run.signal.aborted)return;
-   if(p.Outcome==='gap'){settingsFollowCursor='';continue}
+   // An answer that leaves the cursor where it was made no progress: ask again
+   // after the bounded pause, never at once.
+   if(p.Outcome==='gap'){settingsFollowCursor='';if(sent==='')retry=true;else continue}
    if(p.Outcome==='snapshot'){
     // Do not consume a changed snapshot while an edit is in progress. The
     // same cursor will receive it again after the edit ends.
     if(!settingsEditing){const loaded=await settingsLoad(false,p,run.signal);if(run.signal.aborted)return;if(loaded)settingsFollowCursor=p.Cursor;else retry=true}
+    if(!retry&&settingsFollowCursor===sent)retry=true;
    }else if(p.Outcome!=='unchanged')throw Error('Settings could not be refreshed.');
   }catch(e){
    if(run.signal.aborted)return;

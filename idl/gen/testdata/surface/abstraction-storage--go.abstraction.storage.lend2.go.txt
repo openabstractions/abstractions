@@ -232,6 +232,7 @@ type Part struct
   Writable bool
   Path string
   LinkType *LinkType
+  Ready *int64
 type Loan struct
   ID string
   Store string
@@ -246,6 +247,7 @@ type LendResult struct
   Loan *Loan
   Detail string
   Refusal *oaImported0
+  Ended *int64
 type ReturnResult struct
   Outcome ReturnOutcome
   Detail string
@@ -360,6 +362,7 @@ func (ReceiveError) Unwrap() error
 type ReceivedLoan struct
   Loan *Loan
 func ReceiveLoan(handle int64, ops HandleOps) (*ReceivedLoan, error)
+func (ReceivedLoan) WaitPart(key string) (bool, error)
 func (ReceivedLoan) Mapped(key string) ([]byte, bool)
 func (ReceivedLoan) Release()
 func DecodePartAt(in []byte, depth, limit int) (*Part, int, error)

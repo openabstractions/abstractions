@@ -3,12 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
-	"net/http"
-	"net/http/httptest"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -20,10 +21,10 @@ func backgroundFixture(t *testing.T) (*claudePanelConnections, *[]string) {
 	commands := []string{}
 	watchStates := map[string]string{"messages": "unreviewed", "asks": "unreviewed"}
 	root := t.TempDir()
-	c := &claudePanelConnections{revision: 1, rows: []claudeSavedConnection{{Kind: "user", Registration: "saved", Program: "C:/OA/kept.exe", ProgramKey: "fixture-key", HelperState: "current"}}, state: func() (string, error) { return root, nil }, image: func(context.Context) (claudePanelImage, error) { return &claudePanelFixtureImage{}, nil }, cli: func(context.Context) (claudePanelCLI, error) { return &claudePanelFixtureCLI{}, nil }, prepare: func(context.Context) (claudePanelImage, error) {
-		return &claudePanelFixtureImage{program: "C:/OA/kept.exe"}, nil
+	c := &claudePanelConnections{revision: 1, rows: []claudeSavedConnection{{Kind: "user", Registration: "saved", Program: keptHelperProgram, ProgramKey: "fixture-key", HelperState: "current"}}, state: func() (string, error) { return root, nil }, image: func(context.Context) (claudePanelImage, error) { return &claudePanelFixtureImage{}, nil }, cli: func(context.Context) (claudePanelCLI, error) { return &claudePanelFixtureCLI{}, nil }, prepare: func(context.Context) (claudePanelImage, error) {
+		return &claudePanelFixtureImage{program: keptHelperProgram}, nil
 	}, admit: func(context.Context, claudePanelImage) (claudePanelImage, error) {
-		return &claudePanelFixtureImage{program: "C:/OA/kept.exe"}, nil
+		return &claudePanelFixtureImage{program: keptHelperProgram}, nil
 	}}
 	c.command = func(_ context.Context, _ string, args ...string) ([]byte, error) {
 		commands = append(commands, fmt.Sprint(args))
@@ -86,7 +87,7 @@ func TestClaudeBackgroundAsksEnableAfterMessagesDisableAndMaintenance(t *testing
 		}
 	}
 	*commands = nil
-	if err := c.updateUserMod(context.Background(), &claudePanelFixtureImage{program: "C:/OA/kept.exe"}); err != nil {
+	if err := c.updateUserMod(context.Background(), &claudePanelFixtureImage{program: keptHelperProgram}); err != nil {
 		t.Fatal(err)
 	}
 	if len(*commands) != 3 || !strings.Contains((*commands)[1], "--scope asks") || !strings.Contains((*commands)[2], "[plugin claude install") {
@@ -96,7 +97,7 @@ func TestClaudeBackgroundAsksEnableAfterMessagesDisableAndMaintenance(t *testing
 		t.Fatal(err)
 	}
 	*commands = nil
-	if err := c.updateUserMod(context.Background(), &claudePanelFixtureImage{program: "C:/OA/kept.exe"}); err != nil {
+	if err := c.updateUserMod(context.Background(), &claudePanelFixtureImage{program: keptHelperProgram}); err != nil {
 		t.Fatal(err)
 	}
 	for _, command := range *commands {
@@ -145,7 +146,7 @@ func TestClaudeBackgroundDisabledIntentSurvivesConnectAndHelperMaintenance(t *te
 	if err != nil || saved.Outcome != "saved" || saved.Companion != "disabled" {
 		t.Fatal(saved, err)
 	}
-	image := &claudePanelFixtureImage{program: "C:/OA/kept.exe"}
+	image := &claudePanelFixtureImage{program: keptHelperProgram}
 	if err := c.updateUserMod(context.Background(), image); err != nil {
 		t.Fatal(err)
 	}
@@ -279,3 +280,12 @@ func TestClaudeBackgroundAsksPressNamesItsScopeAndKeepsMessageCompanion(t *testi
 		}
 	}
 }
+
+// keptHelperProgram is the fixture's kept helper, an absolute path on this
+// system.
+var keptHelperProgram = func() string {
+	if runtime.GOOS == "windows" {
+		return "C:/OA/kept.exe"
+	}
+	return "/OA/kept"
+}()

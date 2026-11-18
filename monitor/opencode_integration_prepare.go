@@ -14,6 +14,7 @@ import (
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-identity/fileid"
 	"github.com/openabstractions/abstractions/mcp-gateway/gateway/integrations"
+	"github.com/openabstractions/abstractions/monitor/internal/setup"
 )
 
 // Private installer/Panel process statuses. Keep in sync with
@@ -42,11 +43,11 @@ func integrationPreparationExitCode(err error) int {
 
 // Installer preparation captures physical bytes only. Native enrollment is a
 // separate first-run connection operation through the shared Panel owner.
-func prepareInstalledIntegration(ctx context.Context, receipt string) (err error) {
+func prepareInstalledIntegration(ctx context.Context, party setup.AgentParty, receipt string) (err error) {
 	if err := preparePermissionReceiptPath(receipt); err != nil {
 		return &integrationPreparationFailure{integrationPreparationReceiptFailed, err}
 	}
-	image, err := preparePhysicalIntegrationImage(ctx, installedConnection().party)
+	image, err := preparePhysicalIntegrationImage(ctx, party)
 	if err != nil {
 		return &integrationPreparationFailure{integrationPreparationImageFailed, err}
 	}
@@ -202,7 +203,14 @@ func writePreparedIntegration(path, program string) error {
 	return errors.Join(writeErr, output.File().Sync(), output.Close())
 }
 
-func runInstalledIntegrationPreparation(receipt string) error {
+// integrationPartyOfHelper is the catalogue integration whose helper is
+// helper, the name an integration's installer passes.
+func integrationPartyOfHelper(helper string) (setup.AgentParty, bool) {
+	name := integrations.NameOf(helper)
+	return setup.AgentParty(name), name != ""
+}
+
+func runInstalledIntegrationPreparation(party setup.AgentParty, receipt string) error {
 	output, err := preparationDiagnosticFile(receipt)
 	if err != nil {
 		return &integrationPreparationFailure{integrationPreparationDiagnosticsFailed, err}
@@ -214,11 +222,13 @@ func runInstalledIntegrationPreparation(receipt string) error {
 	// this process.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	err = prepareInstalledIntegration(ctx, receipt)
+	err = prepareInstalledIntegration(ctx, party, receipt)
 	if err != nil {
 		fmt.Fprintln(diagnostics, "OA integration preparation failed:", err)
+		return err
 	}
-	return err
+	connectInstalledHostAtInstall(ctx, party, diagnostics)
+	return nil
 }
 
 func preparationDiagnosticFile(receipt string) (fileid.Handle, error) {

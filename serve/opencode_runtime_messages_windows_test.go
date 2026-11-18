@@ -620,3 +620,105 @@ func TestOpenCodeBrokerParksUntilLifecycleWork(t *testing.T) {
 		t.Fatal("the broker did not close its box on shutdown")
 	}
 }
+
+// boxCheckFixture is one live box session under a broker whose periodic
+// check runs prove and retain.
+func boxCheckFixture(t *testing.T, provedAgo time.Duration,
+	prove func(context.Context) error, retain func() legacy.ApplicationOutcome) (*boxChatsBroker, boxChatCaller, *boxChatsBox) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	caller := boxChatCaller{entry: box.Entry{Subject: "box:opencode/0123456789abcdef"}}
+	entry := &boxChatsBox{caller: caller, messaging: newBoxChatHelpers(ctx, nil, nil, nil)}
+	entry.provedAt.Store(time.Now().Add(-provedAgo).UnixNano())
+	t.Cleanup(entry.close)
+	broker := &boxChatsBroker{ctx: ctx, boxes: map[string]*boxChatsBox{caller.entry.Subject: entry}}
+	savedProve, savedRetain := boxCheckProve, boxCheckRetain
+	t.Cleanup(func() { boxCheckProve, boxCheckRetain = savedProve, savedRetain })
+	boxCheckProve = func(_ *boxChatsBroker, ctx context.Context, _ boxChatCaller, _ *boxChatsBox) (*heldApplicationManifest, keptBox, error) {
+		return nil, keptBox{}, prove(ctx)
+	}
+	boxCheckRetain = func(*boxChatsBroker, context.Context, *boxChatsBox) legacy.ApplicationOutcome { return retain() }
+	return broker, caller, entry
+}
+
+func waitOut(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+
+func allowed() legacy.ApplicationOutcome { return legacy.ApplicationOutcomeApplied }
+
+// A periodic box check that runs out of its budget, as on a loaded machine,
+// keeps the session; a check that answers the box is no longer kept ends it.
+func TestBoxCheckOutOfTimeKeepsTheSession(t *testing.T) {
+	refuse := false
+	broker, caller, entry := boxCheckFixture(t, 0, func(ctx context.Context) error {
+		if refuse {
+			return errKeptBoxImage
+		}
+		return waitOut(ctx)
+	}, allowed)
+	broker.checkBoxes(broker.currentBox)
+	if broker.session(caller) != entry || entry.messaging.ctx.Err() != nil {
+		t.Fatal("a check that ran out of time ended the box session")
+	}
+	refuse = true
+	broker.checkBoxes(broker.currentBox)
+	if broker.session(caller) != nil {
+		t.Fatal("a box no longer kept kept its session")
+	}
+}
+
+// A refusal that arrives after the budget ends the session, and so do checks
+// that keep running out of time once no proof has succeeded for
+// boxCheckKeepLimit.
+func TestBoxCheckLateRefusalAndLongStallEndTheSession(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		ago    time.Duration
+		answer error
+	}{
+		{"late refusal", 0, errKeptBoxImage},
+		{"long stall", boxCheckKeepLimit + time.Second, context.DeadlineExceeded},
+	} {
+		broker, caller, _ := boxCheckFixture(t, tc.ago, func(ctx context.Context) error { <-ctx.Done(); return tc.answer }, allowed)
+		broker.checkBoxes(broker.currentBox)
+		if broker.session(caller) != nil {
+			t.Fatalf("%s: the box session stayed", tc.name)
+		}
+	}
+}
+
+// RIGHTS-R23: the right to keep chats, taken away while a box session is
+// live, ends it at the next check; an unavailable decision keeps it; allowed
+// again, a new session is kept.
+func TestBoxCheckEndsASessionWhoseRetainRightWasRemoved(t *testing.T) {
+	outcome := legacy.ApplicationOutcomeApplied
+	retain := func() legacy.ApplicationOutcome { return outcome }
+	broker, caller, entry := boxCheckFixture(t, 0, func(context.Context) error { return nil }, retain)
+	broker.checkBoxes(broker.currentBox)
+	if broker.session(caller) != entry {
+		t.Fatal("an allowed box lost its session")
+	}
+	outcome = legacy.ApplicationOutcomeUnavailable
+	broker.checkBoxes(broker.currentBox)
+	if broker.session(caller) != entry {
+		t.Fatal("an unavailable decision ended the session")
+	}
+	// An unavailable decision never counts toward the cap: the box itself
+	// was proved, so a session last proved before the cap stays.
+	entry.provedAt.Store(time.Now().Add(-boxCheckKeepLimit - time.Second).UnixNano())
+	broker.checkBoxes(broker.currentBox)
+	if broker.session(caller) != entry {
+		t.Fatal("an unavailable decision counted toward the cap")
+	}
+	outcome = legacy.ApplicationOutcomeForbidden
+	broker.checkBoxes(broker.currentBox)
+	if broker.session(caller) != nil || entry.messaging.ctx.Err() == nil {
+		t.Fatal("a removed retain right left the session live")
+	}
+	outcome = legacy.ApplicationOutcomeApplied
+	again, againCaller, next := boxCheckFixture(t, 0, func(context.Context) error { return nil }, retain)
+	again.checkBoxes(again.currentBox)
+	if again.session(againCaller) != next {
+		t.Fatal("allowed again, the new session was not kept")
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"github.com/openabstractions/abstraction-storage/go/modelpack"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
 	watch "github.com/openabstractions/abstraction-watch/go"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )
 
 func TestInventoryProvenanceParksEmptyAndWakesForRightsCommit(t *testing.T) {
@@ -224,6 +225,7 @@ func TestInventoryPathViewFollowsDurableProviderCommitBeforeProjection(t *testin
 	if err := os.WriteFile(secondProgram, image, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	secondProgram = plugtest.PlaceFile(t, secondProgram)
 	entered, release := make(chan struct{}), make(chan struct{})
 	directory.programConfigReconcile = func(ctx context.Context, _ map[appliedRule]bool, _ func() error) error {
 		close(entered)

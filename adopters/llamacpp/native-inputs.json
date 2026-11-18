@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "status": "OA build of llama-server b13171 with oa-loan model input and --prefill-share; built and repinned 2026-12-14 on Windows x64 Vulkan; signing pending (README.md)",
+  "status": "OA build of llama-server b13171 with oa-loan model input and --prefill-share; b13171-oa.3 recipe 2026-12-22 (promise parts), built and pinned on Windows x64 Vulkan; signing pending (README.md)",
   "upstream": {
     "url": "https://github.com/ggml-org/llama.cpp",
     "release": "b13171",
@@ -18,10 +18,10 @@
   },
   "oa_delta": {
     "file": "oa-native.patch",
-    "sha256": "994b31ae026f839ad9c87a9e0fcea7c072a4d7faea6361daa56eb2bfaa0e57ef",
-    "expected_tree": "0c468d59722c6bbc1510828d9e43c004983c4d8d",
-    "files_changed": 17,
-    "scope": "oa-loan:<N> model input through OA's generated loan receiver; memory-backed llama_file and llama_mmap; an engine on OA's SDK loads a lent part by llama_oa_view_set; ggml-vulkan imports lent device memory and the loader places weights in it (KIT-MB8); cpp-httplib's Windows accept loop blocks in accept(); llama-server's --prefill-share shares engine steps between a prompt and the other slots' replies"
+    "sha256": "2f3ed60ca19f530604f32a7452f666c36b731d134e3cb06027c9642f6cbf8522",
+    "expected_tree": "07c590f8050b441eb448b79cc5ef42bbf4e8556e",
+    "files_changed": 28,
+    "scope": "oa-loan:<N> model input through OA's generated loan receiver; memory-backed llama_file and llama_mmap; an engine on OA's SDK loads a lent part by llama_oa_view_set; ggml-vulkan imports lent device memory and the loader places weights in it (KIT-MB8); cpp-httplib's Windows accept loop blocks in accept(); llama-server's --prefill-share shares engine steps between a prompt and the other slots' replies; a lazily read table is read whole once its row reads cost as much (--lazy-read-rate, table-read-ahead.patch), a lent region gets the random-access hint for those tables on Linux and macOS; a lent model's CPU-resident tensors stay where they lie whatever the load mode, and a lent region has no path; a promised device part is imported at once, the context's reserve walks the prompt's and the 1-to-4-token graphs to compile their Vulkan pipelines, and the first graph waits for the part's ready byte (storage STO-L10)"
   },
   "oa_inputs": [
     {

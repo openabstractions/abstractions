@@ -33,6 +33,8 @@ import (
 // seam is synthetic; these tests make no signed executable or GUI claim.
 type applicationV3GatewayFixture struct {
 	g *applicationV3Gateway
+	// host is the runtime's applications host serving the fixture's calls.
+	host *applicationsHost
 	c *applications.ApplicationsClient
 	s *ownedApplicationSession
 	// server is the application's end of the owned pipe: a test writes the
@@ -58,6 +60,9 @@ type applicationV3GatewayFixture struct {
 	client func(timeout time.Duration) *applications.ApplicationsClient
 	// leaving is a caller of this host whose calls end when ctx ends.
 	leaving func(ctx context.Context) *applications.ApplicationsClient
+	// undated is a caller that states no time limit: its calls end only
+	// when ctx ends, which closes its connection.
+	undated func(ctx context.Context) *applications.ApplicationsClient
 	// keep opens one verified native session for a test's own lifetime.
 	keep func(context.Context) (*listen.FrameSession, error)
 }
@@ -199,6 +204,7 @@ func newApplicationV3GatewayFixtureWith(t *testing.T, newHost func(string, *appl
 		t.Fatal(err)
 	}
 	h.v3 = g
+	f.host = h
 	if configure != nil {
 		configure(h)
 	}
@@ -233,6 +239,9 @@ func newApplicationV3GatewayFixtureWith(t *testing.T, newHost func(string, *appl
 	}
 	f.leaving = func(call context.Context) *applications.ApplicationsClient {
 		return applications.NewApplicationsClient(listen.FrameClient{Endpoint: endpoint, Server: &expected, Timeout: openTestWait(t), MaxFrame: 1 << 20}.WithContext(call))
+	}
+	f.undated = func(call context.Context) *applications.ApplicationsClient {
+		return applications.NewApplicationsClient(listen.FrameClient{Endpoint: endpoint, Server: &expected, MaxFrame: 1 << 20}.WithContext(call))
 	}
 	f.announceKey = receiptKey(1, time.Now())
 	change, err := f.c.Announce(f.announceKey, legacy.ApplicationPresence{Application: "fixture", LeaseMs: 30000, Interfaces: []legacy.ApplicationInterface{}, Contexts: []legacy.ApplicationContext{{Name: "view", Revision: "r1"}}})

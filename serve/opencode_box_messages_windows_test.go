@@ -46,6 +46,9 @@ const (
 	boxRetainedChatTitle   = "Closed build A"
 	boxRetainedRosterReady = "oc-standin-roster-ready"
 	boxRetainedMessageSent = "oc-standin-queued-message-sent"
+	// boxAnswerTaken marks that the box's wait loop has ended, with or
+	// without Claude's answer; the person's retention rule comes after it.
+	boxAnswerTaken = "oc-standin-answer-taken"
 )
 
 // boxMessagingSent matches a Send result whose outcome is sent.
@@ -197,6 +200,9 @@ func openCodeStandInMessages(ctx context.Context, seen *openCodeSeen, orders ope
 			seen.Messages.Answer = orders.Answer
 			break
 		}
+	}
+	if err := os.WriteFile(boxAnswerTaken, nil, 0o600); err != nil {
+		fail("answer marker", err)
 	}
 	if _, err := leaf.Close(orders.ChatID); err != nil {
 		fail("end", err)
@@ -386,6 +392,9 @@ func buildBoxMessagingGateway(t *testing.T) string {
 // answer. The runtime refuses every helper tool outside messaging, and the
 // box never learns the helper's path.
 func TestBoxChatsCarryOpenCodeMessagesClaudeThroughRuntime(t *testing.T) {
+	// The installer script is private input: a published checkout ends here,
+	// before the runtime starts.
+	privateInput(t, "..", "adopters", "opencode", "official-install.js")
 	fixed, err := sandbox.ApplicationProfileName("opencode", "")
 	if err != nil {
 		t.Fatal(err)
@@ -579,6 +588,12 @@ func TestBoxChatsCarryOpenCodeMessagesClaudeThroughRuntime(t *testing.T) {
 		t.Fatalf("Claude could not answer OpenCode in its box: %s", answer)
 	}
 
+	// The person's retention rule ends the box's chat; it comes once the
+	// box's wait has taken Claude's answer.
+	if !waitBoxFixtureFile(ctx, filepath.Join(ws, boxAnswerTaken)) {
+		child, readErr := os.ReadFile(filepath.Join(ws, openCodeStandInResult))
+		t.Fatalf("the box's wait for Claude's answer did not end: %s, %v", child, readErr)
+	}
 	liveBox, err := box.Locate(filepath.Join(options.stateDir, "boxes"), openCodeBoxApplication, ws)
 	if err != nil {
 		t.Fatal(err)

@@ -83,7 +83,9 @@ func TestAChatHelpersStandardErrorBecomesLauncherRecords(t *testing.T) {
 		if r.Record.Msg != want[i] || r.Record.Attrs["output.program"] != self || pid <= 0 || r.Record.Level != int64(logstore.LevelInfo) {
 			t.Errorf("record %d: %+v", i, r.Record)
 		}
-		if !strings.EqualFold(filepath.Clean(r.Emitter.Program), filepath.Clean(self)) {
+		// The emitter is the launcher's long path; the runner's temporary
+		// folder may be spelled in 8.3 form.
+		if !strings.EqualFold(longPath(filepath.Clean(r.Emitter.Program)), longPath(filepath.Clean(self))) {
 			t.Errorf("record %d emitter %q, want the launcher %q", i, r.Emitter.Program, self)
 		}
 		if strings.Contains(r.Record.Msg, "pa55word") {

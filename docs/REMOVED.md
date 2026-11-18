@@ -11,6 +11,46 @@ are retained for maintainers tracing the migration.
 
 ## Entries
 
+### 26. 2026-12-22, the asks line protocol
+
+- **Was:** `openabstractions serve asks`, the `asks` and `asksd` commands, and
+  the Go `asks.Client`, `asks.Serve`, `asks.Start`, `asks.Service`,
+  `asks.DefaultEndpoint` and `asks.DefaultStateDir`.
+- **Went because:** it kept a second question book beside the runtime's with an
+  admin secret in a file, and no installed program used it.
+- **Replaced by:** the runtime's asks services (`permission@1`, `operator@1`)
+  and `openabstractions questions`. The runtime deletes the old `admin.secret`
+  files at its first start after the update.
+- **In history:** 0.9.1 misfits ruling, L4.
+
+### 25. 2026-12-22, the rights line protocol
+
+- **Was:** `openabstractions serve rights`, the `rights` and `keepawake`
+  commands of the rights module, its awake holder, and the Go `rights.Client`,
+  `rights.Lease`, `rights.Serve`, `rights.ServeWithWake`, `rights.Start`,
+  `rights.StartWithWake`, `rights.Service`, `rights.Registration`,
+  `rights.Asker`, `rights.Question`, `rights.Decision`, `rights.WakeKeeper`,
+  `rights.WakeFactory`, `rights.AwakeLeases`, `rights.DefaultEndpoint` and
+  `rights.DefaultStateDir`.
+- **Went because:** it kept a second policy beside the runtime's with an admin
+  secret in a file, and no installed program used it.
+- **Replaced by:** the runtime's rights service through
+  `abstraction-rights/go/client`, the Panel and `permission@1`; awake through
+  resource `lease@1` (`abstraction-resource/go/wake` and resource's
+  `keepawake`).
+- **In history:** 0.9.1 misfits ruling, L4.
+
+### 24. 2026-12-22, the router line protocol
+
+- **Was:** `openabstractions serve router`, the `router` and `routerd`
+  commands, and the Go `router.Client`, `router.Serve`, `router.Start`,
+  `router.Service`, `router.DefaultEndpoint` and `router.Window`.
+- **Went because:** it started a second router beside the runtime's, and no
+  installed program used it.
+- **Replaced by:** the runtime's router service and
+  `openabstractions serve router-v1`.
+- **In history:** 0.9.1 misfits ruling, L4.
+
 ### 23. 2026-12-22, the `modelget` command
 
 - **Was:** `abstraction-model/go/cmd/modelget`, a developer command that

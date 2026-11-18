@@ -36,7 +36,7 @@ func TestCodexReceiverFixedQueueAndBindingRecheck(t *testing.T) {
 		if program != b.cli.Program() || directory != b.directory || !reflect.DeepEqual(args, []string{"queue", "--thread", b.thread, "--message", messagesHookPointer, "--resume"}) {
 			t.Fatal(program, directory, args)
 		}
-		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > codexWakeLease {
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > wakeTicketLease {
 			t.Fatal("unbounded queue")
 		}
 		return cliResult{}, nil
@@ -54,11 +54,11 @@ func TestCodexReceiverFixedQueueAndBindingRecheck(t *testing.T) {
 // dispatch reports a queue failure, so the receiver restarts, and the log
 // names the lease.
 func TestCodexQueueThatHangsEndsAtTheWakeLease(t *testing.T) {
-	prior, priorLog := codexWakeLease, messagesCauseLog
+	prior, priorLog := wakeTicketLease, messagesCauseLog
 	var mu sync.Mutex
 	var logged strings.Builder
-	codexWakeLease, messagesCauseLog = 0, lockedWriter{&mu, &logged}
-	t.Cleanup(func() { codexWakeLease, messagesCauseLog = prior, priorLog })
+	wakeTicketLease, messagesCauseLog = 0, lockedWriter{&mu, &logged}
+	t.Cleanup(func() { wakeTicketLease, messagesCauseLog = prior, priorLog })
 	b := codexReceiverTestBinding(t)
 	run := func(ctx context.Context, _, _ string, _ []string) (cliResult, error) {
 		<-ctx.Done()

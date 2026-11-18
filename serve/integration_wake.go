@@ -9,6 +9,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"time"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/abstraction/facade/applications"
@@ -210,6 +211,11 @@ func (g *applicationV3Gateway) integrationSession(ctx context.Context, account, 
 	if k.state != "enabled" {
 		return nil, nil, nil, errors.New("integration: not enabled")
 	}
+	// Starting and initializing the helper last at most its declared
+	// readiness deadline, as an activation's do; a progress pass carries
+	// no deadline of its own.
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(k.manifest.Host.ReadinessDeadlineMs)*time.Millisecond)
+	defer cancel()
 	authorize := func(ctx context.Context) error {
 		held, err := g.directory.revalidateApplicationV3(ctx, fileid.Self, name, k.revision)
 		if err != nil {
@@ -242,22 +248,33 @@ func (g *applicationV3Gateway) integrationSession(ctx context.Context, account, 
 // wake calls the integration's wake verb with an encoded WakeRequest, and
 // rechecks authority at the call.
 func (g *applicationV3Gateway) wake(ctx context.Context, account, desktop, name string, payload []byte, authority func(context.Context) error) applicationMessageStartResult {
-	_, s, authorize, err := g.integrationSession(ctx, account, desktop, name)
+	k, s, authorize, err := g.integrationSession(ctx, account, desktop, name)
 	if err != nil {
 		return integrationSessionFailed(ctx, err)
 	}
+	// The wake verb answers within the helper's declared readiness deadline,
+	// so a helper that never answers holds no other record's progress.
+	pass := ctx
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(k.manifest.Host.ReadinessDeadlineMs)*time.Millisecond)
+	defer cancel()
 	call := appmodel.GatewayCall{Application: name, Instance: s.bindingValue().instance, Tool: integrationWakeVerb, Arguments: appmodel.Raw(payload)}
+	host := s.bindingValue()
 	text, err := s.call(ctx, &call, func(raw []byte) error { _, err := appservice.ParseHostActivationResult(raw); return err }, func(ctx context.Context, _ ownedApplicationBinding, _ *appmodel.GatewayCall) error {
 		return errors.Join(authorize(ctx), authority(ctx))
 	})
 	if err != nil {
-		out := applicationMessageStartResult{State: "unknown", Reason: "wake"}
-		if ctx.Err() == nil {
+		out := applicationMessageStartResult{State: "unknown", Reason: "wake", HostPID: host.pid, HostStarted: host.started}
+		// A wake that ran out of time failed, whether its own deadline or
+		// the start's ended it; only a cancelled start (the runtime's stop)
+		// leaves it unmarked.
+		if !errors.Is(pass.Err(), context.Canceled) {
 			out.Blocked = msg.WakeBlockedWakeFailed
 		}
 		return out
 	}
-	return integrationWakeResult(text, call.Instance)
+	out := integrationWakeResult(text, call.Instance)
+	out.HostPID, out.HostStarted = host.pid, host.started
+	return out
 }
 
 // integrationSessionFailed is a wake whose helper OA could not start or

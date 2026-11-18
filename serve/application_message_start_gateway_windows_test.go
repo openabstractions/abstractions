@@ -188,6 +188,11 @@ func TestMessageStartGatewayDispatchesRetainedCanonicalChat(t *testing.T) {
 
 func messageStartGatewayRun(t *testing.T, attach bool, coldMode ...bool) {
 	dispatchCold := len(coldMode) > 1 && coldMode[1]
+	// A dispatch starts the vendor through this account's desktop shell,
+	// which the runtime refuses while that shell runs elevated.
+	if (len(coldMode) == 0 || dispatchCold) && desktopShellElevated() {
+		t.Skip("not run: this account's desktop shell is elevated")
+	}
 	// The inert vendor fixture owns no provider settings; a check started from
 	// a Claude session would otherwise exercise the gateway refusal.
 	startprofiletest.ClearProviderSelectors(t)

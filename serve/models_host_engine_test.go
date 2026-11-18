@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	wire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
+	"github.com/openabstractions/abstraction-provider-modelhost/go/host"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )
 
 // models host proves --engine against the model host's pinned llama.cpp
@@ -36,14 +38,16 @@ func TestModelsHostRefusesAnUnpinnedEngineBeforeDeclaring(t *testing.T) {
 		t.Fatal("an unpinned engine was accepted")
 	}
 	text := err.Error() + diagnostics.String()
-	// The model host pins llama.cpp for windows/amd64 alone (host.PinnedEngine).
-	// Elsewhere engine install refuses too, so the refusal names the missing
-	// pin and no install remedy.
-	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
+	// A platform without a pinned llama.cpp release (host.PinnedEngine)
+	// names the missing pin and no install remedy.
+	if _, pinned := host.PinnedEngine(runtime.GOOS, runtime.GOARCH); !pinned {
 		if !strings.Contains(text, "no reviewed llama.cpp release is pinned for "+runtime.GOOS+"/"+runtime.GOARCH) {
 			t.Fatalf("the refusal does not name the missing pin: %s", text)
 		}
 		return
+	}
+	if strings.Count(text, "engine:none") != strings.Count(text, "--engine") {
+		t.Fatalf("the refusal names engine:none more than once per line: %s", text)
 	}
 	if !strings.Contains(text, "modelhostd engine install") || !strings.Contains(text, "pinned") {
 		t.Fatalf("the refusal does not name the pin and modelhostd engine install: %s", text)
@@ -97,6 +101,13 @@ func main() {
 var recordingModelHostImage compiledFixtureImage
 
 func recordingModelHost(t *testing.T, dir string) string {
+	t.Helper()
+	return plugtest.PlaceFile(t, stagedRecordingModelHost(t, dir))
+}
+
+// stagedRecordingModelHost writes the recording model host into dir,
+// unplaced.
+func stagedRecordingModelHost(t *testing.T, dir string) string {
 	t.Helper()
 	name := modelHostProgram
 	if runtime.GOOS == "windows" {

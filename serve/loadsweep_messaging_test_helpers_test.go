@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstraction-identity/go/testwait"
 	"os"
 	"runtime"
 	"syscall"
@@ -10,19 +11,11 @@ import (
 	"time"
 )
 
-// testWaitMargin is the part of a test's deadline its waits leave unused, so
-// the test reports its own failure before go test panics on the deadline.
-const testWaitMargin = 2 * time.Second
-
-// testWaitDeadline is when a test stops waiting for an event it expects:
-// its own deadline less testWaitMargin, or ten minutes from now, go test's
-// default timeout, when the run has no deadline.
+// testWaitDeadline is when a test stops waiting for an event it expects,
+// a little before its own deadline so it reports its own failure.
 func testWaitDeadline(t *testing.T) time.Time {
 	t.Helper()
-	if deadline, ok := t.Deadline(); ok {
-		return deadline.Add(-testWaitMargin)
-	}
-	return time.Now().Add(10 * time.Minute)
+	return testwait.Deadline(t)
 }
 
 // testWait fires at testWaitDeadline. A select uses it where a fixed

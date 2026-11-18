@@ -11,9 +11,19 @@
   replies get as much engine time as the prompt step took.
 - A saved slot keeps the draft head's state inside the slot file, as
   upstream now does.
-- `--version` names the llama.cpp release and OA's build, `b13171-oa.1`.
-- The installer bundle is `llama-b13171-oa.1-win-vulkan-x64.zip`, built
+- `--version` names the llama.cpp release and OA's build, `b13171-oa.3`.
+- The installer bundle is `llama-b13171-oa.3-win-vulkan-x64.zip`, built
   from the patch that reads the model as a lend@2 loan.
+- A lent model loads with `--lazy-mode on`: its table rows are read from
+  the lent region. b13171-oa.1 ended right after loading such a model.
+- A lent model's weights that stay in main memory are used where they lie,
+  whatever `--load-mode` says, with no copy into the engine's own memory.
+- `--lazy-read-rate B` reads a lazily read table whole once reading its rows
+  one batch at a time has cost as long as one whole read at B bytes per
+  second. Each batch's row read is logged at debug level.
+- A lent model whose weights the lender is still copying to the graphics
+  card loads at once: the engine compiles its shaders meanwhile, and its
+  first reply waits only for the rest of the copy.
 - llama-oa-engine reads chat-template tokens only in the template's own
   text. A user message or tool result that contains `<|im_start|>` stays
   plain text.

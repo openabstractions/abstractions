@@ -41,9 +41,24 @@ func goReceiver(b *strings.Builder, s *Definition) {
 		return fmt.Sprintf("string(%s.%s) == %q", e, field(r.When), m.WireName())
 	}
 	when := func(e string) string { return holds(e, r.WhenMember) }
+	// A device entry is one holding device, or the member a ready pipe
+	// marks: its bytes arrive in device memory.
+	device := func(e string) string {
+		if r.Ready != nil {
+			return holds(e, r.Device) + " || " + holds(e, r.ReadyMember)
+		}
+		return holds(e, r.Device)
+	}
 	spanCheck := ""
 	if r.Span != nil {
 		spanCheck = fmt.Sprintf("\tif !deviceSpans%s(d) {\n\t\tr.Release()\n\t\treturn nil, &Refusal{Word: \"bad_value\"}\n\t}\n", doc)
+	}
+	goReadyFields, goReadyApart := "", ""
+	if r.Ready != nil {
+		goReadyFields = "\t// waited holds each entry's WaitPart answer once its ready pipe is read\n\t// and closed.\n\tmu     sync.Mutex\n\twaited map[int]bool\n"
+		goReadyApart = " || !r.readyApart()"
+		ready := field(*r.Ready)
+		spanCheck += fmt.Sprintf("\tfor i := range d.%[1]s {\n\t\tif e := &d.%[1]s[i]; (%[2]s) != (e.%[3]s != nil) {\n\t\t\tr.Release()\n\t\t\treturn nil, &Refusal{Word: \"bad_value\"}\n\t\t}\n\t}\n", list, holds("e", r.ReadyMember), ready)
 	}
 	kindType := goType(s, r.Kind)
 	kindAbsent, kindWord := "", ""
@@ -117,7 +132,7 @@ type Received%[1]s struct {
 	ops   HandleOps
 	views []HandleView
 	read  int64 // the document handle's value, which ReadDocument closed
-}
+%[6]s}
 
 // Receive%[1]s reads one %[1]s of at most %[2]d bytes from handle, which it
 // closes, and maps its regions read-only. A refusal is a *ReceiveError or the
@@ -133,7 +148,7 @@ func Receive%[1]s(handle int64, ops HandleOps) (*Received%[1]s, error) {
 	}
 	r := &Received%[1]s{%[1]s: d, ops: ops, views: make([]HandleView, len(d.%[3]s)), read: handle}
 	hs, read := r.handles()
-	if read {
+	if read%[7]s {
 		r.Release()
 		return nil, &ReceiveError{Word: "handle"}
 	}
@@ -148,7 +163,7 @@ func Receive%[1]s(handle int64, ops HandleOps) (*Received%[1]s, error) {
 		if !(%[4]s) {
 			continue
 		}
-`, doc, r.Limit, list, when("e"), spanCheck)
+`, doc, r.Limit, list, when("e"), spanCheck, goReadyFields, goReadyApart)
 	if f := r.Readonly; f != nil {
 		cond := "e." + field(*f)
 		if strings.HasPrefix(goType(s, *f), "*") {
@@ -166,7 +181,11 @@ func Receive%[1]s(handle int64, ops HandleOps) (*Received%[1]s, error) {
 		field(r.Handle), kindWord, field(r.Offset), field(r.Length))
 
 	// handles: entries first, then the document's own fields, each value once.
-	tail := fmt.Sprintf("\n// handles answers every handle the document names, each value once, its\n// entries first and its own fields last, the document handle's value aside,\n// and whether the document names that value.\nfunc (r *Received@DOC@) handles() (out []int64, read bool) {\n\tseen := map[int64]bool{}\n\tadd := func(h int64) {\n\t\tswitch {\n\t\tcase h == r.read:\n\t\t\tread = true\n\t\tcase !seen[h]:\n\t\t\tseen[h] = true\n\t\t\tout = append(out, h)\n\t\t}\n\t}\n\tfor i := range r.@DOC@.%[1]s {\n\t\tadd(r.@DOC@.%[1]s[i].%[2]s)\n\t}\n", list, field(r.Handle))
+	tail := fmt.Sprintf("\n// handles answers every handle the document names, each value once, its\n// entries first and its own fields last, the document handle's value aside,\n// and whether the document names that value.\nfunc (r *Received@DOC@) handles() (out []int64, read bool) {\n\tseen := map[int64]bool{}\n\tadd := func(h int64) {\n\t\tswitch {\n\t\tcase h == r.read:\n\t\t\tread = true\n\t\tcase !seen[h]:\n\t\t\tseen[h] = true\n\t\t\tout = append(out, h)\n\t\t}\n\t}\n\tfor i := range r.@DOC@.%[1]s {\n\t\tadd(r.@DOC@.%[1]s[i].%[2]s)\n", list, field(r.Handle))
+	if r.Ready != nil {
+		tail += fmt.Sprintf("\t\tif h := r.@DOC@.%[1]s[i].%[2]s; h != nil && !r.waitedOn(i) {\n\t\t\tadd(*h)\n\t\t}\n", list, field(*r.Ready))
+	}
+	tail += "\t}\n"
 	for _, h := range r.Handles {
 		tail += fmt.Sprintf("\tadd(r.@DOC@.%s)\n", field(h))
 	}
@@ -175,9 +194,86 @@ func Receive%[1]s(handle int64, ops HandleOps) (*Received%[1]s, error) {
 		k, off, n := field(*r.Span), field(r.Offset), field(r.Length)
 		tail += fmt.Sprintf("\n// deviceSpans@DOC@ answers whether every %[1]s entry lies inside the first\n// region of its %[2]s, after that %[2]s's earlier %[1]s entries and apart from\n// them (device_span; storage STO-N7).\n", r.Device.WireName(), r.Span.Name)
 		tail += fmt.Sprintf("func deviceSpans@DOC@(d *@DOC@) bool {\n\tfor i := range d.%[1]s {\n\t\te := &d.%[1]s[i]\n\t\tif !(%[2]s) {\n\t\t\tcontinue\n\t\t}\n\t\tvar m *%[3]s\n\t\tfor k := range d.%[1]s {\n\t\t\tif x := &d.%[1]s[k]; (%[4]s) && x.%[5]s == e.%[5]s {\n\t\t\t\tm = x\n\t\t\t\tbreak\n\t\t\t}\n\t\t}\n",
-			list, holds("e", r.Device), r.Region.Name, when("x"), k)
+			list, device("e"), r.Region.Name, when("x"), k)
 		tail += fmt.Sprintf("\t\tif m == nil || e.%[1]s > m.%[1]s || e.%[2]s > m.%[1]s-e.%[1]s {\n\t\t\treturn false\n\t\t}\n\t\tfor k := 0; k < i; k++ {\n\t\t\tif x := &d.%[3]s[k]; (%[4]s) && x.%[5]s == e.%[5]s && e.%[2]s < x.%[2]s+x.%[1]s {\n\t\t\t\treturn false\n\t\t\t}\n\t\t}\n\t}\n\treturn true\n}\n",
-			n, off, list, holds("x", r.Device), k)
+			n, off, list, device("x"), k)
+	}
+	if r.Ready != nil {
+		ready, key := field(*r.Ready), field(*r.Key)
+		tail += fmt.Sprintf(`
+// readyApart answers whether no ready pipe's value is named twice in the
+// document, so WaitPart closes a value nothing else names.
+func (r *Received@DOC@) readyApart() bool {
+	count := map[int64]int{}
+	for i := range r.@DOC@.%[1]s {
+		count[r.@DOC@.%[1]s[i].%[3]s]++
+		if h := r.@DOC@.%[1]s[i].%[2]s; h != nil {
+			count[*h]++
+		}
+	}
+`, list, ready, field(r.Handle))
+		for _, h := range r.Handles {
+			tail += fmt.Sprintf("\tcount[r.@DOC@.%s]++\n", field(h))
+		}
+		tail += fmt.Sprintf(`	for i := range r.@DOC@.%[1]s {
+		if h := r.@DOC@.%[1]s[i].%[2]s; h != nil && count[*h] > 1 {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *Received@DOC@) waitedOn(i int) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.waited[i]
+	return ok
+}
+
+// WaitPart waits until the bytes of every entry whose %[4]s is key are in
+// place: it reads each ready pipe's one byte and closes the pipe. It answers
+// true at once when none of them has a ready pipe or each was already waited
+// on and filled, and false at the first pipe that ended without its byte:
+// those bytes will never come and the loan has ended. It sets no timer; the
+// lender's exit ends the pipes. A key no entry names is an error.
+func (r *Received@DOC@) WaitPart(key string) (bool, error) {
+	if r == nil || r.@DOC@ == nil {
+		return false, &ReceiveError{Word: "handle"}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	named := false
+	for i := range r.@DOC@.%[1]s {
+		e := &r.@DOC@.%[1]s[i]
+		if e.%[3]s != key {
+			continue
+		}
+		named = true
+		if e.%[2]s == nil {
+			continue
+		}
+		filled, ok := r.waited[i]
+		if !ok {
+			data, err := r.ops.ReadDocument(*e.%[2]s, 1)
+			if r.waited == nil {
+				r.waited = map[int]bool{}
+			}
+			filled = err == nil && len(data) == 1
+			r.waited[i] = filled
+			if err != nil {
+				return false, receiveWord(err, "handle")
+			}
+		}
+		if !filled {
+			return false, nil
+		}
+	}
+	if !named {
+		return false, &ReceiveError{Word: "handle"}
+	}
+	return true, nil
+}
+`, list, ready, key, r.Key.Name)
 	}
 	if r.Key != nil {
 		tail += fmt.Sprintf("\n// Mapped answers the bytes of the region whose %[1]s is key.\nfunc (r *Received@DOC@) Mapped(key string) ([]byte, bool) {\n\tif r == nil || r.@DOC@ == nil {\n\t\treturn nil, false\n\t}\n\tfor i, v := range r.views {\n\t\tif v != nil && r.@DOC@.%[2]s[i].%[3]s == key {\n\t\t\treturn v.Bytes(), true\n\t\t}\n\t}\n\treturn nil, false\n}\n",
@@ -203,6 +299,12 @@ func pyReceiver(b *strings.Builder, s *Definition) {
 		return fmt.Sprintf("%s.%s == %q", e, field(r.When), m.WireName())
 	}
 	when := func(e string) string { return holds(e, r.WhenMember) }
+	device := func(e string) string {
+		if r.Ready != nil {
+			return holds(e, r.Device) + " or " + holds(e, r.ReadyMember)
+		}
+		return holds(e, r.Device)
+	}
 	if r.Span != nil {
 		k, off, n := field(*r.Span), field(r.Offset), field(r.Length)
 		fmt.Fprintf(b, `
@@ -221,7 +323,11 @@ def _device_spans_%[1]s(d):
             if (%[10]s) and x.%[7]s == e.%[7]s and e.%[9]s < x.%[9]s + x.%[8]s:
                 return False
     return True
-`, doc, r.Device.WireName(), r.Span.Name, list, holds("e", r.Device), when("x"), k, n, off, holds("x", r.Device))
+`, doc, r.Device.WireName(), r.Span.Name, list, device("e"), when("x"), k, n, off, device("x"))
+	}
+	pyWaitedInit := ""
+	if r.Ready != nil {
+		pyWaitedInit = "        self._waited = {}  # each entry's wait_part answer, once its pipe is read\n"
 	}
 	fmt.Fprintf(b, `
 
@@ -250,7 +356,7 @@ class Received%[1]s:
         self._ops = ops
         self._views = [None] * len(document.%[3]s)
         self._read = None  # the document handle's value, which read_document closed
-
+%[5]s
     def _handles(self):
         """Every handle the document names but the document handle's value."""
         return [h for h in self._named() if h != self._read]
@@ -260,11 +366,62 @@ class Received%[1]s:
         for e in self.document.%[3]s:
             if e.%[4]s not in out:
                 out.append(e.%[4]s)
-`, r.Doc.Name, doc, list, field(r.Handle))
+`, r.Doc.Name, doc, list, field(r.Handle), pyWaitedInit)
+	if r.Ready != nil {
+		fmt.Fprintf(b, "        for i, e in enumerate(self.document.%[1]s):\n            if e.%[2]s is not None and i not in self._waited and e.%[2]s not in out:\n                out.append(e.%[2]s)\n", list, field(*r.Ready))
+	}
 	for _, h := range r.Handles {
 		fmt.Fprintf(b, "        if self.document.%[1]s not in out:\n            out.append(self.document.%[1]s)\n", field(h))
 	}
 	b.WriteString("        return out\n")
+	if r.Ready != nil {
+		ready, key := field(*r.Ready), field(*r.Key)
+		fmt.Fprintf(b, `
+    def _ready_apart(self):
+        """Whether no ready pipe's value is named twice in the document."""
+        named = [e.%[2]s for e in self.document.%[1]s]
+        named += [e.%[3]s for e in self.document.%[1]s if e.%[3]s is not None]
+`, list, field(r.Handle), ready)
+		for _, h := range r.Handles {
+			fmt.Fprintf(b, "        named.append(self.document.%s)\n", field(h))
+		}
+		fmt.Fprintf(b, `        return all(named.count(e.%[2]s) == 1 for e in self.document.%[1]s if e.%[2]s is not None)
+
+    def wait_part(self, key):
+        """Wait until the bytes of every entry whose %[4]s is key are in
+        place: read each ready pipe's one byte and close the pipe. True at
+        once when none of them has a ready pipe or each was already waited on
+        and filled; False at the first pipe that ended without its byte, so
+        those bytes will never come and the loan has ended. It sets no timer;
+        the lender's exit ends the pipes. Raises ReceiveError for a key no
+        entry names. Call it from one thread."""
+        if self.document is None:
+            raise ReceiveError("handle")
+        named = False
+        for i, e in enumerate(self.document.%[1]s):
+            if e.%[3]s != key:
+                continue
+            named = True
+            if e.%[2]s is None:
+                continue
+            if i not in self._waited:
+                try:
+                    data = self._ops.read_document(e.%[2]s, 1)
+                except Exception as err:
+                    self._waited[i] = False
+                    raise _receive_word(err, "handle") from err
+                self._waited[i] = len(data) == 1
+            if not self._waited[i]:
+                return False
+        if not named:
+            raise ReceiveError("handle")
+        return True
+`, list, ready, key, r.Key.Name)
+	}
+	pyReadyApart := ""
+	if r.Ready != nil {
+		pyReadyApart = " or not received._ready_apart()"
+	}
 	if r.Key != nil {
 		fmt.Fprintf(b, `
     def mapped(self, key):
@@ -320,7 +477,7 @@ def receive_%[1]s(handle, ops):
     received._read = handle
     d = received.document
     try:
-        if handle in received._named():
+        if handle in received._named()%[7]s:
             raise ReceiveError("handle")
         for h in received._handles():
             try:
@@ -330,7 +487,7 @@ def receive_%[1]s(handle, ops):
 %[6]s        for i, e in enumerate(d.%[4]s):
             if not (%[5]s):
                 continue
-`, doc, r.Doc.Name, r.Limit, list, when("e"), pySpanCheck(r, doc))
+`, doc, r.Doc.Name, r.Limit, list, when("e"), pySpanCheck(r, doc), pyReadyApart)
 	if f := r.Readonly; f != nil {
 		fmt.Fprintf(b, "            if e.%s:\n                raise ReceiveError(\"writable\")\n", field(*f))
 	}
@@ -369,6 +526,12 @@ func cppReceiver(b *strings.Builder, s *Definition) {
 		return fmt.Sprintf("%s.%s == %q", e, field(r.When), m.WireName())
 	}
 	when := func(e string) string { return holds(e, r.WhenMember) }
+	device := func(e string) string {
+		if r.Ready != nil {
+			return holds(e, r.Device) + " || " + holds(e, r.ReadyMember)
+		}
+		return holds(e, r.Device)
+	}
 	kindEnum := fieldEnum(s, r.Kind)
 	closedKind := kindEnum.Ann["unknown"] == "refuse"
 	kindAbsent, kindWord := "", ""
@@ -408,8 +571,58 @@ inline bool device_spans(const %[3]s& d) {
     }
     return true;
 }
-`, r.Device.WireName(), r.Span.Name, doc, list, holds("e", r.Device), r.Region.Name, when("x"), k, n, off, holds("x", r.Device))
+`, r.Device.WireName(), r.Span.Name, doc, list, device("e"), r.Region.Name, when("x"), k, n, off, device("x"))
 		cppSpanCheck = "    if (!detail::device_spans(d)) throw Refusal(\"bad_value\", 0);\n"
+	}
+	cppReadyCheck, cppReadyAdd, cppReadyWait, cppWaitedMove, cppWaitedField, cppWaitedAssign := "", "", "", "", "", ""
+	if r.Ready != nil {
+		cppWaitedMove = "            waited_ = std::move(o.waited_);\n"
+		cppWaitedField = "    // Each entry's wait_part answer: -1 before its ready pipe is read, then\n    // 1 filled or 0 ended.\n    std::vector<signed char> waited_;\n"
+		cppWaitedAssign = fmt.Sprintf("    received.waited_.assign(d.%s.size(), -1);\n", list)
+		ready, key := field(*r.Ready), field(*r.Key)
+		cppSpanCheck += fmt.Sprintf("    for (const auto& e : d.%[1]s) {\n        if ((%[2]s) != e.%[3]s.has_value()) throw Refusal(\"bad_value\", 0);\n    }\n", list, holds("e", r.ReadyMember), ready)
+		cppReadyCheck = fmt.Sprintf(`    for (std::size_t i = 0; i < d.%[1]s.size(); ++i) {
+        if (!d.%[1]s[i].%[2]s.has_value()) continue;
+        const std::int64_t h = *d.%[1]s[i].%[2]s;
+        int count = 0;
+        for (const auto& x : d.%[1]s) {
+            count += (x.%[3]s == h) + (x.%[2]s.has_value() && *x.%[2]s == h);
+        }
+`, list, ready, field(r.Handle))
+		for _, h := range r.Handles {
+			cppReadyCheck += fmt.Sprintf("        count += (d.%s == h);\n", field(h))
+		}
+		cppReadyCheck += "        if (count > 1) throw ReceiveError(\"handle\");\n    }\n"
+		cppReadyAdd = fmt.Sprintf("        for (std::size_t i = 0; i < document_.%[1]s.size(); ++i) {\n            if (document_.%[1]s[i].%[2]s.has_value() && waited_[i] < 0) add(*document_.%[1]s[i].%[2]s);\n        }\n", list, ready)
+		cppReadyWait = fmt.Sprintf(`
+    // Wait until the bytes of every entry whose %[4]s is key are in place:
+    // read each ready pipe's one byte and close the pipe. True at once when
+    // none of them has a ready pipe or each was already waited on and filled;
+    // false at the first pipe that ended without its byte, so those bytes will
+    // never come and the loan has ended. It sets no timer; the lender's exit
+    // ends the pipes. Throws ReceiveError for a key no entry names. Call it
+    // from one thread.
+    bool wait_part(std::string_view key) {
+        if (!live_) throw ReceiveError("handle");
+        bool named = false;
+        for (std::size_t i = 0; i < document_.%[1]s.size(); ++i) {
+            const auto& e = document_.%[1]s[i];
+            if (e.%[3]s != key) continue;
+            named = true;
+            if (!e.%[2]s.has_value()) continue;
+            if (waited_[i] < 0) {
+                unsigned char byte = 0;
+                std::size_t n = 0;
+                const int rc = ops_->read_document(*e.%[2]s, 1, &byte, &n);
+                waited_[i] = rc == 0 && n == 1 ? 1 : 0;
+                if (rc != 0) throw ReceiveError(rc == OA_HANDLE_EHANDLE ? "handle" : "document");
+            }
+            if (waited_[i] != 1) return false;
+        }
+        if (!named) throw ReceiveError("handle");
+        return true;
+    }
+`, list, ready, key, r.Key.Name)
 	}
 	fmt.Fprintf(b, `
 // A receiver's refusal (idl/LANGUAGE.md DEF-A14): word is document,
@@ -439,7 +652,7 @@ public:
             ops_ = o.ops_;
             views_ = std::move(o.views_);
             mapped_ = std::move(o.mapped_);
-            read_ = o.read_;
+%[2]s            read_ = o.read_;
             live_ = o.live_;
             o.live_ = false;
         }
@@ -448,7 +661,7 @@ public:
     ~Received%[1]s() { release(); }
 
     const %[1]s& document() const { return document_; }
-`, doc)
+`, doc, cppWaitedMove)
 	if r.Key != nil {
 		fmt.Fprintf(b, `
     // The region whose %[1]s is key; empty when no region has it.
@@ -480,7 +693,7 @@ public:
         }
         for (std::int64_t h : handles()) ops_->close(h);
     }
-
+%[6]s
 private:
     friend Received%[1]s receive_%[2]s(std::int64_t handle, const oa_handle_ops& ops);
 
@@ -499,7 +712,7 @@ private:
             out.push_back(h);
         };
         for (const auto& e : document_.%[3]s) add(e.%[4]s);
-`, doc, fn, list, field(r.Handle))
+%[5]s`, doc, fn, list, field(r.Handle), cppReadyAdd, cppReadyWait)
 	for _, h := range r.Handles {
 		fmt.Fprintf(b, "        add(document_.%s);\n", field(h))
 	}
@@ -510,7 +723,7 @@ private:
     const oa_handle_ops* ops_ = nullptr;
     std::vector<oa_handle_view> views_;
     std::vector<bool> mapped_;
-    std::int64_t read_ = 0;  // the document handle's value, which read_document closed
+%[10]s    std::int64_t read_ = 0;  // the document handle's value, which read_document closed
     bool live_ = false;
 };
 
@@ -543,16 +756,16 @@ inline Received%[1]s receive_%[2]s(std::int64_t handle, const oa_handle_ops& ops
     const %[1]s& d = received.document_;
     received.views_.assign(d.%[4]s.size(), oa_handle_view{});
     received.mapped_.assign(d.%[4]s.size(), false);
-    bool read = false;
+%[9]s    bool read = false;
     const std::vector<std::int64_t> named = received.handles(&read);
     if (read) throw ReceiveError("handle");
-    for (std::int64_t h : named) {
+%[8]s    for (std::int64_t h : named) {
         if ((rc = ops.no_inherit(h)) != 0) throw ReceiveError(detail::handle_word(rc, "handle"));
     }
 %[7]s    for (std::size_t i = 0; i < d.%[4]s.size(); ++i) {
         const auto& e = d.%[4]s[i];
         if (!(%[5]s)) continue;
-`, doc, fn, r.Limit, list, when("e"), cppSpanFunc, cppSpanCheck)
+`, doc, fn, r.Limit, list, when("e"), cppSpanFunc, cppSpanCheck, cppReadyCheck, cppWaitedAssign, cppWaitedField)
 	if f := r.Readonly; f != nil {
 		cond := "e." + field(*f)
 		if f.Omit != "never" {
@@ -577,8 +790,13 @@ inline Received%[1]s receive_%[2]s(std::int64_t handle, const oa_handle_ops& ops
 
 // pySpanCheck is the Python receiver's device_span step, empty without one.
 func pySpanCheck(r *receiver, doc string) string {
-	if r.Span == nil {
-		return ""
+	out := ""
+	if r.Span != nil {
+		out = "        if not _device_spans_" + doc + "(d):\n            raise Refusal(\"bad_value\", 0)\n"
 	}
-	return "        if not _device_spans_" + doc + "(d):\n            raise Refusal(\"bad_value\", 0)\n"
+	if r.Ready != nil {
+		out += fmt.Sprintf("        for e in d.%[1]s:\n            if (e.%[2]s == %[3]q) != (e.%[4]s is not None):\n                raise Refusal(\"bad_value\", 0)\n",
+			r.List.Ident("python"), r.When.Ident("python"), r.ReadyMember.WireName(), r.Ready.Ident("python"))
+	}
+	return out
 }

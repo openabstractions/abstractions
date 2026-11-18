@@ -10,6 +10,7 @@ import (
 	"time"
 
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 	"github.com/openabstractions/abstractions/mcp-gateway/product"
 )
 
@@ -18,13 +19,15 @@ import (
 // (RULING-2026-12-05-shipped-engine-discovery).
 func TestShippedInstallationDeclarationRegistersWhenItAppears(t *testing.T) {
 	p, d, self := registry3LegacyFixture(t)
-	machine := registrableMachineFolder(t)
-	p.installation = filepath.Join(machine, installationDeclarationsDir)
-	if err := os.Mkdir(p.installation, 0o700); err != nil {
+	stage := t.TempDir()
+	if err := os.Mkdir(filepath.Join(stage, installationDeclarationsDir), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	program := filepath.Join(machine, shippedFixtureProgram("lemonaded.exe"))
-	copyProgram(t, self, program)
+	name := shippedFixtureProgram("lemonaded.exe")
+	copyProgram(t, self, filepath.Join(stage, name))
+	machine := installedPerMachineAt(t, plugtest.PlaceTree(t, stage))
+	p.installation = filepath.Join(machine, installationDeclarationsDir)
+	program := filepath.Join(machine, name)
 	if err := p.adoptAtStartup(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +49,9 @@ func TestShippedInstallationDeclarationRegistersWhenItAppears(t *testing.T) {
 		default:
 		}
 	}
-	registry3WriteLegacy(t, p.installation, registry3LegacyFile(product.Lemonade, program))
+	declarations := t.TempDir()
+	registry3WriteLegacy(t, declarations, registry3LegacyFile(product.Lemonade, program))
+	plugtest.PlaceInto(t, p.installation, declarations)
 	facet := registration.FacetReference{Kind: registration.FacetKindProvider, Name: product.Lemonade}
 	for pass := 0; ; pass++ {
 		rows, _, _, _, _, err := d.programRegistrations(ctx)

@@ -158,7 +158,7 @@ func (m *pairedResolution) serve(route *pairedResolutionRoute) {
 			defer calls.Done()
 			defer release()
 			defer conn.Close()
-			ctx, cancel := context.WithTimeout(m.p.ctx, 35*time.Second)
+			ctx, cancel := context.WithCancel(m.p.ctx)
 			defer cancel()
 			if err := m.handle(ctx, conn, route); err != nil && m.p.ctx.Err() == nil && m.p.report != nil {
 				m.p.report(err)
@@ -173,6 +173,8 @@ func (m *pairedResolution) handle(ctx context.Context, conn listen.Conn, route *
 		return err
 	}
 	defer call.Close()
+	// The call runs until its caller's deadline or close (IPC-D6).
+	ctx = call.WaitContext()
 	if err := m.current(ctx, route); err != nil {
 		return err
 	}

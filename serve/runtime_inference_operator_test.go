@@ -133,9 +133,9 @@ func TestDefaultProfilesAgreesWithTheRouterPerWireKind(t *testing.T) {
 			t.Errorf("defaultProfiles(true, %q) = %v, disagrees with router.DefaultProfiles = %v", c.wire, got, fromRouter)
 		}
 	}
-	for _, kind := range iwire.LocalHostKinds {
-		if got := defaultProfiles(false, kind); slices.Contains(got, "live") || slices.Contains(got, "video") {
-			t.Errorf("unprofiled local %q advertised specialized capability: %v", kind, got)
+	for _, k := range router.HostKinds() {
+		if got := defaultProfiles(false, k.Kind); slices.Contains(got, "live") || slices.Contains(got, "video") {
+			t.Errorf("unprofiled local %q advertised specialized capability: %v", k.Kind, got)
 		}
 	}
 	if !slices.Contains(hostedWireKinds, router.WireRemote) {

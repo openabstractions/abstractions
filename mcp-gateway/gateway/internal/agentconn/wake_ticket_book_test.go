@@ -68,7 +68,7 @@ func TestWakeTicketReadMatchesMailboxWithinLease(t *testing.T) {
 		t.Fatal("the ticket's own mailbox could not read it", wake, ok, err)
 	}
 	second := issue("0002")
-	at = at.Add(codexWakeLease)
+	at = at.Add(wakeTicketLease)
 	if _, ok, err := mine.ConfirmChatWake(ctx, second); ok || err != nil {
 		t.Fatal("an exact ticket outlived its lease", ok, err)
 	}

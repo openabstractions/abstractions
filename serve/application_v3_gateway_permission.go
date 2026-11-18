@@ -77,13 +77,16 @@ func (a *runtimeAsks) applicationV3OneCall(ctx context.Context, r applicationV3C
 	if _, err := applicationV3ReceiptIssued(r.key); err != nil {
 		return refuse("invalid", "key")
 	}
-	deadline, ok := ctx.Deadline()
-	if opening && r.stays {
-		// A staying question states its own 24-hour expiry below.
-		ok = true
-	}
-	if !ok || len(r.bodyDigest) != 64 {
+	if len(r.bodyDigest) != 64 {
 		return refuse("unavailable", "rights")
+	}
+	// The question lasts while its caller waits: it closes when the caller's
+	// context ends, at its close, its host's end or the runtime's stop. A
+	// caller without a deadline lets the person take as long as the Book
+	// keeps a question.
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(applicationV3OpenQuestionLife)
 	}
 	requestKey, code := applicationV3OnceRequestKey(r)
 	operation, valid := grants.ApplicationCommandSentence(r.class.String(), r.title)

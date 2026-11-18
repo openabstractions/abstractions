@@ -203,27 +203,14 @@ func (h *applicationsHost) Serve(ctx context.Context) error {
 			defer h.workers.Done()
 			defer release()
 			defer conn.Close()
-			// The request is read within the ordinary budget. A command call
-			// or an open then runs as long as its caller waits; every other
-			// call keeps the ordinary budget.
-			callCtx, cancel := context.WithTimeout(h.ctx, applicationsCommandCeiling)
+			// The call runs until its caller's deadline, its close or
+			// shutdown; the receiver limits only stalled I/O (IPC-D6).
+			callCtx, cancel := context.WithCancel(h.ctx)
 			defer cancel()
-			readClosed := make(chan struct{})
-			receiving := time.AfterFunc(applicationsCallBudget, func() {
-				//unchecked: the read reports the transport failure or deadline
-				conn.Close()
-				close(readClosed)
-			})
 			left := false
 			call, err := listen.ReceiveFramed(callCtx, conn, listen.Program, 1<<20)
 			if call != nil {
 				defer call.Close()
-			}
-			if !receiving.Stop() {
-				<-readClosed
-				if err == nil {
-					err = context.DeadlineExceeded
-				}
 			}
 			var contract, method string
 			var parked bool
@@ -236,11 +223,6 @@ func (h *applicationsHost) Serve(ctx context.Context) error {
 			}
 			if err == nil && !parked {
 				budget := callCtx
-				if !applicationsCallerTimed(contract, method) {
-					var end context.CancelFunc
-					budget, end = context.WithTimeout(callCtx, applicationsCallBudget)
-					defer end()
-				}
 				// A caller gone or past its timeout_ms reads no reply.
 				caller, done := wire.CallContext(call.WaitContext(), call.Frame)
 				var reply []byte
@@ -263,8 +245,8 @@ func (h *applicationsHost) Serve(ctx context.Context) error {
 	}
 }
 
-// applicationsCallBudget is the budget of an applications call other than a
-// command call, and of reading any request. Tests shorten it.
+// applicationsCallBudget bounds the admission of a parked applications call
+// that names no budget of its own. Tests shorten it.
 var applicationsCallBudget = (maxObserveWait + 5000) * time.Millisecond
 
 // durableFinishBudget is the least time the rest of a durable change has once
@@ -300,17 +282,6 @@ func durableFinishWithin(ctx context.Context, least time.Duration) (context.Cont
 // hostLifetimeKey carries the serving host's lifetime on each call's context
 // for durableFinish. The stores recover a change a shutdown cuts.
 type hostLifetimeKey struct{}
-
-// applicationsCommandCeiling bounds a command call or an open, whose caller
-// sets its own wait (the MCP gateway's wait_ms) and ends the call by leaving.
-const applicationsCommandCeiling = 24 * time.Hour
-
-// applicationsCallerTimed reports a call that waits on the application:
-// applications@3 Call and Activate. Activate bounds the person's answer and
-// the start itself (applicationV3AnswerWait, the readiness deadline).
-func applicationsCallerTimed(contract, method string) bool {
-	return contract == "abstraction.facade/applications@3" && (method == "Call" || method == "Activate")
-}
 
 // applicationsCallerLeft reports a reply that failed because its caller had
 // already closed the connection: an agent helper whose own short wait ended.

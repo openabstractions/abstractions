@@ -39,7 +39,9 @@ pub mod wake_blocked
   pub const HELPER_MISSING: &str
   pub const WAKE_FAILED: &str
   pub const WAKE_UNSUPPORTED: &str
-  pub const ALL: [&str; 5]
+  pub const APP_CLOSED: &str
+  pub const HOP_LIMIT: &str
+  pub const ALL: [&str; 7]
 pub enum DeliveryObservationOutcome
   Observed
   Unknown

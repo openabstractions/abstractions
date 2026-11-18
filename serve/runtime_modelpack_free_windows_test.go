@@ -135,7 +135,7 @@ func TestRuntimeFreesAPackedBF16ModelAndKeepsItListed(t *testing.T) {
 	}
 	want := []string{r.file.Path, placed}
 	slices.Sort(want)
-	for deadline := time.Now().Add(30 * time.Second); !slices.Equal(names(), want); time.Sleep(20 * time.Millisecond) {
+	for deadline := testWaitDeadline(t); !slices.Equal(names(), want); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("plain names %v, want %v; log:\n%s", names(), want, b.logs)
 		}

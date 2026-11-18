@@ -53,8 +53,8 @@ func messagesReachNotices(t *testing.T, h *applicationsHost, actor messageActor,
 
 func TestMessagesNotificationsCodexInboxWithoutWatchIsNotRunning(t *testing.T) {
 	h, _, actor, q, receiver := messagesReachNoticeFixture(t, "oa-codex-integration")
-	if got := messagesReachNotices(t, h, actor, receiver, q, 3); got != 1 {
-		t.Fatal("one waiting notice per receiver per hour", got)
+	if got := messagesReachNotices(t, h, actor, receiver, q, 3); got != 3 {
+		t.Fatal("one waiting notice per question", got)
 	}
 	rows, _, _ := h.messageNotices.book.NotificationHistory()
 	body := rows[0].Request.Body

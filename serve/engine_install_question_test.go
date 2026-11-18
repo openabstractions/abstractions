@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	askclient "github.com/openabstractions/abstraction-asks/go/client"
 	fwire "github.com/openabstractions/abstraction-facade/go/abstraction/facade"
 	"github.com/openabstractions/abstraction-facade/go/client"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )
 
 // Ruling 46.4 and batch-2 ruling 4.1 (2026-12-05): a Catalog engine package
@@ -23,6 +25,11 @@ import (
 // <publisher>?", even for a caller whose own changes apply at once. The
 // question is person-only, and Install declares the package.
 func TestThirdPartyEnginePackageIsDeclaredOnlyOnThePersonsInstall(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		// The declared host must lie in root's folders alone, which only root
+		// can create, and enginefiles refuses to install as root.
+		t.Skip("not run on Linux: a declared host needs a root-only folder, and the install refuses root")
+	}
 	pkg := enginePackageFixture(t, "catalog-engine", "cpu")
 	manifest, err := os.ReadFile(filepath.Join(pkg, enginePackageManifest))
 	if err != nil {
@@ -54,7 +61,7 @@ func TestThirdPartyEnginePackageIsDeclaredOnlyOnThePersonsInstall(t *testing.T) 
 		Arguments: []string{servePackageCommand, "--endpoint", providerEndpointToken, "--package", dir},
 		Transport: fwire.DeclarationTransportNative, Contracts: []string{"abstraction.inference/chat@3"}, Activation: fwire.ActivationOnDemand}
 	machine := client.New(g.options.endpoint)
-	w := newWaiting(time.Minute)
+	w := newWaiting(time.Until(testWaitDeadline(t)))
 	defer w.stop()
 	err = declareEnginePackage(w, machine, d)
 	if err == nil || !strings.Contains(err.Error(), "pending:") {
@@ -70,7 +77,7 @@ func TestThirdPartyEnginePackageIsDeclaredOnlyOnThePersonsInstall(t *testing.T) 
 		t.Fatal("engine.install is not the person's alone")
 	}
 	declared := func() bool {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := runtimeTestContext(t, context.Background())
 		defer cancel()
 		registry, err := machine.ResolveRegistry(ctx, client.Requirements{})
 		if err != nil {
@@ -88,7 +95,7 @@ func TestThirdPartyEnginePackageIsDeclaredOnlyOnThePersonsInstall(t *testing.T) 
 	if decision := g.asPanel(t, id, "install"); decision.Outcome != askclient.OperatorDecisionOutcomeAnswered {
 		t.Fatalf("the person's Install: %+v", decision)
 	}
-	eventually(t, 10*time.Second, "the declaration on Install", declared)
+	eventuallyInTest(t, "the declaration on Install", declared)
 }
 
 // The Catalog admits the folder modelhostd serve-package serves. Its flag
@@ -124,9 +131,7 @@ func TestAdmittedPackageDoesNotVouchForAnotherFolderOrProgram(t *testing.T) {
 		t.Fatal(err)
 	}
 	inPackage := filepath.Join(pkg, "modelhostd.exe")
-	if err := os.WriteFile(inPackage, []byte("modelhostd"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	plugtest.WriteFile(t, inPackage, []byte("modelhostd"), 0o700)
 	machine := client.New(g.options.endpoint)
 	w := newWaiting(time.Minute)
 	defer w.stop()

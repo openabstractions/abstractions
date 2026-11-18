@@ -1,4 +1,4 @@
-# MATRIX  produced by scripts/matrix.sh on 2026-12-15, commit 47d6bcdaab
+# MATRIX  produced by scripts/matrix.sh on 2026-12-22, commit 08c7d221c9
 # measures  openabstractions-flat/abstraction-asks openabstractions-flat/abstraction-cas openabstractions-flat/abstraction-config openabstractions-flat/abstraction-credentials openabstractions-flat/abstraction-download openabstractions-flat/abstraction-facade openabstractions-flat/abstraction-identity openabstractions-flat/abstraction-inference openabstractions-flat/abstraction-job openabstractions-flat/abstraction-logging openabstractions-flat/abstraction-model openabstractions-flat/abstraction-provider-kit openabstractions-flat/abstraction-provider-lemonade openabstractions-flat/abstraction-provider-localai openabstractions-flat/abstraction-provider-modelbridge openabstractions-flat/abstraction-provider-modelhost openabstractions-flat/abstraction-provider-pytorch openabstractions-flat/abstraction-provider-thenoise openabstractions-flat/abstraction-resource openabstractions-flat/abstraction-rights openabstractions-flat/abstraction-router openabstractions-flat/abstraction-storage openabstractions-flat/abstraction-storage-over-local-stores openabstractions-flat/abstraction-watch
 # regenerate  sh scripts/matrix.sh   (--check refuses a grid the evidence no longer produces)
 # scope     this tree only. It reads what is committed here and the transcripts
@@ -118,7 +118,7 @@ asks | javascript | available | - | - | GATE PASS 2026-11-25 at tree none; sourc
 identity | go | available | - | - | GATE PASS 2026-11-25 at tree b812381; source changed since
 identity | python | available | - | - | 9 test files; no gate runs them
 identity | cpp | available | - | - | GATE UNPROVEN 2026-11-25 at tree 10f01bb; source changed since
-identity | rust | available | - | - | 1 test file; no gate runs them
+identity | rust | available | - | - | 2 test files; no gate runs them
 identity | javascript | available | - | - | GATE UNPROVEN 2026-11-25 at tree 10f01bb; source changed since
 inference | go | available | - | - | GATE PASS 2026-11-25 at tree none; source changed since
 inference | python | available | - | - | no module tests
@@ -226,7 +226,7 @@ why each cell reads as it does
   abstraction-identity                  go         UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-identity@b812381; the tree has changed since
   abstraction-identity                  python     UNPROVEN  unreached   openabstractions-flat/abstraction-identity/py exists with 9 test files and nothing the gate runs names it
   abstraction-identity                  cpp        UNPROVEN  drifted     GATE recorded UNPROVEN at openabstractions-flat/abstraction-identity@10f01bb529; the tree has changed since
-  abstraction-identity                  rust       UNPROVEN  unreached   openabstractions-flat/abstraction-identity/rust exists with 1 test file and nothing the gate runs names it
+  abstraction-identity                  rust       UNPROVEN  unreached   openabstractions-flat/abstraction-identity/rust exists with 2 test files and nothing the gate runs names it
   abstraction-identity                  javascript UNPROVEN  drifted     GATE recorded UNPROVEN at openabstractions-flat/abstraction-identity@10f01bb529; the tree has changed since
   abstraction-inference                 go         UNPROVEN  drifted     GATE recorded PASS at openabstractions-flat/abstraction-inference@none; the tree has changed since
   abstraction-inference                 python     UNPROVEN  unreached   openabstractions-flat/abstraction-inference/py exists with 0 test files and nothing the gate runs names it

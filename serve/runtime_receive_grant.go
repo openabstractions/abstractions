@@ -53,6 +53,12 @@ func (r *runtimeRights) receiveGrantAsked(ctx context.Context, subject rwire.Sub
 	}
 	resource := "app:" + name
 	holder, held, err := r.policy.ExclusiveHolder(ctx, subject.Account, grants.ApplicationReceiveAction, resource)
+	if err == nil && held && !identity.SameSubjectProgram(holder.Program, subject.Program) {
+		// A name an installed integration's declaration granted follows the
+		// declaration before another program is refused it.
+		r.followIntegrationDeclarations(ctx, name)
+		holder, held, err = r.policy.ExclusiveHolder(ctx, subject.Account, grants.ApplicationReceiveAction, resource)
+	}
 	if err != nil {
 		slog.Warn("applications: the receiver name was refused: its holder could not be read", "app", name, "error", err)
 		return "name", ""
@@ -111,6 +117,20 @@ func (r *runtimeRights) receiveGrantAsked(ctx context.Context, subject rwire.Sub
 			"app": name, "program": subject.Program,
 		})
 		return "", ""
+	}
+	if host, ok := integrationDeclaredHost(ctx, name); ok && identity.SameSubjectProgram(host.Program, subject.Program) {
+		// An integration the administrator installed declares this program,
+		// signed by its declared signer, as the host of name: installing it
+		// was the person's consent, given once. A Block or another holder
+		// decided above.
+		granted, err := r.installedHostAnswer(ctx, subject, name, host, declaredHostRegisters(ctx, host, subject.Program))
+		if err != nil {
+			slog.Warn("applications: the receiver name was refused: the installed integration's grant could not be written", "app", name, "error", err)
+			return "name", ""
+		}
+		if granted {
+			return "", ""
+		}
 	}
 	if r.firstUse != nil {
 		question = r.firstUse(ctx, subject, publisher, grants.ApplicationReceiveAction, resource)

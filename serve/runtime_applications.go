@@ -82,6 +82,7 @@ func composeApplications(ctx context.Context, options runtimeFlags, policy *runt
 	directory.receiveGrant = policy.receiveGrant
 	directory.receiveReleased = policy.releaseReceiveName
 	policy.fullToolsSenderRegistered = directory.registeredName
+	policy.fullToolsProgramRegistered = func(program string) bool { return directory.applicationNameForProgram(program, false) != "" }
 	// A lost removals record is made good once every registration is read:
 	// before that, a registered app would look unregistered.
 	directory.v3Attached = func() {

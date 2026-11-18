@@ -6,9 +6,8 @@ import (
 	"os"
 	"path/filepath"
 
-	asks "github.com/openabstractions/abstraction-asks/go"
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
-	rights "github.com/openabstractions/abstraction-rights/go"
+	"github.com/openabstractions/abstraction-storage/go/layout"
 )
 
 // legacyAdminSecrets are the plaintext admin secrets the standalone asks and
@@ -38,11 +37,14 @@ func removeLegacyAdminSecret(path string) {
 }
 
 // removeAccountLegacyAdminSecrets deletes the admin secret in this account's
-// legacy asks and rights state folders, as those services name them.
+// legacy asks and rights state folders, which the removed line services kept
+// under the user config folder.
 func removeAccountLegacyAdminSecrets() {
-	for _, dir := range []string{asks.DefaultStateDir(), rights.DefaultStateDir()} {
-		if dir != "" {
-			removeLegacyAdminSecret(filepath.Join(dir, "admin.secret"))
+	for _, service := range []string{"asks", "rights"} {
+		dir, err := layout.RetiredServiceState(service)
+		if err != nil {
+			return
 		}
+		removeLegacyAdminSecret(filepath.Join(dir, "admin.secret"))
 	}
 }

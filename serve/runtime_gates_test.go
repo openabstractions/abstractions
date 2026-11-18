@@ -30,6 +30,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	routerservice "github.com/openabstractions/abstraction-router/go/service"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )
 
 var gatedRuntimeSeq atomic.Int64
@@ -152,6 +153,13 @@ var probeImage struct {
 }
 
 func probeBinary(t *testing.T) string {
+	t.Helper()
+	return plugtest.PlaceFile(t, stagedProbeBinary(t))
+}
+
+// stagedProbeBinary writes the probe client into a folder of the test's
+// own, unplaced.
+func stagedProbeBinary(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(privatetest.Dir(t), probeClientName)
 	if runtime.GOOS == "windows" {
@@ -724,11 +732,12 @@ func TestIsolatedRuntimeExecutesOnlyGrantedDownload(t *testing.T) {
 	})
 	turnDefault(t, options.endpoint, rights.DefaultDownload, false)
 	// A non-probe basename selects the existing normal download CLI.
-	built := probeBinary(t)
+	built := stagedProbeBinary(t)
 	program := filepath.Join(filepath.Dir(built), "download-fixture.exe")
 	if err := os.Rename(built, program); err != nil {
 		t.Fatal(err)
 	}
+	program = plugtest.PlaceFile(t, program)
 	runtimeProgram, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

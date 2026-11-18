@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -90,6 +91,9 @@ func pollEvery(t *testing.T, last time.Duration) time.Duration {
 // stage is a subtest; a stage that fails skips the stages after it.
 func RunContract(t *testing.T, c ContractCase) {
 	t.Helper()
+	if runtime.GOOS == "darwin" {
+		t.Skip("not run: on macOS the plug's manifest is a sealed resource of a signed bundle, which plugtest does not build")
+	}
 	r := &contractRun{t: t, c: c, work: t.TempDir()}
 	application, panel, err := ContractDocuments(c.Application, c.Panel)
 	if err != nil {

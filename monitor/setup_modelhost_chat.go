@@ -497,7 +497,7 @@ func verifyModelHostPinnedArchive(ctx context.Context, path string, pin modelHos
 	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" {
 		return errors.New("the bundled llama.cpp archive is currently qualified only for Windows x64")
 	}
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path || identity.LocalPath(path) != nil {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || identity.LocalPathContext(ctx, path) != nil {
 		return errors.New("the bundled engine archive must be at its local installed-package path")
 	}
 	info, err := os.Lstat(path)
@@ -700,7 +700,7 @@ func (p *servicePanel) modelHostEngineState(ctx context.Context, home setup.Home
 		state.Reason = "The saved engine receipt names an unknown archive source."
 		return state
 	}
-	if err := identity.LocalPath(receipt.Engine); err != nil {
+	if err := identity.LocalPathContext(ctx, receipt.Engine); err != nil {
 		state.Reason = "The saved engine path is not on a local drive."
 		return state
 	}
@@ -965,7 +965,7 @@ func (p *servicePanel) stageModelHostBundledEngine(ctx context.Context, home set
 func (p *servicePanel) stageModelHostEngineSource(ctx context.Context, home setup.Home, programs modelHostPrograms, pin modelHostPin, archivePath, source string) (modelHostEngineReceipt, error) {
 	archiveFlag, archiveName, archiveSHA := "--archive", pin.Archive, pin.SHA256
 	statePath := modelHostProviderState(home)
-	if err := identity.LocalPath(statePath); err != nil {
+	if err := identity.LocalPathContext(ctx, statePath); err != nil {
 		return modelHostEngineReceipt{}, fmt.Errorf("ModelHost private state must be on a local drive: %w", err)
 	}
 	if source == "bundle" {

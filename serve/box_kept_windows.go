@@ -162,6 +162,9 @@ func (p keptBox) withCurrent(ctx context.Context, state string, image *heldAppli
 	}
 	release, err := lockKeptBoxes(ctx, state)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return errKeptBoxImage
 	}
 	defer release()

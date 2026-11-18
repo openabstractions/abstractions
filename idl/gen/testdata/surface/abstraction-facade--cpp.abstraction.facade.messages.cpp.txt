@@ -41,6 +41,8 @@ inline constexpr std::string_view kWakeBlockedHelperOtherPublisher
 inline constexpr std::string_view kWakeBlockedHelperMissing
 inline constexpr std::string_view kWakeBlockedWakeFailed
 inline constexpr std::string_view kWakeBlockedWakeUnsupported
+inline constexpr std::string_view kWakeBlockedAppClosed
+inline constexpr std::string_view kWakeBlockedHopLimit
 enum class DeliveryObservationOutcome {Observed, Unknown, Invalid, Forbidden, Unavailable}
 inline constexpr std::string_view wire_name(DeliveryObservationOutcome value)
 inline std::optional<DeliveryObservationOutcome> parse_delivery_observation_outcome(std::string_view name)

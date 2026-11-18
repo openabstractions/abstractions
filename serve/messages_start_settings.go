@@ -15,10 +15,35 @@ type messageStartSettings struct {
 }
 
 func defaultMessageStartSettings() messageStartSettings {
-	return messageStartSettings{Questions: true, Receiver: true, PerHour: 1}
+	return messageStartSettings{Questions: true, Receiver: true, PerHour: messageStartNoLimit}
 }
 
-func validMessageStartRate(rate int) bool { return rate == 1 || rate == 2 || rate == 4 }
+// messageStartNoLimit is the rate of the "none" choice: the person set no
+// hourly limit on starts.
+const messageStartNoLimit = -1
+
+// messageStartNoLimitChoice is that choice's stored word.
+const messageStartNoLimitChoice = "none"
+
+// messageStartRateTighter reports whether rate now allows fewer starts than
+// rate was.
+func messageStartRateTighter(now, was int) bool {
+	if now == messageStartNoLimit {
+		return false
+	}
+	return was == messageStartNoLimit || now < was
+}
+
+func validMessageStartRate(rate int) bool {
+	switch rate {
+	case messageStartNoLimit, 10, 30, 60:
+		return true
+	case 1, 2, 4:
+		// Earlier releases offered these; a person's stored choice stays.
+		return true
+	}
+	return false
+}
 
 func messageStartKind(kind string) bool { return kind == "question" || kind == "note" }
 

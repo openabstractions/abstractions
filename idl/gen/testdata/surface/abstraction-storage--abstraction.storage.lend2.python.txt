@@ -41,6 +41,7 @@ dataclass LendResult
   loan: Loan | None
   detail: str
   refusal: _dependency_rights.RefusalDetail | None
+  ended: int | None
 class Lending
   lend(store: str, object: str, program: str, accepts: list[Delivery], devices: list[DeviceHandle], resource_lease: str) -> LendResult
   return_(loan: str) -> ReturnResult
@@ -93,10 +94,12 @@ dataclass Part
   writable: bool
   path: str
   link_type: LinkType | None
+  ready: int | None
 class ReceiveError(Exception)
   __init__(word)
 class ReceivedLoan
   __init__(document, ops)
+  wait_part(key)
   mapped(key)
   release()
 class Refusal(ValueError)

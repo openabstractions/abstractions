@@ -652,10 +652,9 @@ func (s *ownedApplicationSession) exchange(ctx context.Context, method string, p
 // is drained before the next request (abandon). Without it, the session
 // retires, as an initialization or one-shot dispatch requires. fence, when
 // set, is checked again at the dispatch fence, after checks and the guard.
+// The wait ends with ctx (the caller's close, its time limit or the
+// runtime's stop) or with the application's host.
 func (s *ownedApplicationSession) exchangeWith(ctx context.Context, abandonable bool, fence func() error, method string, params any, checks ...func() error) ([]byte, error) {
-	if _, bounded := ctx.Deadline(); !bounded {
-		return nil, errors.New("application host: dispatch requires a caller deadline")
-	}
 	select {
 	case <-s.done:
 		return nil, s.closedError()

@@ -31,7 +31,7 @@ func (s *recoveringNoticeSink) Write(record logstore.Record) error {
 
 func TestWaitingNotificationPersistsDiagnosticAcrossSinkOutage(t *testing.T) {
 	ctx := t.Context()
-	h, _, actor, q := messagesNoticeFixture(t)
+	h, _, actor, q := runtimeNamedNoticeFixture(t)
 	book := h.messageNotices.book
 	h.messageNotices.book = nil
 	sink := &recoveringNoticeSink{fail: true}
@@ -73,7 +73,7 @@ func TestWaitingNotificationPersistsDiagnosticAcrossSinkOutage(t *testing.T) {
 
 func TestWaitingNotificationDismissedBeforePostReadbackIsSettled(t *testing.T) {
 	ctx := t.Context()
-	h, _, actor, q := messagesNoticeFixture(t)
+	h, _, actor, q := runtimeNamedNoticeFixture(t)
 	sink := &messageAuditSink{}
 	h.messageNotices.logs = sink
 	if got := h.messages.accept(ctx, actor, "native-target", q, false, ""); got.Outcome != msg.OutcomeSent {
@@ -115,7 +115,7 @@ func TestWaitingNotificationDismissedBeforePostReadbackIsSettled(t *testing.T) {
 
 func TestWaitingNotificationDiagnosticSurvivesCanonicalExpiry(t *testing.T) {
 	ctx := t.Context()
-	h, now, actor, request := messagesNoticeFixture(t)
+	h, now, actor, request := runtimeNamedNoticeFixture(t)
 	sink := &recoveringNoticeSink{fail: true}
 	h.messageNotices.logs = sink
 	h.messageNotices.book = nil
@@ -176,7 +176,7 @@ func TestWaitingNotificationBookIOFailureCrossesExpiry(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
-			h, now, actor, request := messagesNoticeFixture(t)
+			h, now, actor, request := runtimeNamedNoticeFixture(t)
 			s := h.messages
 			sink := &recoveringNoticeSink{fail: true}
 			h.messageNotices.logs = sink
@@ -256,7 +256,7 @@ func TestWaitingNotificationBookIOFailureCrossesExpiry(t *testing.T) {
 
 func TestWaitingNotificationDiagnosticFencesStaleExpiredKeyPublication(t *testing.T) {
 	ctx := t.Context()
-	h, now, actor, request := messagesNoticeFixture(t)
+	h, now, actor, request := runtimeNamedNoticeFixture(t)
 	h.messageNotices.logs = &recoveringNoticeSink{fail: true}
 	h.messageNotices.book = nil
 	s := h.messages
@@ -294,7 +294,7 @@ func TestWaitingNotificationPostFailureReportsOnce(t *testing.T) {
 	} {
 		t.Run(tc.failure, func(t *testing.T) {
 			ctx := context.Background()
-			h, _, actor, request := messagesNoticeFixture(t)
+			h, _, actor, request := runtimeNamedNoticeFixture(t)
 			sink := &messageAuditSink{}
 			h.messageNotices.logs = sink
 			book, scope := h.messageNotices.book, h.messageNotices.scope
@@ -349,4 +349,14 @@ func TestWaitingNotificationPostFailureReportsOnce(t *testing.T) {
 			}
 		})
 	}
+}
+
+// runtimeNamedNoticeFixture writes new waiting notices in the runtime-named
+// form, whose post failures this file covers.
+func runtimeNamedNoticeFixture(t *testing.T) (*applicationsHost, *time.Time, messageActor, msg.SendRequest) {
+	t.Helper()
+	saved := newWaitingNoticeProfile
+	newWaitingNoticeProfile = ""
+	t.Cleanup(func() { newWaitingNoticeProfile = saved })
+	return messagesNoticeFixture(t)
 }

@@ -58,6 +58,9 @@ type runtimeRights struct {
 	// fullToolsSenderRegistered reports whether a sender app is registered;
 	// nil knows no registry and refuses nothing.
 	fullToolsSenderRegistered func(name string) bool
+	// fullToolsProgramRegistered reports whether an app with program is
+	// registered; nil sweeps no receiving app.
+	fullToolsProgramRegistered func(program string) bool
 	// fullToolsQuestions withdraws the open full-tools questions whose
 	// target match selects; nil withdraws nothing.
 	fullToolsQuestions func(match func(subject, resource string) bool)
@@ -105,6 +108,12 @@ type runtimeRights struct {
 	// decision (runtime_asks.go) and returns the id of the question that is
 	// pending for it, or "". Nil admits none. Assign before serving.
 	firstUse func(ctx context.Context, subject rwire.Subject, publisher func() asks.Publisher, action, resource string) string
+	// firstUseAnswered reports that the person answered a first-use
+	// question of subject for action on resource.
+	firstUseAnswered func(subject rwire.Subject, action, resource string) (bool, error)
+	// installedHostOnce keeps the installed integrations' one answer of a
+	// host's name question (integration_host_once.go).
+	installedHostOnce installedHostOnce
 	// adminConnectAnswer reports that an admin Connect entry answers a
 	// program's name question the rights decision left not granted
 	// (admin_connect.go).
@@ -668,12 +677,6 @@ func (p panelRoster) excludes(ctx context.Context, image fileid.FileID) bool {
 // presenterWithheld are the operator installation rules the question
 // presenter does not hold.
 var presenterWithheld = map[string]bool{routerservice.ActionResidentLoad: true, routerservice.ActionResidentUnload: true}
-
-// panelWindow reports whether a live peer is the Panel window by file
-// identity: the person's own route.
-func (r *runtimeRights) panelWindow(ctx context.Context, peer *identity.Peer) bool {
-	return r != nil && r.isPanelPeer(ctx, peer)
-}
 
 // isPanel matches a stored program subject against this runtime's admitted
 // native images. At live ingress, isPanelPeer also requires the peer view.

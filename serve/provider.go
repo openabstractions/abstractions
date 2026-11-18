@@ -551,7 +551,7 @@ type runtimeProviders struct {
 	// adoptMu serializes the startup adoption; adopted records that it
 	// completed, so the runtime adopts before reporting ready and Serve
 	// does not adopt a second time.
-	adoptMu sync.Mutex
+	adoptMu adoptLock
 	adopted bool
 	mu      sync.Mutex
 	dir     string
@@ -1991,7 +1991,9 @@ func (p *runtimeProviders) Serve(ctx context.Context) error {
 // it a new binding ID, so the runtime runs it before reporting ready: a
 // request admitted earlier would carry the replaced binding.
 func (p *runtimeProviders) adoptAtStartup(ctx context.Context) error {
-	p.adoptMu.Lock()
+	if !p.adoptMu.lock(ctx) {
+		return ctx.Err()
+	}
 	defer p.adoptMu.Unlock()
 	if p.adopted {
 		return nil
@@ -2584,6 +2586,13 @@ func (p *runtimeProviders) removeWith(expected, name string, mutate providerMuta
 	return p.removeStore(context.Background(), expected, name, nil, mutate)
 }
 func (p *runtimeProviders) removeStore(ctx context.Context, expected, name string, admit func() error, mutate providerMutation) wire.DeclarationChange {
+	// An installation pass registers from what it read before it writes. A
+	// removal between its read and its write would be undone, so a removal
+	// waits for a running pass, and the next pass reads the person's off list.
+	if !p.adoptMu.lock(ctx) {
+		return wire.DeclarationChange{Outcome: wire.DeclarationEditOutcomeUnavailable, Reason: "installation_pass"}
+	}
+	defer p.adoptMu.Unlock()
 	retirement := p.newHostRemoval()
 	defer retirement.finish()
 	ctx, finish := p.beginHostRemovalEdit(ctx, name)

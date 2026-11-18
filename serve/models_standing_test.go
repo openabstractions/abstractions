@@ -12,6 +12,7 @@ import (
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
 	storageservice "github.com/openabstractions/abstraction-storage/go/service"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )
 
 // A fresh installation with one GGUF in a store the inventory reads: the
@@ -110,15 +111,19 @@ func TestTypedRegistryRemovalKeepsTheStandingModelHostOut(t *testing.T) {
 	rights.applications = d
 	registry.operator.credentials.owner = rights.owner
 
-	machine := t.TempDir()
+	stage := t.TempDir()
 	for _, name := range []string{"modelhostd", residencyProgram} {
 		if runtime.GOOS == "windows" {
 			name += ".exe"
 		}
-		if err := os.WriteFile(filepath.Join(machine, name), []byte("stand-in"), 0o700); err != nil {
+		if err := os.WriteFile(filepath.Join(stage, name), []byte("stand-in"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
+	if err := os.Mkdir(filepath.Join(stage, "declarations"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	machine := plugtest.PlaceTree(t, stage)
 	savedFolder, savedFolders, savedEngine, savedInstallation := standingInstallFolder, standingInstallFolders, standingEngine, p.installation
 	t.Cleanup(func() {
 		standingInstallFolder, standingInstallFolders, standingEngine, p.installation = savedFolder, savedFolders, savedEngine, savedInstallation
@@ -127,9 +132,6 @@ func TestTypedRegistryRemovalKeepsTheStandingModelHostOut(t *testing.T) {
 	standingInstallFolders = func() []string { return []string{machine} }
 	standingEngine = func() (string, error) { return filepath.Join(t.TempDir(), "llama-server.exe"), nil }
 	p.installation = filepath.Join(machine, "declarations")
-	if err := os.Mkdir(p.installation, 0o700); err != nil {
-		t.Fatal(err)
-	}
 
 	smol := heldGGUF("lmstudio", "sha256:bb", "sha256:bb", map[string]string{"family": "smollm2-135m"})
 	composed := storageservice.ComposedInventory{Stores: readStores("lmstudio"), Manifests: []content.ManifestHolders{smol}}

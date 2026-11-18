@@ -62,6 +62,8 @@ const WakeBlockedHelperOtherPublisher
 const WakeBlockedHelperMissing
 const WakeBlockedWakeFailed
 const WakeBlockedWakeUnsupported
+const WakeBlockedAppClosed
+const WakeBlockedHopLimit
 func WakeBlockedValues() []WakeBlocked
 func (WakeBlocked) IsKnown() bool
 func (WakeBlocked) Known() bool

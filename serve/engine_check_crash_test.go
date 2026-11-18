@@ -16,6 +16,7 @@ import (
 	inference "github.com/openabstractions/abstraction-inference/go"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )
 
 // buildEngineCheckTools builds this checkout's openabstractions into a folder
@@ -45,7 +46,7 @@ func buildEngineCheckTools(t *testing.T, modelhostd string) string {
 	if err := os.WriteFile(filepath.Join(dir, host), data, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return target
+	return filepath.Join(plugtest.PlaceTree(t, dir), exe)
 }
 
 // storedPolicyRule is one rule of a runtime's rights/decisions.json.

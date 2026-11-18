@@ -59,6 +59,7 @@ const LoanKindDeviceD3d12Heap
 const LoanKindDeviceDmabuf
 const LoanKindDeviceMetalShared
 const LoanKindPath
+const LoanKindPromise
 func (LoanKind) String() string
 func (LoanKind) WireName() (string, bool)
 func ParseLoanKind(word string) (LoanKind, bool)

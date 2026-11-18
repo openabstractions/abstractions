@@ -18,6 +18,7 @@ import (
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rights "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )
 
 // enginePackageFixture writes a packed oa-ipc engine package for this
@@ -25,7 +26,8 @@ import (
 // program file with its real size and digest. The program never runs.
 func enginePackageFixture(t *testing.T, name, device string) string {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), name)
+	stage := t.TempDir()
+	dir := filepath.Join(stage, name)
 	system, arch := runtime.GOOS, runtime.GOARCH
 	if system == "darwin" {
 		system = "macos"
@@ -63,7 +65,7 @@ func enginePackageFixture(t *testing.T, name, device string) string {
 	if err := os.WriteFile(filepath.Join(dir, "oa-engine.json"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return dir
+	return filepath.Join(plugtest.PlaceTree(t, stage), name)
 }
 
 // servePackageDeclaration declares the model host serving pkg by path, as
@@ -87,7 +89,7 @@ func fakeModelhostd(t *testing.T) string {
 	if err := os.WriteFile(path, []byte("not modelhostd\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return identity.CanonicalProgramPath(filepath.Clean(path))
+	return identity.CanonicalProgramPath(filepath.Clean(plugtest.PlaceFile(t, path)))
 }
 
 func declareOn(t *testing.T, endpoint string, d wire.Declaration) wire.DeclarationChange {

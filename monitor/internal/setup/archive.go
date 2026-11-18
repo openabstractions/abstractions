@@ -61,7 +61,7 @@ func InstallArchive(ctx context.Context, a Artifact, zipPath, destination string
 	// opened or created there: the staging check below asks identity, which
 	// opens nothing off a local drive, so a share would be written first and
 	// refused after.
-	if err := identity.LocalPath(destination); err != nil {
+	if err := identity.LocalPathContext(ctx, destination); err != nil {
 		return fmt.Errorf("setup archive: the destination must be on a local drive: %w", err)
 	}
 	if err := absent(destination); err != nil {

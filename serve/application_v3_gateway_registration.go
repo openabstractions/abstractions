@@ -330,6 +330,7 @@ func enableApplicationV3(ctx context.Context, h *applicationsHost, policy *runti
 		return err
 	}
 	policy.adminConnectAnswer = h.directory.adminConnectAnswer
+	policy.installedHostOnce = h.directory
 	h.directory.adminConnectApply = func(ctx context.Context, name, revision, program string) {
 		g.applyAdminConnect(ctx, policy, name, revision, program)
 	}

@@ -272,7 +272,7 @@ func (h *lendingHost) Serve(ctx context.Context) error {
 			defer h.workers.Done()
 			defer release()
 			defer conn.Close()
-			callCtx, cancel := context.WithTimeout(h.ctx, lendingCallBudget)
+			callCtx, cancel := context.WithCancel(h.ctx)
 			defer cancel()
 			call, err := listen.ReceiveFramed(callCtx, conn, listen.Program, 1<<20)
 			if call != nil {
@@ -280,7 +280,7 @@ func (h *lendingHost) Serve(ctx context.Context) error {
 			}
 			if err == nil {
 				var reply []byte
-				receiver := &lendingReceiver{host: h, call: call, ctx: callCtx}
+				receiver := &lendingReceiver{host: h, call: call, ctx: call.WaitContext()}
 				if reply, err = (&lend.LendingDispatcher{Handler: receiver}).ExchangeFrame(call.Frame); err == nil {
 					err = call.Reply(reply)
 				}

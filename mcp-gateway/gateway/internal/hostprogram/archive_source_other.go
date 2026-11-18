@@ -14,7 +14,7 @@ func OpenSource(ctx context.Context, name string) (*os.File, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := identity.LocalPath(name); err != nil {
+	if err := identity.LocalPathContext(ctx, name); err != nil {
 		return nil, err
 	}
 	return os.Open(name)

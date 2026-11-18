@@ -6,6 +6,7 @@ import (
 	"errors"
 	msg "github.com/openabstractions/abstraction-facade/go/abstraction/facade/messages"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	cas "github.com/openabstractions/abstraction-cas/go"
@@ -140,6 +141,10 @@ type applicationMessageStartResult struct {
 	// Blocked says why OA could not start or reach the chat's helper, or
 	// why its wake call failed; empty when neither happened.
 	Blocked msg.WakeBlocked
+	// HostPID and HostStarted name the app process this start launched or
+	// reached, when it knows one.
+	HostPID     int
+	HostStarted time.Time
 }
 
 func (d *applicationDirectory) messageStartBindingLocked(ctx context.Context, r applicationMessageStartRequest, legacy map[string]wire.ApplicationDescriptor) error {
@@ -237,6 +242,11 @@ func (d *applicationDirectory) messageStartReadyLocked(r applicationMessageStart
 }
 
 func (d *applicationDirectory) startMessageReceiver(ctx context.Context, r applicationMessageStartRequest) (out applicationMessageStartResult) {
+	defer func() {
+		if pid, started := d.messageStartOwned.takeHost(r.Attempt); pid > 0 && out.HostPID == 0 {
+			out.HostPID, out.HostStarted = pid, started
+		}
+	}()
 	refuse := func(reason string) applicationMessageStartResult {
 		return applicationMessageStartResult{State: "refused", Reason: reason}
 	}
@@ -469,7 +479,7 @@ func (d *applicationDirectory) reserveMessageStartLocked(ctx context.Context, r 
 					count++
 				}
 			}
-			if count >= limit {
+			if limit != messageStartNoLimit && count >= limit {
 				return nil, errors.New("message start: receiver hour")
 			}
 			v.Reservations = retained
@@ -496,4 +506,35 @@ func messageStartPermitRegistration(descriptor wire.ApplicationDescriptor) strin
 	descriptor.Activation = nil
 	raw, _ := json.Marshal(descriptor)
 	return applicationV3Hash(raw)
+}
+
+// releaseMessageStart forgets the reservation of a start that ended without
+// a final answer, so the same message may start once more; it counts once
+// against the receiver's hourly starts.
+func (d *applicationDirectory) releaseMessageStart(ctx context.Context, attempt string) error {
+	if !d.lock(ctx) {
+		return ctx.Err()
+	}
+	defer d.unlock()
+	return d.withRegistrationStorageLocked(ctx, func(map[string]wire.ApplicationDescriptor) error {
+		return cas.ChangeLimitContext(ctx, filepath.Join(d.dir, applicationMessageStartsFile), applicationMessageStartsLimit, func(raw []byte) ([]byte, error) {
+			if raw == nil {
+				return nil, nil
+			}
+			v, err := decodeApplicationMessageStarts(raw)
+			if err != nil {
+				return nil, err
+			}
+			// The launch happened, so the reservation keeps counting toward the
+			// receiver's hour; only its attempt and message names are spent so
+			// the same message can reserve again.
+			for i, prior := range v.Reservations {
+				if prior.Attempt == attempt {
+					spent := applicationV3BodyDigest([]byte(prior.Attempt + "\x00spent\x00" + strconv.FormatInt(prior.At, 10)))
+					v.Reservations[i].Attempt, v.Reservations[i].Message = "spent:"+spent, "spent:"+spent
+				}
+			}
+			return json.Marshal(v)
+		})
+	})
 }

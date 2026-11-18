@@ -332,7 +332,9 @@ func validEntry(e iwire.HostEntry) string {
 	}
 	if !e.Hosted {
 		switch {
-		case !slices.Contains(iwire.LocalHostKinds, e.Kind):
+		case !inferenceHostName.MatchString(e.Kind):
+			// Any kind name reads; AddHost builds only a kind the router
+			// routes (localKindRouted), from the host-kinds catalogue.
 			return "kind"
 		case e.Name != e.Kind:
 			return "name"
@@ -685,7 +687,7 @@ func (o *inferenceOperator) AddHost(ctx context.Context, caller inference.Subjec
 		return change
 	}
 	if pending {
-		state := changes.requestDeclaration(by, request, nil, func(ctx context.Context) bool {
+		state := changes.requestDeclaration(by, changes.requesterOf(boundPeer(ctx, by), by), request, nil, func(ctx context.Context) bool {
 			_, current, err := o.providers.listPinned()
 			return err == nil && apply(ctx, current, true).Outcome == iwire.EditOutcomeApplied
 		})

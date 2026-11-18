@@ -32,9 +32,20 @@ func messagesNoticeFixture(t *testing.T) (*applicationsHost, *time.Time, message
 		t.Fatal(err)
 	}
 	a.book = book
+	actor.Program = noticeSender(t, a, "native-codex")
 	d := &applicationDirectory{instances: map[string]applicationLease{}, now: s.now}
 	h := &applicationsHost{messages: s, messageNotices: a, directory: d}
 	return h, now, actor, request
+}
+
+// noticeSender is an absolute sender program holding the notification right.
+func noticeSender(t *testing.T, a *runtimeAsks, name string) string {
+	t.Helper()
+	program := filepath.Join(t.TempDir(), name+".exe")
+	if err := a.rights.policy.Set(rights.Subject{Account: "account", Program: program}, notificationPostAction, notificationPostResource, true); err != nil {
+		t.Fatal(err)
+	}
+	return program
 }
 
 func TestMessagesNotificationsWaitingCoalescesReceiverHourAndReplays(t *testing.T) {
@@ -43,7 +54,7 @@ func TestMessagesNotificationsWaitingCoalescesReceiverHourAndReplays(t *testing.
 	for i := 0; i < 3; i++ {
 		a := actor
 		a.Application = fmt.Sprintf("source-%d", i)
-		a.Program = fmt.Sprintf("native-source-%d", i)
+		a.Program = noticeSender(t, h.messageNotices, fmt.Sprintf("native-source-%d", i))
 		q := request
 		q.IdempotencyKey = fmt.Sprintf("key-%d", i)
 		q.Body = fmt.Sprintf("private body-%d", i)
@@ -62,7 +73,7 @@ func TestMessagesNotificationsWaitingCoalescesReceiverHourAndReplays(t *testing.
 		}
 	}
 	rows, _, err := h.messageNotices.book.NotificationHistory()
-	if err != nil || len(rows) != 1 || rows[0].Program != h.messageNotices.rights.self().Program || len(rows[0].Request.Actions) != 0 {
+	if err != nil || len(rows) != 3 || len(rows[0].Request.Actions) != 0 {
 		t.Fatal(rows, err)
 	}
 	if rows[0].Request.Title != "Waiting for an answer" {
@@ -87,7 +98,7 @@ func TestMessagesNotificationsNotesRunningTerminalAndBlock(t *testing.T) {
 				h.directory.instances["native"] = applicationLease{owner: rights.Subject{Program: receiver}, deadline: now.Add(time.Minute)}
 			}
 			if mode == "block" {
-				if err := h.messageNotices.rights.policy.Set(h.messageNotices.rights.self(), notificationPostAction, notificationPostResource, false); err != nil {
+				if err := h.messageNotices.rights.policy.Set(rights.Subject{Account: actor.Account, Program: actor.Program}, notificationPostAction, notificationPostResource, false); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -324,7 +335,7 @@ func TestMessagesNotificationsTerminalWithdrawsAndPrepostRechecks(t *testing.T) 
 			r, _ := h.messages.readRecord(ctx, key)
 			if point == "reserved" {
 				h.messages.boundary = func(at string) error {
-					if at == "notification_reserved" {
+					if at == "notice_before_post" {
 						return h.messages.transitionState(ctx, key, r, "cancel")
 					}
 					return nil

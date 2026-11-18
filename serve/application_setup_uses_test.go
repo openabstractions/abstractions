@@ -174,7 +174,7 @@ func TestRequestSetupNativeVerificationAllowsProgressAndRejectsStaleKeep(t *test
 			result := make(chan applications.SetupResult, 1)
 			go func() { result <- requestKeptSetup(t, run, program) }()
 			<-entered
-			ctx, cancel := context.WithTimeout(run.ctx, time.Second)
+			ctx, cancel := testWaitContext(t, run.ctx)
 			defer cancel()
 			if !run.d.lock(ctx) {
 				close(release)

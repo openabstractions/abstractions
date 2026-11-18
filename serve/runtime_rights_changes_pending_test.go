@@ -18,7 +18,7 @@ func TestChangeRequestsPerRequesterAreBounded(t *testing.T) {
 	by := r.self()
 	for i := range maxPendingPerRequester + 1 {
 		rule := rwire.PolicyRule{Subject: rwire.Subject{Account: r.owner, Program: filepath.Join(t.TempDir(), "app.exe")}, Action: "example.app/use", Resource: fmt.Sprint(i), Permit: true}
-		req, outcome := c.admitWith(by, rwire.PolicyChange{Kind: rwire.ChangeKindSetRule, Rule: &rule}, nil)
+		req, outcome := c.admitWith(by, requester{words: "test"}, rwire.PolicyChange{Kind: rwire.ChangeKindSetRule, Rule: &rule}, nil)
 		if i < maxPendingPerRequester && (req == nil || outcome != rwire.ChangeRequestOutcomePending) {
 			t.Fatalf("request %d: %v", i, outcome)
 		}
@@ -39,7 +39,7 @@ func TestChangeRequestsPerAccountAreBounded(t *testing.T) {
 	for i := range maxPendingPerAccount + 1 {
 		by := rwire.Subject{Account: r.owner, Program: filepath.Join(t.TempDir(), fmt.Sprintf("requester%d.exe", i/2))}
 		rule := rwire.PolicyRule{Subject: rwire.Subject{Account: r.owner, Program: target}, Action: "example.app/use", Resource: fmt.Sprint(i), Permit: true}
-		req, outcome := c.admitWith(by, rwire.PolicyChange{Kind: rwire.ChangeKindSetRule, Rule: &rule}, nil)
+		req, outcome := c.admitWith(by, requester{words: "test"}, rwire.PolicyChange{Kind: rwire.ChangeKindSetRule, Rule: &rule}, nil)
 		if i < maxPendingPerAccount && (req == nil || outcome != rwire.ChangeRequestOutcomePending) {
 			t.Fatalf("request %d: %v", i, outcome)
 		}

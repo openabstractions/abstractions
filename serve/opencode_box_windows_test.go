@@ -227,6 +227,9 @@ func openCodeBoxOpen(options runtimeFlags, runtimeProgram, ws, program, plugin, 
 // remove' the next launch cannot write there (box admission ruling §1,
 // acceptance 1, 3, 4 and 5).
 func TestOpenCodeRunsInItsWorkspaceBoxAndGetsASecondFolderLive(t *testing.T) {
+	// The installer script is private input: a published checkout ends here,
+	// before the runtime starts.
+	privateInput(t, "..", "adopters", "opencode", "official-install.js")
 	fixed, err := sandbox.ApplicationProfileName("opencode", "")
 	if err != nil {
 		t.Fatal(err)

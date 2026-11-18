@@ -21,6 +21,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	inference "github.com/openabstractions/abstraction-inference/go"
 	router "github.com/openabstractions/abstraction-router/go"
+	"github.com/openabstractions/abstractions/mcp-gateway/gateway/plug/plugtest"
 )
 
 // The model host's declaration serves chat, preload and embed for the hosted
@@ -100,7 +101,7 @@ func TestModelsHostDeclarationsRouteChatEmbedVideoAndImage(t *testing.T) {
 // each run's arguments to $STANDIN_ARGS and passes.
 func recordingPytorch(t *testing.T) string {
 	t.Helper()
-	built := recordingModelHost(t, t.TempDir())
+	built := stagedRecordingModelHost(t, t.TempDir())
 	name := pytorchProgram
 	if runtime.GOOS == "windows" {
 		name += ".exe"
@@ -109,7 +110,7 @@ func recordingPytorch(t *testing.T) string {
 	if err := os.Rename(built, target); err != nil {
 		t.Fatal(err)
 	}
-	return target
+	return plugtest.PlaceFile(t, target)
 }
 
 // buildPytorchd builds the real PyTorch provider from this checkout.

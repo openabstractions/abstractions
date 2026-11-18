@@ -21,6 +21,7 @@ import (
 //	map_readonly = "<bool field>"             true refuses the region
 //	map_key      = "<string field>"           the name a caller looks it up by
 //	device_span  = "<map_key field>"          device entries lie in their key's region
+//	map_ready    = "<handle field> <member>"  the pipe an entry holding member waits on
 //
 // Every local="handle" field the document reaches is made non-inheritable on
 // receipt and closed by release or by any refusal, so a refused document ends
@@ -45,6 +46,12 @@ type receiver struct {
 	// (storage STO-N7).
 	Span   *Field
 	Device Member
+	// Ready is the map_ready field, nil without one: an optional handle
+	// present exactly on the entries whose When field holds ReadyMember.
+	// It is the read end of a pipe whose one byte says the entry's bytes
+	// are in place; WaitPart reads it.
+	Ready       *Field
+	ReadyMember Member
 }
 
 // receiverWords are the words a receiver says beside the definition's own
@@ -68,7 +75,7 @@ func receiverOf(d *Definition) (*receiver, error) {
 	var region *Struct
 	for i := range d.Structs {
 		st := &d.Structs[i]
-		for _, k := range []string{"map", "map_when", "map_readonly", "map_key", "device_span"} {
+		for _, k := range []string{"map", "map_when", "map_readonly", "map_key", "device_span", "map_ready"} {
 			if _, ok := st.Ann[k]; ok && st != region {
 				if region != nil {
 					return nil, fmt.Errorf("structs %s and %s both carry %s; a received document lists one region struct", region.Name, st.Name, k)
@@ -151,8 +158,9 @@ func receiverOf(d *Definition) (*receiver, error) {
 	if fieldEnum(d, r.Kind) == nil {
 		return nil, fmt.Errorf("line %d: %s.%s names the region's backing and is an enum", r.Kind.Line, region.Name, r.Kind.Name)
 	}
+	readyName, readyMember, hasReady := strings.Cut(region.Ann["map_ready"], " ")
 	for _, f := range region.Fields {
-		if f.Ann["local"] == "handle" && f.Name != r.Handle.Name {
+		if f.Ann["local"] == "handle" && f.Name != r.Handle.Name && !(hasReady && f.Name == readyName) {
 			return nil, fmt.Errorf("line %d: %s.%s is a second handle in a region; a region names one", f.Line, region.Name, f.Name)
 		}
 	}
@@ -213,6 +221,34 @@ func receiverOf(d *Definition) (*receiver, error) {
 			return nil, fmt.Errorf("struct %s: device_span refuses with bad_value, which the definition does not declare", region.Name)
 		}
 		r.Span = r.Key
+	}
+	if _, ok := region.Ann["map_ready"]; ok {
+		if !hasReady || readyName == "" || readyMember == "" {
+			return nil, fmt.Errorf("struct %s: map_ready = %q; it is \"<handle field> <member>\"", region.Name, region.Ann["map_ready"])
+		}
+		f, err := field(readyName, "map_ready")
+		if err != nil {
+			return nil, err
+		}
+		if f.Ann["local"] != "handle" || f.Type != "i64" || f.Omit != "absent" {
+			return nil, fmt.Errorf("line %d: %s.%s is map_ready and is an optional i64 with local = \"handle\" and omit = \"absent\"", f.Line, region.Name, f.Name)
+		}
+		if r.Key == nil {
+			return nil, fmt.Errorf("struct %s: map_ready needs map_key, the name WaitPart takes", region.Name)
+		}
+		found := false
+		for _, m := range en.Members {
+			if m.WireName() == readyMember {
+				r.ReadyMember, found = m, true
+			}
+		}
+		if !found || readyMember == r.WhenMember.WireName() {
+			return nil, fmt.Errorf("struct %s: map_ready names %q, which %s does not declare besides %s", region.Name, readyMember, en.Name, r.WhenMember.WireName())
+		}
+		if !structureRefusal(d.Refusals, "bad_value") {
+			return nil, fmt.Errorf("struct %s: map_ready refuses with bad_value, which the definition does not declare", region.Name)
+		}
+		r.Ready = &f
 	}
 	return r, nil
 }

@@ -81,6 +81,14 @@ func (q *setupRequests) watchedLocked() bool {
 	return q.reading > 0 || !q.lastRead.IsZero() && q.clock().Sub(q.lastRead) <= setupPresenterGrace
 }
 
+// watching reports whether a presenter watches now: the presence a held
+// operator act needs to be asked (operatorRoute).
+func (q *setupRequests) watching() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.watchedLocked()
+}
+
 func (q *setupRequests) bind(check setupCheck) { q.check.Store(&check) }
 
 func (q *setupRequests) clock() time.Time {

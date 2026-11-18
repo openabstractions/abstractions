@@ -284,7 +284,7 @@ func sameFolder(a, b string) (bool, error) {
 	if err == nil {
 		return same, nil
 	}
-	if errors.Is(err, identity.ErrNotLocalPath) {
+	if errors.Is(err, identity.ErrNotLocalPath) || errors.Is(err, identity.ErrLocalityUnknown) {
 		return false, err
 	}
 	_, errA := statPath(a)
