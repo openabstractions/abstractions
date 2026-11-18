@@ -14,7 +14,6 @@ import (
 const serviceCommonScript = `const key=new URLSearchParams(location.search).get('k');
 const el=id=>document.getElementById(id);function show(id,x){el(id).textContent=typeof x==='string'?x:JSON.stringify(x,null,2)}
 function fail(id,e){ if (typeof oaShowError === 'function') oaShowError(id, e.message || String(e)); else show(id, e.message || String(e)) }
-async function call(path,body,signal){if(body&&body.candidates&&path.split('?')[0]==='/registry/selection')body=await oaPanelRequest(path,body);const r=await fetch(path,{signal,method:body?'POST':'GET',headers:{'X-Panel-Key':key,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});if(!r.ok){const text=await r.text();let reply=null;try{reply=JSON.parse(text)}catch(_){}if(reply&&reply.busy){const e=Error('Another Catalog step is running.');e.busy=reply;throw e}const e=Error(text);e.cause=r.headers&&r.headers.get?r.headers.get('X-Panel-Cause')||'':'';throw e}return oaPanelResponse(path,await r.json())}
 function para(parent,text,cls,title){const p=document.createElement('p');p.textContent=text;if(cls)p.className=cls;if(title)p.title=title;parent.append(p);return p}
 // statusPara writes one finding as an .oa-status line with data-state (ok,
 // error, idle) instead of a page-local class (SPEC §6).

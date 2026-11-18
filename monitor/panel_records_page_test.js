@@ -17,5 +17,34 @@ const {bridge,nativeJSON,fixture,prepare}=require('./panel_record_test_helper.js
  const candidate=await bridge.encode('inference','SelectionCandidateV2',{model:'native/model',placement:'local',provider:'native'});
  assert.strictEqual(candidate.provider,'native');
  await assert.rejects(()=>bridge.encode('inference','SelectionCandidateV2',{model:'a',placement:'person'}));
- console.log('Panel generated record decoding passed');
+
 })().catch(error=>{console.error(error);process.exitCode=1});
+
+ // Damaged Panel records: missing number, missing list, unknown word, empty or
+ // half-written text. The rest shows, the bad field takes its default, and one
+ // line reports the failure.
+ (async()=>{
+  const reported=[];
+  const damaged=prepare({oaReportPanelFailure:(call,cause)=>reported.push([call,cause])});
+  const goodRecord=nativeJSON('resource','ResourceState',{resource:'card:0',capacity:10,held:0,holders:[],observed:'2026-11-04T00:00:00Z',instrument:'none'});
+  let logged=0;
+  for(const broken of [
+   '',
+   '{"resource":"card:1"',
+   '{"resource":"card:1","capacity":5,"held":0,"holders":[],"observed":"2026-11-04T00:00:00Z"}',
+   JSON.stringify({resource:'card:1',capacity:5,held:0,observed:'2026-11-04T00:00:00Z',instrument:'none'}),
+   JSON.stringify({resource:'card:1',capacity:5,held:0,holders:[],observed:'2026-11-04T00:00:00Z',instrument:'unknown-word'}),
+  ]) {
+   reported.length=0;
+   const view=await damaged.oaPanelResponse('/card/table',{resources:[goodRecord,broken]});
+   assert.strictEqual(view.resources.length,2,'the rest of the table stays');
+   assert.strictEqual(view.resources[0].resource,'card:0','a good record stays');
+   const def=view.resources[1];
+   assert.strictEqual(typeof def.capacity,'number','capacity has a number default');
+   assert(Array.isArray(def.holders),'holders has a list default');
+   assert.strictEqual(typeof def.instrument,'string','instrument has a word default');
+   logged+=reported.length;
+  }
+  assert(logged>=1,'damaged records wrote a log line');
+  console.log('Panel damaged record defaults passed');
+ })().catch(error=>{console.error(error);process.exitCode=1});

@@ -16,6 +16,7 @@ import (
 	cwire "github.com/openabstractions/abstraction-credentials/go/abstraction/credentials/api"
 	host "github.com/openabstractions/abstraction-facade/go/runtime"
 	identity "github.com/openabstractions/abstraction-identity"
+	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-inference/adapters/go/gateway"
 	"github.com/openabstractions/abstraction-inference/adapters/go/realtime"
 	inference "github.com/openabstractions/abstraction-inference/go"
@@ -24,7 +25,10 @@ import (
 
 	logstore "github.com/openabstractions/abstraction-logging/go/service/store"
 	modelservice "github.com/openabstractions/abstraction-model/go/service"
+	resclient "github.com/openabstractions/abstraction-resource/go/client"
+	resourceplatform "github.com/openabstractions/abstraction-resource/go/platform"
 	resourceservice "github.com/openabstractions/abstraction-resource/go/service"
+	resourcewake "github.com/openabstractions/abstraction-resource/go/wake"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	router "github.com/openabstractions/abstraction-router/go"
 )
@@ -114,6 +118,7 @@ type runtimeInference struct {
 	stopRouterObserver      func()
 	stopHostBindingRecovery func()
 	stopRightsRecovery      func()
+	stopResume              func()
 	// closing makes Close run once; a second or concurrent Close returns
 	// the first one's result.
 	closing  sync.Once
@@ -223,6 +228,9 @@ func (r *runtimeInference) shutdown() error {
 	}
 	if r.stopRouterObserver != nil {
 		r.stopRouterObserver()
+	}
+	if r.stopResume != nil {
+		r.stopResume()
 	}
 	r.stopStanding()
 	r.gateway.stop()
@@ -581,6 +589,7 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 		bindings := &runtimeHostBindings{rights: rights, startedView: make(chan struct{}), startedRights: make(chan struct{}), recovery: make(chan struct{}, 1)}
 		c.hostBindings = bindings
 		rights.policy.CurrentHostBinding = bindings.currentHostBinding
+		rights.policy.HostDamaged = bindings.hostDamaged
 		if providers != nil {
 			providers.hostBindings = bindings
 		}
@@ -699,6 +708,22 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 			stopRightsRecovery()
 		}
 	}()
+	var wakeClient *resclient.Client
+	if leaseEndpoint, leaseErr := resourceTableEndpoint(options); leaseErr == nil {
+		wakeClient = resclient.NewWithTransport(listen.FrameClient{Endpoint: leaseEndpoint})
+	} else {
+		report(leaseErr)
+	}
+	resumeEvents, stopResume, resumeErr := resourceplatform.WatchResume()
+	if resumeErr != nil {
+		report(resumeErr)
+	}
+	resumeOwned := false
+	defer func() {
+		if !resumeOwned && stopResume != nil {
+			stopResume()
+		}
+	}()
 	cfg := inference.Config{Router: r, Ceilings: ceilings, SpeedsPath: filepath.Join(dir, "speeds.json"), OnError: report, ResolveContent: content.read, PrepareContentWrite: content.prepareWrite,
 		SingleSend:  true,
 		PairedReach: providers.pairedReachFor,
@@ -766,6 +791,10 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 	}
 	if config.RetentionMS > 0 {
 		cfg.Retention = time.Duration(config.RetentionMS) * time.Millisecond
+	}
+	cfg.Resume = resumeEvents
+	if wakeClient != nil {
+		cfg.Wake = inferenceWake(wakeClient, report)
 	}
 	provider, err := inference.New(cfg)
 	if err != nil {
@@ -844,7 +873,9 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 	// The original endpoint remains the concrete local-execution binding.
 	composed := &runtimeInference{provider: provider, router: r, resources: resources, host: h, remoteHost: remoteHost, endpoint: endpoint, remoteEndpoint: remoteEndpoint, operator: operator, content: content}
 	composed.stopRightsRecovery = stopRightsRecovery
+	composed.stopResume = stopResume
 	recoveryOwned = true
+	resumeOwned = true
 	composed.programReview = programReview
 	c.runtimeRights.providerSetupGuard = func(ctx context.Context, p asks.PermissionRequest) (func() error, error) {
 		return c.providerSetupGuard(ctx, p, r.Hosts, func() []providerFile {
@@ -932,6 +963,28 @@ func composeInference(ctx context.Context, options runtimeFlags, c *runtimeCrede
 	composed.startHostBindingRecovery()
 	composed.startRouterObserver()
 	return composed, nil
+}
+
+// inferenceWake holds the wake lease in the calling app's name through the
+// resource service's delegated acquire. The resource service decides the
+// app's own hold-awake rule. A program without the rule runs its calls without
+// the hold, reported once per program.
+func inferenceWake(client *resclient.Client, report func(error)) func(context.Context, inference.Subject, string) (func(), error) {
+	var refused sync.Map
+	return func(ctx context.Context, subject inference.Subject, why string) (func(), error) {
+		held, err := (resourcewake.Holder{Client: client, Subject: &rwire.Subject{
+			Account: subject.Account, Program: subject.Program}}).HoldContext(ctx, filepath.Base(subject.Program), why)
+		if errors.Is(err, resourcewake.ErrNotPermitted) {
+			if _, told := refused.LoadOrStore(subject, true); !told {
+				report(fmt.Errorf("inference: %s runs its model calls without keeping the computer awake: %w", subject.Program, err))
+			}
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return func() { _ = held.Release() }, nil
+	}
 }
 
 // openWindows opens the standard-port window from its setting and the

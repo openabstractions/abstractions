@@ -2,7 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	rights "github.com/openabstractions/abstraction-rights/go"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -88,6 +93,45 @@ func (r *runtimeRights) retireHostPermits(ctx context.Context, name, binding str
 		return nil, err
 	}
 	return capture, nil
+}
+
+// A pre-binding decision file identifies servers only by name. While
+// migration waits, remember the intersection of healthy identities across
+// reads and restarts. This record can only exclude names from a fresh read.
+func (r *runtimeRights) adoptCheckedHosts(ctx context.Context, current map[string]string, damaged bool, report func(error)) error {
+	// Already-bound profiles finish here without touching the legacy hold.
+	if err := r.policy.AdoptHostBindings(ctx, nil); !errors.Is(err, rights.ErrHostBindingUnavailable) {
+		return err
+	}
+	path := r.path + ".host-adoption-hold"
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		var prior map[string]string
+		if err := json.Unmarshal(raw, &prior); err != nil {
+			// An unreadable record proves no server: every legacy Allow is asked
+			// again, and the healthy servers keep working.
+			prior = nil
+			report(fmt.Errorf("rights: the host adoption record %s is unreadable: %w", path, err))
+		}
+		maps.DeleteFunc(current, func(name, id string) bool { return prior[name] != id })
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if damaged {
+		if err := writeAtomically(path, current); err != nil {
+			return err
+		}
+		return rights.ErrHostBindingUnavailable
+	}
+	if err := r.adoptHostPermits(ctx, current, report); err != nil {
+		return err
+	}
+	if raw != nil {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			report(err)
+		}
+	}
+	return nil
 }
 
 func (r *runtimeRights) adoptHostPermits(ctx context.Context, current map[string]string, report func(error)) error {

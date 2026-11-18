@@ -57,7 +57,7 @@ function option(value,label){const o=node('option',null,label);o.value=value;ret
 function empty(sentence){return node('p','oa-empty',sentence)}
 function statusLine(){const p=node('p','oa-status');p.id='selection-line-'+(++statusSeq);if(p.setAttribute){p.setAttribute('role','status');p.setAttribute('aria-live','polite')}return p}
 function focused(n){return document.activeElement===n}
-async function selectionRequest(payload){if(payload.candidates)payload=await oaPanelRequest('/registry/selection',payload);const r=await fetch('/registry/selection',{method:'POST',headers:{'X-Panel-Key':key,'Content-Type':'application/json'},body:JSON.stringify(payload)});if(!r.ok)throw Error(await r.text());return oaPanelResponse('/registry/selection',await r.json())}
+async function selectionRequest(payload){return call('/registry/selection',payload)}
 async function displayRead(payload,warning){
  try{
   const {read}=await selectionRequest(payload);

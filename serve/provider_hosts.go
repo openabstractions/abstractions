@@ -205,7 +205,6 @@ func (p *runtimeProviders) hostRouterHostsObserved(ctx context.Context, evidence
 			continue
 		}
 		if err != nil {
-			evidence.markIncomplete()
 			p.report(err)
 			continue
 		}

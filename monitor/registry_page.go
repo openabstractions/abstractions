@@ -186,10 +186,10 @@ async function read(){let v;try{v=await registryFetch('')}catch(e){oaShowError('
 // registryRender keeps the reading's Registry cursor for registryFollow.
 function registryRender(v){
  registryCursor=v.cursor||'';registryPaired=!!v.paired;
- const sig=JSON.stringify({...v,cursor:''});if(sig===registryLastView)return;registryLastView=sig;if(!v.providers_error&&v.providers.Outcome==='page'){window.registryCurrentProviders=v.providers;if(window.registryHostChoicesChanged)window.registryHostChoicesChanged()}
+ const sig=JSON.stringify({...v,cursor:''});if(sig===registryLastView)return;registryLastView=sig;if(!v.providers_error&&v.providers&&v.providers.Outcome==='page'){window.registryCurrentProviders=v.providers;if(window.registryHostChoicesChanged)window.registryHostChoicesChanged()}
  for(const t of ['providers','remote'])el(t).replaceChildren();
  const sections=[
-  {label:'Providers',statusId:'providers-status',failed:!!(v.providers_error||v.providers.Outcome!=='page'),text:v.providers_error||v.providers.Outcome,
+  {label:'Providers',statusId:'providers-status',failed:!!(v.providers_error||!v.providers||v.providers.Outcome!=='page'),text:v.providers_error||(v.providers&&v.providers.Outcome)||'unavailable',
    render:()=>{show('providers-status',v.providers.Declarations.length?'':'No services yet.');if(v.providers.Declarations.length)el('providers').append(providersTable(v.providers.Declarations,v.providers.Revision,v.titles))}},
   {label:"Other PCs' providers",statusId:'remote-status',failed:!!(v.paired&&v.remote_error),text:v.remote_error,
    render:()=>{show('remote-status','');for(const h of v.remote)el('remote').append(listRow(h.Host,h.Why||'',[h.Domain,h.Hosted?'hosted: '+h.Wire:'local',list(h.Profiles),oaHostState(h.Up)].filter(Boolean).join(' · ')))}},

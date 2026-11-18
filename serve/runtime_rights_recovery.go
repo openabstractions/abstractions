@@ -177,13 +177,18 @@ func (w *inferenceRightsWait) AwaitRightsChange(ctx context.Context, first bool,
 
 func (r *inferenceRightsRecovery) decide(ctx context.Context, c *runtimeCredentials, subject inference.Subject, action, resource string) (string, error) {
 	var wait *inferenceRightsWait
+	host := ""
 	if action == inference.ActionComplete {
-		if host, hostResource := strings.CutPrefix(resource, "host:"); hostResource {
+		if found, hostResource := strings.CutPrefix(resource, "host:"); hostResource {
+			host = found
 			wait = r.selectedDecision(ctx, host)
 		}
 	}
 	word, err := c.decideInference(ctx, subject, action, resource)
 	if wait != nil && err == nil && word == rwire.DecisionOutcomeUnavailable.String() {
+		if r.bindings != nil && r.bindings.damagePending(host) {
+			return word, nil
+		}
 		return word, wait
 	}
 	return word, err
@@ -205,6 +210,9 @@ func (r *inferenceRightsRecovery) standing(ctx context.Context, c *runtimeCreden
 	}
 	refusal, err := c.standingInference(ctx, subject, host, credential)
 	if wait != nil && err != nil {
+		if r.bindings != nil && r.bindings.damagePending(host) {
+			return "", err
+		}
 		return "", wait
 	}
 	return refusal, err

@@ -46,6 +46,14 @@ func TestMessagesAgentDirectionsThroughGatewayProcesses(t *testing.T) {
 	)
 	helpers := map[string]string{}
 	programs := map[string]string{}
+	// The sessions' cleanups close the helpers first.
+	t.Cleanup(func() {
+		for _, name := range []string{claudeApp, codexApp, opencodeApp} {
+			if helper := helpers[name]; helper != "" {
+				removeHelperImage(t, helper)
+			}
+		}
+	})
 	for _, agent := range []struct{ name, title string }{{claudeApp, "Claude"}, {codexApp, "Codex"}, {opencodeApp, "OpenCode"}} {
 		// One image per app, so each app is its own program.
 		helper := filepath.Join(folder, agent.name+".exe")

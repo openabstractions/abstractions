@@ -175,6 +175,9 @@ func TestInstallerAgentImageRefusesIsolatedProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(UseUserState)
+	previous := installedIntegrationsFolder
+	installedIntegrationsFolder = func() string { return t.TempDir() }
+	t.Cleanup(func() { installedIntegrationsFolder = previous })
 	if image, err := PrepareInstallerAgentImage(context.Background(), AgentOpenCode); err == nil || image != nil {
 		t.Fatal(image, err)
 	}

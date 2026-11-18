@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	neturl "net/url"
@@ -362,6 +363,7 @@ func (p *servicePanel) routes(key string) *http.ServeMux {
 	})
 	mux.HandleFunc("/static/", servePanelStatic)
 	mux.HandleFunc("/record-codecs/", servePanelRecordCodecs)
+	mux.HandleFunc("/panel/page-error", guard(key, p.pageError))
 	mux.HandleFunc("/binding", guard(key, p.serveBinding))
 	mux.HandleFunc("/inventory", guard(key, p.serveInventory))
 	mux.HandleFunc("/action", guard(key, p.act))
@@ -734,4 +736,25 @@ func serviceBrowserBoundary(next http.Handler) http.Handler {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		next.ServeHTTP(w, r)
 	})
+}
+
+type panelPageError struct {
+	Page  string `json:"page"`
+	Call  string `json:"call"`
+	Cause string `json:"cause"`
+}
+
+// pageError records one error a Panel page caught, naming the page, the call
+// and the cause in one log line.
+func (p *servicePanel) pageError(w http.ResponseWriter, r *http.Request) {
+	var report panelPageError
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&report); err != nil || r.Method != http.MethodPost || len(report.Page) > 256 || len(report.Call) > 512 || len(report.Cause) > 512 || report.Page == "" || strings.ContainsAny(report.Page+report.Call+report.Cause, "\r\n") {
+		http.Error(w, "invalid page error report", http.StatusBadRequest)
+		return
+	}
+	log.Printf("panel: page=%s call=%s cause=%s", report.Page, report.Call, report.Cause)
+	_ = p.log.record(r.Context(), slog.LevelWarn, "panel page error", map[string]string{"panel.page": report.Page, "panel.call": report.Call, "panel.cause": report.Cause})
+	w.WriteHeader(http.StatusNoContent)
 }

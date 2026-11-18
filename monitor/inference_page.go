@@ -59,7 +59,6 @@ var oaModelsHooks=[];
 // oaModelsUseFor(use, family) makes family the account default for use;
 // the choice group (selection_page.go) sets it, the model rows call it.
 var oaModelsUseFor=null;
-async function call(path,body){if(body&&body.candidates&&path.split('?')[0]==='/registry/selection')body=await oaPanelRequest(path,body);const r=await fetch(path,{method:body?'POST':'GET',headers:{'X-Panel-Key':key,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});if(!r.ok){const text=await r.text();let reply=null;try{reply=JSON.parse(text)}catch(_){}if(reply&&reply.busy){const e=Error('Another Catalog step is running.');e.busy=reply;throw e}throw Error(text)}return oaPanelResponse(path,await r.json())}
 // modelsShowError shows a busy refusal as the page's another-step sentence.
 function modelsShowError(id,e){if(e&&e.busy){oaSetStatus(id,'ok',anotherStep);return}oaShowError(id,e)}
 function node(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n}

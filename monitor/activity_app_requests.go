@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log"
@@ -125,9 +126,26 @@ func (l *applicationActivityLog) lines() []applicationActivity {
 	if err != nil {
 		return nil
 	}
-	var lines []applicationActivity
-	if json.Unmarshal(raw, &lines) != nil {
+	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil
+	}
+	var lines []applicationActivity
+	if json.Unmarshal(raw, &lines) == nil {
+		return lines
+	}
+	var entries []json.RawMessage
+	if json.Unmarshal(raw, &entries) != nil {
+		log.Printf("activity: application activity record is unreadable, showing none: %v", raw)
+		return nil
+	}
+	lines = nil
+	for _, entry := range entries {
+		var line applicationActivity
+		if err := json.Unmarshal(entry, &line); err != nil {
+			log.Printf("activity: one application activity line is damaged and left out: %v", err)
+			continue
+		}
+		lines = append(lines, line)
 	}
 	return lines
 }

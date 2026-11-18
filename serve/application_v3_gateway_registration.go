@@ -334,6 +334,9 @@ func enableApplicationV3(ctx context.Context, h *applicationsHost, policy *runti
 		g.applyAdminConnect(ctx, policy, name, revision, program)
 	}
 	g.pending = startPendingConnects(h.directory.dir, h.report)
+	if recovery := policy.rightsRecovery; recovery != nil && recovery.bindings != nil {
+		recovery.bindings.connects.Store(g.pending)
+	}
 	h.directory.forgetUpgradeConnect = func(ctx context.Context, name string) error {
 		g.pending.forget(name)
 		return g.forgetConnectUpgrade(ctx, name)

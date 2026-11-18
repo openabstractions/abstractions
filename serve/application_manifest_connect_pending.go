@@ -36,6 +36,7 @@ const connectPendingFile = "connect-pending.json"
 // deferred because no local server served their host yet, and how many
 // slots its receipt held when it deferred them.
 type pendingConnect struct {
+	serial   uint64
 	Revision string            `json:"revision"`
 	Rules    []deferredRequest `json:"rules"`
 	Held     int               `json:"held"`
@@ -55,6 +56,7 @@ func (r deferredRequest) host() string {
 }
 
 type pendingConnects struct {
+	serial  uint64
 	mu      sync.Mutex
 	entries map[string]pendingConnect
 	// wake tells the watcher a Connect was recorded.
@@ -112,7 +114,8 @@ func (p *pendingConnects) note(name, revision string, rules []deferredRequest, h
 		delete(p.entries, name)
 		return
 	}
-	p.entries[name] = pendingConnect{Revision: revision, Rules: slices.Clone(rules), Held: held}
+	p.serial++
+	p.entries[name] = pendingConnect{serial: p.serial, Revision: revision, Rules: slices.Clone(rules), Held: held}
 	select {
 	case p.wake <- struct{}{}:
 	default:
@@ -154,6 +157,43 @@ func (p *pendingConnects) forget(name string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.entries, name)
+}
+
+// A worker may already have copied a pending request when damage,
+// withdrawal or another Connect superseded it.
+func (p *pendingConnects) current(name string, e *pendingConnect) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	saved, ok := p.entries[name]
+	return ok && saved.serial == e.serial
+}
+
+// publishBindings orders damage with the registration holds that write
+// Connect rules and enqueue deferred work. Invalidate before publication.
+// A displaced publication conservatively requires fresh consent.
+func (b *runtimeHostBindings) publishBindings(prior, next *hostBindingPublication) bool {
+	for _, host := range next.view {
+		if !host.damaged {
+			continue
+		}
+		b.connectMu.Lock()
+		defer b.connectMu.Unlock()
+		if b.current.Load() != prior {
+			return false
+		}
+		b.damageEpoch.Add(1)
+		if p := b.connects.Load(); p != nil {
+			p.mu.Lock()
+			for name, e := range p.entries {
+				if slices.ContainsFunc(e.Rules, func(r deferredRequest) bool { return next.view[r.host()].damaged }) {
+					delete(p.entries, name)
+				}
+			}
+			p.mu.Unlock()
+		}
+		break
+	}
+	return b.current.CompareAndSwap(prior, next)
 }
 
 // ready are the pending Connects one of whose hosts is now a local server.

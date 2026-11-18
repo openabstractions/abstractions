@@ -740,6 +740,14 @@ a terminal event remains `unavailable` with `upstream:stream`, a stream
 error of another kind remains `unavailable` with `upstream:error`, and an
 unreachable server remains `upstream:unreachable`.
 
+A running call holds the machine awake in its caller's name while that
+program may hold `awake` (abstraction-resource RES-A1); without that rule the
+call runs unheld. When the computer resumes from sleep during a call, a call
+to a hosted provider ends `unavailable` with `sleep:interrupted`. A call to a
+host on this machine goes on, and ends with that reason only when it ends
+`unavailable`. The caller may repeat such a call. Windows reports the resume;
+other systems report none, and the call ends as its host leaves it.
+
 A server that reports the window a loaded model serves with (router
 ROUTE-D8: Ollama, LM Studio, Lemonade) may cut a longer prompt silently, dropping its start
 and with it an agent's system prompt. Before such a request is sent, the

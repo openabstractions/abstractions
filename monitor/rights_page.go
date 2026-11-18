@@ -192,7 +192,7 @@ async function questionAct(a){
   if(a.action==='answer'&&a.option==='repair'&&r.Outcome==='answered'&&r.Record&&r.Record.ID===a.id&&r.Record.Key==='registry.program.review'&&r.Record.Option==='repair'){
    location.href='/setup?k='+encodeURIComponent(key);return;
   }
-  if(r.Outcome==='answered'||r.Outcome==='retired'){const line=(a.action==='answer'?'Answer recorded':a.action==='rule'?'Tried saving the permission again':'Question dismissed')+'.'+questionRule(r);await questions();show('questions-status',line)}else show('questions-status',questionStatus(r.Outcome));
+  if(r.Outcome==='answered'||r.Outcome==='retired'){await rightsListReady;const line=(a.action==='answer'?'Answer recorded':a.action==='rule'?'Tried saving the permission again':'Question dismissed')+'.'+questionRule(r);await questions();show('questions-status',line)}else show('questions-status',questionStatus(r.Outcome));
  }catch(e){fail('questions-status',e)}
 }
 // A first-use question's own Text is a server-filled template,
@@ -218,19 +218,11 @@ function questionSentence(q,prog,sentence,asker){
 // questionChoiceList is a question's options with the native prompt's
 // button labels (the listing's choices entry, questionChoices in Go).
 function questionChoiceList(p,q){return (p.choices||{})[q.ID]||q.Options.map(option=>({label:option,option}))}
-// questions used to run independently of rightsList, so a first-use
-// question could render before rightsList had ever populated
-// rightsActionPlainCache, falling back to the generic action phrase
-// instead of the catalogue's own curated one. It now waits for
-// rightsListReady first (assigned once, near the bottom of this script,
-// before questions is actually called), so the two loads still both
-// happen once on arrival, in sequence rather than racing.
 let questionsChain=Promise.resolve(),questionsShown='',questionsFailed=false;
 function invalidateQuestions(){questionsShown='';questionsFailed=true;questionsWaiting=null;renderQuestionsEmpty();el('questions-list').replaceChildren();el('questions-history-list').replaceChildren();questionsMore=false;renderWaitingMore()}
 function questions(){const run=questionsChain.then(questionsPass);questionsChain=run.catch(()=>{});return run}
 async function questionsPass(){
  try{
-  await rightsListReady;
   const p=await waitingPages('/questions',p=>p.Outcome,(all,page)=>{all.Records=waitingJoin(all.Records||[],page.Records,r=>r.ID);for(const k of ['sentences','details','choices','ruleStates','programs','askers','nativePrompts'])if(page[k])all[k]=Object.assign({},all[k]||{},page[k])},page=>page.Complete||!page.Next,page=>page.Next);
   const pending=el('questions-list'),history=el('questions-history-list');
   if(p.Outcome!=='page'){invalidateQuestions();show('questions-status',questionStatus(p.Outcome));return}

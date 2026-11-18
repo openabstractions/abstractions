@@ -72,6 +72,7 @@ func newRealWithdrawFixture(t *testing.T) *realWithdrawFixture {
 	f.routes = router.NewWithHTTPClient(f.upstream.Client())
 	p.hostBindings = &runtimeHostBindings{rights: r, router: f.routes, startedView: make(chan struct{}), startedRights: make(chan struct{}), recovery: make(chan struct{}, 1)}
 	r.policy.CurrentHostBinding = p.hostBindings.currentHostBinding
+	r.policy.HostDamaged = p.hostBindings.hostDamaged
 	ceilings, err := inference.OpenCeilings(filepath.Join(t.TempDir(), "spend.json"), nil, nil)
 	if err != nil {
 		t.Fatal(err)

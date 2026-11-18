@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	inference "github.com/openabstractions/abstraction-inference/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 )
 
 func TestInferenceRightsRecoveryObservesRestoredPolicy(t *testing.T) {
@@ -57,5 +60,42 @@ func TestInferenceRightsRecoveryStopWinsAnAlreadyPublishedChange(t *testing.T) {
 	stop()
 	if wait.AwaitRightsChange(t.Context(), true, nil) {
 		t.Fatal("stopped recovery owner reported a wake")
+	}
+}
+
+type observeRightsContext struct{ context.Context }
+
+func (observeRightsContext) ObserveRightsRecovery() {}
+
+func TestDamagedHostDecideAndStandingDoNotWait(t *testing.T) {
+	dir := t.TempDir()
+	r := testRights(t, dir)
+	t.Cleanup(r.close)
+	const action = inference.ActionComplete
+	const host = "damaged"
+	resource := inference.ResourceHost(host)
+	if err := r.install([]string{action}, nil); err != nil {
+		t.Fatal(err)
+	}
+	bindings := &runtimeHostBindings{rights: r}
+	bindings.current.Store(&hostBindingPublication{view: hostBindingView{host: {damaged: true}}, adopted: true})
+	r.policy.CurrentHostBinding = bindings.currentHostBinding
+	r.policy.HostDamaged = bindings.hostDamaged
+	credentials := &runtimeCredentials{runtimeRights: r, hostBindings: bindings}
+	recovery, stop := startInferenceRightsRecovery(r, bindings)
+	defer stop()
+	subject := inference.Subject{Account: r.owner, Program: standingProgram(t, dir)}
+	ctx := observeRightsContext{enforce.WithExpectedHostBinding(t.Context(), host, "B1")}
+	word, err := recovery.decide(ctx, credentials, subject, action, resource)
+	if err != nil || word != rwire.DecisionOutcomeUnavailable.String() {
+		t.Fatalf("damaged host decide = %q, %v", word, err)
+	}
+	refusal, err := recovery.standing(ctx, credentials, subject, host, "")
+	var wait *inferenceRightsWait
+	if errors.As(err, &wait) {
+		t.Fatal("damaged host standing asked the caller to wait")
+	}
+	if refusal != "" || err == nil {
+		t.Fatalf("damaged host standing = %q, %v", refusal, err)
 	}
 }

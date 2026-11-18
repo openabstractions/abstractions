@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/openabstractions/abstraction-facade/go-core/childproc"
@@ -67,9 +68,31 @@ func guard(key string, next http.HandlerFunc) http.HandlerFunc {
 			http.Error(rw, "this window is opened by the control panel itself, with the key it printed", http.StatusForbidden)
 			return
 		}
-		next(rw, r)
+		rec := &panelStatusWriter{ResponseWriter: rw, status: http.StatusOK}
+		next(rec, r)
+		if rec.status >= 400 {
+			cause := rec.Header().Get(panelCauseHeader)
+			if cause == "" {
+				cause = "http_" + strconv.Itoa(rec.status)
+			}
+			log.Printf("panel: page=%s call=%s %s status=%d cause=%s", r.URL.Path, r.Method, r.URL.Path, rec.status, cause)
+		}
 	}
 }
+
+// panelStatusWriter remembers the status a Panel call answered so guard can
+// log one line naming the page, the call and its cause.
+type panelStatusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *panelStatusWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *panelStatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // panelDocumentGuard admits a URL key on explicitly routed GET documents.
 // Document routes opt in explicitly. API and mutation handlers use guard.

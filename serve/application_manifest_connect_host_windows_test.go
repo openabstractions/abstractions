@@ -15,8 +15,10 @@ import (
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	"github.com/openabstractions/abstraction-facade/go/grants"
 	identity "github.com/openabstractions/abstraction-identity"
+	iwire "github.com/openabstractions/abstraction-inference/go/abstraction/inference/api"
 	rights "github.com/openabstractions/abstraction-rights/go"
 	rwire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
+	router "github.com/openabstractions/abstraction-router/go"
 )
 
 // A manifest's complete on host:modelhost becomes a rule pinned to the model
@@ -424,5 +426,68 @@ func TestAPlantedPendingConnectFileGrantsNothing(t *testing.T) {
 	}
 	if read := fx.r.policy.ReadRule(fx.run.subject, grants.CompleteAction, "host:modelhost"); read.Outcome != rwire.RuleReadOutcomeUnknown {
 		t.Fatalf("the planted file granted chat: %+v", read)
+	}
+}
+
+// Publish damage and replacement back to back with the watcher stopped.
+// Also run a copy a worker took before publication.
+func TestQueuedConnectDoesNotPassThroughDamage(t *testing.T) {
+	fx := newDeferredConnect(t, starterRequest(grants.CompleteAction, `"host:modelhost"`))
+	g, b := fx.gateway, fx.bindings
+	ctx, cancel := testWaitContext(t, fx.run.ctx)
+	defer cancel()
+	recovery, stop := startInferenceRightsRecovery(fx.r, b)
+	defer stop()
+	fx.r.rightsRecovery = recovery
+	g.pending = startPendingConnects(fx.run.d.dir, func(err error) { t.Error(err) })
+	b.connects.Store(g.pending)
+	b.rights = fx.r
+	b.router = router.New()
+	fx.r.policy.HostDamaged = b.hostDamaged
+	p, _, _ := registry3LegacyFixture(t)
+	p.hostBindings = b
+	g.asks.tierFacts.LocalServer = func(name string) bool {
+		for _, host := range b.router.Hosts() {
+			if name == host.Name {
+				return true
+			}
+		}
+		return false
+	}
+	request := applications.ChangeRequest{Application: fx.run.application(), ExpectedRevision: fx.entry.Revision}
+	connect := func() applications.ConnectOutcome {
+		return g.connectManifest(ctx, fx.run.f.panel, request, ctx.Err).Outcome
+	}
+	if got := connect(); got != applications.ConnectOutcomeUnchanged {
+		t.Fatal(got)
+	}
+	copied, ok := pendingEntry(g, request.Application)
+	if !ok {
+		t.Fatal("missing deferred request")
+	}
+	registry3WriteLegacy(t, p.installation, newHostFile(iwire.HostEntry{Name: "modelhost", Hosted: true, Kind: router.WireOpenAICompatible, Base: "https://fallback.fixture.invalid"}, declaredByOperator))
+	if err := os.WriteFile(filepath.Join(p.dir, "modelhost.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishDeclarationRoutes(t, p); err != nil {
+		t.Fatal(err)
+	}
+	if fx.pendingCount() != 0 {
+		t.Fatal("queued Connect survived damage publication")
+	}
+	if got := connect(); got != applications.ConnectOutcomeUnavailable || fx.pendingCount() != 0 {
+		t.Fatalf("damaged target: %v, queued %d", got, fx.pendingCount())
+	}
+	registry3WriteLegacy(t, p.dir, newHostFile(iwire.HostEntry{Name: "modelhost", Hosted: true, Kind: router.WireOpenAICompatible, Base: "https://other.fixture.invalid"}, declaredByOperator))
+	if err := publishDeclarationRoutes(t, p); err != nil {
+		t.Fatal(err)
+	}
+	if !g.asks.tierFacts.LocalServer("modelhost") {
+		t.Fatal("replacement missing")
+	}
+	g.applyPendingConnects(ctx)
+	g.applyManifestConnectFor(ctx, request, ctx.Err, nil, &copied)
+	if got := fx.r.policy.ReadRule(fx.run.subject, grants.CompleteAction, "host:modelhost"); got.Outcome != rwire.RuleReadOutcomeUnknown {
+		t.Fatalf("replacement received queued consent: %+v", got)
 	}
 }

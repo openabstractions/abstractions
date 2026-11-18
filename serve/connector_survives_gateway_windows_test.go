@@ -60,6 +60,8 @@ func TestConnectorSurvivesOneRefusedPresenceCall(t *testing.T) {
 				if err := os.WriteFile(helper, raw, 0o700); err != nil {
 					t.Fatal(err)
 				}
+				// The session's cleanup closes the helper first.
+				t.Cleanup(func() { removeHelperImage(t, helper) })
 				connectorSurvivesPresenceRefusal(t, application, helper, c.method, c.state, c.want)
 			})
 		}

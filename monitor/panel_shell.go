@@ -1561,7 +1561,12 @@ function oaHasDetails(value){
  if(typeof value==='object')return Object.keys(value).length>0;
  return true;
 }
+if(typeof call!=='function')call=async function(path,body,signal){const panelKey=(typeof key!=='undefined'&&key)||((typeof location!=='undefined'&&location.search)?new URLSearchParams(location.search).get('k'):'')||'';if(body&&body.candidates&&path.split('?')[0]==='/registry/selection')body=await oaPanelRequest(path,body);try{const r=await fetch(path,{signal,method:body?'POST':'GET',headers:{'X-Panel-Key':panelKey,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});if(!r.ok){const text=await r.text();let reply=null;try{reply=JSON.parse(text)}catch(_){}if(reply&&reply.busy){const e=Error('Another Catalog step is running.');e.busy=reply;throw e}const e=Error(text);e.cause=r.headers&&r.headers.get?r.headers.get('X-Panel-Cause')||'':'';throw e}let value;try{value=await r.json()}catch(e){oaReportPanelFailure(path,'unreadable response: '+(e&&e.message||e));return {}}return await oaPanelResponse(path,value)}catch(e){if(!(e&&e.name==='AbortError'))(e&&e.name==='AbortError'?0:oaReportPanelFailure(path,e&&e.message||e));throw e}}
+function oaReportPanelFailure(call,cause){try{if(typeof XMLHttpRequest==='undefined')return;const k=(typeof key!=='undefined'&&key)||((typeof location!=='undefined'&&location.search)?new URLSearchParams(location.search).get('k'):'')||'';const x=new XMLHttpRequest();x.open('POST','/panel/page-error',true);x.setRequestHeader('X-Panel-Key',k);x.setRequestHeader('Content-Type','application/json');x.send(JSON.stringify({page:location.pathname,call:String(call||''),cause:String(cause||'').slice(0,512)}))}catch(_){ } }
+function oaReportUncaught(){try{if(typeof window==='undefined'||!window.addEventListener)return;window.addEventListener('error',function(ev){oaReportPanelFailure('window error',(ev&&ev.message)||'error')});window.addEventListener('unhandledrejection',function(ev){const r=ev&&ev.reason;oaReportPanelFailure('unhandled rejection',(r&&r.message)||String(r||''))})}catch(_){ }}
+oaReportUncaught();
 function oaShowError(id,err){
+ if(typeof oaReportPanelFailure==='function'&&!(err&&err.name==='AbortError'))oaReportPanelFailure(id,err&&err.message||err);
  var el=document.getElementById(id);
  if(!el)return;
  var text=err&&typeof err==='object'&&'message'in err?err.message:err;
@@ -1600,3 +1605,12 @@ function oaShowResult(id,line,raw,title){
  }
 }
 </script>`
+
+// panelPageRegistry lists every Panel page script by its registration name.
+var panelPageRegistry = map[string]string{
+	"status": servicePage, "work": workPage, "downloads": downloadsPage, "card": cardPage,
+	"rights": rightsPage, "setup": setupPage, "inference": inferencePage, "storage": storagePage,
+	"registry": registryPage, "logs": logsPage, "machines": machinesPage, "credentials-page": credentialsPage,
+	"settings": settingsPage, "explore": explorePage, "claude-connections": claudeConnectionsPage,
+	"codex-connections": codexConnectionsPage,
+}

@@ -21,7 +21,6 @@ var cardPage = oaPageHead("card", "Device", "This device's graphics card and sle
 <script>
 const key=new URLSearchParams(location.search).get('k');
 const el=id=>document.getElementById(id);function show(id,x){el(id).textContent=typeof x==='string'?x:JSON.stringify(x,null,2)}
-async function call(path,body){if(body&&body.candidates&&path.split('?')[0]==='/registry/selection')body=await oaPanelRequest(path,body);const r=await fetch(path,{method:body?'POST':'GET',headers:{'X-Panel-Key':key,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});if(!r.ok)throw Error(await r.text());return oaPanelResponse(path,await r.json())}
 function short(program){return oaShortName(program)||'(unknown)'}
 function age(iso){if(!iso)return '';const ms=Date.now()-new Date(iso).getTime();if(!Number.isFinite(ms)||ms<0)return '';if(ms<1500)return 'just now';if(ms<90000)return Math.round(ms/1000)+'s ago';return Math.round(ms/60000)+'m ago'}
 // sampleAgePhrase reads the sample's own age, singular for one second or

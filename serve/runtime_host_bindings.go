@@ -13,6 +13,7 @@ import (
 
 	registration "github.com/openabstractions/abstraction-facade/go/abstraction/facade/registration"
 	identity "github.com/openabstractions/abstraction-identity"
+	rights "github.com/openabstractions/abstraction-rights/go"
 	router "github.com/openabstractions/abstraction-router/go"
 )
 
@@ -21,11 +22,13 @@ type hostBindingDeclaration struct {
 	declarer string
 	product  bool
 	serving  bool
+	damaged  bool
 }
 
 type hostBindingView map[string]hostBindingDeclaration
 
 type hostBindingPublication struct {
+	legacyHeld           bool
 	stamp                hostSourceStamp
 	held                 bool
 	view                 hostBindingView
@@ -80,6 +83,9 @@ type runtimeHostBindings struct {
 	healPublished bool
 	healQueued    bool
 
+	connectMu     sync.RWMutex
+	connects      atomic.Pointer[pendingConnects]
+	damageEpoch   atomic.Uint64
 	publicationMu sync.Mutex
 	published     chan struct{}
 
@@ -234,10 +240,25 @@ func (b *runtimeHostBindings) currentHostBinding(name string) (string, bool) {
 		return "", false
 	}
 	host := publication.view[name]
+	if host.damaged {
+		return "", false
+	}
 	if !host.serving {
 		return "", !publication.held
 	}
 	return host.binding, true
+}
+
+func (b *runtimeHostBindings) hostDamaged(name string) bool {
+	p := b.current.Load()
+	return p != nil && p.view[name].damaged
+}
+
+// During legacy migration every saved Allow waits for a complete read.
+// A known damaged declaration has no imminent recovery event.
+func (b *runtimeHostBindings) damagePending(name string) bool {
+	p := b.current.Load()
+	return p != nil && (p.view[name].damaged || p.legacyHeld)
 }
 
 func (p *hostBindingPublication) hostRightsReady() bool {
@@ -415,6 +436,10 @@ func (b *runtimeHostBindings) withdrawChangedHostBindings(files []providerFile) 
 		nextView := maps.Clone(prior.view)
 		changed := false
 		for name, declaration := range nextView {
+			// Only a checked publication can establish repair.
+			if declaration.damaged {
+				continue
+			}
 			if binding, ok := desired[name]; !ok || binding != declaration.binding {
 				delete(nextView, name)
 				changed = true
@@ -449,6 +474,7 @@ func (b *runtimeHostBindings) fenceWithWrite(delta int, write *hostAuthorityEdit
 			next.write = prior.write
 			if write == nil && delta != 0 && prior.view != nil {
 				next.view = prior.view
+				next.legacyHeld = prior.legacyHeld
 				// A view kept across a reread proves the hosts it lists. The
 				// next complete view alone proves that a host is absent.
 				next.stamp, next.held = prior.stamp, true
@@ -890,15 +916,14 @@ func hostRightsDeclaration(f providerFile) bool {
 }
 
 func (p *runtimeProviders) hostBindingView(ctx context.Context) (hostBindingView, error) {
-	return p.observedHostBindingView(ctx, nil)
+	return p.observedHostBindingView(ctx, &providerReadEvidence{})
 }
 
-func (p *runtimeProviders) observedHostBindingView(ctx context.Context, stamp *hostSourceStamp) (hostBindingView, error) {
+func (p *runtimeProviders) observedHostBindingView(ctx context.Context, evidence *providerReadEvidence) (hostBindingView, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	evidence := providerReadEvidence{stamp: stamp}
-	files, _, _, err := p.readWithDisabledObservedContext(ctx, true, &evidence, true)
+	files, _, _, err := p.readWithDisabledObservedContext(ctx, true, evidence, true)
 	if cause := ctx.Err(); cause != nil {
 		return nil, cause
 	}
@@ -909,6 +934,9 @@ func (p *runtimeProviders) observedHostBindingView(ctx context.Context, stamp *h
 		return nil, errors.New("host permissions: incomplete registry snapshot")
 	}
 	out := hostBindingView{}
+	for name := range evidence.damagedHosts {
+		out[name] = hostBindingDeclaration{damaged: true}
+	}
 	for _, file := range servingView(files) {
 		if hostRightsDeclaration(file) {
 			if file.disabledWhy == programUnverifiedReason {
@@ -1147,6 +1175,7 @@ func (p *runtimeProviders) reconcileHostBindingsOnce(ctx context.Context, startu
 	var fence *hostBindingPublication
 	var stamp hostSourceStamp
 	var next hostBindingView
+	var evidence providerReadEvidence
 	for attempt := 0; ; attempt++ {
 		fence = b.current.Load()
 		if fence == nil {
@@ -1158,7 +1187,8 @@ func (p *runtimeProviders) reconcileHostBindingsOnce(ctx context.Context, startu
 		if b.routerFailed.Load() {
 			return hostBindingRetry{}, nil
 		}
-		next, err = p.observedHostBindingView(readCtx, &stamp)
+		evidence = providerReadEvidence{stamp: &stamp}
+		next, err = p.observedHostBindingView(readCtx, &evidence)
 		if err != nil {
 			p.failedHostRead(err)
 			return hostBindingRetry{}, err
@@ -1192,6 +1222,7 @@ func (p *runtimeProviders) reconcileHostBindingsOnce(ctx context.Context, startu
 	}
 	policyCtx, report = b.rights.policy.DeferOnChange(policyCtx)
 	var problems []error
+	legacyHeld := false
 	if !b.adopted {
 		current := make(map[string]string, len(next))
 		for name, host := range next {
@@ -1209,7 +1240,8 @@ func (p *runtimeProviders) reconcileHostBindingsOnce(ctx context.Context, startu
 		intact := false
 		func() {
 			defer func() { fence, intact, refreshAfterAdoption = b.finishAdoption(claim) }()
-			err = b.rights.adoptHostPermits(policyCtx, current, p.report)
+			err = b.rights.adoptCheckedHosts(policyCtx, current, evidence.damaged, p.report)
+			legacyHeld = evidence.damaged && errors.Is(err, rights.ErrHostBindingUnavailable)
 			b.adopted = err == nil
 		}()
 		if !intact {
@@ -1265,7 +1297,7 @@ func (p *runtimeProviders) reconcileHostBindingsOnce(ctx context.Context, startu
 	if b.startupContext != nil && b.startupContext.Err() != nil {
 		return hostBindingRetry{}, errors.Join(append(problems, b.startupContext.Err())...)
 	}
-	if !b.current.CompareAndSwap(fence, &hostBindingPublication{view: next, stamp: stamp, adopted: b.adopted, rightsPending: !b.adopted, write: fence.write}) {
+	if !b.publishBindings(fence, &hostBindingPublication{view: next, legacyHeld: legacyHeld, stamp: stamp, adopted: b.adopted, rightsPending: !b.adopted, write: fence.write}) {
 		return b.startupDisplaced(), errors.Join(problems...)
 	}
 	rightsReady = b.adopted

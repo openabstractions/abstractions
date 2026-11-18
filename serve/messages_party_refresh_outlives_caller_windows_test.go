@@ -327,3 +327,18 @@ func TestMessagePartyReuseReadsBlockFresh(t *testing.T) {
 		t.Fatal("pair after Block", allowed, err)
 	}
 }
+
+// An unrelated admission generation bump (an image watch report) does not
+// make a decision prepare the messaging facts again when the inputs and
+// every enrollment still read as published.
+func TestMessagePartyFactsStandReusesAfterUnrelatedGenerationBump(t *testing.T) {
+	run, _ := partyReuseRun(t)
+	run.d.agentAdmissionChangedElsewhere()
+	before := run.d.partyPrepared.Load()
+	if err := run.d.refreshMessageParties(run.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := run.d.partyPrepared.Load() - before; got != 0 {
+		t.Fatalf("an unrelated generation bump prepared the facts %d times", got)
+	}
+}

@@ -1257,13 +1257,17 @@ func TestRuntimeInferenceDiagnosticSinkFailureDoesNotDuplicateWork(t *testing.T)
 	if sink.writes.Load() != 1 {
 		t.Fatalf("diagnostic writes = %d, want one", sink.writes.Load())
 	}
-	select {
-	case reportErr := <-reports:
-		if !strings.Contains(reportErr.Error(), "diagnostic sink refused") {
-			t.Fatalf("reported error = %v", reportErr)
+	// No resource service runs here, so the call's keep-awake reports too.
+	for reported := false; !reported; {
+		select {
+		case reportErr := <-reports:
+			reported = strings.Contains(reportErr.Error(), "diagnostic sink refused")
+			if !reported && !strings.HasPrefix(reportErr.Error(), "inference: wake for ") {
+				t.Fatalf("reported error = %v", reportErr)
+			}
+		case <-ctx.Done():
+			t.Fatal("diagnostic sink failure was not reported")
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("diagnostic sink failure was not reported")
 	}
 }
 

@@ -31,7 +31,6 @@ var storagePage = oaPageHead("storage", "Storage", "Space apps and models use on
 <script>
 const key=new URLSearchParams(location.search).get('k');
 const el=id=>document.getElementById(id);function show(id,x){el(id).textContent=typeof x==='string'?x:JSON.stringify(x,null,2)}
-async function call(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:{'X-Panel-Key':key,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});if(!r.ok)throw Error(await r.text());return oaPanelResponse(path,await r.json())}
 function storageRow(label,caption,control){const row=document.createElement('div'),text=document.createElement('div'),l=document.createElement('span'),c=document.createElement('span');row.className='oa-row';text.className='oa-row-text';l.className='oa-row-label';c.className='oa-row-caption';l.textContent=label;c.textContent=caption||'';text.append(l);if(caption)text.append(c);row.append(text);row.label=l;row.caption=c;if(control){const box=document.createElement('span');box.className='oa-row-control';box.append(...[].concat(control));row.append(box);row.control=box}return row}
 function storageSize(bytes){const s=document.createElement('span');s.textContent=oaBytes(bytes);return s}
 function storageAppName(program){return oaNameWords(oaShortName(program))||'An app'}

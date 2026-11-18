@@ -141,6 +141,12 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 		return out(applications.ConnectOutcomeInvalid, "registration")
 	}
 	name, revision := request.Application, request.ExpectedRevision
+	var bindings *runtimeHostBindings
+	var epoch uint64
+	if recovery := g.policy.rightsRecovery; recovery != nil && recovery.bindings != nil {
+		bindings = recovery.bindings
+		epoch = bindings.damageEpoch.Load()
+	}
 	holdRevision := func(apply func() error) error {
 		if !d.lock(ctx) {
 			return ctx.Err()
@@ -161,6 +167,16 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 			e, ok := d.v3.entries[name]
 			if !ok || e.Revision != revision || e.State != "enabled" || !e.servesApplication(name) {
 				return errConnectRevision
+			}
+			if bindings != nil {
+				bindings.connectMu.RLock()
+				defer bindings.connectMu.RUnlock()
+				if epoch != bindings.damageEpoch.Load() {
+					return errors.New("applications: host damage during Connect")
+				}
+			}
+			if deferred != nil && !g.pending.current(name, deferred) {
+				return rights.ErrConnectWithdrawn
 			}
 			return apply()
 		})
@@ -186,6 +202,22 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 	}
 	if previous != nil && len(manifest.Requests) == 0 {
 		return out(applications.ConnectOutcomeUnchanged, "no_requests")
+	}
+	damaged := func() bool {
+		if bindings != nil {
+			for _, r := range manifest.Requests {
+				var resource string
+				if json.Unmarshal([]byte(r.Resource), &resource) == nil {
+					if host, ok := strings.CutPrefix(resource, "host:"); ok && bindings.damagePending(host) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	if damaged() {
+		return out(applications.ConnectOutcomeUnavailable, "host")
 	}
 	requests := manifest.Requests
 	if deferred != nil {
@@ -289,7 +321,7 @@ func (g *applicationV3Gateway) applyManifestConnectFor(ctx context.Context, requ
 			added, err = policy.WriteConnectRules(edit, name, receipt, rules, pins, g.policy.self(), previous != nil, admit, holdRevision)
 		}
 		settled = report()
-		if wait == nil || !errors.Is(err, rights.ErrHostBindingUnavailable) || !wait.AwaitRightsChange(ctx, first, nil) {
+		if wait == nil || !errors.Is(err, rights.ErrHostBindingUnavailable) || damaged() || !wait.AwaitRightsChange(ctx, first, nil) {
 			break
 		}
 	}

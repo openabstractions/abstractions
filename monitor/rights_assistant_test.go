@@ -672,3 +672,33 @@ func TestTheQuestionsPageShowsAssistantsAndAnsweredForYou(t *testing.T) {
 		t.Fatalf("answered for you %+v (%s)", report.Answered, report.AnsweredStatus)
 	}
 }
+
+// A page opening asks the runtime once for each distinct program in its
+// candidate list, including programs the answerer rule refuses. Repeated
+// rules for one program do not repeat the meta-holder decision.
+func TestAssistantCandidatesAskOnceForRepeatedProgram(t *testing.T) {
+	own(t)
+	dir := t.TempDir()
+	program := filepath.Join(dir, "editor.exe")
+	if err := os.WriteFile(program, []byte("ordinary app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var asked []string
+	real := assistantHolderDecision
+	t.Cleanup(func() { assistantHolderDecision = real })
+	assistantHolderDecision = func(_ context.Context, value string) (rwire.DecisionExplanation, error) {
+		asked = append(asked, value)
+		return rwire.DecisionExplanation{Outcome: rwire.DecisionOutcomeForbidden}, nil
+	}
+	p := &servicePanel{setupApps: &setupApplicationsFake{page: fwire.ApplicationPage{Outcome: fwire.ApplicationOutcomeForbidden}}}
+	var rules []rightsclient.PolicyRule
+	for i := 0; i < 45; i++ {
+		rules = append(rules, rightsclient.PolicyRule{Subject: rightsclient.Subject{Account: "alice", Program: program}, Action: "abstraction.storage/content.read", Resource: "x"})
+	}
+	if got := p.assistantCandidates(context.Background(), rules); len(got) != 0 {
+		t.Fatalf("candidates %q", got)
+	}
+	if len(asked) != 1 || asked[0] != program {
+		t.Fatalf("holder decision asked %d times: %q", len(asked), asked)
+	}
+}

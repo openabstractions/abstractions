@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -42,4 +43,14 @@ func messagesGatewayImage(t *testing.T) []byte {
 func writeMessagesGatewayFixture(t *testing.T, path string) {
 	t.Helper()
 	messagesGatewayFixture.write(t, path, buildMessagesGatewayImage)
+}
+
+// removeHelperImage removes a helper image a test wrote, waiting while the
+// helper finishes exiting and while Windows still refuses the file for a
+// moment, as a scanner holds a freshly written image.
+func removeHelperImage(t *testing.T, path string) {
+	t.Helper()
+	if err := removeAroundScanners(t, path); err != nil && !os.IsNotExist(err) {
+		t.Error("helper image removal:", err)
+	}
 }

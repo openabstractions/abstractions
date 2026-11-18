@@ -39,6 +39,7 @@ func bindFixtureHostRights(t *testing.T, p *runtimeProviders, r *runtimeRights) 
 	t.Helper()
 	p.hostBindings = &runtimeHostBindings{rights: r}
 	r.policy.CurrentHostBinding = p.hostBindings.currentHostBinding
+	r.policy.HostDamaged = p.hostBindings.hostDamaged
 	if err := p.reconcileHostBindings(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
@@ -726,6 +727,179 @@ func TestHostPermissionAdoptionRequiresACompleteRegistryRead(t *testing.T) {
 				t.Fatalf("an unmatched route attested absence: %q, %t", binding, known)
 			}
 		})
+	}
+}
+
+func TestRemovedHostPermitRetiresDespiteUnrelatedDamageAndNewDeclarer(t *testing.T) {
+	ctx := t.Context()
+	const action = inference.ActionComplete
+	r := testRights(t, t.TempDir())
+	t.Cleanup(r.close)
+	if err := r.install([]string{action}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var activity []logstore.Record
+	r.useLogs(remoteTestSink(func(row logstore.Record) error {
+		activity = append(activity, row)
+		return nil
+	}))
+	p := &runtimeProviders{dir: t.TempDir(), disabledPath: filepath.Join(t.TempDir(), "disabled.json"),
+		supervisors: map[string]*providerSupervisor{}, changes: make(chan struct{}), report: func(err error) { t.Log(err) }}
+	bindFixtureHostRights(t, p, r)
+	const name = "removal-fixture"
+	entry := iwire.HostEntry{Name: name, Hosted: true, Kind: router.WireOpenAICompatible, Base: "https://fixture.invalid"}
+	_, revision, err := p.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	added := p.add(revision, newHostFile(entry, r.self().Program))
+	if added.Outcome != wire.DeclarationEditOutcomeApplied {
+		t.Fatalf("fixture declaration: %+v", added)
+	}
+	subject := rwire.Subject{Account: r.owner, Program: filepath.Join(t.TempDir(), "requester.exe")}
+	resource := inference.ResourceHost(name)
+	rule := rwire.PolicyRule{Subject: subject, Action: action, Resource: resource, Permit: true}
+	const question = "61616161616161616161616161616161"
+	reply, err := r.policy.ApplyFirstUseAllow(ctx, r.policy.ReadRule(subject, action, resource).Revision, []rwire.PolicyRule{rule},
+		rights.RuleEdit{By: r.self(), Permit: &rule.Permit, Exact: true}, question, []string{question}, ctx.Err)
+	if err != nil || reply.Outcome != rwire.PolicyEditOutcomeApplied {
+		t.Fatalf("first-use fixture Allow: %+v, %v", reply, err)
+	}
+	if err := os.WriteFile(filepath.Join(p.dir, "unrelated.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.reconcileHostBindings(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if !p.hostBindings.hostDamaged("unrelated") {
+		t.Fatal("unrelated damage not observed")
+	}
+	if got := r.policy.Decide(subject, action, inference.ResourceHost("unrelated")); got.Outcome != rwire.DecisionOutcomeUnavailable {
+		t.Fatalf("unrelated damaged host decision: %+v", got)
+	}
+	_, revision, err = p.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed := p.removeWith(revision, name, func(path string, observed []byte, next any) error {
+		return providerMutator(ctx, nil)(path, observed, next)
+	})
+	if removed.Outcome != wire.DeclarationEditOutcomeApplied {
+		t.Fatalf("removal: %+v", removed)
+	}
+	if got := r.policy.ReadRule(subject, action, resource); got.Outcome != rwire.RuleReadOutcomeUnknown {
+		t.Fatalf("removed host permit stayed: %+v", got)
+	}
+	found := false
+	for _, row := range activity {
+		if row.Attrs["host"] == name {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("removed host wrote no activity line: %+v", activity)
+	}
+	_, revision, err = p.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := p.add(revision, newHostFile(entry, filepath.Join(t.TempDir(), "new-declarer.exe")))
+	if again.Outcome != wire.DeclarationEditOutcomeApplied {
+		t.Fatalf("new declarer declaration: %+v", again)
+	}
+	if err := p.reconcileHostBindings(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.policy.Decide(subject, action, resource); got.Outcome == rwire.DecisionOutcomePermitted {
+		t.Fatalf("new declarer inherited the removed host permit: %+v", got)
+	}
+}
+
+func TestHostBlockStaysInForceThroughDamageRepairAndNewDeclarer(t *testing.T) {
+	ctx := t.Context()
+	const action = inference.ActionComplete
+	r := testRights(t, t.TempDir())
+	t.Cleanup(r.close)
+	if err := r.install([]string{action}, nil); err != nil {
+		t.Fatal(err)
+	}
+	p, _, _ := registry3LegacyFixture(t)
+	const name = "blocked-fixture"
+	resource := inference.ResourceHost(name)
+	entry := iwire.HostEntry{Name: name, Hosted: true, Kind: router.WireOpenAICompatible, Base: "https://one.fixture.invalid"}
+	registry3WriteLegacy(t, p.dir, newHostFile(entry, declaredByOperator))
+	p.hostBindings = &runtimeHostBindings{rights: r, router: router.New()}
+	r.policy.CurrentHostBinding = p.hostBindings.currentHostBinding
+	r.policy.HostDamaged = p.hostBindings.hostDamaged
+	if err := publishDeclarationRoutes(t, p); err != nil {
+		t.Fatal(err)
+	}
+	blocked := rwire.Subject{Account: r.owner, Program: filepath.Join(t.TempDir(), "blocked.exe")}
+	permitted := rwire.Subject{Account: r.owner, Program: filepath.Join(t.TempDir(), "permitted.exe")}
+	if err := r.policy.Set(blocked, action, resource, false); err != nil {
+		t.Fatal(err)
+	}
+	binding, known := p.hostBindings.currentHostBinding(name)
+	if !known || binding == "" {
+		t.Fatal("missing initial binding")
+	}
+	rule := rwire.PolicyRule{Subject: permitted, Action: action, Resource: resource, Permit: true}
+	if _, err := r.policy.EnsureRules(ctx, []rwire.PolicyRule{rule}, rights.RuleEdit{By: r.self(), Why: hostAddWhy, HostBinding: binding}, ctx.Err); err != nil {
+		t.Fatal(err)
+	}
+	// Lower damage leaves the higher server and its exact permit intact.
+	if err := os.WriteFile(filepath.Join(p.installation, name+".json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishDeclarationRoutes(t, p); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.policy.Decide(permitted, action, resource); got.Outcome != rwire.DecisionOutcomePermitted {
+		t.Fatalf("higher server: %+v", got)
+	}
+	fallback := entry
+	fallback.Base = "https://lower.fixture.invalid"
+	registry3WriteLegacy(t, p.installation, newHostFile(fallback, declaredByOperator))
+	file := filepath.Join(p.dir, name+".json")
+	original, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishDeclarationRoutes(t, p); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.policy.Decide(blocked, action, resource); got.Outcome != rwire.DecisionOutcomeDenied {
+		t.Fatalf("damaged host block: %+v", got)
+	}
+	if got := r.policy.Decide(permitted, action, resource); got.Outcome != rwire.DecisionOutcomeUnavailable {
+		t.Fatalf("damaged host permit: %+v", got)
+	}
+	if err := os.WriteFile(file, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishDeclarationRoutes(t, p); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.policy.Decide(blocked, action, resource); got.Outcome != rwire.DecisionOutcomeDenied {
+		t.Fatalf("repaired host block: %+v", got)
+	}
+	other := entry
+	other.Base = "https://two.fixture.invalid"
+	registry3WriteLegacy(t, p.dir, newHostFile(other, filepath.Join(t.TempDir(), "new-declarer.exe")))
+	if err := publishDeclarationRoutes(t, p); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.policy.Decide(blocked, action, resource); got.Outcome != rwire.DecisionOutcomeDenied {
+		t.Fatalf("new declarer block: %+v", got)
+	}
+	if got := r.policy.Decide(permitted, action, resource); got.Outcome != rwire.DecisionOutcomeNotGranted {
+		t.Fatalf("replacement inherited exact grant: %+v", got)
+	}
+	if got := r.policy.ReadRule(blocked, action, resource); got.Outcome != rwire.RuleReadOutcomeFound || got.Record == nil {
+		t.Fatalf("block record changed: %+v", got)
 	}
 }
 
@@ -2501,5 +2675,70 @@ func TestSharedCredentialKeepsEveryActiveDeclarationBudget(t *testing.T) {
 	}
 	if got := declarationBudgets([]providerFile{second})["shared"]; got != (inference.Ceiling{TokensPerDay: 200, ImagesPerDay: 5}) {
 		t.Fatalf("remaining declaration: %+v", got)
+	}
+}
+
+// Read the actual routes before the separate binding publication, in
+// startup order. A fallback visible only to the router breaks this check.
+func publishDeclarationRoutes(t *testing.T, p *runtimeProviders) error {
+	t.Helper()
+	hosts, err := routerHostsObserved(p, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.hostBindings.router.SetHosts(hosts...)
+	return p.reconcileHostBindings(t.Context(), true)
+}
+
+func TestDamagedHigherDeclarationDoesNotAdoptLowerServer(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(map[bool]string{false: "repair", true: "restart"}[restart], func(t *testing.T) {
+			r := testRights(t, t.TempDir())
+			t.Cleanup(r.close)
+			const action = inference.ActionComplete
+			if err := r.install([]string{action}, nil); err != nil {
+				t.Fatal(err)
+			}
+			p, _, _ := registry3LegacyFixture(t)
+			for _, name := range []string{"future", "healthy"} {
+				if err := r.policy.Set(r.self(), action, inference.ResourceHost(name), true); err != nil {
+					t.Fatal(err)
+				}
+				registry3WriteLegacy(t, p.installation, newHostFile(iwire.HostEntry{Name: name, Hosted: true, Kind: router.WireOpenAICompatible, Base: "https://" + name + ".fixture.invalid"}, declaredByOperator))
+			}
+			start := func() {
+				b := &runtimeHostBindings{rights: r, router: router.New()}
+				p.hostBindings = b
+				r.policy.CurrentHostBinding = b.currentHostBinding
+				r.policy.HostDamaged = b.hostDamaged
+			}
+			start()
+			if err := os.WriteFile(filepath.Join(p.dir, "future.json"), []byte("{"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := publishDeclarationRoutes(t, p); !errors.Is(err, rights.ErrHostBindingUnavailable) {
+				t.Fatalf("legacy hold: %v", err)
+			}
+			if hosts := p.hostBindings.router.Hosts(); len(hosts) != 1 || hosts[0].Name != "healthy" || !p.hostBindings.hostDamaged("future") {
+				t.Fatalf("damage and routes disagree: %+v", hosts)
+			}
+			check := func(name string, want rwire.DecisionOutcome) {
+				t.Helper()
+				if got := r.policy.Decide(r.self(), action, inference.ResourceHost(name)); got.Outcome != want {
+					t.Fatalf("%s: %+v, want %s", name, got, want)
+				}
+			}
+			check("future", rwire.DecisionOutcomeUnavailable)
+			check("healthy", rwire.DecisionOutcomeUnavailable)
+			if restart {
+				start()
+			}
+			registry3WriteLegacy(t, p.dir, newHostFile(iwire.HostEntry{Name: "future", Hosted: true, Kind: router.WireOpenAICompatible, Base: "https://other.fixture.invalid"}, declaredByOperator))
+			if err := publishDeclarationRoutes(t, p); err != nil {
+				t.Fatal(err)
+			}
+			check("future", rwire.DecisionOutcomeNotGranted)
+			check("healthy", rwire.DecisionOutcomePermitted)
+		})
 	}
 }

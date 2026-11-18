@@ -34,10 +34,8 @@ type messagePartyFacts struct {
 	owner  string
 	agents []messagePartyAgent
 	inputs []messagePartyInput
-	// names are the registrations whose enrollment was read; generation is
-	// the agent admission generation read before them.
-	names      []string
-	generation uint64
+	// names are the registrations whose enrollment was read.
+	names []string
 }
 
 // Equality here preserves an identical immutable fact projection. Program
@@ -113,26 +111,33 @@ func (d *applicationDirectory) messagingFactsFor(ctx context.Context) *messagePa
 // Book, directory or policy edit lock. Native and person-answer checks stay at
 // their existing owner. Publication reuses the exact descriptor CAS fence.
 // Published facts whose inputs still read the same are kept, so a decision
-// prepares again only after an input changed.
+// prepares again only after an input changed. A runtime writer that committed
+// during the check fails the refresh with changed facts.
 func (d *applicationDirectory) refreshMessageParties(ctx context.Context) error {
 	if roles := d.roles.Load(); roles != nil && roles.messaging != nil && roles.messaging.owner == d.owner {
+		writes := d.agentAdmissionWrites()
 		if d.messagePartyFactsStand(ctx, roles.messaging) {
 			return nil
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if d.agentAdmissionWrites() != writes {
+			return errOldMessageFacts
+		}
 	}
 	_, err := d.refreshMessagePartyFacts(ctx)
 	return err
 }
 
-// messagePartyFactsStand reports whether published facts still hold: no
-// agent admission change since they were prepared (an image watch report, a
-// person's answer, a rights or registration write), the registration inputs
-// read the same, and every enrollment reads again as the facts recorded it.
+// messagePartyFactsStand reports whether published facts still hold: the
+// registration inputs read the same, every enrollment reads again as the facts
+// recorded it, and no agent admission change landed while they were read. An
+// admission change before this check leaves the inputs and enrollments to
+// decide.
 func (d *applicationDirectory) messagePartyFactsStand(ctx context.Context, facts *messagePartyFacts) bool {
-	if facts.generation != d.agentAdmissionGeneration() || facts.current(ctx) != nil {
+	generation := d.agentAdmissionGeneration()
+	if facts.current(ctx) != nil {
 		return false
 	}
 	var agents []messagePartyAgent
@@ -145,7 +150,7 @@ func (d *applicationDirectory) messagePartyFactsStand(ctx context.Context, facts
 			agents = append(agents, messagePartyAgent{name, current.Enrollment.Program})
 		}
 	}
-	return slices.Equal(agents, facts.agents) && facts.generation == d.agentAdmissionGeneration() && ctx.Err() == nil
+	return slices.Equal(agents, facts.agents) && d.agentAdmissionGeneration() == generation && ctx.Err() == nil
 }
 
 // messagePartyRefresh is one preparation of the messaging facts; done closes
@@ -277,7 +282,6 @@ func (t *messagePartyTiming) add(stage partyStage, start time.Time) {
 
 func (d *applicationDirectory) prepareMessagePartyFacts(ctx context.Context) (published *messagePartyFacts, err error) {
 	d.partyPrepared.Add(1)
-	generation := d.agentAdmissionGeneration()
 	timing := &messagePartyTiming{}
 	ctx = context.WithValue(ctx, messagePartyTimingKey{}, timing)
 	began := time.Now()
@@ -377,7 +381,7 @@ func (d *applicationDirectory) prepareMessagePartyFacts(ctx context.Context) (pu
 	}
 	timing.add(partyStageEnrollment, enrollmentStart)
 	enrollmentDone = true
-	facts.names, facts.generation = names, generation
+	facts.names = names
 	publishLock := time.Now()
 	locked = d.lock(ctx)
 	timing.add(partyStageLockWait, publishLock)

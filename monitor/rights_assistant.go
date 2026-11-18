@@ -347,14 +347,14 @@ func (p *servicePanel) refuseAssistant(ctx context.Context, program string) erro
 // every program a rule names, evaluated for this account's enrollment. Both
 // sources use the same Asks eligibility rule as enrollment (ASK-R7, ASK-R10).
 func (p *servicePanel) assistantCandidates(ctx context.Context, rules []rightsclient.PolicyRule) []string {
-	var out []string
+	var out, checked []string
 	rule := assistantAnswererRule(ctx)
 	add := func(program string) {
-		if !identity.ValidSubjectProgram(program) || !assistantEligible(rule, program) ||
-			slices.ContainsFunc(out, func(seen string) bool { return identity.SameSubjectProgram(seen, program) }) {
+		if !identity.ValidSubjectProgram(program) || slices.ContainsFunc(checked, func(seen string) bool { return identity.SameSubjectProgram(seen, program) }) {
 			return
 		}
-		if !assistantHolderEligible(ctx, program) {
+		checked = append(checked, program)
+		if !assistantEligible(rule, program) || !assistantHolderEligible(ctx, program) {
 			return
 		}
 		out = append(out, program)

@@ -1,4 +1,4 @@
-﻿package main
+package main
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	logservice "github.com/openabstractions/abstraction-logging/go/service"
 	watch "github.com/openabstractions/abstraction-watch/go"
 	"io"
+	"log"
 	"maps"
 	"os"
 	"os/user"
@@ -1070,12 +1071,42 @@ type providerReadEvidence struct {
 	lowerIncomplete   bool
 	lowerDeclarations []providerFile
 	inventoryRegistry <-chan struct{}
+	damagedHosts      map[string]bool
+	damaged           bool
 }
 
 func (e *providerReadEvidence) markIncomplete() {
 	if e != nil {
 		e.incomplete = true
 	}
+}
+
+// A broken declaration still owns its place in the source order.
+// Apply this to migration inputs and to the final registry projection.
+func (e *providerReadEvidence) visible(files []providerFile) []providerFile {
+	return slices.DeleteFunc(files, func(f providerFile) bool {
+		return e.damagedHosts[f.Declaration.Name] && (f.Source == declarationSourceProduct || f.Source == declarationSourceInstallation)
+	})
+}
+
+// Both declaration directories report damage. A broken operator file
+// also masks the product and installation layers beneath it.
+func (p *runtimeProviders) damagedDeclaration(evidence *providerReadEvidence, file, reason string, installed bool) {
+	if evidence != nil {
+		evidence.damaged = true
+		if name, ok := strings.CutSuffix(file, ".json"); ok && inferenceHostName.MatchString(name) {
+			if evidence.damagedHosts == nil {
+				evidence.damagedHosts = map[string]bool{}
+			}
+			evidence.damagedHosts[name] = evidence.damagedHosts[name] || !installed
+		}
+	}
+	err := fmt.Errorf("providers: damaged declaration %s left out: %s", file, reason)
+	if p.report != nil {
+		p.report(err)
+		return
+	}
+	log.Print(err)
 }
 
 func (p *runtimeProviders) readDeclarationDirObserved(dir string, digest io.Writer, installed bool, evidence *providerReadEvidence) ([]providerFile, error) {
@@ -1105,7 +1136,7 @@ func (p *runtimeProviders) readDeclarationDirObserved(dir string, digest io.Writ
 			continue
 		}
 		if e.IsDir() {
-			evidence.markIncomplete()
+			p.damagedDeclaration(evidence, e.Name(), "is a directory", installed)
 			continue
 		}
 		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
@@ -1119,7 +1150,8 @@ func (p *runtimeProviders) readDeclarationDirObserved(dir string, digest io.Writ
 			digest.Write(raw)
 		}
 		var f providerFile
-		if err := json.Unmarshal(raw, &f); err != nil || f.Version != providerFileVersion {
+		parseErr := json.Unmarshal(raw, &f)
+		if parseErr != nil || f.Version != providerFileVersion {
 			if len(raw) <= maxRegistrationSpecBytes {
 				if spec, err := registration.DecodeRegistrationSpec(raw); err == nil && len(spec.Providers) > 0 && len(spec.Servers)+len(spec.Remotes)+len(spec.Applications) == 0 && spec.Providers[0].Name+".json" == e.Name() {
 					if installed {
@@ -1137,15 +1169,12 @@ func (p *runtimeProviders) readDeclarationDirObserved(dir string, digest io.Writ
 						spec.Program = resolved
 					}
 					if reason := registrationSpecValid(*spec); reason != "" {
-						evidence.markIncomplete()
-						p.report(fmt.Errorf("providers: %s: invalid %s", e.Name(), reason))
+						p.damagedDeclaration(evidence, e.Name(), "invalid "+reason, installed)
 						continue
 					}
+					// registrationSpecValid has checked every facet.
 					for _, facet := range spec.Providers {
 						projection := providerFacetCompatibility(spec.Program, facet)
-						if reason := validProviderFacet(spec.Program, facet); reason != "" {
-							return nil, fmt.Errorf("providers: %s: invalid %s", e.Name(), reason)
-						}
 						projection.Generation = applicationV3Hash(raw)
 						projection.observed = slices.Clone(raw)
 						files = append(files, projection)
@@ -1153,8 +1182,11 @@ func (p *runtimeProviders) readDeclarationDirObserved(dir string, digest io.Writ
 					continue
 				}
 			}
-			evidence.markIncomplete()
-			p.report(fmt.Errorf("providers: %s is not a version %d declaration", e.Name(), providerFileVersion))
+			reason := fmt.Sprintf("version %d is not %d", f.Version, providerFileVersion)
+			if parseErr != nil {
+				reason = parseErr.Error()
+			}
+			p.damagedDeclaration(evidence, e.Name(), reason, installed)
 			continue
 		}
 		if installed {
@@ -1172,8 +1204,11 @@ func (p *runtimeProviders) readDeclarationDirObserved(dir string, digest io.Writ
 			}
 		}
 		if field := validProviderDeclaration(f.Declaration); field != "" || f.Declaration.Name+".json" != e.Name() {
-			evidence.markIncomplete()
-			p.report(fmt.Errorf("providers: %s: invalid %s", e.Name(), field))
+			reason := "invalid " + field
+			if field == "" {
+				reason = "declared name " + f.Declaration.Name + " does not match file name"
+			}
+			p.damagedDeclaration(evidence, e.Name(), reason, installed)
 			continue
 		}
 		f.observed = raw
@@ -1279,7 +1314,7 @@ func (p *runtimeProviders) readProjectedDeclarations(ctx context.Context, produc
 	if err != nil {
 		return nil, "", nil, err
 	}
-	files = shadow(p.withCurrentProductObservations(projection.canonical), files)
+	files = evidence.visible(shadow(p.withCurrentProductObservations(projection.canonical), files))
 	holdSetAsideDeclarations(files, projection.canonical, projection.holds)
 	var applicationBindings []string
 	for _, host := range projection.applicationHosts {
@@ -1337,6 +1372,9 @@ func (p *runtimeProviders) readInputsWithDisabled(products bool, removals ...reg
 }
 
 func (p *runtimeProviders) readInputsWithDisabledObserved(products bool, evidence *providerReadEvidence, removals ...registration.RemovalReceipt) ([]providerFile, string, []byte, error) {
+	if evidence == nil {
+		evidence = &providerReadEvidence{}
+	}
 	digest := sha256.New()
 	operator, err := p.readDeclarationDirObserved(p.dir, digest, false, evidence)
 	if err != nil {
@@ -1377,7 +1415,7 @@ func (p *runtimeProviders) readInputsWithDisabledObserved(products bool, evidenc
 	}
 	//unchecked: hash.Hash.Write never returns an error
 	digest.Write(raw)
-	files := shadow(shadow(operator, product), installed)
+	files := evidence.visible(shadow(shadow(operator, product), installed))
 	for i := range files {
 		if files[i].Source != declarationSourceOperator && disabled[files[i].Declaration.Name] {
 			files[i].Disabled = true
@@ -1779,7 +1817,6 @@ func (p *runtimeProviders) remoteHostsObserved(ctx context.Context, evidence *pr
 		}
 		h, err := remoteRouterHost(d, p.remoteAdmit(s.file))
 		if err != nil {
-			evidence.markIncomplete()
 			p.report(err)
 			continue
 		}
